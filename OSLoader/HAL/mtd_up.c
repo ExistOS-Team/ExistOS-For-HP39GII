@@ -34,6 +34,12 @@ void MTD_InterfaceInit()
 
 static uint8_t MTD_PageBuffer[2048] __attribute__((aligned(32)));
 
+static bool uncorrectable_ecc(uint32_t result)
+{
+    return (result & 0xF) == 0xE || ((result >> 8) & 0xF) == 0xE ||
+           ((result >> 16) & 0xF) == 0xE || ((result >> 24) & 0xF) == 0xE;
+}
+
 bool MTD_isDeviceInited()
 {
     return deviceInited;
@@ -95,6 +101,12 @@ retry:
             case MTD_PHY_READ_META:
                 MTD_INFO_READ("MTD READ META:page:%lu\n", (unsigned long)curOpa.page);
                 portMTDReadPage(curOpa.page, NULL);
+                break;
+
+            case MTD_PHY_VERIFY:
+                memset(MTD_PageBuffer, 0xFF, mtdinfo.PageSize_B);
+                memset(portMTDGetMetaData(), 0xFF, mtdinfo.MetaSize_B);
+                portMTDReadPage(curOpa.page, MTD_PageBuffer);
                 break;
 
             case MTD_PHY_ERASE:
@@ -200,10 +212,7 @@ retry:
                     }
                 }
 
-                if ((((eccRes) & 0xF) == 0xE) ||
-                    (((eccRes >> 8) & 0xF) == 0xE) ||
-                    (((eccRes >> 16) & 0xF) == 0xE) ||
-                    (((eccRes >> 24) & 0xF) == 0xE)) {
+                if (uncorrectable_ecc(eccRes)) {
                     g_mtd_ecc_fatal_cnt++;
                     MTD_WARN("BAD BLOCK:%lu\n", (unsigned long)curOpa.page);
                     xTaskNotify(curOpa.task, (uint32_t)-1, eSetValueWithOverwrite);
@@ -220,6 +229,28 @@ retry:
                 last_read_page = curOpa.page;
                 break;
 
+            case MTD_PHY_VERIFY: {
+                int ret = -1;
+                if (uncorrectable_ecc(eccRes)) {
+                    g_mtd_ecc_fatal_cnt++;
+                } else {
+                    if (eccRes == 0x0F0F0F0F) {
+                        /* ECC reports an erased page. Compare its logical contents. */
+                        memset(MTD_PageBuffer, 0xFF, mtdinfo.PageSize_B);
+                        memset(portMTDGetMetaData(), 0xFF, mtdinfo.MetaSize_B);
+                    } else if (eccRes != 0) {
+                        g_mtd_ecc_cnt++;
+                    }
+                    if (memcmp(MTD_PageBuffer, curOpa.buf, mtdinfo.PageSize_B) == 0 &&
+                        (curOpa.len == 0 || memcmp(portMTDGetMetaData(), curOpa.metaDat, curOpa.len) == 0)) {
+                        ret = 0;
+                    }
+                }
+                last_read_page = curOpa.page;
+                xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
+                break;
+            }
+
             case MTD_PHY_ERASE:
             case MTD_PHY_WRITE_META:
             case MTD_PHY_WRITE:
@@ -227,10 +258,7 @@ retry:
                 break;
 
             case MTD_PHY_COPY:
-                if ((((eccRes) & 0xF) == 0xE) ||
-                    (((eccRes >> 8) & 0xF) == 0xE) ||
-                    (((eccRes >> 16) & 0xF) == 0xE) ||
-                    (((eccRes >> 24) & 0xF) == 0xE)) {
+                if (uncorrectable_ecc(eccRes)) {
                     g_mtd_ecc_fatal_cnt++;
                     MTD_WARN("BAD BLOCK:%lu\n", (unsigned long)curOpa.page);
                     xTaskNotify(curOpa.task, (uint32_t)-1, eSetValueWithOverwrite);
@@ -356,6 +384,30 @@ int MTD_ReadPhyPage(uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffe
 
     MTD_INFO("POST READ RET:%d\n", retVal);
     return retVal;
+}
+
+int MTD_VerifyPhyPage(uint32_t page, uint8_t *data, uint32_t meta_len, uint8_t *meta)
+{
+    if (!deviceInited || data == NULL || (meta_len != 0 && meta == NULL) ||
+        meta_len > mtdinfo.MetaSize_B || mtdinfo.PageSize_B != sizeof(MTD_PageBuffer) ||
+        mtdinfo.PagesPerBlock == 0 || page / mtdinfo.PagesPerBlock >= mtdinfo.Blocks) {
+        return -1;
+    }
+
+    const MTD_Operates request = {
+        .opa = MTD_PHY_VERIFY,
+        .page = page,
+        .buf = data,
+        .metaDat = meta,
+        .len = meta_len,
+        .task = xTaskGetCurrentTaskHandle(),
+    };
+    uint32_t result = (uint32_t)-1;
+    ++g_mtd_read_cnt;
+    xTaskNotifyStateClear(NULL);
+    xQueueSend(MTD_Operates_Queue, &request, portMAX_DELAY);
+    xTaskNotifyWait(0, UINT32_MAX, &result, portMAX_DELAY);
+    return (int32_t)result;
 }
 
 int MTD_WritePhyPage(uint32_t page, uint8_t *buffer)

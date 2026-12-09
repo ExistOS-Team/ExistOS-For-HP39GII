@@ -2,7 +2,7 @@
 
 本文档记录 `refactor/hardening` 分支（基于上游 `main` @ `af62335` / `build-125`）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）核心固件与宿主机刷机工具链的系统性代码审计、架构重构、安全加固、工具链验证以及真机 RAM 冒烟测试 / Flash 刷写操作指南。
 
-本轮修复覆盖对刷写、文件持久化和构建流程的复核发现。真机启动、存储和充电验证待完成。[修复与验收记录](#6-复核修复与验收)
+本轮修复覆盖对刷写、文件持久化和构建流程的复核发现。基线 `47f94fd` 的 RAM 启动和默认 USB 枚举已通过冒烟测试。当前构建新增了 NAND 正文回读和 MSC 错误恢复，仍待真机验证。[修复与验收记录](#6-复核修复与验收)
 
 ---
 
@@ -45,7 +45,7 @@
 | :--- | :--- | :--- |
 | `0x00000000 .. 0x00000043` | `.init.text` ARM 异常向量表与跳转池 | 位于 `OSLoader/boot/core/boot_asm.S` |
 | `0x00000044 .. __HEAP_START` | `.text` + `.rodata` + `.data` + `.bss` | GCC 10.3：`__HEAP_START = 0x000742C0`；GCC 14.2：`0x00074400` |
-| `__HEAP_START .. 0x0007DDFF` | OSLoader 运行时堆（`_sbrk`） | 约 38.5–38.8 KiB 总堆（14 个 RTOS 任务与队列占用后仍余约 15 KB，`HEAP_END = 0x0007DE00`） |
+| `__HEAP_START .. 0x0007DDFF` | OSLoader 运行时堆（`_sbrk`） | 约 38.5–38.8 KiB 总堆（`HEAP_END = 0x0007DE00`）。服务启动后的可用空间约 15 KB 为估算，须以运行时观察为准。 |
 | `0x0007DE00 .. 0x0007FFFF` | 各特权模式异常栈（8 字节对齐） | `SYS`/`SVC`/`IRQ`/`FIQ`/`UND`/`ABT` 独立栈，`ABT` 栈顶 `0x00080000` |
 
 ### 3.2 ExistOS.sys 虚拟 RAM 布局（`VM_RAM_BASE = 0x02000000`）
@@ -105,10 +105,10 @@ cmake --build build -j4
 
 | 工具链 | `rom.elf` (text / data / bss) | `OSLoader` `__HEAP_START` | `sys.elf` (text / data / bss) | `OSLoader.sb` `sbtoelf` 校验 | `ExistOS.sys` 文件头 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **GCC 10.3.1（推荐刷机）** | `105785 / 1984 / 368064` | `0x000742C0`（约 38.8 KiB 总堆） | `5163379 / 4868 / 33664` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 cd455d57` |
-| **GCC 14.2.1 (14.2.Rel1)** | `104513 / 1976 / 369664` | `0x00074400`（约 38.5 KiB 总堆） | `5267403 / 6356 / 33336` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 a56a7f42` |
+| **GCC 10.3.1（推荐刷机）** | `106521 / 1984 / 367328` | `0x000742C0`（约 38.8 KiB 总堆） | `5163379 / 4868 / 33664` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 cd455d57` |
+| **GCC 14.2.1 (14.2.Rel1)** | `105169 / 1976 / 369008` | `0x00074400`（约 38.5 KiB 总堆） | `5267403 / 6356 / 33336` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 a56a7f42` |
 
-充电开启时，GCC 10.3.1 和 14.2.1 构建的符号表哈希分别为 `15a9759f` 和 `3eb93356`。`ExistOS.sys` 的第四个头部字段用于记录符号表哈希，镜像发布者的身份应通过可信发布渠道确认。GCC 14.2 仍报告 KhiCAS 头文件和 ELF 的 RWX LOAD 段警告。真机验证优先使用 GCC 10.3.1，以匹配预编译库的构建工具链。请配套使用同一版本的 OSLoader 和 System，以正确传递刷盘和 TRIM 的返回状态。
+充电开启时，GCC 10.3.1 和 14.2.1 重新构建的符号表哈希分别为 `94647ef3` 和 `0a445632`。`ExistOS.sys` 的第四个头部字段用于记录符号表哈希，镜像发布者的身份应通过可信发布渠道确认。GCC 14.2 仍报告 KhiCAS 头文件和 ELF 的 RWX LOAD 段警告。真机验证优先使用 GCC 10.3.1，以匹配预编译库的构建工具链。请配套使用同一版本的 OSLoader 和 System，以正确传递刷盘和 TRIM 的返回状态。
 
 ---
 
@@ -135,7 +135,9 @@ Linux 下，仓库的 `99-hp39gii.rules` 覆盖 `066f:3770`（STMP3770 HID 恢�
 观察屏幕提示和 `ON + [+]` / `ON + [-]` 对比度调节，用 `lsusb` 检查 `cafe:4003`，用 `lsblk -o NAME,VENDOR,MODEL` 查看 MSC 接口。EDB 的 `-r` 会重启设备，应留在需要重启的刷写流程中。
 
 ### 5.4 步骤 3：刷入 NAND Flash（确认步骤 2 正常后执行）
-先备份设备数据。确认屏幕显示 `USB EDB Maintenance` 后，在第一条命令执行前按住 `F3`，并保持到设备重启后再次显示维护界面。
+先备份设备数据，确认可进入 `066f:3770` HID 恢复模式。烧录前确认屏幕显示 `USB EDB Maintenance`，并用 `lsblk -dn -o NAME,VENDOR,MODEL,SIZE,RO,TRAN` 确认本次枚举的 128 KiB ExistOS MSC 卷为 `RO=0`。应从当前构建的 OSLoader 启动维护模式，由它逐页回读比对固件正文和引导元数据。两个引导元数据副本指向同一份 OSLoader 正文，刷写中断后可能需要从 HID 恢复模式重试。
+
+执行第一条命令前按住 `F3`，并保持到设备重启后再次显示维护界面。重新确认 EDB 卷可写后继续。
 ```bash
 # 1. 刷入 OSLoader.sb 到引导分区（页地址 1408，标记 boot）并自动重启
 ./tools/edb -r -s -f build/OSLoader/OSLoader.sb 1408 b
@@ -144,7 +146,7 @@ Linux 下，仓库的 `99-hp39gii.rules` 覆盖 `066f:3770`（STMP3770 HID 恢�
 # 2. 刷入 ExistOS.sys 主系统（页地址 1984）并自动重启
 ./tools/edb -r -s -f build/System/ExistOS.sys 1984
 ```
-也可从仓库根目录执行 `cmake --build build --target edb_flash_loader` 与 `cmake --build build --target edb_flash_sys`。若 EDB 报告引导元数据确认超时，先查看设备日志并检查 NAND。现有 EDB 在未收到成功确认时会中止刷写流程。
+也可从仓库根目录执行 `cmake --build build --target edb_flash_loader` 与 `cmake --build build --target edb_flash_sys`。如 EDB 报告编程或引导元数据确认超时，先查看设备日志并检查 NAND。OSLoader 在回读失败时返回错误，现有 EDB 在未收到成功确认时会中止刷写并跳过自动重启。
 
 ### 5.5 步骤 4：首次开机与核心功能验收清单
 1. **首次格式化**。仅在确认数据区为空或已备份、确实需要初始化时，按提示使用 `F2` 格式化。出现挂载 I/O 错误时，可按 `Enter` 重试或按 `F6` 继续启动。
@@ -153,15 +155,16 @@ Linux 下，仓库的 `99-hp39gii.rules` 覆盖 `066f:3770`（STMP3770 HID 恢�
    - 在 `Application` 页选择 `KhiCAS` 按 `ENTER` 启动；
    - 执行简单符号计算（如 `diff(sin(x),x)`、`int(x^2,x)`）验证无内存踩踏；
    - 按 `SHIFT` + `ON/C` 保存会话并退出回主界面，再重新启动一次 `KhiCAS`，验证任务清理与二次重入正常；
-4. **USB MSC 模式测试**。按住 `F2` 开机进入 USB MSC 模式，挂载后拷贝测试文件并安全弹出。重新挂载后核对测试文件，验证写入和刷盘结果。
+4. **USB MSC 模式测试**。按住 `F2` 开机进入 USB MSC 模式，挂载后拷贝测试文件，在主机上安全弹出后再按设备的 `Views` 键。重新进入数据模式后核对测试文件，验证写入和刷盘结果。
 5. **刷回原生系统**：在任何界面按 `ON + F5` 进入恢复菜单选择全盘格式化，完成后重启即可在 Windows 环境下用官方工具刷回原厂 HP 39gII 固件。
 
 ## 6. 复核修复与验收
 
 | 路径 | 行为与验证 |
 | :--- | :--- |
-| 启动元数据与 SRAM 堆 | 先写入并分块（256 B）回读验证备份元数据，再更新主副本；`TOTAL_MEM_PAGE` 调整为 `268` 并收紧 `ldr_ld.script` `ASSERT(-44K)`，将 OSLoader 运行时可用堆由 ~2.7 KB 提升至 ~15 KB，消除 `mkSTMPNandStructure()` 与 `F2` 退出报错横幅的 OOM 风险。[元数据写入](OSLoader/stmp37xxNandConf.c) · [内存配置](OSLoader/Config/SystemConfig.h) |
-| 刷盘与 TRIM | LLAPI 将 FTL 返回值传至 FatFs。刷盘失败后，文件状态仍可用于重试。`fsync`、MSC 停止介质和同步缓存均报告失败；修复 TinyUSB `WRITE10`/`READ10` 失败时未推进 `MSC_STAGE_STATUS` 的挂起隐患。[LLAPI](OSLoader/LowLevelAPI/llapi.c) · [FatFs](System/filesystem/fatfs/diskio.c) · [MSC](OSLoader/msc_disk.c) |
+| 固件正文与引导元数据 | 编程后逐页回读并比对。引导元数据先更新备份副本，再更新主副本。回读复用 MTD 服务已有页缓冲，元数据写入临时分配 2,067 B，正文校验无需额外分配页缓冲。宿主机已覆盖正文差异、元数据差异、不可纠正 ECC 和空白填充页。[正文写入](OSLoader/start.c) · [MTD 回读](OSLoader/HAL/mtd_up.c) · [元数据写入](OSLoader/stmp37xxNandConf.c) |
+| 刷盘与 TRIM | LLAPI 将 FTL 返回值传至 FatFs。刷盘失败后，文件状态仍可用于重试。`fsync`、MSC 停止介质和同步缓存均报告失败。退出数据模式时拒绝新的数据访问，等待在途读写结束后再刷盘。宿主机并发测试已覆盖退出期间的读改写。[LLAPI](OSLoader/LowLevelAPI/llapi.c) · [FatFs](System/filesystem/fatfs/diskio.c) · [MSC](OSLoader/msc_disk.c) |
+| TinyUSB 错误恢复 | 多块 `WRITE10` 中途失败时停止剩余 OUT 数据，主机清除端点 Halt 后发送失败状态。最后一块失败可直接返回状态。宿主机状态机测试已覆盖中途失败、末块失败、写保护和下一条命令恢复。[MSC 状态机](OSLoader/Component3rd/tinyusb/class/msc/msc_device.c) |
 | USB 维护 | 启动时采样 `F3`，普通模式下 EDB 的 MSC 卷为只读，CDC 的电源关闭、清理数据操作也要求维护授权；未安装系统界面支持按住 `F3` 现场授权并触发 USB 重枚举，避免只读死胡同。按 `F2` 启动的数据盘仍可写入。[启动授权](OSLoader/start.c) |
 | 配置恢复 | `/existos_config.json` 与 `/existos_config.bak` 交替保存。启动时选取最新有效副本，保留读取旧配置和旧 `.tmp` 文件的路径。宿主机已验证旧配置、部分写入和失败后重试。[配置保存](System/core/SystemConfig.c) |
 | 文件系统与 POSIX | 仅在 FatFs 判断文件系统不存在时提供格式化。FD 表已满时，在打开文件前返回 `EMFILE`。每次追加写入前定位文件尾。宿主机已验证截断保护和追加写入，格式化提示待真机验收。[格式化入口](System/graphics/UICore.cpp) · [POSIX 包装](System/filesystem/warpper.c) |

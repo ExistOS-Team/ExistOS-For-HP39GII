@@ -18,14 +18,10 @@ static const uint8_t LDLB2[144] = {
 	0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF
 };
 
-#define BOOT_META_VERIFY_CHUNK (256U)
-
 typedef struct {
     const mtdInfo_t *info;
     uint8_t *page;
     uint8_t *meta;
-    uint8_t *readback;
-    size_t readbackSize;
 } BootMetadataBuffers;
 
 static int writeMetadata(const BootMetadataBuffers *buffers, uint32_t block,
@@ -41,21 +37,8 @@ static int writeMetadata(const BootMetadataBuffers *buffers, uint32_t block,
         return -1;
     }
 
-    for (uint32_t offset = 0; offset < info->PageSize_B; offset += (uint32_t)buffers->readbackSize) {
-        uint32_t chunk = info->PageSize_B - offset;
-        if (chunk > (uint32_t)buffers->readbackSize) {
-            chunk = (uint32_t)buffers->readbackSize;
-        }
-        if (MTD_ReadPhyPage(page, offset, chunk, buffers->readback) != 0 ||
-            memcmp(buffers->readback, buffers->page + offset, chunk) != 0) {
-            printf("Boot metadata page verify failed at page %lu\n", (unsigned long)page);
-            return -1;
-        }
-    }
-
-    if (MTD_ReadPhyPageMeta(page, info->MetaSize_B, buffers->readback) != 0 ||
-        memcmp(buffers->readback, buffers->meta, info->MetaSize_B) != 0) {
-        printf("Boot metadata aux verify failed at page %lu\n", (unsigned long)page);
+    if (MTD_VerifyPhyPage(page, buffers->page, info->MetaSize_B, buffers->meta) != 0) {
+        printf("Boot metadata verify failed at page %lu\n", (unsigned long)page);
         return -1;
     }
     return 0;
@@ -172,16 +155,14 @@ int mkSTMPNandStructure(uint32_t startBlock, uint32_t pages)
         return -1;
     }
 
-    uint8_t *storage = malloc(info->PageSize_B + BOOT_META_VERIFY_CHUNK + info->MetaSize_B);
+    uint8_t *storage = malloc(info->PageSize_B + info->MetaSize_B);
     if (storage == NULL) {
         return -1;
     }
     BootMetadataBuffers buffers = {
         .info = info,
         .page = storage,
-        .meta = storage + info->PageSize_B + BOOT_META_VERIFY_CHUNK,
-        .readback = storage + info->PageSize_B,
-        .readbackSize = BOOT_META_VERIFY_CHUNK,
+        .meta = storage + info->PageSize_B,
     };
 
     /* Verify the backup copy before touching the primary copy. */

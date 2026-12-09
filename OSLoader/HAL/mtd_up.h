@@ -29,7 +29,8 @@ typedef enum {
     MTD_PHY_ERASE,
     MTD_PHY_READ_META,
     MTD_PHY_WRITE_META,
-    MTD_PHY_COPY
+    MTD_PHY_COPY,
+    MTD_PHY_VERIFY
     
 }MTD_OPAS;
 
@@ -73,6 +74,8 @@ int MTD_ErasePhyBlock(uint32_t block);
 //int MTD_WritePhyPageMeta(uint32_t page, uint32_t len, uint8_t *buffer);
 
 int MTD_WritePhyPageWithMeta(uint32_t page, uint32_t meta_len, uint8_t *buffer, uint8_t *meta);
+/* Read back a whole page and compare its data and any supplied metadata. */
+int MTD_VerifyPhyPage(uint32_t page, uint8_t *data, uint32_t meta_len, uint8_t *meta);
 
 int MTD_ReadPhyPageMeta(uint32_t page, uint32_t len, uint8_t *buffer);
 int MTD_CopyPhyPage(uint32_t srcPage, uint32_t dstPage);

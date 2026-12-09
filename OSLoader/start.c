@@ -44,9 +44,10 @@
 
 #define NAND_TOTAL_BLOCKS       (1024U)
 #define NAND_PAGES_PER_BLOCK    (64U)
+#define NAND_PAGE_SIZE          (2048U)
 #define NAND_TOTAL_PAGES        (NAND_TOTAL_BLOCKS * NAND_PAGES_PER_BLOCK)
 #define CDC_BINMODE_BUFSIZE     (32768U)
-#define CDC_BINMODE_PAGES       (CDC_BINMODE_BUFSIZE / 2048U)
+#define CDC_BINMODE_PAGES       (CDC_BINMODE_BUFSIZE / NAND_PAGE_SIZE)
 
 EventGroupHandle_t g_boot_events = NULL;
 
@@ -213,6 +214,7 @@ void System(void *par)
 
         vTaskDelay(pdMS_TO_TICKS(200));
         g_MSC_Configuration = MSC_CONF_SYS_DATA;
+        msc_start_data_io();
         vTaskDelay(pdMS_TO_TICKS(10));
         tud_connect();
 
@@ -220,9 +222,7 @@ void System(void *par)
             vTaskDelay(pdMS_TO_TICKS(200));
             getKey(&k, &kp);
             if ((k == KEY_VIEWS) && (kp != 0U)) {
-                /* Disconnect USB first so host cannot queue new writes while flushing FTL */
-                tud_disconnect();
-                vTaskDelay(pdMS_TO_TICKS(50));
+                msc_stop_data_io();
 
                 if (FTL_Sync() != 0) {
                     DisplayPutStr(56, 96, "Sync err: [Views]", 128, 255, 16);
@@ -556,7 +556,8 @@ void parseCDCCommand(char *cmd)
             MscSetCmd("PGERR\n");
             return;
         }
-        if ((sscanf(cmd, "PROGP:%lu,%lu", &prog_page, &wrMeta) != 2) ||
+        if (!MTD_isDeviceInited() || MTD_getDeviceInfo()->PageSize_B != NAND_PAGE_SIZE ||
+            (sscanf(cmd, "PROGP:%lu,%lu", &prog_page, &wrMeta) != 2) ||
             (prog_page > (NAND_TOTAL_PAGES - CDC_BINMODE_PAGES))) {
             printf("PROGP invalid cmd: %s\n", cmd);
             MscSetCmd("PGERR\n");
@@ -575,16 +576,21 @@ void parseCDCCommand(char *cmd)
 
         int ret = 0;
         for (uint32_t i = 0U; i < CDC_BINMODE_PAGES; i++) {
+            uint32_t page = (uint32_t)prog_page + i;
+            uint8_t *data = (uint8_t *)&binBuf[i * NAND_PAGE_SIZE];
             if (wrMeta != 0UL) {
-                ret = MTD_WritePhyPageWithMeta((uint32_t)prog_page + i, 6U,
-                                               (uint8_t *)&binBuf[i * 2048U], mtbuff);
+                ret = MTD_WritePhyPageWithMeta(page, 6U, data, mtbuff);
             } else {
-                ret = MTD_WritePhyPage((uint32_t)prog_page + i,
-                                       (uint8_t *)&binBuf[i * 2048U]);
+                ret = MTD_WritePhyPage(page, data);
             }
             if (ret != 0) {
-                printf("PROGP failed at page %lu (ret=%d)\n",
-                       (unsigned long)((uint32_t)prog_page + i), ret);
+                printf("PROGP failed at page %lu (ret=%d)\n", (unsigned long)page, ret);
+                break;
+            }
+
+            ret = MTD_VerifyPhyPage(page, data, wrMeta != 0UL ? 6U : 0U, mtbuff);
+            if (ret != 0) {
+                printf("PROGP readback failed at page %lu\n", (unsigned long)page);
                 break;
             }
         }
@@ -632,6 +638,7 @@ void parseCDCCommand(char *cmd)
         DisplayPutStr(0, 0, "USB MSC Mode.", 0, 255, 16);
         vTaskDelay(pdMS_TO_TICKS(200));
         g_MSC_Configuration = MSC_CONF_SYS_DATA;
+        msc_start_data_io();
         vTaskDelay(pdMS_TO_TICKS(10));
         tud_connect();
         return;
