@@ -381,7 +381,7 @@ int main(int argc, char **argv)
     enum sb_version_guess_t ver = guess_sb_version(sb_filename);
     if(ver == SB_VERSION_ERR)
     {
-        printf("Cannot open/read SB file: %m\n");
+        printf("Cannot open/read SB file: %s\n", strerror(errno));
         return 1;
     }
 
@@ -406,7 +406,17 @@ int main(int argc, char **argv)
             sb_dump(file, NULL, generic_std_printf);
         }
         if(loopback)
-            sb_write_file(file, loopback, 0, generic_std_printf);
+        {
+            enum sb_error_t werr = sb_write_file(file, loopback, 0, generic_std_printf);
+            if(werr != SB_SUCCESS)
+            {
+                color(OFF);
+                fprintf(stderr, "SB write failed: %d\n", werr);
+                sb_free(file);
+                clear_keys();
+                return 1;
+            }
+        }
         sb_free(file);
     }
     else if(force_sb1 || ver == SB_VERSION_1)

@@ -109,11 +109,41 @@ static void load_bin_by_id(struct cmd_file_t *cmd_file, const char *id)
         bug("cannot open '%s' (id '%s')\n", src->filename, id);
     if(g_debug)
         printf("Loading BIN file '%s'...\n", src->filename);
-    fseek(fd, 0, SEEK_END);
-    src->bin.size = ftell(fd);
-    fseek(fd, 0, SEEK_SET);
-    src->bin.data = xmalloc(src->bin.size);
-    fread(src->bin.data, 1, src->bin.size, fd);
+    if(fseek(fd, 0, SEEK_END) != 0)
+    {
+        fclose(fd);
+        bugp("cannot seek '%s' (id '%s')", src->filename, id);
+    }
+    long file_size = ftell(fd);
+    if(file_size < 0)
+    {
+        fclose(fd);
+        bugp("cannot determine size of '%s' (id '%s')", src->filename, id);
+    }
+    if((unsigned long)file_size > UINT32_MAX)
+    {
+        fclose(fd);
+        bug("binary file '%s' (id '%s') is too large\n", src->filename, id);
+    }
+    if(fseek(fd, 0, SEEK_SET) != 0)
+    {
+        fclose(fd);
+        bugp("cannot seek '%s' (id '%s')", src->filename, id);
+    }
+    src->bin.size = (uint32_t)file_size;
+    src->bin.data = malloc(src->bin.size > 0 ? src->bin.size : 1);
+    if(src->bin.data == NULL)
+    {
+        fclose(fd);
+        bug("out of memory loading '%s' (id '%s')\n", src->filename, id);
+    }
+    if(src->bin.size > 0 && fread(src->bin.data, 1, src->bin.size, fd) != src->bin.size)
+    {
+        free(src->bin.data);
+        src->bin.data = NULL;
+        fclose(fd);
+        bug("error reading '%s' (id '%s')\n", src->filename, id);
+    }
     fclose(fd);
     src->loaded = true;
 }
@@ -320,7 +350,7 @@ static struct sb_file_t *apply_cmd_file(struct cmd_file_t *cmd_file)
     return sb;
 }
 
-static void usage(void)
+static void usage(int exit_code)
 {
     printf("Usage: elftosb [options | file]...\n");
     printf("Options:\n");
@@ -333,7 +363,7 @@ static void usage(void)
     printf("  --add-key <key>\tAdd single key\n");
     printf("  --real-key <key>\tOverride real key\n");
     printf("  --crypto-iv <iv>\tOverride crypto IV\n");
-    exit(1);
+    exit(exit_code);
 }
 
 int main(int argc, char **argv)
@@ -348,7 +378,7 @@ int main(int argc, char **argv)
     crypto_iv.method = CRYPTO_NONE;
 
     if(argc == 1)
-        usage();
+        usage(1);
 
     while(1)
     {
@@ -371,7 +401,7 @@ int main(int argc, char **argv)
                 g_debug = true;
                 break;
             case 'h':
-                usage();
+                usage(0);
                 break;
             case 'o':
                 output_filename = optarg;
@@ -453,9 +483,14 @@ int main(int argc, char **argv)
         memcpy(sb_file->crypto_iv, crypto_iv.u.key, 16);
     }
 
-    sb_write_file(sb_file, output_filename, 0, generic_std_printf);
+    enum sb_error_t err = sb_write_file(sb_file, output_filename, 0, generic_std_printf);
     sb_free(sb_file);
     clear_keys();
+    if(err != SB_SUCCESS)
+    {
+        fprintf(stderr, "Error writing SB file '%s' (code %d)\n", output_filename, err);
+        return 1;
+    }
 
     return 0;
 }
