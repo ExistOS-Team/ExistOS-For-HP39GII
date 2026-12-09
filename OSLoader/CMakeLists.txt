@@ -77,18 +77,20 @@ target_compile_options(tlsf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-
 
 target_link_libraries(
 rom.elf
+-Wl,--start-group
 kernel
-tusb 
+tusb
 hal drivers display input timer
 dhara
-#quicklz
-tlsf
-minilzo
-vmmgr_mmu
 vmmgr
+vmmgr_mmu
+minilzo
+tlsf
+-Wl,--end-group
 -lc_nano -nostartfiles)
 
-set_property(TARGET kernel PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+# LTO disabled on kernel target due to naked/inline-asm context-switch code
+#set_property(TARGET kernel PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 #set_property(TARGET tusb PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 #set_property(TARGET hal PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 #set_property(TARGET hal_hardware PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
@@ -97,14 +99,13 @@ set_property(TARGET kernel PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 target_compile_options(rom.elf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -marm -Wall
 #-O2
 -Os -DNDEBUG
--pipe 
--fdata-sections 
+-pipe
+-fdata-sections
 -ffunction-sections
--fdelete-null-pointer-checks 
--fcommon 
--finline-functions 
+-fno-delete-null-pointer-checks
+-fcommon
+-finline-functions
 -finline-small-functions
-
 )
  
 
@@ -130,20 +131,20 @@ add_custom_target(
   DEPENDS OSLoader.sb
   )
 else()
-if(EXISTS ${CMAKE_SOURCE_DIR}/tools/sbtools/  )
+if(EXISTS ${CMAKE_SOURCE_DIR}/tools/sbtools/elftosb)
 add_custom_target(
   OSLoader.sb ALL
   COMMAND ${CMAKE_SOURCE_DIR}/tools/sbtools/elftosb -z -c ${CMAKE_SOURCE_DIR}/Script/build_fw.bd -o ${CMAKE_CURRENT_BINARY_DIR}/OSLoader.sb ${CMAKE_CURRENT_BINARY_DIR}/rom.bin
   DEPENDS rom.bin
   )
 add_custom_target(
-  flash 
+  flash
   COMMAND ${CMAKE_SOURCE_DIR}/tools/sbtools/sbloader ${CMAKE_CURRENT_BINARY_DIR}/OSLoader.sb -d
   DEPENDS OSLoader.sb
   )
-else(EXISTS ${CMAKE_SOURCE_DIR}/tools/sbtools/elftosb)
-message(FATAL_ERROR "Please build tools/sbtools first")
-endif(EXISTS ${CMAKE_SOURCE_DIR}/tools/sbtools/elftosb)
+else()
+message(WARNING "tools/sbtools/elftosb not found yet; build tools/sbtools to enable OSLoader.sb target")
+endif()
 endif()
 
 add_custom_target(

@@ -1,0 +1,32 @@
+* text=auto eol=lf
+*.c text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.hpp text eol=lf
+*.s text eol=lf
+*.S text eol=lf
+*.cmake text eol=lf
+CMakeLists.txt text eol=lf
+Makefile text eol=lf
+*.sh text eol=lf
+*.script text eol=lf
+*.ld text eol=lf
+*.bd text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.nix text eol=lf
+*.rules text eol=lf
+
+*.png binary
+*.exe binary
+*.libcpp binary
+*.libc binary
+*.7z binary
+*.zip binary
+*.bin binary
+*.sb binary
+*.sys binary
+fonts/fonts_hzk16h binary
+fonts/fonts_hzk16s binary

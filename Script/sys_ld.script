@@ -11,30 +11,21 @@ SECTIONS
 {
 
 	.init.text :
-	{ 
-		*(.init)
-
+	{
+		KEEP(*(.init))
 	} >vmROM
 
 	.sysinfo.data :
-	{ 
-		*(.sysinfo.data)
-
+	{
+		KEEP(*(.sysinfo .sysinfo.* .sysinfo.data))
 	} >vmROM
 
-/*
-  	.dtors          :
-  	{
-    	KEEP (*(SORT(.dtors.*)))
-    	KEEP (*(.dtors))
-  	} >vmROM
-*/
 	.init.data :
 	{
-		*(.init.data)
+		KEEP(*(.init.data))
 	} >vmROM
-	
- 	.fini_array    :
+
+ 	.fini_array :
  	{
  	  PROVIDE (__fini_array_start = .);
  	  KEEP (*(SORT_BY_INIT_PRIORITY(.fini_array.*) SORT_BY_INIT_PRIORITY(.dtors.*)))
@@ -42,74 +33,79 @@ SECTIONS
  	  PROVIDE (__fini_array_end = .);
  	} >vmROM
 
-  	.ctors          :
+  	.ctors :
   	{
 		PROVIDE(__ctors_start__ = .);
-		
 		KEEP (*(SORT(.init_array.*)))
 		KEEP (*(.init_array))
-		PROVIDE(__ctors_end__ = .);	
-		  
+		PROVIDE(__ctors_end__ = .);
   	} >vmROM
 
 	. = ALIGN(4);
-	.text :	
+	.text :
 	{
-		*(.text)
+		*(.text .text.* .gnu.linkonce.t.*)
+		*(.glue_7 .glue_7t)
+		*(.vfp11_veneer .v4_bx)
 	} >vmROM
 
 	. = ALIGN(8);
-	.rodata : 
+	.rodata :
 	{
 		. = ALIGN(4);
-		*(.rodata) 
+		*(.rodata .rodata.* .gnu.linkonce.r.*)
+		. = ALIGN(4);
 		fonts_hzk_start = .;
 		INCLUDE "../../fonts/fonts_hzk16s.ld"
 		fonts_hzk_end = .;
 	} >vmROM
 
 	.ARM.extab :
-    {
-        *(.ARM.extab* .gnu.linkonce.armextab.*)
-    } >vmROM
-
-	.ARM.exidx : {
-	    __exidx_start = .;
-	    *(.ARM.exidx* .gnu.linkonce.armexidx.*)
-	    __exidx_end = .;
+	{
+		*(.ARM.extab* .gnu.linkonce.armextab.*)
 	} >vmROM
 
-	__init_data = .;
-	.data : 
+	.ARM.exidx :
+	{
+		__exidx_start = .;
+		*(.ARM.exidx* .gnu.linkonce.armexidx.*)
+		__exidx_end = .;
+	} >vmROM
+
+	.data :
 	{
 		. = ALIGN(4);
 		__data_start = .;
-		*(.data .data.*)
-		*(.gnu.linkonce.d.*)
+		*(.data .data.* .gnu.linkonce.d.*)
 		CONSTRUCTORS
 		. = ALIGN(4);
 		__data_end = .;
 	} >vmRAM AT >vmROM
+
+	__init_data = LOADADDR(.data);
+
 	. = ALIGN(8);
-    .bss : {
+	.bss (NOLOAD) :
+	{
 		. = ALIGN(8);
-        _sbss = .;
-        *(.bss .bss.*)
-        *(.gnu.linkonce.b.*)
-        *(COMMON)
-        . = ALIGN(8);
-        _ebss = .;
-    } > vmRAM
-	. = ALIGN(4);
-	.sys_stack : {
-		. = . + 0x1000;
-		. = ALIGN(4);
+		_sbss = .;
+		*(.bss .bss.* .gnu.linkonce.b.*)
+		*(COMMON)
+		. = ALIGN(8);
+		_ebss = .;
+	} > vmRAM
+
+	. = ALIGN(8);
+	.sys_stack (NOLOAD) :
+	{
+		. = . + 0x1800;
+		. = ALIGN(8);
 		SYSTEM_STACK = .;
 	} > vmRAM
-	.heap : {
+
+	.heap (NOLOAD) :
+	{
 		. = ALIGN(16);
 		__HEAP_START = .;
 	} > vmRAM
-	
-
 }

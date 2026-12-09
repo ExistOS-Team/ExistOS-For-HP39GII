@@ -2,55 +2,71 @@ OUTPUT_ARCH(arm)
 
 ENTRY(_init)
 
+MEMORY
+{
+	SRAM (rwx) : ORIGIN = 0x00000000, LENGTH = 512K
+}
+
 SECTIONS
 {
-	.init.text : AT(0x0000) 
-	{ 
-		*(.init)
-	}
+	.init.text : AT(0x0000)
+	{
+		KEEP(*(.init))
+	} >SRAM
+
 	.init.data :
 	{
-		*(.init.data)
-	}
-	
-	.text :	{
-		*(.text)
-	}
-	
+		KEEP(*(.init.data))
+	} >SRAM
 
-	__data_start__ = .;
-	
-	.data : 
+	.text ALIGN(4) :
 	{
-		*(.data) 
-	}
-	
+		*(.text .text.* .gnu.linkonce.t.*)
+		*(.glue_7 .glue_7t)
+		*(.vfp11_veneer .v4_bx)
+	} >SRAM
+
+	.rodata ALIGN(4) :
+	{
+		*(.rodata .rodata.* .gnu.linkonce.r.*)
+	} >SRAM
+
+	.ARM.extab :
+	{
+		*(.ARM.extab* .gnu.linkonce.armextab.*)
+	} >SRAM
+
+	.ARM.exidx :
+	{
+		__exidx_start = .;
+		*(.ARM.exidx* .gnu.linkonce.armexidx.*)
+		__exidx_end = .;
+	} >SRAM
+
+	. = ALIGN(8);
+	__data_start__ = .;
+
+	.data ALIGN(8) :
+	{
+		*(.data .data.* .gnu.linkonce.d.*)
+		. = ALIGN(8);
+	} >SRAM
+
 	__data_end__ = .;
 
-
-	.rodata : 
+	.bss ALIGN(8) (NOLOAD) :
 	{
-		*(.rodata) 
-	}
+		__bss_start = .;
+		*(.dynbss)
+		*(.bss .bss.* .gnu.linkonce.b.*)
+		*(COMMON)
+		. = ALIGN(8);
+		__bss_end = .;
+	} >SRAM
 
-
-  
-
-  .bss  ALIGN(4) :
-  {
-	__bss_start = .;
-   *(.dynbss)
-   *(.bss .bss.* .gnu.linkonce.b.*)
-   *(COMMON)
-   /* Align here to ensure that the .bss section occupies space up to
-      _end.  Align after .bss to ensure correct alignment even if the
-      .bss section disappears because there are no input sections.  */
-   . = ALIGN(32 / 8);
-   __bss_end = .;
-  }
-  . = ALIGN(32 / 8);
-  
-	
+	. = ALIGN(8);
 	__HEAP_START = .;
 
+	/* Reserve room for mode stacks + minimum runtime heap inside 512 KB SRAM */
+	ASSERT(__HEAP_START < (ORIGIN(SRAM) + LENGTH(SRAM) - 16K), "OSLoader static image exceeds safe SRAM budget")
 }

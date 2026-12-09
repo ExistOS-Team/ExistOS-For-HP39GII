@@ -38,9 +38,6 @@ aux_source_directory(./filesystem/fatfs                              SYS_SRCS)
 #aux_source_directory(./filesystem/littlefs                          SYS_SRCS)
 aux_source_directory(./crush                                         SYS_SRCS)
 
-# 添加getentropy.c文件到编译源文件
-list(APPEND SYS_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/core/getentropy.c)
-
 #add_subdirectory(gb)
 #add_subdirectory(KLib)
 add_subdirectory(KLib/tjpgdec)
@@ -76,7 +73,7 @@ target_compile_options(sys.elf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlitt
 #set_property(TARGET lvgl PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 #set_property(TARGET gb PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 
-target_link_libraries(sys.elf -lm -lc -lrdimon -lgcc -lstdc++ -nostartfiles
+target_link_libraries(sys.elf -lm -lc -lgcc -lstdc++ -nostartfiles
 tjpgd
 #gb 
 #emu48
@@ -101,7 +98,7 @@ FILE (APPEND ${CMAKE_BINARY_DIR}/timestamp.cmake "FILE(APPEND timestamp.h \"#end
 ADD_CUSTOM_TARGET (
     timestamp
     COMMAND ${CMAKE_COMMAND} -P ${CMAKE_BINARY_DIR}/timestamp.cmake
-    ADD_DEPENDENCIES ${CMAKE_BINARY_DIR}/timestamp.cmake)
+    DEPENDS ${CMAKE_BINARY_DIR}/timestamp.cmake)
 
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 add_dependencies(sys.elf timestamp)
