@@ -3,9 +3,11 @@
 
 void vKeysSvc(void *pvParameters)
 {
+    (void)pvParameters;
+
     key_svcInit();
-    for(;;)
-    {
+
+    for (;;) {
         key_task();
     }
 }

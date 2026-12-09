@@ -59,7 +59,8 @@ add_subdirectory(HAL)
 add_subdirectory(Scheduler)
 add_subdirectory(VmMgr)
 
-add_executable(rom.elf ${LOADER_SRCS})
+add_executable(rom.elf ${LOADER_SRCS} ./boot/core/boot_asm.S)
+set_source_files_properties(./boot/core/boot_asm.S PROPERTIES COMPILE_OPTIONS "-marm")
 
 target_compile_options(kernel PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -Os)
 target_compile_options(hal PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb  -Os )
