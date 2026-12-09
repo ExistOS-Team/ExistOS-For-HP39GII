@@ -1,5 +1,4 @@
 #pragma once
-//#include "lvgl.h"
 
 #define LCD_PIX_W   256
 #define LCD_PIX_H   127
@@ -12,18 +11,17 @@
 #define INDICATE_TX        (1 << 5)
 #define INDICATE_RX        (1 << 6)
 
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+void SystemUIInit(void);
+void SystemUIRefresh(void);
+void SystemUISuspend(void);
+void SystemUIResume(void);
+void SystemUICheckSuspendPoint(void);
 
-void SystemUIRefresh() ;
-void SystemUISuspend();
-void SystemUIResume();
-
-void UI_Task(void *_);
-
+void UI_Task(void *arg);
 
 #ifdef __cplusplus
 }

@@ -135,6 +135,12 @@ void vApplicationIdleHook(void) {
 
 static volatile bool g_khicas_task_active = false;
 
+void NotifyKhiCASExit(void) {
+    taskENTER_CRITICAL();
+    g_khicas_task_active = false;
+    taskEXIT_CRITICAL();
+}
+
 static void khicasTask(void *arg) {
     (void)arg;
 
@@ -142,9 +148,7 @@ static void khicasTask(void *arg) {
     testcpp();
     SystemUIResume();
 
-    taskENTER_CRITICAL();
-    g_khicas_task_active = false;
-    taskEXIT_CRITICAL();
+    NotifyKhiCASExit();
 
     vTaskDelete(NULL);
 }

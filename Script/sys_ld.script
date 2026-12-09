@@ -1,6 +1,12 @@
+/* Reserve 0x02000000..0x02007FFF (32 KB) for KhiCAS precompiled fixed buffers:
+ *   0x02000000..0x02000FFF (4 KB)  : screen_1bpp (kcasporing_gl.c)
+ *   0x02001000..0x02001FFF (4 KB)  : giac::tab16 (ALLOC16=256 * 16B)
+ *   0x02002000..0x02004FFF (12 KB) : giac::tab24 (ALLOC24=512 * 24B)
+ *   0x02005000..0x02007FFF (12 KB) : giac::tab48 (ALLOC48=256 * 48B)
+ */
 MEMORY
 {
-  vmRAM    (rwx) : ORIGIN = 0x02004000, LENGTH = 200K
+  vmRAM    (rwx) : ORIGIN = 0x02008000, LENGTH = 200K
   vmROM    (rx ) : ORIGIN = 0x00100000, LENGTH = 6M
 }
 

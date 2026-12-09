@@ -278,7 +278,8 @@ void tstrun(const char *s)
 
 int kcas_main(int isAppli, unsigned short OptionNum);
 extern "C"{
-extern bool khicasRunning;
+extern volatile bool khicasRunning;
+extern void kcas_timer_deinit(void);
 #include "SystemFs.h"
 //#include "filesystem/littlefs/lfs.h"
 #include "SysConf.h"
@@ -327,6 +328,8 @@ extern bool khicasRunning;
 		kcas_main(0,0);
 
 		khicasRunning = false;
+		kcas_timer_deinit();
+		vGL_DeInitialize();
 
         /*
         context ct;

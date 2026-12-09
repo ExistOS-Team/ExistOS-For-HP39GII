@@ -1,5 +1,11 @@
 #pragma once
 
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "UI_Config.h"
 #include "UI_Language.h"
 
@@ -19,374 +25,284 @@ typedef struct UI_Rect {
 class UI_Display {
 private:
     uint8_t *disp_buf;
+    bool owns_buf;
     int disp_w, disp_h;
     void (*drawf)(uint8_t *buf, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1);
-    inline void buf_set(uint32_t x, uint32_t y, uint8_t c) {
-        if (disp_buf) {
-            if ((x < this->disp_w) && (y < this->disp_h))
-                this->disp_buf[x + y * this->disp_w] = c;
+
+    inline void buf_set(int x, int y, uint8_t c) {
+        if (disp_buf != NULL && x >= 0 && y >= 0 && x < this->disp_w && y < this->disp_h) {
+            this->disp_buf[x + y * this->disp_w] = c;
         }
+    }
+
+    inline void flush_rows(int y0, int y1) {
+        if (disp_buf == NULL || drawf == NULL || disp_w <= 0 || disp_h <= 0) {
+            return;
+        }
+        if (y0 > y1) {
+            int tmp = y0;
+            y0 = y1;
+            y1 = tmp;
+        }
+        if (y1 < 0 || y0 >= disp_h) {
+            return;
+        }
+        if (y0 < 0) y0 = 0;
+        if (y1 >= disp_h) y1 = disp_h - 1;
+        this->drawf(&this->disp_buf[y0 * this->disp_w], 0U, (uint32_t)y0,
+                    (uint32_t)(this->disp_w - 1), (uint32_t)y1);
     }
 
 public:
-    UI_Display(int display_width, int display_height, void (*drawf)(uint8_t *buf, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)) {
+    UI_Display(int display_width, int display_height,
+               void (*drawf_cb)(uint8_t *buf, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1))
+        : disp_buf(NULL), owns_buf(false), disp_w(display_width), disp_h(display_height), drawf(drawf_cb) {
         printf("Create UI Display.\n");
-        this->disp_buf = (uint8_t *)pvPortMalloc(display_width * display_height);
-        this->drawf = drawf;
-        this->disp_w = display_width;
-        this->disp_h = display_height;
-        memset(this->disp_buf, 0xff, display_width * display_height);
-        this->drawf(this->disp_buf, 0, 0, this->disp_w - 1, this->disp_h - 1);
-    }
-
-    void emergencyBuffer() {
-        disp_buf = (uint8_t *)(RAM_BASE + BASIC_RAM_SIZE - 33 * 1024);
-    }
-
-    void releaseBuffer() {
-        if (disp_buf) {
-            vPortFree(disp_buf);
-            disp_buf = NULL;
+        if (display_width > 0 && display_height > 0) {
+            this->disp_buf = (uint8_t *)pvPortMalloc((size_t)display_width * (size_t)display_height);
+            if (this->disp_buf != NULL) {
+                this->owns_buf = true;
+                memset(this->disp_buf, 0xff, (size_t)display_width * (size_t)display_height);
+                flush_rows(0, this->disp_h - 1);
+            }
         }
     }
 
+    void emergencyBuffer() {
+        /* Never free non-heap emergency buffer on subsequent release/destruction */
+        if (disp_buf != NULL) {
+            return;
+        }
+        disp_buf = (uint8_t *)(RAM_BASE + BASIC_RAM_SIZE - 33 * 1024);
+        owns_buf = false;
+    }
+
+    void releaseBuffer() {
+        if (disp_buf != NULL && owns_buf) {
+            vPortFree(disp_buf);
+        }
+        disp_buf = NULL;
+        owns_buf = false;
+    }
+
     void restoreBuffer() {
-        if (!disp_buf) {
-            this->disp_buf = (uint8_t *)pvPortMalloc(disp_w * disp_h);
+        if (disp_buf == NULL && disp_w > 0 && disp_h > 0) {
+            this->disp_buf = (uint8_t *)pvPortMalloc((size_t)disp_w * (size_t)disp_h);
+            if (this->disp_buf != NULL) {
+                this->owns_buf = true;
+                memset(this->disp_buf, 0xff, (size_t)disp_w * (size_t)disp_h);
+            }
         }
     }
 
     void draw_point(uint32_t x, uint32_t y, uint8_t c) {
-        buf_set(x, y, c);
-        this->drawf(&this->disp_buf[y * this->disp_w], 0, y, this->disp_w - 1, y);
+        if (disp_buf == NULL) return;
+        buf_set((int)x, (int)y, c);
+        flush_rows((int)y, (int)y);
     }
-    void draw_line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t c) {
-        if (y0 == y1) {
-            for (int x = x0; x <= x1; x++) {
-                buf_set(x, y0, c);
-            }
-            goto draw_fin;
-        }
-        if (x0 == x1) {
-            for (int y = y0; y <= y1; y++) {
-                buf_set(x0, y, c);
-            }
-            goto draw_fin;
-        }
 
-        int x, y, dx, dy, e;
-        dx = x1 - x0;
-        dy = y1 - y0;
-        e = -dx;
-        x = x0;
-        y = y0;
-        for (int i = 0; i < dx; i++) {
-            buf_set(x, y, c);
-            x++;
-            e += 2 * dy;
-            if (e >= 0) {
-                y++;
-                e -= 2 * dx;
+    void draw_line(uint32_t ux0, uint32_t uy0, uint32_t ux1, uint32_t uy1, uint8_t c) {
+        if (disp_buf == NULL) return;
+        int x0 = (int)ux0, y0 = (int)uy0;
+        int x1 = (int)ux1, y1 = (int)uy1;
+        int min_y = (y0 < y1) ? y0 : y1;
+        int max_y = (y0 > y1) ? y0 : y1;
+
+        int dx = (x1 >= x0) ? (x1 - x0) : (x0 - x1);
+        int dy = (y1 >= y0) ? (y1 - y0) : (y0 - y1);
+        int sx = (x0 < x1) ? 1 : -1;
+        int sy = (y0 < y1) ? 1 : -1;
+        int err = dx - dy;
+
+        for (;;) {
+            buf_set(x0, y0, c);
+            if (x0 == x1 && y0 == y1) break;
+            int e2 = 2 * err;
+            if (e2 > -dy) {
+                err -= dy;
+                x0 += sx;
+            }
+            if (e2 < dx) {
+                err += dx;
+                y0 += sy;
             }
         }
-    draw_fin:
-        this->drawf(&this->disp_buf[y0 * this->disp_w], 0, y0, this->disp_w - 1, y1);
+        flush_rows(min_y, max_y);
     }
-    void draw_box(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, int16_t borderColor, int16_t fillColor) {
+
+    void draw_box(uint32_t ux0, uint32_t uy0, uint32_t ux1, uint32_t uy1, int16_t borderColor, int16_t fillColor) {
+        if (disp_buf == NULL) return;
+        int x0 = (int)ux0, y0 = (int)uy0;
+        int x1 = (int)ux1, y1 = (int)uy1;
+        if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+        if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+
+        int cx0 = (x0 < 0) ? 0 : x0;
+        int cy0 = (y0 < 0) ? 0 : y0;
+        int cx1 = (x1 >= disp_w) ? (disp_w - 1) : x1;
+        int cy1 = (y1 >= disp_h) ? (disp_h - 1) : y1;
+        if (cx0 > cx1 || cy0 > cy1) return;
+
         if (fillColor != -1) {
-            for (int y = y0; y <= y1; y++) {
-                draw_line(x0, y, x1, y, fillColor);
+            for (int y = cy0; y <= cy1; y++) {
+                memset(&disp_buf[cx0 + y * disp_w], (uint8_t)fillColor, (size_t)(cx1 - cx0 + 1));
             }
         }
         if (borderColor != -1) {
-            draw_line(x0, y0, x1, y0, borderColor);
-            draw_line(x0, y1, x1, y1, borderColor);
-
-            draw_line(x0, y0, x0, y1, borderColor);
-            draw_line(x1, y0, x1, y1, borderColor);
-        }
-    }
-
-    void draw_bmp(char *src, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                buf_set(x0 + x, y0 + y, src[x + y * w]);
+            for (int x = cx0; x <= cx1; x++) {
+                buf_set(x, y0, (uint8_t)borderColor);
+                buf_set(x, y1, (uint8_t)borderColor);
+            }
+            for (int y = cy0; y <= cy1; y++) {
+                buf_set(x0, y, (uint8_t)borderColor);
+                buf_set(x1, y, (uint8_t)borderColor);
             }
         }
+        flush_rows(cy0, cy1);
+    }
 
-        this->drawf(&this->disp_buf[y0 * this->disp_w], 0, y0, this->disp_w - 1, y0 + h);
+    void draw_bmp(const char *src, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
+        if (disp_buf == NULL || src == NULL || w == 0U || h == 0U) return;
+        for (uint32_t y = 0; y < h; y++) {
+            for (uint32_t x = 0; x < w; x++) {
+                buf_set((int)(x0 + x), (int)(y0 + y), (uint8_t)src[x + y * w]);
+            }
+        }
+        flush_rows((int)y0, (int)(y0 + h - 1U));
     }
 
     void draw_char_ascii(uint32_t x0, uint32_t y0, char ch, uint8_t fontSize, uint8_t fg, int16_t bg) {
-        int font_w;
-        int font_h;
-        const unsigned char *pCh;
-        unsigned int x = 0, y = 0, i = 0, j = 0;
-
-        if ((ch < ' ') || (ch > '~' + 1)) {
+        if (disp_buf == NULL) return;
+        unsigned char uch = (unsigned char)ch;
+        if (uch < 0x20U || uch > 0x7EU) {
             return;
         }
+
+        int font_w = 8;
+        int font_h = 0;
+        const unsigned char *pCh = NULL;
 
         switch (fontSize) {
         case 8:
-            font_w = 8;
             font_h = 8;
-            pCh = VGA_Ascii_5x8 + (ch - ' ') * font_h;
+            pCh = VGA_Ascii_5x8 + (uch - 0x20U) * 8U;
             break;
-
         case 12:
-            font_w = 8;
             font_h = 12;
-            pCh = VGA_Ascii_6x12 + (ch - ' ') * font_h;
+            pCh = VGA_Ascii_6x12 + (uch - 0x20U) * 12U;
             break;
-
         case 16:
-            font_w = 8;
             font_h = 16;
-            pCh = VGA_Ascii_8x16 + (ch - ' ') * font_h;
+            pCh = VGA_Ascii_8x16 + (uch - 0x20U) * 16U;
             break;
-
         default:
             return;
         }
-        char pix;
-        while (y < font_h) {
-            while (x < font_w) {
-                pix = ((*pCh << x) & 0x80U);
-                if (pix) {
-                    buf_set(x0 + x, y0 + y, fg);
-                } else {
-                    if (bg != -1) {
-                        buf_set(x0 + x, y0 + y, bg);
-                    }
-                }
-                x++;
-            }
-            x = 0;
-            y++;
-            pCh++;
-        }
 
-        this->drawf(&this->disp_buf[y0 * this->disp_w], 0, y0, this->disp_w - 1, y0 + font_h - 1);
+        for (int y = 0; y < font_h; y++) {
+            unsigned char bits = pCh[y];
+            for (int x = 0; x < font_w; x++) {
+                if ((bits << x) & 0x80U) {
+                    buf_set((int)x0 + x, (int)y0 + y, fg);
+                } else if (bg != -1) {
+                    buf_set((int)x0 + x, (int)y0 + y, (uint8_t)bg);
+                }
+            }
+        }
+        flush_rows((int)y0, (int)y0 + font_h - 1);
     }
+
     void draw_char_GBK16(uint32_t x0, uint32_t y0, uint16_t c, uint8_t fg, int16_t bg) {
-        extern uint32_t fonts_hzk_start;
-        extern uint32_t fonts_hzk_end;
-        int lv = (c & 0xFF) - 0xa1;
-        int hv = (c >> 8) - 0xa1;
-        uint32_t offset = (uint32_t)(94 * hv + lv) * 32;
-        uint8_t *font_data = (uint8_t *)(((uint32_t)&fonts_hzk_start) + offset);
-        if ((uint32_t)font_data > (uint32_t)&fonts_hzk_end) {
+        if (disp_buf == NULL) return;
+        extern uint8_t fonts_hzk_start[];
+        extern uint8_t fonts_hzk_end[];
+
+        uint32_t hi = (c >> 8) & 0xFFU;
+        uint32_t lo = c & 0xFFU;
+        if (hi < 0xA1U || hi > 0xFEU || lo < 0xA1U || lo > 0xFEU) {
             return;
         }
 
-        int x = x0, y = y0;
+        uint32_t hv = hi - 0xA1U;
+        uint32_t lv = lo - 0xA1U;
+        uint32_t offset = (94U * hv + lv) * 32U;
+        uintptr_t font_bytes = (uintptr_t)fonts_hzk_end - (uintptr_t)fonts_hzk_start;
+        if (offset + 32U > font_bytes) {
+            return;
+        }
 
+        const uint8_t *font_data = fonts_hzk_start + offset;
+        int y = (int)y0;
         for (int i = 0; i < 32; i += 2) {
-            uint8_t pix;
-            for (int t = 0, pix = font_data[i]; t < 8; t++) {
-                if (pix & 0x80) {
+            int x = (int)x0;
+            uint8_t pix = font_data[i];
+            for (int t = 0; t < 8; t++, x++, pix <<= 1) {
+                if (pix & 0x80U) {
                     buf_set(x, y, fg);
-                } else {
-                    if (bg != -1)
-                        buf_set(x, y, bg);
+                } else if (bg != -1) {
+                    buf_set(x, y, (uint8_t)bg);
                 }
-                ++x;
-                pix <<= 1;
             }
-
-            for (int t = 0, pix = font_data[i + 1]; t < 8; t++) {
-                if (pix & 0x80) {
+            pix = font_data[i + 1];
+            for (int t = 0; t < 8; t++, x++, pix <<= 1) {
+                if (pix & 0x80U) {
                     buf_set(x, y, fg);
-                } else {
-                    if (bg != -1)
-                        buf_set(x, y, bg);
+                } else if (bg != -1) {
+                    buf_set(x, y, (uint8_t)bg);
                 }
-                ++x;
-                pix <<= 1;
             }
-
-            x = x0;
             y++;
         }
-        // printf("GBK PRINT:%02x\n", c);
-        this->drawf(&this->disp_buf[y0 * this->disp_w], 0, y0, this->disp_w - 1, y0 + 16);
+        flush_rows((int)y0, (int)y0 + 15);
     }
+
     int draw_printf(uint32_t x0, uint32_t y0, uint8_t fontSize, uint8_t fg, int16_t bg, const char *format, ...) {
-        va_list aptr;
-        int ret;
+        if (disp_buf == NULL || format == NULL) return 0;
 
         char buffer[256];
-
+        va_list aptr;
         va_start(aptr, format);
-        ret = vsprintf(buffer, format, aptr);
+        int ret = vsnprintf(buffer, sizeof(buffer), format, aptr);
         va_end(aptr);
+        if (ret <= 0) return ret;
 
-        for (int i = 0, x = x0; (i < sizeof(buffer)) && (buffer[i]); i++) {
-            if (buffer[i] < 0x80) {
-                draw_char_ascii(x, y0, buffer[i], fontSize, fg, bg);
-                x += fontSize == 16 ? 8 : 6;
-                if (x > disp_w) {
+        size_t len = (size_t)ret;
+        if (len >= sizeof(buffer)) {
+            len = sizeof(buffer) - 1U;
+        }
+
+        int x = (int)x0;
+        for (size_t i = 0; i < len && buffer[i] != '\0'; i++) {
+            unsigned char b0 = (unsigned char)buffer[i];
+            if (b0 < 0x80U) {
+                draw_char_ascii((uint32_t)x, y0, (char)b0, fontSize, fg, bg);
+                x += (fontSize == 16) ? 8 : 6;
+                if (x >= disp_w) {
                     break;
                 }
             } else {
-                draw_char_GBK16(x, y0, buffer[i + 1] | (buffer[i] << 8), fg, bg);
+                if (i + 1U >= len || buffer[i + 1U] == '\0') {
+                    break;
+                }
+                unsigned char b1 = (unsigned char)buffer[i + 1U];
+                draw_char_GBK16((uint32_t)x, y0, (uint16_t)((b0 << 8) | b1), fg, bg);
                 x += 16;
-                if (x > disp_w) {
+                if (x >= disp_w) {
                     break;
                 }
                 i++;
             }
         }
-        return (ret);
+        return ret;
     }
+
     ~UI_Display() {
-        vPortFree(this->disp_buf);
+        releaseBuffer();
     }
 };
-#if 0
-
-class UI_Surface {
-private:
-    UI_Surface *parSurfNext = NULL;
-    UI_Surface *parSurfPrev = NULL;
-
-    UI_Surface *subSurfNext = NULL;
-
-    UI_Surface *subFocus = NULL;
-
-    int16_t bg;
-    bool visualable;
-    bool active = false;
-
-
-
-public:
-    UI_Display *disp;
-    UI_Rect loc;
-
-    UI_Surface(UI_Display *disp, UI_Rect *loc, int16_t bg = -1, bool visualable = true) {
-        this->disp = disp;
-        this->visualable = visualable;
-        this->bg = bg;
-        memcpy(&this->loc, loc, sizeof(UI_Rect));
-        refresh(false);
-    }
-
-    UI_Surface(UI_Surface *parPrev, UI_Display *disp, UI_Rect *loc, int16_t bg = -1, bool visualable = true) {
-        this->disp = disp;
-        this->visualable = visualable;
-        this->bg = bg;
-        this->parSurfPrev = parPrev;
-        memcpy(&this->loc, loc, sizeof(UI_Rect));
-        refresh(false);
-    }
-
-    virtual void refreshExt(bool focus) {}
-
-    virtual int keyMsgExt(uint32_t key, int state) {
-        return 0;
-    }
-
-    void setActive(bool active)
-    {
-        this->active = active;
-    }
-
-    int keyMsg(uint32_t key, int state) {
-        int ret = 0;
-
-        if (active) {
-            ret = keyMsgExt(key, state);
-            if (ret) {
-                return ret;
-            }
-
-            if((key == KEY_DEFAULT_NEXT) && (state == KEY_TRIG))
-            {
-                if((subFocus) && (subFocus->parSurfNext) && (subFocus->active))
-                {
-                    subFocus = subFocus->parSurfNext;
-                    return KEY_MESSAGE_RET_CAPTURE;
-                }
-            }
-
-            if((key == KEY_DEFAULT_PREV) && (state == KEY_TRIG) && (subFocus->active))
-            {
-                if((subFocus) && (subFocus->parSurfPrev))
-                {
-                    subFocus = subFocus->parSurfPrev;
-                    return KEY_MESSAGE_RET_CAPTURE;
-                }
-            }
-
-            if (subSurfNext) {
-                ret = subSurfNext->keyMsg(key, state);
-                if (ret) {
-                    return ret;
-                }
-            }
-        }
-        if (parSurfNext) {
-            ret = parSurfNext->keyMsg(key, state);
-            if (ret) {
-                return ret;
-            }
-        }
-    }
-
-    void refresh(bool focus) {
-        if (visualable) {
-            if (bg >= 0)
-                disp->draw_box(loc.x, loc.y, loc.x + loc.w, loc.y + loc.h, -1, bg);
-            refreshExt(focus);
-            if(subSurfNext)
-            {
-                subSurfNext->refresh(subFocus == subSurfNext);
-            }
-        }
-    }
-
-    UI_Surface *newSubSurf(UI_Rect *loc, int16_t bg = -1, bool visualable = true) {
-        UI_Surface *ptr = subSurfNext;
-        if (ptr) {
-            while (ptr->subSurfNext) {
-                ptr = ptr->subSurfNext;
-            }
-            ptr->subSurfNext = new UI_Surface(disp, loc, bg, visualable);
-            ptr = ptr->subSurfNext;
-
-        } else {
-            ptr = new UI_Surface(disp, loc, bg, visualable);
-            subFocus = ptr;
-        }
-        return ptr;
-    }
-
-    UI_Surface *newParSurf(UI_Rect *loc, int16_t bg = -1, bool visualable = true) {
-        UI_Surface *ptr = parSurfNext;
-        if (ptr) {
-            while (ptr->parSurfNext) {
-                ptr = ptr->parSurfNext;
-            }
-            ptr->parSurfNext = new UI_Surface(ptr, disp, loc, bg, visualable);
-            ptr = ptr->parSurfNext;
-
-        } else {
-            ptr = new UI_Surface(this, disp, loc, bg, visualable);
-        }
-        return ptr;
-    }
-
-    ~UI_Surface();
-};
-
-#endif
 
 class UI_Window {
 private:
-    /* data */
-
     uint32_t width;
     uint32_t height;
     uint32_t x0;
@@ -397,9 +313,7 @@ private:
     UI_Window *parent = NULL;
     UI_Window *child = NULL;
 
-    //    class UI_Widget *widget_chains = NULL;
-
-    bool funcKey_enable;
+    bool funcKey_enable = false;
     char funcKey[6][FUNCKEY_ITEM_MAX_CHAR + 1];
 
 public:
@@ -412,8 +326,8 @@ public:
 
     UI_Display *disp;
 
-    UI_Window(UI_Window *parent, UI_Window *child, const char *title, UI_Display *disp, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
-
+    UI_Window(UI_Window *parent, UI_Window *child, const char *title, UI_Display *disp,
+              uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
         this->x0 = x0;
         this->y0 = y0;
         this->width = w;
@@ -421,83 +335,95 @@ public:
         this->parent = parent;
         this->child = child;
         this->disp = disp;
+        this->funcKey_enable = false;
         memset(this->funcKey, 0, sizeof(this->funcKey));
-        if (title) {
-            this->title = (char *)pvPortMalloc(strlen(title));
-            strcpy(this->title, title);
-            this->content_x0 = x0 + 1;
-            this->content_y0 = y0 + WIN_DEFAULT_FONTSIZE - 3;
-            this->content_width = w - 1;
-            this->content_height = h - 1;
+        if (title != NULL) {
+            size_t tlen = strlen(title);
+            this->title = (char *)pvPortMalloc(tlen + 1U);
+            if (this->title != NULL) {
+                memcpy(this->title, title, tlen + 1U);
+            }
+            this->content_x0 = x0 + 1U;
+            this->content_y0 = y0 + WIN_DEFAULT_FONTSIZE - 3U;
+            this->content_width = (w > 1U) ? (w - 1U) : 0U;
+            this->content_height = (h > 1U) ? (h - 1U) : 0U;
         } else {
-            this->content_x0 = x0 + 1;
-            this->content_y0 = y0 + 1;
-            this->content_width = w - 1;
-            this->content_height = h - 1;
+            this->content_x0 = x0 + 1U;
+            this->content_y0 = y0 + 1U;
+            this->content_width = (w > 1U) ? (w - 1U) : 0U;
+            this->content_height = (h > 1U) ? (h - 1U) : 0U;
         }
 
         refreshWindow();
-    };
+    }
 
     void refreshTitle() {
-        disp->draw_box(x0 + 1, y0, x0 + width, y0 + WIN_DEFAULT_FONTSIZE - 3, WIN_DEFAULT_BORDER_COLOR, WIN_DEFAULT_TITLE_BG_COLOR);
-        disp->draw_printf(x0 + 1, y0, WIN_DEFAULT_FONTSIZE, WIN_DEFAULT_TITLE_FONT_COLOR, WIN_DEFAULT_TITLE_BG_COLOR, this->title);
-        // disp->draw_line(x0, WIN_DEFAULT_FONTSIZE, x0 + width, WIN_DEFAULT_FONTSIZE, WIN_DEFAULT_BORDER_COLOR);
+        if (disp == NULL) return;
+        disp->draw_box(x0 + 1U, y0, x0 + width - 1U, y0 + WIN_DEFAULT_FONTSIZE - 3U,
+                       WIN_DEFAULT_BORDER_COLOR, WIN_DEFAULT_TITLE_BG_COLOR);
+        if (this->title != NULL) {
+            disp->draw_printf(x0 + 1U, y0, WIN_DEFAULT_FONTSIZE,
+                              WIN_DEFAULT_TITLE_FONT_COLOR, WIN_DEFAULT_TITLE_BG_COLOR,
+                              "%s", this->title);
+        }
     }
 
     void refreshFuncKeyBar() {
-        if (funcKey_enable) {
-            uint32_t item_w = FUNCKEY_BAR_WITDH / 6;
+        if (!funcKey_enable || disp == NULL) {
+            return;
+        }
+        uint32_t item_w = FUNCKEY_BAR_WITDH / 6U;
 
-            disp->draw_box(FUNCKEY_BAR_X, FUNCKEY_BAR_Y, FUNCKEY_BAR_WITDH, FUNCKEY_BAR_Y + FUNCKEY_FONTSIZE, FUNCKEY_BAR_BG_COLOR, FUNCKEY_BAR_BG_COLOR);
+        disp->draw_box(FUNCKEY_BAR_X, FUNCKEY_BAR_Y,
+                       FUNCKEY_BAR_WITDH, FUNCKEY_BAR_Y + FUNCKEY_FONTSIZE - 1U,
+                       FUNCKEY_BAR_BG_COLOR, FUNCKEY_BAR_BG_COLOR);
 
-            for (int i = 1; i < 6; i++) {
-                disp->draw_box(i * item_w, FUNCKEY_BAR_Y, i * item_w, FUNCKEY_BAR_Y + FUNCKEY_FONTSIZE - 1, 255 - FUNCKEY_BAR_BG_COLOR, 255 - FUNCKEY_BAR_BG_COLOR);
-            }
+        for (uint32_t i = 1; i < 6; i++) {
+            disp->draw_box(i * item_w, FUNCKEY_BAR_Y,
+                           i * item_w, FUNCKEY_BAR_Y + FUNCKEY_FONTSIZE - 1U,
+                           255 - FUNCKEY_BAR_BG_COLOR, 255 - FUNCKEY_BAR_BG_COLOR);
+        }
 
-            for (int i = 0; i < 6; i++) {
-                if (this->funcKey[i][0]) {
-                    disp->draw_printf(i * item_w, FUNCKEY_BAR_Y, FUNCKEY_FONTSIZE, 255 - FUNCKEY_BAR_BG_COLOR, -1,
-                                      "%*s",
-                                      3 + strlen(this->funcKey[i]) / 2, this->funcKey[i], 3 - strlen(this->funcKey[i]) / 2, "");
-                }
+        for (uint32_t i = 0; i < 6; i++) {
+            if (this->funcKey[i][0] != '\0') {
+                size_t fk_len = strlen(this->funcKey[i]);
+                int pad = (int)(3U + fk_len / 2U);
+                disp->draw_printf(i * item_w, FUNCKEY_BAR_Y, FUNCKEY_FONTSIZE,
+                                  255 - FUNCKEY_BAR_BG_COLOR, -1,
+                                  "%*s", pad, this->funcKey[i]);
             }
         }
     }
 
     void refreshWindow() {
-        disp->draw_box(0, 0, width - 2, height - 1, WIN_DEFAULT_BORDER_COLOR, WIN_DEFAULT_BG_COLOR);
+        if (disp == NULL) return;
+        disp->draw_box(0, 0, width - 2U, height - 1U, WIN_DEFAULT_BORDER_COLOR, WIN_DEFAULT_BG_COLOR);
         refreshTitle();
         refreshFuncKeyBar();
     }
 
-    /*
-        virtual int winSelfKeyMessage(uint32_t key, int state) {
-            return 0;
-        }
-
-        int winKeyMessage(uint32_t key, int state);
-        */
-
     void enableFuncKey(bool enable) {
         if (this->content_y0 + this->content_height >= FUNCKEY_BAR_Y) {
             this->content_height = FUNCKEY_BAR_Y - WIN_DEFAULT_FONTSIZE;
-            this->height = this->content_height + 1;
-            printf("Decrease H:%d\n", this->content_height);
+            this->height = this->content_height + 1U;
         }
         funcKey_enable = enable;
         refreshFuncKeyBar();
     }
 
     void setFuncKeys(const char *list) {
-        int i = 0, j = 0, ind = 0;
         memset(this->funcKey, 0, sizeof(this->funcKey));
-        while (list[i]) {
+        if (list == NULL) {
+            refreshFuncKeyBar();
+            return;
+        }
+        int i = 0, j = 0, ind = 0;
+        while (list[i] != '\0') {
             if (list[i] != '|') {
                 this->funcKey[ind][j++] = list[i++];
                 if (j >= FUNCKEY_ITEM_MAX_CHAR) {
                     this->funcKey[ind][j] = '\0';
-                    while ((list[i]) && (list[i] != '|')) {
+                    while ((list[i] != '\0') && (list[i] != '|')) {
                         i++;
                     }
                 }
@@ -513,20 +439,14 @@ public:
             }
         }
         refreshFuncKeyBar();
-
-        // for (int i = 0; i < 6; i++) {
-        //     printf("bar[%d]:%s\n", i, funcKey[i]);
-        // }
     }
 
-    // void addWidget(class UI_Widget *widget);
-    // void setFocusWidget(class UI_Widget *widget);
-    //  void widgetFocusNext();
-    //  void widgetFocusPrev();
-
     ~UI_Window() {
-        vPortFree(this->title);
-    };
+        if (this->title != NULL) {
+            vPortFree(this->title);
+            this->title = NULL;
+        }
+    }
 };
 
 class UI_Msgbox {
@@ -543,22 +463,36 @@ private:
 
     UI_Display *disp;
 
+    void updateTextPos() {
+        size_t tlen = (this->text != NULL) ? strlen(this->text) : 0U;
+        int text_w = (int)(tlen * 6U);
+        int offset = ((int)this->width - text_w) / 2;
+        if (offset < 4) {
+            offset = 4;
+        }
+        this->text_x0 = this->x0 + (uint32_t)offset;
+        this->text_y0 = this->y0 + this->height / 2U;
+    }
+
 public:
-    UI_Msgbox(UI_Display *_disp, uint32_t _x0, uint32_t _y0, uint32_t _width, uint32_t _height, const char *_title, const char *_text) {
-        this->disp = _disp;
-
-        this->x0 = _x0;
-        this->y0 = _y0;
-        this->width = _width;
-        this->height = _height;
-
-        this->title = (char *)calloc(strlen(_title) + 1, sizeof(char));
-        strcpy(this->title, _title);
-        this->text = (char *)calloc(strlen(_text) + 1, sizeof(char));
-        strcpy(this->text, _text);
-
-        this->text_x0 = this->x0 + (this->width - (strlen(this->text) * 8)) / 2;
-        this->text_y0 = this->y0 + this->height / 2;
+    UI_Msgbox(UI_Display *_disp, uint32_t _x0, uint32_t _y0, uint32_t _width, uint32_t _height,
+              const char *_title, const char *_text)
+        : x0(_x0), y0(_y0), width(_width), height(_height),
+          text_x0(_x0 + 4U), text_y0(_y0 + _height / 2U),
+          title(NULL), text(NULL), disp(_disp) {
+        const char *safe_title = (_title != NULL) ? _title : "";
+        const char *safe_text = (_text != NULL) ? _text : "";
+        size_t tlen = strlen(safe_title);
+        size_t slen = strlen(safe_text);
+        this->title = (char *)calloc(tlen + 1U, sizeof(char));
+        if (this->title != NULL) {
+            memcpy(this->title, safe_title, tlen + 1U);
+        }
+        this->text = (char *)calloc(slen + 1U, sizeof(char));
+        if (this->text != NULL) {
+            memcpy(this->text, safe_text, slen + 1U);
+        }
+        updateTextPos();
     }
 
     ~UI_Msgbox() {
@@ -567,333 +501,44 @@ public:
     }
 
     void refresh() {
+        if (disp == NULL) return;
         disp->draw_box(this->x0, this->y0, this->x0 + this->width, this->y0 + this->height, 0, 224);
-        disp->draw_line(this->x0, this->y0 + 16, this->x0 + this->width, this->y0 + 16, 0);
-        disp->draw_printf(this->x0 + 4, this->y0 + 4, 12, 0, 224, "%s", this->title);
-        disp->draw_printf(this->text_x0, this->text_y0, 12, 0, 224, "%s", this->text);
+        disp->draw_line(this->x0, this->y0 + 16U, this->x0 + this->width, this->y0 + 16U, 0);
+        if (this->title != NULL) {
+            disp->draw_printf(this->x0 + 4U, this->y0 + 4U, 12, 0, 224, "%s", this->title);
+        }
+        if (this->text != NULL) {
+            disp->draw_printf(this->text_x0, this->text_y0, 12, 0, 224, "%s", this->text);
+        }
     }
 
     bool show() {
-        uint32_t key;
-        uint32_t keyVal = 0;
-        uint32_t press = 0;
-        vTaskDelay(20);
+        uint32_t key = 0U, keyVal = 0U, press = 0U;
+        /* Wait for any currently held key to be released first */
+        while ((ll_vm_check_key() >> 16) != 0U) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
         do {
+            vTaskDelay(pdMS_TO_TICKS(20));
             key = ll_vm_check_key();
             press = key >> 16;
-            keyVal = key & 0xFFFF;
+            keyVal = key & 0xFFFFU;
         } while (!press);
-        if (keyVal == KEY_ENTER)
-            return true;
-
-        return false;
+        return (keyVal == KEY_ENTER);
     }
 
     void setText(const char *_text) {
-        strcpy(this->text, _text);
-        this->text_x0 = this->x0 + (this->width - (strlen(this->text) * 8)) / 2;
-        this->text_y0 = this->y0 + this->height / 2;
+        const char *safe_text = (_text != NULL) ? _text : "";
+        size_t slen = strlen(safe_text);
+        char *new_buf = (char *)calloc(slen + 1U, sizeof(char));
+        if (new_buf != NULL) {
+            memcpy(new_buf, safe_text, slen + 1U);
+            free(this->text);
+            this->text = new_buf;
+        }
+        updateTextPos();
     }
 };
-
-/*
-void UI_Window::addWidget(UI_Widget *widget) {
-    class UI_Widget *ptr = widget_chains;
-    if (ptr) {
-        while (ptr->next) {
-            ptr = ptr->next;
-        }
-        ptr->next = widget;
-        widget->prev = ptr;
-    } else {
-        widget_chains = widget;
-        widget_focus = widget_chains;
-        widget->prev = NULL;
-        widget->next = NULL;
-    }
-    widget->win = this;
-}
-
-void UI_Window::setFocusWidget(UI_Widget *widget) {
-    this->widget_focus = widget;
-}
-
-void UI_Window::refreshWindow(void) {
-    disp->draw_box(0, 0, width - 2, height - 1, WIN_DEFAULT_BORDER_COLOR, WIN_DEFAULT_BG_COLOR);
-    refreshTitle();
-    refreshFuncKeyBar();
-
-    class UI_Widget *widgetptr = widget_chains;
-    while (widgetptr) {
-        widgetptr->drawContent();
-        widgetptr = widgetptr->next;
-    }
-
-    if (this->child) {
-        this->child->refreshWindow();
-    }
-}
-
-int UI_Window::winKeyMessage(uint32_t key, int state) {
-    int ret = winSelfKeyMessage(key, state);
-
-    if (ret) {
-        return ret;
-    }
-
-    if (child) {
-        if (ret = child->winKeyMessage(key, state)) {
-            return ret;
-        }
-    }
-    if (widget_focus) {
-        ret = this->widget_focus->widgetkeyMessage(key, state);
-    } else {
-        widget_focus = widget_chains;
-        if(widget_focus)
-        {
-            ret = this->widget_focus->widgetkeyMessage(key, state);
-        }
-    }
-    if (ret) {
-        return ret;
-    }
-
-    return 0;
-}
-*/
-
-#if 0
-
-class UI_Widget {
-private:
-public:
-    UI_Window *win = NULL;
-    UI_Widget *next = NULL;
-    UI_Widget *prev = NULL;
-
-    UI_Widget *focus_next = NULL;
-
-    uint32_t x, y, w, h;
-
-    UI_Widget(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
-        this->x = x;
-        this->y = y;
-        this->w = width;
-        this->h = height;
-    }
-
-    void addSubWidget(UI_Widget *widget) {
-        // printf("add next:%p", widget);
-        UI_Widget *ptr = this->next;
-        if (ptr) {
-            while (ptr->next) {
-                ptr = ptr->next;
-            }
-            ptr->next = widget;
-            widget->prev = ptr;
-        } else {
-            this->next = widget;
-            widget->prev = this;
-            focus_next = widget;
-        }
-        widget->win = this->win;
-    }
-
-    virtual int widgetSelfKeyMessage(uint32_t key, int state) {
-        return 0;
-    }
-
-    int widgetkeyMessage(uint32_t key, int state) {
-        int ret = 0;
-        //printf("[%p]rev:%d,%d\n",this,key,state);
-        if (next) {
-            if (ret = next->widgetkeyMessage(key, state)) {
-                return ret;
-            }
-        }
-
-        if (ret = widgetSelfKeyMessage(key, state)) {
-            return ret;
-        }
-
-        if ((key == KEY_DEFAULT_NEXT) && (state == KEY_TRIG)) {
-            if (win->widget_focus == this) {
-                if (next) {
-                    printf("focus next:%p\n", next);
-                    win->widget_focus = next;
-                }
-            }
-            return KEY_MESSAGE_RET_CAPTURE;
-        }
-
-        if ((key == KEY_DEFAULT_PREV) && (state == KEY_TRIG)) {
-            if (win->widget_focus == this) {
-                if (prev) {
-                    printf("focus prev:%p\n", prev);
-                    win->widget_focus = prev;
-                }
-            }
-            return KEY_MESSAGE_RET_CAPTURE;
-        }
-
-        return 0;
-    };
-
-    virtual void drawContent() {
-        if (next) {
-            next->drawContent();
-        }
-    };
-
-    ~UI_Widget() {
-    }
-};
-
-class UI_WidgetImgButton : public UI_Widget {
-private:
-    uint8_t *pic = NULL;
-    char title[12];
-
-public:
-    using UI_Widget::UI_Widget;
-
-    void setPic(uint8_t *dat) {
-        pic = dat;
-    }
-
-    void setTitle(const char *title) {
-        int len = sizeof(this->title);
-        int i = 0;
-        while ((len > 1) && (title[i])) {
-            this->title[i] = title[i];
-            i++;
-            len--;
-        }
-        this->title[i] = 0;
-    }
-
-    void drawContent() {
-        if (pic) {
-            win->disp->draw_bmp((char *)pic, x, y, w, h);
-        }
-
-        if (win->widget_focus == this) {
-            win->disp->draw_box(x, y, x + w, y + h, 0xA0, -1);
-        } else {
-            win->disp->draw_box(x, y, x + w, y + h, 0xFF, -1);
-        }
-
-        if (title[0]) {
-            win->disp->draw_printf(x, y + h + 1, 16, 0, -1,
-                                   "%s",
-                                   this->title);
-        }
-        if (next) {
-            next->drawContent();
-        }
-    };
-};
-
-class UI_WidgetPage : public UI_Widget {
-private:
-    UI_Widget *page_slot[6] = {NULL};
-    UI_Widget *curDispPage = NULL;
-
-    uint32_t page_key[6];
-    int page_keystate[6];
-
-public:
-    using UI_Widget::UI_Widget;
-
-    UI_Widget *newPage(int pageid) {
-        if (pageid >= 6) {
-            return NULL;
-        }
-
-        page_slot[pageid] = new UI_Widget(x, y, w, h);
-        page_slot[pageid]->win = this->win;
-
-        page_key[pageid] = 0xFFFFFFFF;
-        page_keystate[pageid] = -1;
-
-        return page_slot[pageid];
-    };
-
-    void setDisplayPage(int page) {
-        if (page >= 6) {
-            return;
-        }
-        curDispPage = page_slot[page];
-        //if (curDispPage)
-        //    win->setFocusWidget(curDispPage);
-    }
-
-    void bindPageSwitchWithKey(int page, uint32_t key, int state) {
-        if (page >= 6) {
-            return;
-        }
-
-        // printf("bind page:%d, %d, %d\n",page, key, state);
-        page_key[page] = key;
-        page_keystate[page] = state;
-    }
-
-    int widgetSelfKeyMessage(uint32_t key, int state) {
-        for (int i = 0; i < 6; i++) {
-            // intf("i:%d,%08x,%08x\n", i, pppage_key][[pppage_keystate][[
-            if ((page_key[i] == key) && (page_keystate[i] == state)) {
-                if (page_slot[i]) {
-                    // printf("set page:%d\n",i);
-                    setDisplayPage(i);
-                    drawContent();
-                    return KEY_MESSAGE_RET_CAPTURE;
-                }
-            }
-        }
-
-        if(curDispPage)
-        {
-            //int ret;
-            return curDispPage->widgetkeyMessage(key, state);
-            //return ret;
-        }
-
-        return 0;
-    }
-
-    UI_Widget *getPageContent(int pageid) {
-        int id = 0;
-        if (pageid >= 6) {
-            return NULL;
-        }
-
-        return page_slot[pageid];
-    }
-
-    void drawContent() {
-        printf("draw page:%p\n", curDispPage);
-        if (curDispPage) {
-            printf("mw:%d,%d,%d,%d\n", x, y, x + w, y + h);
-            this->win->disp->draw_box(x, y, x + w, y + h, -1, WIN_DEFAULT_BG_COLOR);
-            curDispPage->drawContent();
-        }
-    }
-
-    ~UI_WidgetPage(){
-        /*
-        UI_Widget *ptr = page;
-        UI_Widget *ptr_next;
-        do {
-            ptr_next = ptr->next;
-            delete ptr;
-            ptr = ptr_next;
-        } while (ptr_next);
-        */
-    };
-};
-
-#endif
 
 #define FONTS 8
 #define DISPY 13
@@ -908,14 +553,15 @@ public:
 #define DISPW 256
 #define CONSW (DISPW / 8) /* 32 */
 #endif
+
 struct SimpShell {
     struct ShellDispLine {
         char col[CONSW];
     } lin[CONSH];
-    uint32_t cx, cy;        /// cursor position
-    bool cursorBlink;       /// set true if cursor blink on
-    bool cursor_displaying; /// set true if cursor displaying
-    UI_Display *uidisp;     /// refer to main windows's ui display interface
+    uint32_t cx, cy;
+    bool cursorBlink;
+    bool cursor_displaying;
+    UI_Display *uidisp;
 
     SimpShell(UI_Display *a_uidisp) {
         this->clear();
@@ -924,17 +570,14 @@ struct SimpShell {
         this->uidisp = a_uidisp;
     }
 
-    /**
-     * @brief refresh console screen
-     * @note will not check if outside of console screen interface
-     *
-     */
     void refresh() {
-        // uidisp->draw_box(DISPX, DISPY, DISPX + DISPW, DISPY + DISPH, -1, 255);
+        if (uidisp == NULL) return;
         for (int i = 0; i < CONSH; i++) {
-                uidisp->draw_box(DISPX, DISPY + 8 * i, DISPX + DISPW, DISPY + 8 * (i+1), -1, 255);
+            uidisp->draw_box(DISPX, DISPY + 8 * i, DISPX + DISPW - 1, DISPY + 8 * (i + 1) - 1, -1, 255);
             for (int j = 0; j < CONSW; j++) {
-                uidisp->draw_char_ascii(DISPX + (FONTS == 8 ? 6 : 8) * j, DISPY + 8 * i, lin[i].col[j], FONTS, 0, 255);
+                if (lin[i].col[j] != '\0') {
+                    uidisp->draw_char_ascii(DISPX + (FONTS == 8 ? 6 : 8) * j, DISPY + 8 * i, lin[i].col[j], FONTS, 0, 255);
+                }
             }
         }
         if (this->cursorBlink) {
@@ -942,19 +585,24 @@ struct SimpShell {
         }
     }
 
-    /**
-     * @brief refresh console screen area [x0,x1), [y0,y1)
-     * @note will not check if outside of console screen interface or param out of console screnn range
-     * @param x0 start x pos
-     * @param y0 start y pos
-     * @param x1 end x pos
-     * @param y1 end y pos
-     */
     void refresh(const uint32_t &x0, const uint32_t &y0, const uint32_t &x1, const uint32_t &y1) {
-        uidisp->draw_box(DISPX + (FONTS == 8 ? 6 : 8) * x0, DISPY + FONTS * y0, DISPX + (FONTS == 8 ? 6 : 8) * x1, DISPY + FONTS * y1, -1, 255);
-        for (int i = 0; i < CONSH; i++) {
-            for (int j = 0; j < CONSW; j++) {
-                uidisp->draw_char_ascii(DISPX + (FONTS == 8 ? 6 : 8) * j, DISPY + FONTS * i, lin[i].col[j], FONTS, 0, 255);
+        if (uidisp == NULL) return;
+        uint32_t ry0 = (y0 < CONSH) ? y0 : (CONSH - 1U);
+        uint32_t ry1 = (y1 <= CONSH) ? y1 : CONSH;
+        if (ry1 <= ry0) ry1 = ry0 + 1U;
+        uint32_t rx0 = (x0 < CONSW) ? x0 : 0U;
+        uint32_t rx1 = (x1 <= CONSW) ? x1 : CONSW;
+        if (rx1 <= rx0) rx1 = rx0 + 1U;
+
+        uidisp->draw_box(DISPX + (FONTS == 8 ? 6 : 8) * rx0, DISPY + FONTS * ry0,
+                         DISPX + (FONTS == 8 ? 6 : 8) * rx1 - 1U, DISPY + FONTS * ry1 - 1U,
+                         -1, 255);
+        for (uint32_t i = ry0; i < ry1 && i < CONSH; i++) {
+            for (uint32_t j = rx0; j < rx1 && j < CONSW; j++) {
+                if (lin[i].col[j] != '\0') {
+                    uidisp->draw_char_ascii(DISPX + (FONTS == 8 ? 6 : 8) * j, DISPY + FONTS * i,
+                                            lin[i].col[j], FONTS, 0, 255);
+                }
             }
         }
         if (this->cursorBlink) {
@@ -962,31 +610,15 @@ struct SimpShell {
         }
     }
 
-    /**
-     * @brief clear console screen buffer
-     * @note will not refresh console screen
-     */
     void clear() {
         cx = cy = 0;
         memset(lin, 0, sizeof(lin));
     }
 
-    /**
-     * @brief set `cursorBlink`
-     * @note will not refresh console screen
-     */
     void setCursorBlink(const bool &target) {
         cursorBlink = target;
     }
 
-    /**
-     * @brief move console screen to above
-     * @param y {{{ if set 0, will scroll screen only cursor out of screen range;
-     * else will scroll screen (y) line to above
-     * }}}
-     * @note if param (y) invaild, will work formally as (y) set to the maxium
-     * @return uint32_t scroll line counts
-     */
     uint32_t scroll(uint32_t y) {
         if (y) {
             if (y > CONSH) {
@@ -996,7 +628,7 @@ struct SimpShell {
             for (; i + y < CONSH; i++) {
                 lin[i] = lin[i + y];
             }
-            cy = i;
+            cy = (i < CONSH) ? i : (CONSH - 1U);
             for (; i < CONSH; i++) {
                 memset(&lin[i], 0, sizeof(lin[i]));
             }
@@ -1011,13 +643,13 @@ struct SimpShell {
         }
     }
 
-    /**
-     * @brief print a character to the cursor position
-     * @note will not detect special characters
-     * @param c chatachter
-     */
     void put(const char &c) {
-        lin[cy].col[cx] = c;
+        if (cy >= CONSH) {
+            this->scroll(0);
+        }
+        if (cx < CONSW && cy < CONSH) {
+            lin[cy].col[cx] = c;
+        }
         cx++;
         if (cx >= CONSW) {
             cx = 0;
@@ -1026,27 +658,24 @@ struct SimpShell {
         }
     }
 
-    /**
-     * @brief print a null-terminated string to the cursor position
-     * @note will detect special characters
-     * @param s null-terminated string
-     */
     void puts(const char *s) {
-        while (s[0]) {
+        if (s == NULL) return;
+        uint32_t min_y = cy;
+        while (s[0] != '\0') {
             if (s[0] == '\n') {
-                if(this->cursor_displaying) this->blink();
+                if (this->cursor_displaying) this->blink();
                 cy++;
                 cx = 0;
                 this->scroll(0);
+                min_y = 0;
             } else if (s[0] == '\b') {
-                cx--;
-                if (cx < 0) {
-                    cx = CONSW - 1;
+                /* Guard unsigned underflow! */
+                if (cx > 0U) {
+                    cx--;
+                } else if (cy > 0U) {
                     cy--;
-                    if (cy < 0) {
-                        cy = 0;
-                        cx = 0;
-                    }
+                    cx = CONSW - 1U;
+                    if (cy < min_y) min_y = cy;
                 }
                 lin[cy].col[cx] = 0;
             } else {
@@ -1054,37 +683,34 @@ struct SimpShell {
             }
             s++;
         }
-        this->refresh(0, cy, CONSW, cy);
+        this->refresh(0, min_y, CONSW, cy + 1U);
     }
 
-    /**
-     * @brief print a null-terminated string to the terminal screen at the specified coordinates
-     * @note will not handle special characters, the part of the string that exceeds the screen width will be ignored
-     * @param y line
-     * @param x column
-     * @param s null-terminated string
-     */
     void locate(const uint32_t &y, const uint32_t &x, const char *s) {
-        for (uint32_t i = 0; s[i] && i + x < CONSW; i++) {
+        if (s == NULL || y >= CONSH) return;
+        for (uint32_t i = 0; s[i] != '\0' && (i + x) < CONSW; i++) {
             lin[y].col[i + x] = s[i];
         }
     }
 
-    /**
-     * @brief cursor blinking
-     */
     void blink() {
-        if (!this->cursorBlink)
+        if (!this->cursorBlink || uidisp == NULL || cy >= CONSH || cx >= CONSW) {
             return;
+        }
         cursor_displaying = !cursor_displaying;
+        uint32_t px = DISPX + (FONTS == 8 ? 6U : 8U) * cx;
+        uint32_t py = DISPY + FONTS * cy;
         if (cursor_displaying) {
-            uidisp->draw_line(DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + FONTS * cy, DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + FONTS * (cy + 1) - 1, 0);
+            uidisp->draw_line(px, py, px, py + FONTS - 1U, 0);
         } else {
-            uidisp->draw_line(DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + FONTS * cy, DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + FONTS * (cy + 1) - 1, 255);
-            uidisp->draw_char_ascii(DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + 8 * cy, lin[cy].col[cx], FONTS, 0, 255);
+            uidisp->draw_line(px, py, px, py + FONTS - 1U, 255);
+            if (lin[cy].col[cx] != '\0') {
+                uidisp->draw_char_ascii(px, py, lin[cy].col[cx], FONTS, 0, 255);
+            }
         }
     }
 };
+
 #undef DISPX
 #undef DISPY
 #undef DISPH

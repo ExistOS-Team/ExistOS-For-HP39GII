@@ -1,9 +1,12 @@
-
 #include "sys_llapi.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
+
+#include "FreeRTOS.h"
+#include "task.h"
 
 #include "SysConf.h"
 
@@ -13,39 +16,19 @@
     #include "filesystem/littlefs/lfs.h"
 #endif
 
-
-
 #include "porting.h"
-
 #include "menuGUI.h"
-
 #include "kcasporing_gl.h"
-
 #include "keyboard_gii39.h"
-
 #include "SystemUI.h"
 #include "SystemFs.h"
 
-
-
-/*
-int doMenu(Menu* menu, MenuItemIcon* icontable)
-{
-   (menu);
-   (icontable);
-
-   return 0;
-}
-
-int showCatalog(char* insertText,int preselect,int menupos)
-{
-
-   return 0;
-}
-*/
-
 extern "C" {
-bool khicasRunning = false;
+
+extern void NotifyKhiCASExit(void);
+void kcas_timer_deinit(void);
+
+volatile bool khicasRunning = false;
 
 char keyStatus = 0;
 int intBit = 0;
@@ -53,756 +36,578 @@ int rshift = 0;
 
 void (*XcasExitCb)(void) = NULL;
 
-/*
-void dConsolePut(const char * S){
-  //if (!dconsole_mode)
-  //  return;
-  int l=strlen(S);
-  char s[l+1];
-  strcpy(s,S);
-  for (int i=0;i<l-1;++i){
-    if (s[i]=='\n' ||
-        s[i]==10)
-      s[i]=' ';
-  }
-  printf("%s", s);
-  if (l && S[l-1]=='\n')
-    printf("\n");
-  //Console_Output((const unsigned char *)s);
-  //if (l && S[l-1]=='\n')
-  //  Console_NewLine(LINE_TYPE_OUTPUT, 1);
-}
-
-void dConsoleRedraw()
-{
-
-
-}
-
-
-void dConsolePutChar(const char ch)
-{
-
-} 
-*/
-
 char Setup_GetEntry(unsigned int index) {
-    // 0x14
-    //  = 1 shift
-    //  = 4 alpha 1
-    //  = 8 alpha 2
-    // printf("Setup_GetEntry:%d\n", index);
-
     if (index == 0x14) {
-
         return keyStatus;
     }
-
-    printf("Setup_GetEntry:%d\n", index);
-
     return 0;
 }
 
-void flush_indBit()
-{
-        intBit = 0;
-        intBit |= (keyStatus & 1) ? INDICATE_LEFT : 0;
-        intBit |= (keyStatus & 4) ? INDICATE_A__Z : 0;
-        intBit |= (keyStatus & 8) ? INDICATE_a__z : 0;
-        intBit |= rshift ? INDICATE_RIGHT : 0;
-        ll_disp_set_indicator(intBit, -1);
+void flush_indBit(void) {
+    intBit = 0;
+    intBit |= (keyStatus & 1) ? INDICATE_LEFT : 0;
+    intBit |= (keyStatus & 4) ? INDICATE_A__Z : 0;
+    intBit |= (keyStatus & 8) ? INDICATE_a__z : 0;
+    intBit |= rshift ? INDICATE_RIGHT : 0;
+    ll_disp_set_indicator(intBit, -1);
 }
 
 char *Setup_SetEntry(unsigned int index, char setting) {
-
     if (index == 0x14) {
         keyStatus = setting;
         flush_indBit();
-
         return NULL;
     }
-
-    // printf("Setup_SetEntry:%d, %d\n", index, setting);
     return NULL;
 }
 
-
-
-#define INPUT_TRANSLATE(_rawin, normal, shift_l, shift_r,  alpha_capital, alpha_small) \
-    case _rawin :    \
-        {   \
-          if(keyStatus & 1){*key = shift_l; keyStatus=0; flush_indBit(); } \
-          else if(rshift)  {*key = shift_r;}  \
-          else if(keyStatus & 4)  {*key = alpha_small; if(!(keyStatus&0x80)) keyStatus=0; flush_indBit();} \
-          else if(keyStatus & 8)  {*key = alpha_capital; if(!(keyStatus&0x80)) keyStatus=0; flush_indBit();}  \
-          else {*key = normal;}  \
-          break;\
-        }  \
-
-bool IsKeyDown(int test_key)
-{
-    uint32_t tr_key;
-    uint32_t keys, key_get, kpress, *key = &tr_key;
-    keys = ll_vm_check_key();
-    key_get = keys & 0xFFFF;
-    kpress = keys >> 16;
-    //printf("IsKeyDown:%d\n",test_key);
-    if(kpress){
-    switch (key_get)
-    {
-
-        INPUT_TRANSLATE(KEY_F1, KEY_CTRL_F1, KEY_CTRL_F1, KEY_CTRL_F1, KEY_CTRL_F1, KEY_CTRL_F1);
-        INPUT_TRANSLATE(KEY_F2, KEY_CTRL_F2, KEY_CTRL_F2, KEY_CTRL_F2, KEY_CTRL_F2, KEY_CTRL_F2);
-        INPUT_TRANSLATE(KEY_F3, KEY_CTRL_F3, KEY_CTRL_F3, KEY_CTRL_F3, KEY_CTRL_F3, KEY_CTRL_F3);
-        INPUT_TRANSLATE(KEY_F4, KEY_CTRL_F4, KEY_CTRL_F4, KEY_CTRL_F4, KEY_CTRL_F4, KEY_CTRL_F4);
-        INPUT_TRANSLATE(KEY_F5, KEY_CTRL_F5, KEY_CTRL_F5, KEY_CTRL_F5, KEY_CTRL_F5, KEY_CTRL_F5);
-        INPUT_TRANSLATE(KEY_F6, KEY_CTRL_F6, KEY_CTRL_F6, KEY_CTRL_F6, KEY_CTRL_F6, KEY_CTRL_F6);
-        
-        //INPUT_TRANSLATE(_rawin, normal, shift_l, shift_r, alpha_small, alpha_capital)
-        INPUT_TRANSLATE(KEY_UP, KEY_CTRL_UP, KEY_CTRL_PAGEUP, KEY_CTRL_UP, KEY_CTRL_UP, KEY_CTRL_UP);
-        INPUT_TRANSLATE(KEY_DOWN, KEY_CTRL_DOWN, KEY_CTRL_PAGEDOWN, KEY_CTRL_DOWN, KEY_CTRL_DOWN, KEY_CTRL_DOWN);
-        INPUT_TRANSLATE(KEY_LEFT, KEY_CTRL_LEFT, KEY_SHIFT_LEFT, KEY_SHIFT_LEFT, KEY_CTRL_LEFT, KEY_CTRL_LEFT);
-        INPUT_TRANSLATE(KEY_RIGHT, KEY_CTRL_RIGHT, KEY_SHIFT_RIGHT, KEY_SHIFT_RIGHT, KEY_CTRL_RIGHT, KEY_CTRL_RIGHT);
-
-        INPUT_TRANSLATE(KEY_VIEWS, KEY_CTRL_EXIT, KEY_CTRL_QUIT, KEY_CTRL_EXIT, KEY_CTRL_EXIT, KEY_CTRL_EXIT);
-        INPUT_TRANSLATE(KEY_HOME, KEY_CTRL_INS, KEY_CTRL_INS, KEY_CTRL_INS, KEY_CTRL_INS, KEY_CTRL_INS);
-
-        INPUT_TRANSLATE(KEY_NUM, KEY_CTRL_OPTN, KEY_SHIFT_OPTN, KEY_SHIFT_OPTN, KEY_CTRL_OPTN, KEY_CTRL_OPTN);
-        INPUT_TRANSLATE(KEY_SYMB, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP);
-        INPUT_TRANSLATE(KEY_VARS, KEY_CTRL_VARS, KEY_CTRL_INS, KEY_CTRL_INS, 'a', 'A');
-        INPUT_TRANSLATE(KEY_MATH, KEY_CTRL_MENU, 0000000000000, 0000000000000, 'b', 'B');
-        INPUT_TRANSLATE(KEY_ABC, KEY_CTRL_FRACCNVRT, KEY_CTRL_MIXEDFRAC, 0000000000000, 'c', 'C');
-        INPUT_TRANSLATE(KEY_XTPHIN, KEY_CTRL_XTT, KEY_CHAR_EXPN10, KEY_CHAR_EXPN10, 'd', 'D');
-        INPUT_TRANSLATE(KEY_BACKSPACE, KEY_CTRL_DEL, KEY_CTRL_DEL, KEY_CTRL_DEL, KEY_CTRL_DEL, KEY_CTRL_DEL);
-        INPUT_TRANSLATE(KEY_SIN, KEY_CHAR_SIN, KEY_CHAR_ASIN, KEY_CHAR_ASIN, 'e', 'E');
-        INPUT_TRANSLATE(KEY_COS, KEY_CHAR_COS, KEY_CHAR_ACOS, KEY_CHAR_ACOS, 'f', 'F');
-        INPUT_TRANSLATE(KEY_TAN, KEY_CHAR_TAN, KEY_CHAR_ATAN, KEY_CHAR_ATAN, 'g', 'G');
-        INPUT_TRANSLATE(KEY_LN, KEY_CHAR_LN, KEY_CHAR_EXP, KEY_CHAR_EXP, 'h', 'H');
-        INPUT_TRANSLATE(KEY_LOG, KEY_CHAR_LOG, KEY_CHAR_EXPN10, KEY_CHAR_EXPN10, 'i', 'I');
-        INPUT_TRANSLATE(KEY_X2, KEY_CHAR_SQUARE, KEY_CHAR_ROOT, KEY_CHAR_ROOT, 'j', 'J');
-        INPUT_TRANSLATE(KEY_XY, KEY_CHAR_POW, KEY_CHAR_POWROOT, KEY_CHAR_POWROOT, 'k', 'K');
- 
-        INPUT_TRANSLATE(KEY_LEFTBRACKET, '(', KEY_CTRL_CLIP, KEY_CTRL_CLIP, 'l', 'L');
-        INPUT_TRANSLATE(KEY_RIGHTBRACKET, ')', KEY_CTRL_PASTE, KEY_CTRL_PASTE, 'm', 'M');
-
-        INPUT_TRANSLATE(KEY_COMMA, ',', ',', ',', 'o', 'O');
-
-        INPUT_TRANSLATE(KEY_0, '0', KEY_CTRL_CATALOG, KEY_CTRL_CATALOG, '"', '"');
-        INPUT_TRANSLATE(KEY_1, '1', KEY_CTRL_PRGM, KEY_CTRL_PRGM, 'x', 'X');
-        INPUT_TRANSLATE(KEY_2, '2', KEY_CHAR_IMGNRY, KEY_CHAR_IMGNRY, 'y', 'Y');
-        INPUT_TRANSLATE(KEY_3, '3', KEY_CHAR_PI, KEY_CHAR_PI, 'z', 'Z');
-        INPUT_TRANSLATE(KEY_4, '4', KEY_CHAR_MAT, KEY_CHAR_MAT, 't', 'T');
-        INPUT_TRANSLATE(KEY_5, '5', '[', '[', 'u', 'U');
-        INPUT_TRANSLATE(KEY_6, '6', ']', ']', 'v', 'V');
-        INPUT_TRANSLATE(KEY_7, '7', KEY_CHAR_LIST, KEY_CHAR_LIST, 'p', 'P');
-        INPUT_TRANSLATE(KEY_8, '8', '{', '{', 'q', 'Q');
-        INPUT_TRANSLATE(KEY_9, '9', '}', '}', 'r', 'R');
-
-        INPUT_TRANSLATE(KEY_DOT, '.', '=', '`', ':', ':');
-
-
-        INPUT_TRANSLATE(KEY_PLUS, KEY_CHAR_PLUS, KEY_CHAR_PLUS, KEY_CHAR_PLUS, ' ', ' ');
-        INPUT_TRANSLATE(KEY_SUBTRACTION, KEY_CHAR_MINUS, KEY_CHAR_THETA, KEY_CHAR_ANGLE, 'w', 'W');
-        INPUT_TRANSLATE(KEY_MULTIPLICATION, KEY_CHAR_MULT, '!', '!', 's', 'S');
-        INPUT_TRANSLATE(KEY_DIVISION, KEY_CHAR_DIV, KEY_CHAR_RECIP, KEY_CHAR_PMINUS, 'n', 'N');
-
-        //INPUT_TRANSLATE(KEY_ON, KEY_CTRL_AC, KEY_CTRL_QUIT, KEY_CTRL_AC, KEY_CTRL_AC, KEY_CTRL_AC);
-
-        INPUT_TRANSLATE(KEY_ENTER, KEY_CTRL_EXE, KEY_CHAR_ANS, KEY_CHAR_ANS, KEY_CHAR_CR, KEY_CHAR_CR);
-
-        INPUT_TRANSLATE(KEY_NEGATIVE, KEY_CHAR_PMINUS, '|', '|', ';', ';');
-
-    default:
-        break;
+#define INPUT_MAP_CASE(_rawin, normal, shift_l, shift_r, alpha_capital, alpha_small) \
+    case _rawin: { \
+        if (keyStatus & 1) { \
+            *out_key = (shift_l); \
+            if (consume_modifiers) { keyStatus = 0; flush_indBit(); } \
+        } else if (rshift) { \
+            *out_key = (shift_r); \
+            if (consume_modifiers) { rshift = 0; flush_indBit(); } \
+        } else if (keyStatus & 4) { \
+            *out_key = (alpha_small); \
+            if (consume_modifiers) { if (!(keyStatus & 0x80)) keyStatus = 0; flush_indBit(); } \
+        } else if (keyStatus & 8) { \
+            *out_key = (alpha_capital); \
+            if (consume_modifiers) { if (!(keyStatus & 0x80)) keyStatus = 0; flush_indBit(); } \
+        } else { \
+            *out_key = (normal); \
+        } \
+        return true; \
     }
 
+static bool translate_key_code(uint32_t raw_key, bool consume_modifiers, int *out_key) {
+    switch (raw_key) {
+        INPUT_MAP_CASE(KEY_F1, KEY_CTRL_F1, KEY_CTRL_F1, KEY_CTRL_F1, KEY_CTRL_F1, KEY_CTRL_F1);
+        INPUT_MAP_CASE(KEY_F2, KEY_CTRL_F2, KEY_CTRL_F2, KEY_CTRL_F2, KEY_CTRL_F2, KEY_CTRL_F2);
+        INPUT_MAP_CASE(KEY_F3, KEY_CTRL_F3, KEY_CTRL_F3, KEY_CTRL_F3, KEY_CTRL_F3, KEY_CTRL_F3);
+        INPUT_MAP_CASE(KEY_F4, KEY_CTRL_F4, KEY_CTRL_F4, KEY_CTRL_F4, KEY_CTRL_F4, KEY_CTRL_F4);
+        INPUT_MAP_CASE(KEY_F5, KEY_CTRL_F5, KEY_CTRL_F5, KEY_CTRL_F5, KEY_CTRL_F5, KEY_CTRL_F5);
+        INPUT_MAP_CASE(KEY_F6, KEY_CTRL_F6, KEY_CTRL_F6, KEY_CTRL_F6, KEY_CTRL_F6, KEY_CTRL_F6);
+
+        INPUT_MAP_CASE(KEY_UP, KEY_CTRL_UP, KEY_CTRL_PAGEUP, KEY_CTRL_UP, KEY_CTRL_UP, KEY_CTRL_UP);
+        INPUT_MAP_CASE(KEY_DOWN, KEY_CTRL_DOWN, KEY_CTRL_PAGEDOWN, KEY_CTRL_DOWN, KEY_CTRL_DOWN, KEY_CTRL_DOWN);
+        INPUT_MAP_CASE(KEY_LEFT, KEY_CTRL_LEFT, KEY_SHIFT_LEFT, KEY_SHIFT_LEFT, KEY_CTRL_LEFT, KEY_CTRL_LEFT);
+        INPUT_MAP_CASE(KEY_RIGHT, KEY_CTRL_RIGHT, KEY_SHIFT_RIGHT, KEY_SHIFT_RIGHT, KEY_CTRL_RIGHT, KEY_CTRL_RIGHT);
+
+        INPUT_MAP_CASE(KEY_VIEWS, KEY_CTRL_EXIT, KEY_CTRL_QUIT, KEY_CTRL_EXIT, KEY_CTRL_EXIT, KEY_CTRL_EXIT);
+        INPUT_MAP_CASE(KEY_HOME, KEY_CTRL_MENU, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_MENU, KEY_CTRL_MENU);
+
+        INPUT_MAP_CASE(KEY_NUM, KEY_CTRL_OPTN, KEY_SHIFT_OPTN, KEY_SHIFT_OPTN, KEY_CTRL_OPTN, KEY_CTRL_OPTN);
+        INPUT_MAP_CASE(KEY_APPS, KEY_CTRL_SD, KEY_BOOK, KEY_BOOK, KEY_BOOK, KEY_BOOK);
+        INPUT_MAP_CASE(KEY_SYMB, KEY_CTRL_SYMB, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP);
+        INPUT_MAP_CASE(KEY_PLOT, KEY_CTRL_OK, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP);
+        INPUT_MAP_CASE(KEY_VARS, KEY_CTRL_VARS, KEY_CTRL_INS, KEY_CTRL_INS, 'a', 'A');
+        INPUT_MAP_CASE(KEY_MATH, KEY_CTRL_CATALOG, KEY_CTRL_CATALOG, KEY_CTRL_CATALOG, 'b', 'B');
+        INPUT_MAP_CASE(KEY_ABC, KEY_CTRL_FRACCNVRT, KEY_CTRL_MIXEDFRAC, 0, 'c', 'C');
+        INPUT_MAP_CASE(KEY_XTPHIN, KEY_CTRL_XTT, KEY_CHAR_EXPN10, KEY_CHAR_EXPN10, 'd', 'D');
+        INPUT_MAP_CASE(KEY_BACKSPACE, KEY_CTRL_DEL, KEY_CTRL_DEL, KEY_CTRL_DEL, KEY_CTRL_DEL, KEY_CTRL_DEL);
+        INPUT_MAP_CASE(KEY_SIN, KEY_CHAR_SIN, KEY_CHAR_ASIN, KEY_CHAR_ASIN, 'e', 'E');
+        INPUT_MAP_CASE(KEY_COS, KEY_CHAR_COS, KEY_CHAR_ACOS, KEY_CHAR_ACOS, 'f', 'F');
+        INPUT_MAP_CASE(KEY_TAN, KEY_CHAR_TAN, KEY_CHAR_ATAN, KEY_CHAR_ATAN, 'g', 'G');
+        INPUT_MAP_CASE(KEY_LN, KEY_CHAR_LN, KEY_CHAR_EXP, KEY_CHAR_EXP, 'h', 'H');
+        INPUT_MAP_CASE(KEY_LOG, KEY_CHAR_LOG, KEY_CHAR_EXPN10, KEY_CHAR_EXPN10, 'i', 'I');
+        INPUT_MAP_CASE(KEY_X2, KEY_CHAR_SQUARE, KEY_CHAR_ROOT, KEY_CHAR_ROOT, 'j', 'J');
+        INPUT_MAP_CASE(KEY_XY, KEY_CHAR_POW, KEY_CHAR_POWROOT, KEY_CHAR_POWROOT, 'k', 'K');
+
+        INPUT_MAP_CASE(KEY_LEFTBRACKET, '(', KEY_CTRL_CLIP, KEY_CTRL_CLIP, 'l', 'L');
+        INPUT_MAP_CASE(KEY_RIGHTBRACKET, ')', KEY_CTRL_PASTE, KEY_CTRL_PASTE, 'm', 'M');
+
+        INPUT_MAP_CASE(KEY_COMMA, ',', ',', ',', 'o', 'O');
+
+        INPUT_MAP_CASE(KEY_0, '0', KEY_CTRL_CATALOG, KEY_CTRL_CATALOG, '"', '"');
+        INPUT_MAP_CASE(KEY_1, '1', KEY_CTRL_PRGM, KEY_CTRL_PRGM, 'x', 'X');
+        INPUT_MAP_CASE(KEY_2, '2', KEY_CHAR_IMGNRY, KEY_CHAR_IMGNRY, 'y', 'Y');
+        INPUT_MAP_CASE(KEY_3, '3', KEY_CHAR_PI, KEY_CHAR_PI, 'z', 'Z');
+        INPUT_MAP_CASE(KEY_4, '4', KEY_CHAR_MAT, KEY_CHAR_MAT, 't', 'T');
+        INPUT_MAP_CASE(KEY_5, '5', '[', '[', 'u', 'U');
+        INPUT_MAP_CASE(KEY_6, '6', ']', ']', 'v', 'V');
+        INPUT_MAP_CASE(KEY_7, '7', KEY_CHAR_LIST, KEY_CHAR_LIST, 'p', 'P');
+        INPUT_MAP_CASE(KEY_8, '8', '{', '{', 'q', 'Q');
+        INPUT_MAP_CASE(KEY_9, '9', '}', '}', 'r', 'R');
+
+        INPUT_MAP_CASE(KEY_DOT, '.', '=', '`', ':', ':');
+
+        INPUT_MAP_CASE(KEY_PLUS, KEY_CHAR_PLUS, KEY_CHAR_PLUS, KEY_CHAR_PLUS, ' ', ' ');
+        INPUT_MAP_CASE(KEY_SUBTRACTION, KEY_CHAR_MINUS, KEY_CHAR_THETA, KEY_CHAR_ANGLE, 'w', 'W');
+        INPUT_MAP_CASE(KEY_MULTIPLICATION, KEY_CHAR_MULT, '!', '!', 's', 'S');
+        INPUT_MAP_CASE(KEY_DIVISION, KEY_CHAR_DIV, KEY_CHAR_RECIP, KEY_CHAR_PMINUS, 'n', 'N');
+
+        INPUT_MAP_CASE(KEY_ENTER, KEY_CTRL_EXE, KEY_CHAR_ANS, KEY_CHAR_ANS, KEY_CHAR_CR, KEY_CHAR_CR);
+        INPUT_MAP_CASE(KEY_NEGATIVE, KEY_CHAR_PMINUS, '|', '|', ';', ';');
+
+        default:
+            return false;
+    }
+}
+
+bool IsKeyDown(int test_key) {
+    int tr_key = 0;
+    uint32_t keys = ll_vm_check_key();
+    uint32_t key_get = keys & 0xFFFFU;
+    uint32_t kpress = keys >> 16;
+
+    if (!kpress) {
+        return false;
     }
 
-    //printf("kpress:%d, %d, %d\n",test_key, tr_key, kpress);
-    if(kpress)
-    {
-        if(tr_key == test_key)
-        {
-            
-            return true;
-        } 
+    if (translate_key_code(key_get, false, &tr_key)) {
+        return (tr_key == test_key);
     }
-    
     return false;
-
 }
 
 int GetKey(int *key) {
-    int pkey;
+    if (key == NULL) {
+        return KEYREP_NOEVENT;
+    }
+
+    int pkey = -1;
     bool press = vGL_getkey(&pkey);
 
     if (pkey != -1 && press) {
-        // printf("pkey:%08x\n", key);
-
         switch (pkey) {
-
-
         case KEY_SHIFT:
             *key = -1;
-            // *key = KEY_CTRL_SHIFT; 
             if (keyStatus & 1) {
                 keyStatus &= ~1;
                 rshift = 1;
-            } else if(rshift)
-            {
+            } else if (rshift) {
                 rshift = 0;
             } else {
                 keyStatus |= 1;
                 rshift = 0;
             }
-
             flush_indBit();
-
-            break;
+            return KEYREP_KEYEVENT;
 
         case KEY_ALPHA:
             *key = -1;
-            // *key = KEY_CTRL_ALPHA;
-
             if (keyStatus & 4) {
                 keyStatus &= ~4;
                 keyStatus |= 8;
+            } else if (keyStatus & 8) {
+                keyStatus &= ~(4 | 8);
             } else {
-
-                if (keyStatus & 8) {
-                    keyStatus &= ~4;
-                    keyStatus &= ~8;
-                } else {
-
-                    keyStatus |= 4;
-                }
+                keyStatus |= 4;
             }
-
             flush_indBit();
-
-            break;
-
-        
-        INPUT_TRANSLATE(KEY_F1, KEY_CTRL_F1, KEY_CTRL_F1, KEY_CTRL_F1, KEY_CTRL_F1, KEY_CTRL_F1);
-        INPUT_TRANSLATE(KEY_F2, KEY_CTRL_F2, KEY_CTRL_F2, KEY_CTRL_F2, KEY_CTRL_F2, KEY_CTRL_F2);
-        INPUT_TRANSLATE(KEY_F3, KEY_CTRL_F3, KEY_CTRL_F3, KEY_CTRL_F3, KEY_CTRL_F3, KEY_CTRL_F3);
-        INPUT_TRANSLATE(KEY_F4, KEY_CTRL_F4, KEY_CTRL_F4, KEY_CTRL_F4, KEY_CTRL_F4, KEY_CTRL_F4);
-        INPUT_TRANSLATE(KEY_F5, KEY_CTRL_F5, KEY_CTRL_F5, KEY_CTRL_F5, KEY_CTRL_F5, KEY_CTRL_F5);
-        INPUT_TRANSLATE(KEY_F6, KEY_CTRL_F6, KEY_CTRL_F6, KEY_CTRL_F6, KEY_CTRL_F6, KEY_CTRL_F6);
-        
-        //INPUT_TRANSLATE(_rawin, normal, shift_l, shift_r, alpha_small, alpha_capital)
-        INPUT_TRANSLATE(KEY_UP, KEY_CTRL_UP, KEY_CTRL_PAGEUP, KEY_CTRL_UP, KEY_CTRL_UP, KEY_CTRL_UP);
-        INPUT_TRANSLATE(KEY_DOWN, KEY_CTRL_DOWN, KEY_CTRL_PAGEDOWN, KEY_CTRL_DOWN, KEY_CTRL_DOWN, KEY_CTRL_DOWN);
-        INPUT_TRANSLATE(KEY_LEFT, KEY_CTRL_LEFT, KEY_SHIFT_LEFT, KEY_SHIFT_LEFT, KEY_CTRL_LEFT, KEY_CTRL_LEFT);
-        INPUT_TRANSLATE(KEY_RIGHT, KEY_CTRL_RIGHT, KEY_SHIFT_RIGHT, KEY_SHIFT_RIGHT, KEY_CTRL_RIGHT, KEY_CTRL_RIGHT);
-
-        INPUT_TRANSLATE(KEY_VIEWS, KEY_CTRL_EXIT, KEY_CTRL_QUIT, KEY_CTRL_EXIT, KEY_CTRL_EXIT, KEY_CTRL_EXIT);
-        INPUT_TRANSLATE(KEY_HOME, KEY_CTRL_MENU,KEY_CTRL_SETUP,KEY_CTRL_SETUP,KEY_CTRL_MENU,KEY_CTRL_MENU);
-
-        INPUT_TRANSLATE(KEY_NUM, KEY_CTRL_OPTN, KEY_SHIFT_OPTN, KEY_SHIFT_OPTN, KEY_CTRL_OPTN, KEY_CTRL_OPTN);
-        INPUT_TRANSLATE(KEY_APPS, KEY_CTRL_SD, KEY_BOOK, KEY_BOOK, KEY_BOOK, KEY_BOOK);
-        INPUT_TRANSLATE(KEY_SYMB, KEY_CTRL_SYMB, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP);
-        INPUT_TRANSLATE(KEY_PLOT, KEY_CTRL_OK, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP, KEY_CTRL_SETUP);
-        INPUT_TRANSLATE(KEY_VARS, KEY_CTRL_VARS, KEY_CTRL_INS, KEY_CTRL_INS, 'a', 'A');
-        INPUT_TRANSLATE(KEY_MATH, KEY_CTRL_CATALOG, KEY_CTRL_CATALOG, KEY_CTRL_CATALOG, 'b', 'B');
-        INPUT_TRANSLATE(KEY_ABC, KEY_CTRL_FRACCNVRT, KEY_CTRL_MIXEDFRAC, 0000000000000, 'c', 'C');
-        INPUT_TRANSLATE(KEY_XTPHIN, KEY_CTRL_XTT, KEY_CHAR_EXPN10, KEY_CHAR_EXPN10, 'd', 'D');
-        INPUT_TRANSLATE(KEY_BACKSPACE, KEY_CTRL_DEL, KEY_CTRL_DEL, KEY_CTRL_DEL, KEY_CTRL_DEL, KEY_CTRL_DEL);
-        INPUT_TRANSLATE(KEY_SIN, KEY_CHAR_SIN, KEY_CHAR_ASIN, KEY_CHAR_ASIN, 'e', 'E');
-        INPUT_TRANSLATE(KEY_COS, KEY_CHAR_COS, KEY_CHAR_ACOS, KEY_CHAR_ACOS, 'f', 'F');
-        INPUT_TRANSLATE(KEY_TAN, KEY_CHAR_TAN, KEY_CHAR_ATAN, KEY_CHAR_ATAN, 'g', 'G');
-        INPUT_TRANSLATE(KEY_LN, KEY_CHAR_LN, KEY_CHAR_EXP, KEY_CHAR_EXP, 'h', 'H');
-        INPUT_TRANSLATE(KEY_LOG, KEY_CHAR_LOG, KEY_CHAR_EXPN10, KEY_CHAR_EXPN10, 'i', 'I');
-        INPUT_TRANSLATE(KEY_X2, KEY_CHAR_SQUARE, KEY_CHAR_ROOT, KEY_CHAR_ROOT, 'j', 'J');
-        INPUT_TRANSLATE(KEY_XY, KEY_CHAR_POW, KEY_CHAR_POWROOT, KEY_CHAR_POWROOT, 'k', 'K');
- 
-        INPUT_TRANSLATE(KEY_LEFTBRACKET, '(', KEY_CTRL_CLIP, KEY_CTRL_CLIP, 'l', 'L');
-        INPUT_TRANSLATE(KEY_RIGHTBRACKET, ')', KEY_CTRL_PASTE, KEY_CTRL_PASTE, 'm', 'M');
-
-        INPUT_TRANSLATE(KEY_COMMA, ',', ',', ',', 'o', 'O');
-
-        INPUT_TRANSLATE(KEY_0, '0', KEY_CTRL_CATALOG, KEY_CTRL_CATALOG, '"', '"');
-        INPUT_TRANSLATE(KEY_1, '1', KEY_CTRL_PRGM, KEY_CTRL_PRGM, 'x', 'X');
-        INPUT_TRANSLATE(KEY_2, '2', KEY_CHAR_IMGNRY, KEY_CHAR_IMGNRY, 'y', 'Y');
-        INPUT_TRANSLATE(KEY_3, '3', KEY_CHAR_PI, KEY_CHAR_PI, 'z', 'Z');
-        INPUT_TRANSLATE(KEY_4, '4', KEY_CHAR_MAT, KEY_CHAR_MAT, 't', 'T');
-        INPUT_TRANSLATE(KEY_5, '5', '[', '[', 'u', 'U');
-        INPUT_TRANSLATE(KEY_6, '6', ']', ']', 'v', 'V');
-        INPUT_TRANSLATE(KEY_7, '7', KEY_CHAR_LIST, KEY_CHAR_LIST, 'p', 'P');
-        INPUT_TRANSLATE(KEY_8, '8', '{', '{', 'q', 'Q');
-        INPUT_TRANSLATE(KEY_9, '9', '}', '}', 'r', 'R');
-
-        INPUT_TRANSLATE(KEY_DOT, '.', '=', '`', ':', ':');
-
-
-        INPUT_TRANSLATE(KEY_PLUS, KEY_CHAR_PLUS, KEY_CHAR_PLUS, KEY_CHAR_PLUS, ' ', ' ');
-        INPUT_TRANSLATE(KEY_SUBTRACTION, KEY_CHAR_MINUS, KEY_CHAR_THETA, KEY_CHAR_ANGLE, 'w', 'W');
-        INPUT_TRANSLATE(KEY_MULTIPLICATION, KEY_CHAR_MULT, '!', '!', 's', 'S');
-        INPUT_TRANSLATE(KEY_DIVISION, KEY_CHAR_DIV, KEY_CHAR_RECIP, KEY_CHAR_PMINUS, 'n', 'N');
-
-        //INPUT_TRANSLATE(KEY_ON, KEY_CTRL_AC, KEY_CTRL_QUIT, KEY_CTRL_AC, KEY_CTRL_AC, KEY_CTRL_AC);
-
-        INPUT_TRANSLATE(KEY_ENTER, KEY_CTRL_EXE, KEY_CHAR_ANS, KEY_CHAR_ANS, KEY_CHAR_CR, KEY_CHAR_CR);
-
-        INPUT_TRANSLATE(KEY_NEGATIVE, KEY_CHAR_PMINUS, '|', '|', ';', ';');
+            return KEYREP_KEYEVENT;
 
         case KEY_ON:
-        {
+            if (keyStatus & 1) {
+                vGL_clearArea(0, 0, VIR_LCD_PIX_W, VIR_LCD_PIX_H);
+                vGL_putString(0, 0, "Quitting...", COLOR_BLACK, COLOR_WHITE, 16);
+                vGL_putString(0, 16, "Waiting session save...", COLOR_BLACK, COLOR_WHITE, 16);
+                vGL_FlushVScreen();
 
-            if(keyStatus & 1){
-                if(XcasExitCb)
-                {
-                    
-                    
-                    vGL_clearArea(0, 0, 255, 126);
-                    vGL_putString(0, 0, (char *)"Quitting...", COLOR_BLACK , COLOR_WHITE, 16);
-                    vGL_putString(0, 16, (char *)"Waiting session save...", COLOR_BLACK , COLOR_WHITE, 16);
-
+                if (XcasExitCb != NULL) {
                     XcasExitCb();
-                    
-                    
-                    //ll_flash_sync();
-                    //printf("power OFF\n");
-                    khicasRunning = false;
-                    keyStatus = 0;
-                    vTaskDelay(pdMS_TO_TICKS(1000));
-
-                    //lv_obj_invalidate(lv_scr_act());
-                    SystemUIResume();
-
-                    vTaskDelete(NULL);
-
-                    
-                    //ll_power_off();
-                   //ll_power_off();
-                    //ll_power_off();
                 }
-            }  
-            else if(rshift)  {*key = KEY_CTRL_AC;}  
-            else if(keyStatus & 4)  {*key = KEY_CTRL_AC;}  
-            else if(keyStatus & 8)  {*key = KEY_CTRL_AC;}  
-            else {*key = KEY_CTRL_AC;}  
 
-          break;
+                keyStatus = 0;
+                rshift = 0;
+                flush_indBit();
+                khicasRunning = false;
 
-        }
+                kcas_timer_deinit();
+                vGL_DeInitialize();
+                NotifyKhiCASExit();
+                SystemUIResume();
+
+                vTaskDelete(NULL);
+            } else {
+                *key = KEY_CTRL_AC;
+            }
+            return KEYREP_KEYEVENT;
 
         default:
+            if (translate_key_code((uint32_t)pkey, true, key)) {
+                return KEYREP_KEYEVENT;
+            }
             *key = -1;
             return KEYREP_NOEVENT;
-            break;
         }
-
-        return KEYREP_KEYEVENT;
     }
 
     *key = -1;
-
     return KEYREP_NOEVENT;
 }
 
-int RTC_GetTicks() {
-    return ll_rtc_get_sec();
+int RTC_GetTicks(void) {
+    return (int)ll_rtc_get_sec();
 }
- 
+
 void RTC_SetDateTime(unsigned char *time) {
-    uint8_t hours = time[4];
-    uint8_t minus = time[5];
-    printf("set time %02d:%02d\n", hours, minus);
-    ll_rtc_set_sec(hours * (60 * 60) + minus * 60);
+    if (time == NULL) {
+        return;
+    }
+    uint32_t hours = (uint32_t)(time[4] % 24U);
+    uint32_t mins = (uint32_t)(time[5] % 60U);
+    ll_rtc_set_sec(hours * 3600U + mins * 60U);
 }
-
-
 
 void Sleep(int millisecond) {
-    int start = ll_get_time_ms();
-    while (ll_get_time_ms() - start < millisecond) {
-        ;
+    if (millisecond <= 0) {
+        return;
     }
+    vTaskDelay(pdMS_TO_TICKS((uint32_t)millisecond));
 }
 
+} // extern "C"
 
-
-} // extern "C"    
-
-void sprint_double(char *ch, double d)
-{
+void sprint_double(char *ch, double d) {
+    if (ch == NULL) {
+        return;
+    }
     sprintf(ch, "%g", d);
 }
 
 int PrintMini(int x, int y, unsigned char const *s, int rev) {
-    printf("Pmini(%d,%d,%d):%s\n", x,y,rev ,s);
-    if (rev) {
-        vGL_putString(x, y, (char *)s, 255, 0, 14);
-    } else {
-        vGL_putString(x, y, (char *)s, 0, 255, 14);
+    if (s == NULL) {
+        return x;
     }
-    x += strlen((const char *) s)*7;
+    if (rev) {
+        vGL_putString(x, y, (const char *)s, 255, 0, 14);
+    } else {
+        vGL_putString(x, y, (const char *)s, 0, 255, 14);
+    }
+    x += (int)strlen((const char *)s) * 7;
     return x;
 }
 
 int PrintXY(int x, int y, unsigned char const *s, int rev) {
-    // printf("Pxy(%d,%d,%d):%s\n",x,y, rev,s);
-    if (rev) {
-        vGL_putString(x, y, (char *)s, 255, 0, 16);
-    } else {
-        vGL_putString(x, y, (char *)s, 0, 255, 16);
+    if (s == NULL) {
+        return x;
     }
-    x += strlen((const char *)s)*8;
+    if (rev) {
+        vGL_putString(x, y, (const char *)s, 255, 0, 16);
+    } else {
+        vGL_putString(x, y, (const char *)s, 0, 255, 16);
+    }
+    x += (int)strlen((const char *)s) * 8;
     return x;
 }
 
- 
 void PopUpWin(int win) {
-    printf("PopUpWin:%d\n", win);
-} 
- 
+    (void)win;
+}
+
 void Bdisp_AreaClr_VRAM(DISPBOX *area) {
-    //printf("clra:%d,%d,%d,%d\n", area->left, area->top, area->right, area->bottom);
-    vGL_clearArea(area->left, area->top, area->right, area->bottom);
-    // vGL_FlushVScreen();     
-}  
+    if (area == NULL) {
+        return;
+    }
+    vGL_clearArea((unsigned int)area->left, (unsigned int)area->top,
+                  (unsigned int)area->right, (unsigned int)area->bottom);
+}
 
-
-void Bdisp_AreaFillVRAM(DISPBOX *area, unsigned short color) 
-{
-    //printf("SETAREA:%d,%d,%d,%d, %08x\n", area->left, area->top, area->right, area->bottom, color);
-    vGL_setArea(area->left, area->top, area->right, area->bottom, color);
+void Bdisp_AreaFillVRAM(DISPBOX *area, unsigned short color) {
+    if (area == NULL) {
+        return;
+    }
+    vGL_setArea((unsigned int)area->left, (unsigned int)area->top,
+                (unsigned int)area->right, (unsigned int)area->bottom, color);
 }
 
 void Bdisp_AreaReverseVRAM(int x0, int y0, int x1, int y1) {
-    //printf("areaRev:%d,%d,%d,%d\n", x0,y0,x1,y1);
-    vGL_reverseArea(x0, y0, x1, y1); 
-
-    // vGL_FlushVScreen();
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    vGL_reverseArea((unsigned int)x0, (unsigned int)y0, (unsigned int)x1, (unsigned int)y1);
 }
 
-void Bdisp_AllClr_VRAM() {
-    vGL_clearArea(0, 0, VIR_LCD_PIX_W - 1, VIR_LCD_PIX_H - 1);
-    // vGL_FlushVScreen();
+void Bdisp_AllClr_VRAM(void) {
+    vGL_clearArea(0, 0, VIR_LCD_PIX_W, VIR_LCD_PIX_H);
 }
+
 void Bdisp_SetPoint_VRAM(int x, int y, int c) {
-    //printf("setp:%d,%d,%d\n",x,y,c);
-    //vGL_SetPoint(x, y, (c > 0) ? COLOR_BLACK : COLOR_WHITE);
-    vGL_SetPoint(x, y, c);
+    if (x < 0 || y < 0) {
+        return;
+    }
+    vGL_SetPoint((unsigned int)x, (unsigned int)y, c);
 }
 
 int Bdisp_GetPoint_VRAM(int x, int y) {
-
-    return vGL_GetPoint(x, y);
+    if (x < 0 || y < 0) {
+        return 0;
+    }
+    return vGL_GetPoint((unsigned int)x, (unsigned int)y);
 }
 
-void Bdisp_PutDisp_DD() {
-    // vGL_FlushVScreen();
-    // printf("Bdisp_PutDisp_DD\n");
-} 
- 
+void Bdisp_PutDisp_DD(void) {
+}
 
 void Bdisp_DrawLineVRAM(int x0, int y0, int x1, int y1) {
-    printf("pline:%d,%d,%d,%d\n", x0, y0, x1, y1);
-    
-} 
+    int dx = abs(x1 - x0);
+    int sx = (x0 < x1) ? 1 : -1;
+    int dy = -abs(y1 - y0);
+    int sy = (y0 < y1) ? 1 : -1;
+    int err = dx + dy;
 
-
-
-
-#define MAIN_DIR "/xcas"
-#define RAW_PATH "\\\\fls0"
-
-void Bfile_StrToName_ncpy(unsigned short *dest, const unsigned char *source, int len) {
-    //int l = path_replace((char *)source);
-    //memcpy(dest, path_buf, l);
-
-    char *d = (char *)dest, *s = (char *)source;
-
-    if(memcmp(RAW_PATH, s, sizeof(RAW_PATH) - 1) == 0)
-    {   
-        int ll = strlen(s);
-        ll -= sizeof(RAW_PATH) + 1;
-        strcpy(d, MAIN_DIR);
-
-        d += sizeof(MAIN_DIR) - 1;
-        s += sizeof(RAW_PATH) - 1;
-        strcpy( d, 
-                s);  
-    }else{
-        strcpy(d, MAIN_DIR "/");
-        d += sizeof(MAIN_DIR "/") - 1;
-        strcpy( d, 
-                s);  
-    } 
-
-    for(int i = 0; i < len; i++)
-    {
-        if(d[i] == '\\')
-        {
-            d[i] = '/';
+    for (;;) {
+        if (x0 >= 0 && x0 < VIR_LCD_PIX_W && y0 >= 0 && y0 < VIR_LCD_PIX_H) {
+            vGL_SetPoint((unsigned int)x0, (unsigned int)y0, COLOR_BLACK);
+        }
+        if (x0 == x1 && y0 == y1) {
+            break;
+        }
+        int e2 = 2 * err;
+        if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
         }
     }
-
-
-    printf("StrToName:%s->%s\n",(char *)source, (char *)dest);
-
-    //char *cDest = (char *)dest;
-    //strlcpy(cDest, (const char *)source, len);
-}
-void Bfile_NameToStr_ncpy(unsigned char *dest, const unsigned short *source , int len) {
-    printf("NameToStr:%s\n", (char *)source);
-    strlcpy((char *)dest, (const char *)source, len);
 }
 
+#define MAIN_DIR        "/xcas"
+#define RAW_PATH        "\\\\fls0"
+#define BFILE_PATH_MAX  270U
 
-extern "C" bool file_exists(const char * filename);
-bool file_exists(const char * filename){
-  unsigned short dest[strlen(filename)+1]={0};
-  Bfile_StrToName_ncpy(dest,(const unsigned char *)filename,strlen(filename));
-  FIL handle;
-  FRESULT fr = f_open(&handle, (char *)dest,(FA_OPEN_EXISTING | FA_READ | FA_WRITE));
-  printf("f_open:[%s] %d\n",(char *) dest,fr);
-  if (fr != FR_OK)
-    return false;
-  return true;
+void Bfile_StrToName_ncpy(unsigned short *dest, const unsigned char *source, int len) {
+    if (dest == NULL || source == NULL || len <= 0) {
+        return;
+    }
+
+    char *out = (char *)dest;
+    const char *src = (const char *)source;
+    const size_t cap = BFILE_PATH_MAX;
+    size_t pos = 0;
+
+    if (strncmp(src, RAW_PATH, sizeof(RAW_PATH) - 1U) == 0) {
+        const size_t pfx_len = sizeof(MAIN_DIR) - 1U;
+        memcpy(out, MAIN_DIR, pfx_len);
+        pos = pfx_len;
+        src += sizeof(RAW_PATH) - 1U;
+    } else {
+        const size_t pfx_len = sizeof(MAIN_DIR "/") - 1U;
+        memcpy(out, MAIN_DIR "/", pfx_len);
+        pos = pfx_len;
+    }
+
+    while (*src != '\0' && pos + 1U < cap) {
+        char ch = *src++;
+        out[pos++] = (ch == '\\') ? '/' : ch;
+    }
+    out[pos] = '\0';
+}
+
+void Bfile_NameToStr_ncpy(unsigned char *dest, const unsigned short *source, int len) {
+    if (dest == NULL || source == NULL || len <= 0) {
+        return;
+    }
+    strlcpy((char *)dest, (const char *)source, (size_t)len);
+}
+
+extern "C" bool file_exists(const char *filename);
+bool file_exists(const char *filename) {
+    if (filename == NULL || filename[0] == '\0') {
+        return false;
+    }
+    unsigned short dest[(BFILE_PATH_MAX + 1U) / 2U + 1U];
+    memset(dest, 0, sizeof(dest));
+    Bfile_StrToName_ncpy(dest, (const unsigned char *)filename, (int)BFILE_PATH_MAX);
+#if FS_TYPE == FS_FATFS
+    FIL handle;
+    FRESULT fr = f_open(&handle, (const char *)dest, FA_OPEN_EXISTING | FA_READ);
+    if (fr != FR_OK) {
+        return false;
+    }
+    f_close(&handle);
+    return true;
+#else
+    lfs_t *fs = (lfs_t *)GetFsObj();
+    lfs_file_t handle;
+    if (lfs_file_open(fs, &handle, (const char *)dest, LFS_O_RDONLY) != 0) {
+        return false;
+    }
+    lfs_file_close(fs, &handle);
+    return true;
+#endif
 }
 
 int Bfile_OpenFile_OS(unsigned short *pFile, int mode) {
-    //path_replace((char *)pFile);
-    char *c_path = (char *)pFile;
-    printf("open[%d]:%s\n", mode, (char *)c_path);
-
-    #if FS_TYPE == FS_FATFS
-
-    FIL *handle = (FIL *)pvPortMalloc(sizeof(FIL));
-    FRESULT fr;
-    if(handle == NULL)
-    {
+    if (pFile == NULL) {
         return -1;
     }
-    fr = f_open(handle, c_path, mode == _OPENMODE_READ ? (FA_OPEN_EXISTING | FA_READ) : (FA_OPEN_EXISTING | FA_READ | FA_WRITE));
-    if(fr != FR_OK)
-    {
-        printf("f_open:[%s]:err:%d,%d\n",c_path,fr,mode);
+    const char *c_path = (const char *)pFile;
+
+#if FS_TYPE == FS_FATFS
+    FIL *handle = (FIL *)pvPortMalloc(sizeof(FIL));
+    if (handle == NULL) {
+        return -1;
+    }
+    BYTE fmode = (mode == _OPENMODE_READ)
+                     ? (FA_OPEN_EXISTING | FA_READ)
+                     : (FA_OPEN_EXISTING | FA_READ | FA_WRITE);
+    FRESULT fr = f_open(handle, c_path, fmode);
+    if (fr != FR_OK) {
         vPortFree(handle);
         return -1;
     }
     return (int)handle;
-    #else
-        lfs *fs = (lfs *)GetFsObj();
-        lfs_file_t *handle = (lfs_file_t *)pvPortMalloc(sizeof(lfs_file_t));
-        memset(handle, 0, sizeof(lfs_file_t));
-        int fr;
-        if(handle == NULL)
-        {
-            return -1;
-        }
-
-        fr = lfs_file_open(fs, handle, (const char *)c_path, _OPENMODE_READ ? (LFS_O_RDONLY) : (LFS_O_RDWR));
-        printf("open res:%d\n",fr);
-        if(fr)
-        {
-            printf("f_open:[%s]:err:%d,%d\n",c_path,fr,mode);
-            vPortFree(handle);
-            return -1;
-        }
-
+#else
+    lfs_t *fs = (lfs_t *)GetFsObj();
+    lfs_file_t *handle = (lfs_file_t *)pvPortMalloc(sizeof(lfs_file_t));
+    if (handle == NULL) {
+        return -1;
+    }
+    memset(handle, 0, sizeof(lfs_file_t));
+    int fr = lfs_file_open(fs, handle, c_path, (mode == _OPENMODE_READ) ? LFS_O_RDONLY : LFS_O_RDWR);
+    if (fr != 0) {
+        vPortFree(handle);
+        return -1;
+    }
     return (int)handle;
-    #endif
-
-    
+#endif
 }
 
 int Bfile_CreateFile(unsigned short *pFile, int size) {
-    
-    //path_replace((char *)pFile);
-    char *c_path = (char *)pFile;
-    printf("Create[%d]:%s\n", size, (char *)c_path);
+    if (pFile == NULL || size < 0) {
+        return -1;
+    }
+    const char *c_path = (const char *)pFile;
 
-    #if FS_TYPE == FS_FATFS
-
+#if FS_TYPE == FS_FATFS
     FIL *handle = (FIL *)pvPortMalloc(sizeof(FIL));
-    FRESULT fr;
-    if(handle == NULL)
-    {
+    if (handle == NULL) {
         return -1;
     }
-    fr = f_open(handle, c_path, FA_CREATE_NEW | FA_WRITE);
-    if(fr != FR_OK)
-    {
-        printf("Create 1:[%s]:err:%d,%d\n",c_path,fr,size);
+    FRESULT fr = f_open(handle, c_path, FA_CREATE_NEW | FA_WRITE);
+    if (fr != FR_OK) {
         vPortFree(handle);
         return -1;
     }
-    fr = f_expand(handle, size, 1);
-    if(fr != FR_OK)
-    {
-        printf("Create 2:[%s]:err:%d,%d\n",c_path,fr,size);
-        vPortFree(handle);
-        return -1;
+    if (size > 0) {
+        fr = f_expand(handle, (FSIZE_t)size, 1);
+        if (fr != FR_OK) {
+            f_close(handle);
+            vPortFree(handle);
+            return -1;
+        }
     }
-
     f_sync(handle);
     f_close(handle);
     vPortFree(handle);
-
-    #else
-    lfs *fs = (lfs *)GetFsObj();
+#else
+    lfs_t *fs = (lfs_t *)GetFsObj();
     lfs_file_t *handle = (lfs_file_t *)pvPortMalloc(sizeof(lfs_file_t));
-    int fr;
-    if(handle == NULL)
-    {
+    if (handle == NULL) {
         return -1;
     }
-    fr = lfs_file_open(fs, handle, (const char *)c_path, (LFS_O_RDWR | LFS_O_CREAT));
-    if(fr)
-    {
-        printf("Create 1:[%s]:err:%d,%d\n",c_path,fr,size);
+    memset(handle, 0, sizeof(lfs_file_t));
+    int fr = lfs_file_open(fs, handle, c_path, LFS_O_RDWR | LFS_O_CREAT);
+    if (fr != 0) {
         vPortFree(handle);
         return -1;
     }
-    fr = lfs_file_truncate(fs, handle, size);
-    if(fr)
-    {
-        printf("Create 2:[%s]:err:%d,%d\n",c_path,fr,size);
-        vPortFree(handle);
-        return -1;
-    }
-
+    fr = lfs_file_truncate(fs, handle, (lfs_off_t)size);
     lfs_file_close(fs, handle);
     vPortFree(handle);
-    #endif
-
+    if (fr != 0) {
+        return -1;
+    }
+#endif
     return 0;
 }
+
 void Bfile_CloseFile_OS(int hFile) {
-    #if FS_TYPE == FS_FATFS
+    if (hFile <= 0) {
+        return;
+    }
+#if FS_TYPE == FS_FATFS
     FIL *handle = (FIL *)hFile;
     f_sync(handle);
     f_close(handle);
     vPortFree(handle);
-    #else
-    lfs *fs = (lfs *)GetFsObj();
+#else
+    lfs_t *fs = (lfs_t *)GetFsObj();
     lfs_file_t *handle = (lfs_file_t *)hFile;
     lfs_file_close(fs, handle);
     vPortFree(handle);
-    #endif
-
+#endif
 }
 
 void Bfile_WriteFile_OS(int hFile, const char *data, size_t len) {
-    #if FS_TYPE == FS_FATFS
+    if (hFile <= 0 || data == NULL || len == 0U) {
+        return;
+    }
+#if FS_TYPE == FS_FATFS
     FIL *handle = (FIL *)hFile;
-    UINT bw;
-    FRESULT fr;
-
-    if((len == 0))
-    {
-        return;
+    UINT bw = 0;
+    FRESULT fr = f_write(handle, data, (UINT)len, &bw);
+    if (fr != FR_OK) {
+        printf("WR FAIL (%d).\n", (int)fr);
     }
-    printf("WR:%d\n", len);
-    
-    fr = f_write(handle, (char *)data, len, &bw);
-    if(fr != FR_OK)
-    {
-        printf("WR FAIL.\n");
-    }
-
     f_sync(handle);
-
-    #else
-    if((len == 0))
-    {
-        return;
-    }
-    lfs *fs = (lfs *)GetFsObj();
+#else
+    lfs_t *fs = (lfs_t *)GetFsObj();
     lfs_file_t *handle = (lfs_file_t *)hFile;
-    int fr;
-
-    fr = lfs_file_write(fs, handle, data, len);
-    if(fr < 0)
-    {
-        printf("WR FAIL.\n");
+    int fr = lfs_file_write(fs, handle, data, len);
+    if (fr < 0) {
+        printf("WR FAIL (%d).\n", fr);
     }
-
-    #endif
-    //printf("Bfile_WriteFile_OS\n");
+#endif
 }
 
 void Bfile_DeleteEntry(unsigned short *pFile) {
-    #if FS_TYPE == FS_FATFS
-    char *c_path = (char *)pFile;
-    printf("delete:%s\n", c_path);
-    f_unlink(c_path);
-    #else
-    lfs *fs = (lfs *)GetFsObj();
-    lfs_remove(fs, (char *)pFile);
-
-    #endif
+    if (pFile == NULL) {
+        return;
+    }
+#if FS_TYPE == FS_FATFS
+    f_unlink((const char *)pFile);
+#else
+    lfs_t *fs = (lfs_t *)GetFsObj();
+    lfs_remove(fs, (const char *)pFile);
+#endif
 }
 
 int Bfile_ReadFile_OS(int HANDLE, void *buf, int size, int readpos) {
+    if (HANDLE <= 0 || buf == NULL || size < 0) {
+        return -1;
+    }
+    if (size == 0) {
+        return 0;
+    }
+
 #if FS_TYPE == FS_FATFS
     FIL *handle = (FIL *)HANDLE;
-    UINT bw;
-    FRESULT fr;
-    if(!handle)
-    {
-        printf("VOID POINTER!\n");
-    }
-    if(readpos >= 0)
-        fr = f_lseek(handle, readpos);
-    if(fr){
-        printf("f_lseek failed.\n");
-        return -1;
-    }
+    UINT br = 0;
+    FRESULT fr = FR_OK;
 
-    fr = f_read(handle, buf, size, &bw);
-
-    if(fr){
-        printf("f_read failed.\n");
-        return -1;
-    }
-    return bw;
-#else
-    printf("handle:%08x\n", HANDLE);
-
-    lfs *fs = (lfs *)GetFsObj();
-    lfs_file_t *handle = (lfs_file_t *)HANDLE;
-    int fr;
-    
-
-    if(!handle)
-    {
-        printf("VOID POINTER!\n");
-    }
-
-    if(readpos < 0)
-    {
-        //fr = lfs_file_seek(fs, handle, 0 + size - 1, LFS_SEEK_END);
-        fr = 0;
-    }else
-    {
-        fr = lfs_file_seek(fs, handle, readpos, LFS_SEEK_SET);
-    }
-    printf("sz:%d,adr:%d\n",lfs_file_size(fs, handle) , lfs_file_tell(fs, handle));
-    
-    if(fr < 0)
-    {
-        printf("f_lseek failed:%d, %d\n",fr, readpos);
-        return fr;
-    }
-    fr = lfs_file_read(fs, handle, buf, size);
-    if(fr < 0){
-        printf("f_read failed:%d\n", fr);
-    }
-    printf("adr:%d\n", lfs_file_tell(fs, handle));
-    printf("RD:");
-        for(int i = 0; i < size; i ++)
-        {
-            printf("%02x ", ((char *)buf)[i]);
+    if (readpos >= 0) {
+        fr = f_lseek(handle, (FSIZE_t)readpos);
+        if (fr != FR_OK) {
+            return -1;
         }
-        printf("\n");
+    }
 
-    return fr;
+    fr = f_read(handle, buf, (UINT)size, &br);
+    if (fr != FR_OK) {
+        return -1;
+    }
+    return (int)br;
+#else
+    lfs_t *fs = (lfs_t *)GetFsObj();
+    lfs_file_t *handle = (lfs_file_t *)HANDLE;
+    int fr = 0;
 
+    if (readpos >= 0) {
+        fr = lfs_file_seek(fs, handle, readpos, LFS_SEEK_SET);
+        if (fr < 0) {
+            return fr;
+        }
+    }
+    return lfs_file_read(fs, handle, buf, (lfs_size_t)size);
 #endif
 }
 
@@ -811,285 +616,322 @@ int Bfile_ReadFile(int HANDLE, void *buf, int size, int readpos) {
 }
 
 size_t Bfile_GetFileSize_OS(int hFile) {
-    #if FS_TYPE == FS_FATFS
+    if (hFile <= 0) {
+        return 0;
+    }
+#if FS_TYPE == FS_FATFS
     FIL *handle = (FIL *)hFile;
-    return f_size(handle);
-    #else
-    lfs *fs = (lfs *)GetFsObj();
+    return (size_t)f_size(handle);
+#else
+    lfs_t *fs = (lfs_t *)GetFsObj();
     lfs_file_t *handle = (lfs_file_t *)hFile;
-    return lfs_file_size(fs, handle);
-    #endif
+    int sz = lfs_file_size(fs, handle);
+    return (sz > 0) ? (size_t)sz : 0U;
+#endif
 }
 
 #if FS_TYPE == FS_FATFS
-typedef struct findHandle_t
-{
+typedef struct findHandle_t {
     DIR dp;
     FILINFO finfo;
-
-}findHandle_t;
+} findHandle_t;
 #endif
 
 int Bfile_FindFirst(const unsigned short *pathname, int *FindHandle, const unsigned short *foundfile, void *fileinfo) {
+    if (pathname == NULL || FindHandle == NULL || foundfile == NULL || fileinfo == NULL) {
+        if (FindHandle != NULL) {
+            *FindHandle = 0;
+        }
+        return -1;
+    }
 
-    printf("findFirst:%s\n", pathname);
-    #if FS_TYPE == FS_FATFS
-    FRESULT fr;
+#if FS_TYPE == FS_FATFS
     findHandle_t *fh = (findHandle_t *)pvPortMalloc(sizeof(findHandle_t));
-    FILE_INFO *foundfi = (FILE_INFO *)fileinfo;
-
-    if(!fh)
-    {
-        printf("FF failed to open dir[NOMEM]:%s\n",(const char *)pathname);
+    if (fh == NULL) {
         *FindHandle = 0;
         return -1;
     }
-     
+    memset(fh, 0, sizeof(findHandle_t));
 
-    fr = f_findfirst(&fh->dp, &fh->finfo, (const char *)pathname, "*.*");
-    if(fr)
-    {
-        printf("FF failed to open dir[%d]:%s\n", fr, (const char *)pathname);
+    char dirpath[BFILE_PATH_MAX];
+    strlcpy(dirpath, (const char *)pathname, sizeof(dirpath));
+    size_t dlen = strlen(dirpath);
+    while (dlen > 1U && dirpath[dlen - 1U] == '/') {
+        dirpath[--dlen] = '\0';
+    }
+
+    FRESULT fr = f_findfirst(&fh->dp, &fh->finfo, dirpath, "*");
+    if (fr != FR_OK || fh->finfo.fname[0] == '\0') {
+        if (fr == FR_OK) {
+            f_closedir(&fh->dp);
+        }
         vPortFree(fh);
         *FindHandle = 0;
         return -1;
     }
 
+    FILE_INFO *foundfi = (FILE_INFO *)fileinfo;
     *FindHandle = (int)fh;
     foundfi->fsize = fh->finfo.fsize;
-    strcpy((char *)foundfile, fh->finfo.fname);
-
+    strlcpy((char *)foundfile, fh->finfo.fname, BFILE_PATH_MAX);
     return 0;
-    #else
-
-
-    return -1;
-    #endif
-}
-int Bfile_FindNext(int FindHandle, const unsigned short *foundfile, void *fileinfo) {
-
- #if FS_TYPE == FS_FATFS
-    if(!FindHandle)
-    {
-        return -1;
-    }
-
-    findHandle_t *fh = (findHandle_t *)FindHandle;
-    FRESULT fr;
-    FILE_INFO *foundfi = (FILE_INFO *)fileinfo;
-
-    fr = f_findnext(&fh->dp, &fh->finfo);
-    if(fr)
-    {
-        return -1;
-        
-    }
-
-    if(!fh->finfo.fname[0])
-    {
-        return -1;
-    }
-
-    foundfi->fsize = fh->finfo.fsize;
-    strcpy((char *)foundfile, fh->finfo.fname);
-    return 0;
- #else
-
-
+#else
+    *FindHandle = 0;
     return -1;
 #endif
 }
+
+int Bfile_FindNext(int FindHandle, const unsigned short *foundfile, void *fileinfo) {
+#if FS_TYPE == FS_FATFS
+    if (FindHandle <= 0 || foundfile == NULL || fileinfo == NULL) {
+        return -1;
+    }
+
+    findHandle_t *fh = (findHandle_t *)FindHandle;
+    FRESULT fr = f_findnext(&fh->dp, &fh->finfo);
+    if (fr != FR_OK || fh->finfo.fname[0] == '\0') {
+        return -1;
+    }
+
+    FILE_INFO *foundfi = (FILE_INFO *)fileinfo;
+    foundfi->fsize = fh->finfo.fsize;
+    strlcpy((char *)foundfile, fh->finfo.fname, BFILE_PATH_MAX);
+    return 0;
+#else
+    (void)FindHandle;
+    (void)foundfile;
+    (void)fileinfo;
+    return -1;
+#endif
+}
+
 int Bfile_FindClose(int FindHandle) {
- #if FS_TYPE == FS_FATFS    
-    if(!FindHandle)
-    {
+#if FS_TYPE == FS_FATFS
+    if (FindHandle <= 0) {
         return -1;
     }
     findHandle_t *fh = (findHandle_t *)FindHandle;
+    f_closedir(&fh->dp);
     vPortFree(fh);
     return 0;
-
- #else
-
-
+#else
+    (void)FindHandle;
     return -1;
 #endif
-
 }
 
-char memLoad_path_buf[270];
+char memLoad_path_buf[BFILE_PATH_MAX];
+
 void *memory_load(char *adresse) {
-    printf("memLoad:%s\n",adresse);
-    Bfile_StrToName_ncpy((unsigned short *)memLoad_path_buf, (const unsigned char *)adresse, 270);
+    if (adresse == NULL) {
+        return NULL;
+    }
+    Bfile_StrToName_ncpy((unsigned short *)memLoad_path_buf, (const unsigned char *)adresse, (int)sizeof(memLoad_path_buf));
+
 #if FS_TYPE == FS_FATFS
-    
-    FRESULT fr;
     FIL *f = (FIL *)pvPortMalloc(sizeof(FIL));
-    UINT br;
-    fr = f_open(f, memLoad_path_buf, FA_OPEN_EXISTING | FA_READ);
-    if(fr)
-    {
+    if (f == NULL) {
+        return NULL;
+    }
+    FRESULT fr = f_open(f, memLoad_path_buf, FA_OPEN_EXISTING | FA_READ);
+    if (fr != FR_OK) {
         vPortFree(f);
         return NULL;
     }
 
-    int fSize = f_size(f);
-    char *mem;
-    if(fSize)
-    {
-        mem = (char *)pvPortMalloc(fSize);
-        fr = f_read(f, mem, fSize, &br);
-        if(!fr)
-        {
-            vPortFree(mem);
-            vPortFree(f);
-            return NULL;
+    FSIZE_t fSize = f_size(f);
+    char *mem = NULL;
+    if (fSize > 0 && fSize <= (1024U * 1024U)) {
+        mem = (char *)pvPortMalloc((size_t)fSize);
+        if (mem != NULL) {
+            UINT br = 0;
+            fr = f_read(f, mem, (UINT)fSize, &br);
+            if (fr != FR_OK || br != (UINT)fSize) {
+                vPortFree(mem);
+                mem = NULL;
+            }
         }
-        vPortFree(f);
-        return mem;
     }
-    return NULL;
+
+    f_close(f);
+    vPortFree(f);
+    return mem;
 #else
-    lfs *fs = (lfs *)GetFsObj();
-    lfs_file file;
-    int fr;
-    fr = lfs_file_open(fs, &file, memLoad_path_buf, LFS_O_RDONLY);
-    if(fr)
-    {
+    lfs_t *fs = (lfs_t *)GetFsObj();
+    lfs_file_t file;
+    if (lfs_file_open(fs, &file, memLoad_path_buf, LFS_O_RDONLY) != 0) {
         return NULL;
     }
-
     int fSize = lfs_file_size(fs, &file);
-    char *mem;
-    if(fSize)
-    {
-        mem = (char *)pvPortMalloc(fSize);
-        fr = lfs_file_read(fs, &file, mem, fSize);
-        if(!fr)
-        {
-            vPortFree(mem);
-            return NULL;
+    char *mem = NULL;
+    if (fSize > 0 && fSize <= (1024 * 1024)) {
+        mem = (char *)pvPortMalloc((size_t)fSize);
+        if (mem != NULL) {
+            int br = lfs_file_read(fs, &file, mem, (lfs_size_t)fSize);
+            if (br != fSize) {
+                vPortFree(mem);
+                mem = NULL;
+            }
         }
-        lfs_file_close(fs, &file);
-        return mem;
     }
-    return NULL;
-
+    lfs_file_close(fs, &file);
+    return mem;
 #endif
-    
 }
 
 extern "C" {
 
 int Cursor_SetPosition(char column, char row) {
-    //printf("CSP:%d:%d\n", column, row);
     vGL_locateConcur(column, row);
     return 0;
 }
+
 int Cursor_SetFlashStyle(short int flashstyle) {
-    //printf("CSF:%d\n", flashstyle);
+    (void)flashstyle;
     vGL_concurEnable(true);
     return 0;
 }
 
 void Cursor_SetFlashMode(long flashmode) {
-    
-    //vGL_concurEnable(flashmode > 0);
+    (void)flashmode;
 }
+
 void Cursor_SetFlashOff(void) {
     vGL_concurEnable(false);
 }
+
 void Cursor_SetFlashOn(char flash_style) {
+    (void)flash_style;
     vGL_concurEnable(true);
 }
 
-int MB_ElementCount(const char *buf) // like strlen but for the graphical length of multibyte strings
-{
-    // printf("MB_ElementCount:%08x\n",buf);
-    return strlen(buf); // FIXME for UTF8
+int MB_ElementCount(const char *buf) {
+    if (buf == NULL) {
+        return 0;
+    }
+    return (int)strlen(buf);
 }
 
 void SetQuitHandler(void (*callback)(void)) {
     XcasExitCb = callback;
 }
 
+} // extern "C"
 
+bool chkEsc(void) {
+    return vGL_chkEsc();
 }
 
+#define KTIMER_COUNT 6
 
-bool chkEsc(void)
-{   
-    bool ret=vGL_chkEsc();
-    //printf("ckESC:%d\n", ret);
-    return ret;
-}
-
-bool ktimer_start = false;
-
-typedef struct ktimer_t
-{
+typedef struct ktimer_t {
     unsigned int cnt;
     unsigned int period;
     void (*callback)(void);
-}ktimer_t;
+} ktimer_t;
 
-ktimer_t ktimer[6];
+static volatile bool ktimer_start = false;
+static TaskHandle_t g_ktimer_task_handle = NULL;
+static ktimer_t ktimer[KTIMER_COUNT];
 
-void KillTimer(int TimerID)
-{
+void KillTimer(int TimerID) {
+    if (TimerID < 0 || TimerID >= KTIMER_COUNT) {
+        return;
+    }
+    taskENTER_CRITICAL();
     ktimer[TimerID].period = 0;
     ktimer[TimerID].cnt = 0;
     ktimer[TimerID].callback = NULL;
+    taskEXIT_CRITICAL();
 }
 
-void kcas_timer(void *arg)
-{
-
-    for(;;)
-    {
+static void kcas_timer(void *arg) {
+    (void)arg;
+    while (khicasRunning) {
         vTaskDelay(pdMS_TO_TICKS(100));
-        for(int i = 0; i < 6; i++)
-        {
-            if(ktimer[i].period > 0)
-            {
-                ktimer[i].cnt += 100;
+        if (!khicasRunning) {
+            break;
+        }
+        for (int i = 0; i < KTIMER_COUNT; i++) {
+            void (*cb)(void) = NULL;
+            taskENTER_CRITICAL();
+            if (ktimer[i].period > 0U) {
+                ktimer[i].cnt += 100U;
+                if (ktimer[i].cnt >= ktimer[i].period) {
+                    ktimer[i].cnt = 0U;
+                    cb = ktimer[i].callback;
+                }
             }
-
-            if(ktimer[i].cnt > ktimer[i].period)
-            {
-                ktimer[i].cnt = 0;
-                ktimer[i].callback(); 
+            taskEXIT_CRITICAL();
+            if (cb != NULL) {
+                cb();
             }
         }
-
-        if(!khicasRunning)
-        {
-            for(int i = 0; i < 6; i++)
-                KillTimer(i);
-            vTaskDelete(NULL);
-        }
-
-    }
-} 
-
-int SetTimer(int TimerID, int period, void (*callback)(void))
-{
-    if(!ktimer_start){
-        memset(&ktimer, 0, sizeof(ktimer));
-        xTaskCreate(kcas_timer, "khicas ChkTask", 1000, NULL, configMAX_PRIORITIES - 2, NULL);
-        ktimer_start = true;
     }
 
-    if(ktimer[TimerID].period == 0)
-    {
-        ktimer[TimerID].cnt = 0;
-        ktimer[TimerID].period = period;
-        ktimer[TimerID].callback = callback;
-        return TimerID;
-    }else{
+    taskENTER_CRITICAL();
+    memset(ktimer, 0, sizeof(ktimer));
+    g_ktimer_task_handle = NULL;
+    ktimer_start = false;
+    taskEXIT_CRITICAL();
+    vTaskDelete(NULL);
+}
+
+extern "C" void kcas_timer_deinit(void) {
+    khicasRunning = false;
+
+    for (int i = 0; i < 25 && ktimer_start; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    TaskHandle_t h = NULL;
+    taskENTER_CRITICAL();
+    memset(ktimer, 0, sizeof(ktimer));
+    if (ktimer_start && g_ktimer_task_handle != NULL) {
+        h = g_ktimer_task_handle;
+        g_ktimer_task_handle = NULL;
+        ktimer_start = false;
+    }
+    taskEXIT_CRITICAL();
+
+    if (h != NULL) {
+        vTaskDelete(h);
+    }
+}
+
+int SetTimer(int TimerID, int period, void (*callback)(void)) {
+    if (TimerID < 0 || TimerID >= KTIMER_COUNT || period <= 0 || callback == NULL) {
         return -1;
     }
-    return -1;
+
+    bool need_create = false;
+    taskENTER_CRITICAL();
+    if (!ktimer_start) {
+        memset(ktimer, 0, sizeof(ktimer));
+        ktimer_start = true;
+        need_create = true;
+    }
+    taskEXIT_CRITICAL();
+
+    if (need_create) {
+        if (xTaskCreate(kcas_timer, "khicas ChkTask", 1000, NULL,
+                        configMAX_PRIORITIES - 2, &g_ktimer_task_handle) != pdPASS) {
+            taskENTER_CRITICAL();
+            ktimer_start = false;
+            g_ktimer_task_handle = NULL;
+            taskEXIT_CRITICAL();
+            return -1;
+        }
+    }
+
+    int ret = -1;
+    taskENTER_CRITICAL();
+    if (ktimer[TimerID].period == 0U) {
+        ktimer[TimerID].cnt = 0U;
+        ktimer[TimerID].period = (unsigned int)period;
+        ktimer[TimerID].callback = callback;
+        ret = TimerID;
+    }
+    taskEXIT_CRITICAL();
+    return ret;
 }
-
-
