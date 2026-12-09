@@ -312,7 +312,7 @@ extern bool khicasRunning;
 			}
 		}
 	#else
-		lfs *fs = (lfs *)GetFsObj();
+		lfs_t *fs = (lfs_t *)GetFsObj();
 		int fr;
 		fr = lfs_mkdir(fs, "/xcas");
 		if(fr){
@@ -322,9 +322,11 @@ extern bool khicasRunning;
 		 
 	#endif
 		uint32_t getCurStackAdr();
-		printf("KhiCAS STACK ADDR:%08x\n", getCurStackAdr() );
+		printf("KhiCAS STACK ADDR:%08lx\n", (unsigned long)getCurStackAdr() );
 
 		kcas_main(0,0);
+
+		khicasRunning = false;
 
         /*
         context ct;

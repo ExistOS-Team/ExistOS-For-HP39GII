@@ -12,7 +12,7 @@
 #endif
 
 #define DECDEF_LLSWI(ret, name, pars, SWINum)   \
-    ret NAKED name pars;
+    ret name pars;
 
 #ifdef __cplusplus
     extern "C" {

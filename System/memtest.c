@@ -1,120 +1,81 @@
-
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
 
+#define ALLOCATE_BLOCK_SIZE (32768U)
+#define MAX_BLOCK           (32U)
 
-#define ALLOCATE_BLOCK_SIZE (32768)
-#define MAX_BLOCK    (32)
-
-
-
-static uint32_t _randSeed = 1;
-static void testRandSetSeed(uint32_t seed)
-{
-  _randSeed = seed;
+static uint32_t prng_next(uint32_t *state) {
+    uint32_t x = *state;
+    if (x == 0U) {
+        x = 0xA5A55A5AU;
+    }
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
 }
 
-static uint32_t testRand(void)
-{
-    return (_randSeed++)& 0xF8;
-    /*
-    uint32_t value;
-    //Use a linear congruential generator (LCG) to update the state of the PRNG
-    _randSeed *= 1103515245;
-    _randSeed += 12345;
-    value = (_randSeed >> 16) & 0x07FF;
-    _randSeed *= 1103515245;
-    _randSeed += 12345;
-    value <<= 10;
-    value |= (_randSeed >> 16) & 0x03FF;
-    _randSeed *= 1103515245;
-    _randSeed += 12345;
-    value <<= 10;
-    value |= (_randSeed >> 16) & 0x03FF;
-    //Return the random value
-    return value;   
-     */
-}
-
-
-static int blkTestWrite(void *adr)
-{
-    testRandSetSeed((uint32_t)adr);
-    for(int i = 0; i < ALLOCATE_BLOCK_SIZE; i++)
-    {
-        ((uint8_t *)adr)[i] = testRand();
+static int blkTestWrite(void *adr) {
+    uint32_t seed = (uint32_t)(uintptr_t)adr;
+    uint8_t *p = (uint8_t *)adr;
+    for (uint32_t i = 0; i < ALLOCATE_BLOCK_SIZE; i++) {
+        p[i] = (uint8_t)(prng_next(&seed) & 0xFFU);
     }
     return 0;
 }
 
-static void *blkCheck(void *adr)
-{
-    uint8_t tst_val;
-    testRandSetSeed((uint32_t)adr);
-    for(int i = 0; i < ALLOCATE_BLOCK_SIZE; i++)
-    {
-        tst_val = testRand();
-        if(((uint8_t *)adr)[i] != tst_val)
-        {
-            
-            printf("ERROR Detected at: %08x, %02x == %02x\n", &((uint8_t *)adr)[i], tst_val, ((uint8_t *)adr)[i] );
-            return &((uint8_t *)adr)[i];
+static void *blkCheck(void *adr) {
+    uint32_t seed = (uint32_t)(uintptr_t)adr;
+    uint8_t *p = (uint8_t *)adr;
+    for (uint32_t i = 0; i < ALLOCATE_BLOCK_SIZE; i++) {
+        uint8_t expected = (uint8_t)(prng_next(&seed) & 0xFFU);
+        if (p[i] != expected) {
+            printf("ERROR Detected at: %p, expected %02x != got %02x\n",
+                   (void *)&p[i], expected, p[i]);
+            return &p[i];
         }
     }
     return NULL;
 }
 
-
-void memtest(uint32_t testSize)
-{
+void memtest(uint32_t testSize) {
     void *addr[MAX_BLOCK];
 
     uint32_t blks = testSize / ALLOCATE_BLOCK_SIZE;
-    if(blks == 0)
-    {
-        blks++;
+    if (blks == 0U) {
+        blks = 1U;
+    }
+    if (blks > MAX_BLOCK) {
+        blks = MAX_BLOCK;
     }
 
-    for(int i = 0 ; i < blks; i++)
-    {
+    for (uint32_t i = 0; i < blks; i++) {
         addr[i] = malloc(ALLOCATE_BLOCK_SIZE);
-        if(addr[i] == NULL)
-        {
-            printf("Failed to allocate mem block:%d\n", i);
-            for(int j = i - 1; j >= 0; j--)
-            {
-                free(addr[j]);
+        if (addr[i] == NULL) {
+            printf("Failed to allocate mem block:%lu\n", (unsigned long)i);
+            for (uint32_t j = i; j > 0U; j--) {
+                free(addr[j - 1U]);
             }
             return;
         }
     }
 
-    for(int i = 0 ; i < blks; i++)
-    {
+    for (uint32_t i = 0; i < blks; i++) {
         blkTestWrite(addr[i]);
     }
 
-    void *fadr;
-    for(int i = 0 ; i < blks; i++)
-    {
-        fadr = blkCheck(addr[i]);
-        if(fadr)
-        {
-            
+    for (uint32_t i = 0; i < blks; i++) {
+        if (blkCheck(addr[i]) != NULL) {
             break;
         }
     }
 
-    for(int i = 0 ; i < blks; i++)
-    {
+    for (uint32_t i = 0; i < blks; i++) {
         free(addr[i]);
     }
 
     printf("MEMTEST FINISH.\n");
-    return;
 }
-
-
-

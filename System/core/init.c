@@ -1,97 +1,82 @@
-
 #include "SysConf.h"
 #include "timestamp.h"
-#include <sys/types.h>
-#include <stdlib.h>
+#include "sys_llapi.h"
+#include <stdint.h>
 #include <stdbool.h>
-extern unsigned int _sbss;
-extern unsigned int _ebss;
+#include <stddef.h>
+#include <stdlib.h>
+
+extern uint8_t _sbss[];
+extern uint8_t _ebss[];
+
+extern uint32_t __init_data[];
+extern uint32_t __data_start[];
+extern uint32_t __data_end[];
 
 extern void (*__preinit_array_start[])(void) __attribute__((weak));
 extern void (*__preinit_array_end[])(void) __attribute__((weak));
-extern void (*__init_array_start[])(void) __attribute__((weak));
-extern void (*__init_array_end[])(void) __attribute__((weak));
+extern void (*__ctors_start__[])(void) __attribute__((weak));
+extern void (*__ctors_end__[])(void) __attribute__((weak));
+extern void (*__fini_array_start[])(void) __attribute__((weak));
+extern void (*__fini_array_end[])(void) __attribute__((weak));
+
+extern const uint32_t _init[];
 
 bool g_system_in_emulator = false;
 uint32_t g_system_symtab_hash = 0;
 
-void main();
+extern int main(void);
 
-extern unsigned int __init_data;
-extern unsigned int __data_start;
-extern unsigned int __data_end;
+const char __attribute__((section(".sysinfo.data"), used)) system_build_time[] = _TIMEZ_;
 
-
-
-const char __attribute__((section(".sysinfo"))) system_build_time[] = _TIMEZ_;//__DATE__ " " __TIME__;
-extern uint32_t SYSTEM_STACK;
-void volatile _init() __attribute__((section(".init"))) __attribute__((naked));
-void volatile _init() {
-
-    __asm volatile(".word 0xEF5AE0EF");
-    __asm volatile(".word 0xFECDAFDE");
-    __asm volatile(".word 0x00000000");
-    __asm volatile(".word 0x00000000");
-
-    asm ("mov r13, %0" : : "r"((uint32_t)&SYSTEM_STACK));
-
-    //set_r13((uint32_t)&SYSTEM_STACK);
-
-    for (char *i = (char *)&_sbss; i < (char *)&_ebss; i++) {
-        *i = 0; // clear bss
+void _c_init(void) {
+    /* Zero .bss */
+    for (uint8_t *p = _sbss; p < _ebss; p++) {
+        *p = 0;
     }
 
-    uint32_t *pui32Src, *pui32Dest;
-    pui32Src = (uint32_t *)&__init_data;
-    for (pui32Dest =  (uint32_t *)&__data_start; pui32Dest <  (uint32_t *)&__data_end;) {
-        *pui32Dest++ = *pui32Src++;
+    /* Copy initialized .data from vmROM to vmRAM */
+    const uint32_t *src = __init_data;
+    for (uint32_t *dst = __data_start; dst < __data_end; dst++, src++) {
+        *dst = *src;
     }
 
+    /* Read header metadata populated by emulator / sysigner */
+    g_system_in_emulator = (_init[2] != 0U);
+    g_system_symtab_hash = _init[3];
 
-
-    //__libc_init_array();
-
-    typedef void (*pfunc)();
-    extern pfunc __ctors_start__[];
-    extern pfunc __ctors_end__[];
-    pfunc *p;
-    for (p = __ctors_start__; p < __ctors_end__; p++) {
-        (*p)();
+    /* Run preinit_array and global C++ constructors */
+    if (__preinit_array_start != NULL && __preinit_array_end != NULL) {
+        for (void (**fn)(void) = __preinit_array_start; fn < __preinit_array_end; fn++) {
+            if (*fn != NULL) {
+                (*fn)();
+            }
+        }
     }
 
-    g_system_in_emulator = ((uint32_t *)(_init))[2];
-    g_system_symtab_hash = ((uint32_t *)(_init))[3];
+    if (__ctors_start__ != NULL && __ctors_end__ != NULL) {
+        for (void (**fn)(void) = __ctors_start__; fn < __ctors_end__; fn++) {
+            if (*fn != NULL) {
+                (*fn)();
+            }
+        }
+    }
 
-    main();
+    (void)main();
 
-    while (1)
-        ;
+    for (;;) {
+        ll_system_idle();
+    }
 }
-
-extern void (*__fini_array_start[])(void);
-extern void (*__fini_array_end[])(void);
 
 void __libc_fini_array(void) {
-    size_t count;
-    size_t i;
-
-    count = __fini_array_end - __fini_array_start;
-    for (i = count; i > 0; i--)
-        __fini_array_start[i - 1]();
+    if (__fini_array_start == NULL || __fini_array_end == NULL) {
+        return;
+    }
+    size_t count = (size_t)(__fini_array_end - __fini_array_start);
+    for (size_t i = count; i > 0; i--) {
+        if (__fini_array_start[i - 1] != NULL) {
+            __fini_array_start[i - 1]();
+        }
+    }
 }
-
-/*
-void __libc_init_array (void)
-{
-  size_t count;
-  size_t i;
-
-  count = __preinit_array_end - __preinit_array_start;
-  for (i = 0; i < count; i++)
-    __preinit_array_start[i] ();
-
-  count = __init_array_end - __init_array_start;
-  for (i = 0; i < count; i++)
-    __init_array_start[i] ();
-}*/
-

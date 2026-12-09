@@ -37,6 +37,7 @@ aux_source_directory(./filesystem                                    SYS_SRCS)
 aux_source_directory(./filesystem/fatfs                              SYS_SRCS)
 #aux_source_directory(./filesystem/littlefs                          SYS_SRCS)
 aux_source_directory(./crush                                         SYS_SRCS)
+list(APPEND SYS_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/core/sys_startup.S)
 
 #add_subdirectory(gb)
 #add_subdirectory(KLib)
@@ -49,7 +50,7 @@ add_executable(sys.elf ${SYS_SRCS})
 set(LINKER_SCRIPT 
 ${CMAKE_SOURCE_DIR}/Script/sys_ld.script
 )
-set(LINKER_FLAGS "SHELL:-T${LINKER_SCRIPT} -Wl,--wrap=malloc -Wl,--wrap=free")
+set(LINKER_FLAGS "SHELL:-T${LINKER_SCRIPT}")
 #-Wl,--gc-sections  
 target_link_options(sys.elf PRIVATE ${LINKER_FLAGS}) 
 

@@ -42,7 +42,8 @@ malloc() priority:
 */
 
 
-#define KhiCAS_STACK_SIZE   (24 * 1024)         //(Store in HEAP by malloc();)
+/* 8192 words = 32 KB task stack (adequate for Giac/KhiCAS recursion without exhausting 160 KB SRAM) */
+#define KhiCAS_STACK_SIZE   (8 * 1024)
 
 
 #endif
