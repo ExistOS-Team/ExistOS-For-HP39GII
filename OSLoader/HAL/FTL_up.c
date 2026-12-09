@@ -4,7 +4,7 @@
 
 static mtdInfo_t *pMtdinfo;
 
-static uint8_t PageBuffer[2048] __attribute__((aligned(4)));
+static uint8_t PageBuffer[2048] __attribute__((aligned(32)));
 //static uint8_t CopyBuffer[2048] __attribute__((aligned(4)));
 
 static struct dhara_nand nandDevice;
@@ -18,15 +18,6 @@ static uint32_t ftl_wrt;
 
 PartitionInfo_t *PartitionInfo;
 
-static int _pow(int x, int y) // x^y
-{
-    int res = x;
-    for (int i = 1; i < y; i++) {
-        res = res * x;
-    }
-    return res;
-}
-
 static int _log2(int x) // log2(x)
 {
     int res = 0;
@@ -38,29 +29,63 @@ static int _log2(int x) // log2(x)
     return res;
 }
 
-uint32_t meta;
 int dhara_nand_is_bad(const struct dhara_nand *n, dhara_block_t b) {
-    uint32_t ret;
-    ret = MTD_ReadPhyPageMeta((DATA_START_BLOCK + b) * pMtdinfo->PagesPerBlock, 4, (uint8_t *)&meta);
-    // printf("TEST BAD\n");
-    if ((ret == -1) || (meta == BAD_BLOCK)) {
+    uint8_t meta_buf[4];
+    uint32_t meta_val = 0;
+    int ret;
+    (void)n;
 
-        printf("Found BAD Block:%lu\n", DATA_START_BLOCK + b);
+    ret = MTD_ReadPhyPageMeta((DATA_START_BLOCK + b) * pMtdinfo->PagesPerBlock,
+                              sizeof(meta_buf), meta_buf);
+    if (ret < 0) {
+        printf("Found BAD Block (ECC/IO err):%lu\n", (unsigned long)(DATA_START_BLOCK + b));
         return 1;
     }
+
+    memcpy(&meta_val, meta_buf, sizeof(meta_val));
+    if (meta_val == DATA_BLOCK) {
+        return 0;
+    }
+
+    if (meta_buf[0] != 0xFF) {
+        printf("Found BAD Block:%lu\n", (unsigned long)(DATA_START_BLOCK + b));
+        return 1;
+    }
+
     return 0;
 }
 
 void dhara_nand_mark_bad(const struct dhara_nand *n, dhara_block_t b) {
-    meta = BAD_BLOCK;
-    printf("MARK BAD BLOCK\n");
-    uint8_t *tempbuf = pvPortMalloc(2048);
-    uint8_t *tempmeta = pvPortMalloc(19);
-    MTD_ReadPhyPage((DATA_START_BLOCK + b) * pMtdinfo->PagesPerBlock, 0, 2048, tempbuf);
-    memset(tempmeta, 0, 19);
-    *((uint32_t *)&tempmeta[0]) = BAD_BLOCK;
-    MTD_WritePhyPageWithMeta((DATA_START_BLOCK + b) * pMtdinfo->PagesPerBlock, 4, tempbuf, tempmeta);
-    // MTD_WritePhyPageMeta((DATA_START_BLOCK + b) * _pow(2, n->log2_ppb), 4, (uint8_t *)&meta);
+    uint32_t page_size = pMtdinfo->PageSize_B;
+    uint32_t meta_size = pMtdinfo->MetaSize_B;
+    uint32_t bad_marker = BAD_BLOCK;
+    uint8_t *tempbuf;
+    uint8_t *tempmeta;
+    (void)n;
+
+    printf("MARK BAD BLOCK:%lu\n", (unsigned long)(DATA_START_BLOCK + b));
+    tempbuf = pvPortMalloc(page_size);
+    if (tempbuf == NULL) {
+        return;
+    }
+    tempmeta = pvPortMalloc(meta_size);
+    if (tempmeta == NULL) {
+        vPortFree(tempbuf);
+        return;
+    }
+
+    memset(tempbuf, 0x00, page_size);
+    memset(tempmeta, 0x00, meta_size);
+    memcpy(tempmeta, &bad_marker, sizeof(bad_marker));
+
+    /* Erase block first before programming bad-block marker on page 0 */
+    (void)MTD_ErasePhyBlock(DATA_START_BLOCK + b);
+    (void)MTD_WritePhyPageWithMeta(
+        (DATA_START_BLOCK + b) * pMtdinfo->PagesPerBlock,
+        meta_size,
+        tempbuf,
+        tempmeta);
+
     vPortFree(tempbuf);
     vPortFree(tempmeta);
 }
@@ -68,14 +93,16 @@ void dhara_nand_mark_bad(const struct dhara_nand *n, dhara_block_t b) {
 int dhara_nand_erase(const struct dhara_nand *n, dhara_block_t b,
                      dhara_error_t *err) {
     int ret;
+    (void)n;
+
     ret = MTD_ErasePhyBlock(DATA_START_BLOCK + b);
-    // printf("ERASE ret %d, block:%d\n",ret,b);
-    *err = DHARA_E_NONE;
-    if (ret) {
-        *err = DHARA_E_BAD_BLOCK;
+    dhara_set_error(err, DHARA_E_NONE);
+    if (ret != 0) {
+        dhara_set_error(err, DHARA_E_BAD_BLOCK);
         printf("ERASE ERR\n");
+        return -1;
     }
-    return ret;
+    return 0;
 }
 
 int dhara_nand_prog(const struct dhara_nand *n, dhara_page_t p,
@@ -83,28 +110,28 @@ int dhara_nand_prog(const struct dhara_nand *n, dhara_page_t p,
                     dhara_error_t *err) {
     int ret;
     uint32_t metadata = DATA_BLOCK;
-    // printf("PROG page:%d, data:%p\n",p, data);
-    // ret = MTD_WritePhyPage(p + (DATA_START_BLOCK *  pMtdinfo->PagesPerBlock) , (uint8_t *)data);
+    (void)n;
+
     ret = MTD_WritePhyPageWithMeta(
         p + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock),
-        4,
+        sizeof(metadata),
         (uint8_t *)data,
         (uint8_t *)&metadata);
 
-    // printf("ret %d.PROG page:%d, data:%p\n",ret, p, data);
-    *err = DHARA_E_NONE;
-    if (ret) {
-        *err = DHARA_E_BAD_BLOCK;
+    dhara_set_error(err, DHARA_E_NONE);
+    if (ret != 0) {
+        dhara_set_error(err, DHARA_E_BAD_BLOCK);
         printf("PROG ERR\n");
+        return -1;
     }
 
-    return ret;
+    return 0;
 }
 
 int dhara_nand_is_free(const struct dhara_nand *n, dhara_page_t p) {
     int ret;
-    ret = MTD_ReadPhyPage(p + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock), 0, _pow(2, n->log2_page_size), NULL);
-    // printf("is_free %d\n",ret);
+    ret = MTD_ReadPhyPage(p + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock),
+                          0, (1U << n->log2_page_size), NULL);
     return (ret == 1);
 }
 
@@ -113,20 +140,16 @@ int dhara_nand_read(const struct dhara_nand *n, dhara_page_t p,
                     uint8_t *data,
                     dhara_error_t *err) {
     int ret;
-    // printf("start READ page:%d, offset:%d, len:%d, buff:%p\n", p,offset,length,data);
-    ret = MTD_ReadPhyPage(p + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock), offset, length, data);
+    (void)n;
 
-    // printf("READ END\n");
-    /*
-    for(int i=0;i<64; i++){
-        printf("%02X ", data[i]);
-    }
-    printf("\n");*/
-    *err = DHARA_E_NONE;
+    ret = MTD_ReadPhyPage(p + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock),
+                          offset, length, data);
+
+    dhara_set_error(err, DHARA_E_NONE);
     if (ret < 0) {
-        *err = DHARA_E_ECC;
+        dhara_set_error(err, DHARA_E_ECC);
         printf("READ ERR\n");
-        return ret;
+        return -1;
     }
     return 0;
 }
@@ -134,32 +157,43 @@ int dhara_nand_read(const struct dhara_nand *n, dhara_page_t p,
 int dhara_nand_copy(const struct dhara_nand *n,
                     dhara_page_t src, dhara_page_t dst,
                     dhara_error_t *err) {
-    int ret = 0;
-    // printf("COPY SRC %d dst %d\n",src,dst);
-    /*
-    ret = MTD_CopyPhyPage(src + (DATA_START_BLOCK *  pMtdinfo->PagesPerBlock),
-                          dst + (DATA_START_BLOCK *  pMtdinfo->PagesPerBlock));*/
+    int ret;
+    uint32_t metadata = DATA_BLOCK;
+    uint8_t *CopyBuffer;
+    (void)n;
 
-    uint8_t *CopyBuffer = pvPortMalloc(2048);
+    dhara_set_error(err, DHARA_E_NONE);
 
-    *err = DHARA_E_NONE;
+    CopyBuffer = pvPortMalloc(pMtdinfo->PageSize_B);
+    if (CopyBuffer == NULL) {
+        dhara_set_error(err, DHARA_E_ECC);
+        return -1;
+    }
 
-    ret = MTD_ReadPhyPage(src + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock), 0, pMtdinfo->PageSize_B, (uint8_t *)CopyBuffer);
+    ret = MTD_ReadPhyPage(src + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock),
+                          0, pMtdinfo->PageSize_B, CopyBuffer);
     if (ret < 0) {
-        *err = DHARA_E_ECC;
+        vPortFree(CopyBuffer);
+        dhara_set_error(err, DHARA_E_ECC);
         printf("COPY RD ERR\n");
         return -1;
     }
-    ret = MTD_WritePhyPage(dst + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock), (uint8_t *)CopyBuffer);
 
-    if (ret) {
-        *err = DHARA_E_BAD_BLOCK;
-        printf("COPY WR ERR\n");
-    }
+    ret = MTD_WritePhyPageWithMeta(
+        dst + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock),
+        sizeof(metadata),
+        CopyBuffer,
+        (uint8_t *)&metadata);
 
     vPortFree(CopyBuffer);
 
-    return ret;
+    if (ret != 0) {
+        dhara_set_error(err, DHARA_E_BAD_BLOCK);
+        printf("COPY WR ERR\n");
+        return -1;
+    }
+
+    return 0;
 }
 
 //===================================================================================
@@ -172,7 +206,7 @@ static QueueHandle_t FTL_Operates_Queue;
 
 // static int32_t FTLLockBit = 0;
 
-static bool inited = false;
+static volatile bool inited = false;
 
 static uint32_t max_ftl_pages;
 
@@ -185,19 +219,34 @@ bool FTL_inited() {
 char *testdat;
 
 void FTL_ClearAllSector() {
-    dhara_map_clear(&FTLmap);
+    FTL_Operates newOpa = {0};
+    uint32_t retVal = 0;
+
+    if (!FTL_inited()) {
+        return;
+    }
+
+    newOpa.opa = FTL_CLEAR_ALL;
+    newOpa.task = xTaskGetCurrentTaskHandle();
+    xTaskNotifyStateClear(NULL);
+    xQueueSend(FTL_Operates_Queue, &newOpa, portMAX_DELAY);
+    xTaskNotifyWait(0, 0xFFFFFFFF, &retVal, portMAX_DELAY);
 }
 
 int FTL_MapInit() {
     dhara_error_t err;
     int ret;
     dhara_map_init(&FTLmap, &nandDevice, PageBuffer, GC_RATIO);
-    err = 0;
+    err = DHARA_E_NONE;
     ret = dhara_map_resume(&FTLmap, &err);
     INFO("Resume FTL: %d\n", ret);
 
     max_ftl_pages = dhara_map_capacity(&FTLmap);
-    INFO("FTL capacity %ld/%ld (%ld K/ %ld K)\n", dhara_map_size(&FTLmap), max_ftl_pages, dhara_map_size(&FTLmap) * pMtdinfo->PageSize_B / 1024, dhara_map_capacity(&FTLmap) * pMtdinfo->PageSize_B / 1024);
+    INFO("FTL capacity %lu/%lu (%lu K/ %lu K)\n",
+         (unsigned long)dhara_map_size(&FTLmap),
+         (unsigned long)max_ftl_pages,
+         (unsigned long)(dhara_map_size(&FTLmap) * pMtdinfo->PageSize_B / 1024),
+         (unsigned long)(dhara_map_capacity(&FTLmap) * pMtdinfo->PageSize_B / 1024));
 
     return ret;
 }
@@ -206,35 +255,29 @@ int FTL_init() {
     int ret;
 
     FTL_Operates_Queue = xQueueCreate(32, sizeof(FTL_Operates));
-    // FTLLockEventGroup = xEventGroupCreate();
+    if (FTL_Operates_Queue == NULL) {
+        return -1;
+    }
 
     while (!MTD_isDeviceInited()) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 
     pMtdinfo = MTD_getDeviceInfo();
+    if (pMtdinfo == NULL || pMtdinfo->Blocks <= DATA_START_BLOCK ||
+        pMtdinfo->PageSize_B == 0 || pMtdinfo->PagesPerBlock == 0) {
+        return -1;
+    }
 
     nandDevice.num_blocks = pMtdinfo->Blocks - DATA_START_BLOCK;
     nandDevice.log2_page_size = _log2(pMtdinfo->PageSize_B);
     nandDevice.log2_ppb = _log2(pMtdinfo->PagesPerBlock);
 
-    INFO("FTL num_blocks:%d\n", nandDevice.num_blocks);
-    INFO("FTL log2_page_size:%d\n", nandDevice.log2_page_size);
-    INFO("FTL log2_ppb:%d\n", nandDevice.log2_ppb);
+    INFO("FTL num_blocks:%u\n", nandDevice.num_blocks);
+    INFO("FTL log2_page_size:%u\n", nandDevice.log2_page_size);
+    INFO("FTL log2_ppb:%u\n", nandDevice.log2_ppb);
 
     ret = FTL_MapInit();
-
-    // err = 0;
-    // ret = dhara_map_sync(&FTLmap, &err);
-    // INFO("Sync FTL: %d,%s\n",ret,dhara_strerror(err));
-
-    /*
-        FTLLockBit = 0;
-        for(int i=0; i<(sizeof(FTLStatusBuf) / sizeof(int32_t)); i++){
-            FTLStatusBuf[i] = -5;
-        }
-        pFTLStatus = 0;
-    */
 
     inited = true;
 
@@ -244,17 +287,25 @@ int FTL_init() {
 void FTL_task() {
     dhara_error_t err;
     int ret = 0;
+
+    while (FTL_Operates_Queue == NULL) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
     while (1) {
         if (xQueueReceive(FTL_Operates_Queue, &curOpa, portMAX_DELAY) == pdTRUE) {
+            ret = 0;
+            err = DHARA_E_NONE;
+
             switch (curOpa.opa) {
             case FTL_SECTOR_READ:
-                for (int i = 0; i < curOpa.num; i++) {
+                for (uint32_t i = 0; i < curOpa.num; i++) {
                     #ifdef PR_FTL_TIMING_STATUS
                     ftl_rdt = HW_DIGCTL_MICROSECONDS_RD();
                     #endif
                     ret = dhara_map_read(&FTLmap, curOpa.sector++, curOpa.buf, &err);
                     #ifdef PR_FTL_TIMING_STATUS
-                    INFO("frd=%ld\n",HW_DIGCTL_MICROSECONDS_RD() - ftl_rdt);
+                    INFO("frd=%ld\n", HW_DIGCTL_MICROSECONDS_RD() - ftl_rdt);
                     #endif
                     curOpa.buf += pMtdinfo->PageSize_B;
                     if (ret) {
@@ -262,18 +313,17 @@ void FTL_task() {
                         break;
                     }
                 }
-                //*curOpa.StatusBuf = ret;
-                xTaskNotify(curOpa.task, ret, eSetValueWithOverwrite);
+                xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
                 break;
 
             case FTL_SECTOR_WRITE:
-                for (int i = 0; i < curOpa.num; i++) {
+                for (uint32_t i = 0; i < curOpa.num; i++) {
                     #ifdef PR_FTL_TIMING_STATUS
                     ftl_wrt = HW_DIGCTL_MICROSECONDS_RD();
                     #endif
                     ret = dhara_map_write(&FTLmap, curOpa.sector++, curOpa.buf, &err);
                     #ifdef PR_FTL_TIMING_STATUS
-                    INFO("fwr=%ld\n",HW_DIGCTL_MICROSECONDS_RD() - ftl_wrt);
+                    INFO("fwr=%ld\n", HW_DIGCTL_MICROSECONDS_RD() - ftl_wrt);
                     #endif
                     curOpa.buf += pMtdinfo->PageSize_B;
                     if (ret) {
@@ -281,15 +331,12 @@ void FTL_task() {
                         break;
                     }
                 }
-
-                //*curOpa.StatusBuf = ret;
-                xTaskNotify(curOpa.task, ret, eSetValueWithOverwrite);
+                xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
                 break;
 
             case FTL_SECTOR_TRIM:
                 ret = dhara_map_trim(&FTLmap, curOpa.sector, &err);
-                //*curOpa.StatusBuf = ret;
-                xTaskNotify(curOpa.task, ret, eSetValueWithOverwrite);
+                xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
                 break;
 
             case FTL_SYNC:
@@ -297,39 +344,57 @@ void FTL_task() {
                 if (ret) {
                     FTL_WARN("FTL SYNC FAIL:%d,%s\n", ret, dhara_strerror(err));
                 }
-                //*curOpa.StatusBuf = ret;
-                xTaskNotify(curOpa.task, ret, eSetValueWithOverwrite);
+                xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
+                break;
+
+            case FTL_CLEAR_ALL:
+                dhara_map_clear(&FTLmap);
+                xTaskNotify(curOpa.task, 0, eSetValueWithOverwrite);
                 break;
 
             default:
+                if (curOpa.task != NULL) {
+                    xTaskNotify(curOpa.task, (uint32_t)-1, eSetValueWithOverwrite);
+                }
                 break;
             }
-
-            // xEventGroupSetBits(FTLLockEventGroup , (1 << curOpa.BLock));
         }
     }
 }
 
 int FTL_GetSectorCount() {
-    return dhara_map_capacity(&FTLmap);
+    if (!FTL_inited()) {
+        return 0;
+    }
+    return (int)dhara_map_capacity(&FTLmap);
 }
 
 int FTL_GetSectorSize() {
-    return pMtdinfo->PageSize_B;
+    if (!FTL_inited() || pMtdinfo == NULL) {
+        return 0;
+    }
+    return (int)pMtdinfo->PageSize_B;
 }
 
 int FTL_ReadSector(uint32_t sector, uint32_t num, uint8_t *buf) {
+    FTL_Operates newOpa = {0};
+    int retVal = -1;
+    uint32_t cap;
 
-    FTL_Operates newOpa;
-    int retVal;
     if (!FTL_inited()) {
         INFO("FTL Not Inited.\n");
         return -1;
     }
 
-    if (sector + num > max_ftl_pages) {
-        INFO("sector + num > max_ftl_pages, %ld, %ld, %ld\n", sector, num, max_ftl_pages);
+    cap = dhara_map_capacity(&FTLmap);
+    if (buf == NULL || sector > cap || num > cap - sector) {
+        INFO("FTL read out of range: sector=%lu, num=%lu, cap=%lu\n",
+             (unsigned long)sector, (unsigned long)num, (unsigned long)cap);
         return -1;
+    }
+
+    if (num == 0) {
+        return 0;
     }
 
     newOpa.opa = FTL_SECTOR_READ;
@@ -346,90 +411,77 @@ int FTL_ReadSector(uint32_t sector, uint32_t num, uint8_t *buf) {
 }
 
 int FTL_WriteSector(uint32_t sector, uint32_t num, uint8_t *buf) {
-    FTL_Operates newOpa;
-    int retVal;
+    FTL_Operates newOpa = {0};
+    int retVal = -1;
+    uint32_t cap;
+
     if (!FTL_inited()) {
         return -1;
     }
 
-    if (sector + num > max_ftl_pages) {
+    cap = dhara_map_capacity(&FTLmap);
+    if (buf == NULL || sector > cap || num > cap - sector) {
         return -1;
+    }
+
+    if (num == 0) {
+        return 0;
     }
 
     newOpa.opa = FTL_SECTOR_WRITE;
     newOpa.sector = sector;
     newOpa.num = num;
     newOpa.buf = buf;
-    // newOpa.BLock = FTL_getLock();
-    // newOpa.StatusBuf = FTL_GetStatusBuf();
     newOpa.task = xTaskGetCurrentTaskHandle();
     xTaskNotifyStateClear(NULL);
     xQueueSend(FTL_Operates_Queue, &newOpa, portMAX_DELAY);
-    /*
-        xEventGroupWaitBits(FTLLockEventGroup, (1 << newOpa.BLock), pdTRUE, pdFALSE, portMAX_DELAY);
-        retVal = *newOpa.StatusBuf;
-        *newOpa.StatusBuf = -5;
-        */
+
     xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
 
     return retVal;
 }
 
 int FTL_TrimSector(uint32_t sector) {
-    FTL_Operates newOpa;
-    int retVal;
+    FTL_Operates newOpa = {0};
+    int retVal = -1;
+    uint32_t cap;
+
     if (!FTL_inited()) {
         INFO("FTL Not Inited.\n");
         return -1;
     }
 
+    cap = dhara_map_capacity(&FTLmap);
+    if (sector >= cap) {
+        return -1;
+    }
+
     newOpa.opa = FTL_SECTOR_TRIM;
     newOpa.sector = sector;
-
-    // newOpa.BLock = FTL_getLock();
-    // newOpa.StatusBuf = FTL_GetStatusBuf();
     newOpa.task = xTaskGetCurrentTaskHandle();
 
     xTaskNotifyStateClear(NULL);
     xQueueSend(FTL_Operates_Queue, &newOpa, portMAX_DELAY);
 
-    /*
-        xEventGroupWaitBits(FTLLockEventGroup, (1 << newOpa.BLock), pdTRUE, pdFALSE, portMAX_DELAY);
-        retVal = *newOpa.StatusBuf;
-        *newOpa.StatusBuf = -5;
-        */
     xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
     return retVal;
 }
 
 int FTL_Sync() {
-    //FTL_Operates newOpa;
-    dhara_error_t err;
-    int ret;
+    FTL_Operates newOpa = {0};
+    int retVal = -1;
 
-    int retVal;
     if (!FTL_inited()) {
         return -1;
     }
 
-    ret = dhara_map_sync(&FTLmap, &err);
-    if (ret) {
-        FTL_WARN("FTL SYNC FAIL:%d,%s\n", ret, dhara_strerror(err));
-    }
+    newOpa.opa = FTL_SYNC;
+    newOpa.task = xTaskGetCurrentTaskHandle();
+    xTaskNotifyStateClear(NULL);
+    xQueueSend(FTL_Operates_Queue, &newOpa, portMAX_DELAY);
+
+    xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
     INFO("Sync.\n");
-    return ret;
-
-    /*
-        newOpa.opa = FTL_SYNC;
-        newOpa.task = xTaskGetCurrentTaskHandle();
-        //newOpa.BLock = FTL_getLock();
-        //newOpa.StatusBuf = FTL_GetStatusBuf();
-        xTaskNotifyStateClear(NULL);
-        xQueueSend(FTL_Operates_Queue, &newOpa, portMAX_DELAY);
-
-
-        xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
-    */
 
     return retVal;
 }

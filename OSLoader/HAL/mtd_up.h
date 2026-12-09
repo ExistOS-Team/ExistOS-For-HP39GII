@@ -57,6 +57,7 @@ uint8_t *portMTDGetMetaData(void);
 void portMTDWritePageMeta(uint32_t page, uint8_t *buf, uint8_t *metaBuf);
 
 void portMTDCopyPage(uint32_t src, uint32_t dst);
+void portMTDReset(void);
 
 bool MTD_upOpaFin(uint32_t eccResult);
 

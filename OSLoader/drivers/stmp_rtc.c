@@ -1,44 +1,69 @@
-
-
+#include <stdbool.h>
+#include <stdint.h>
 
 #include "regsrtc.h"
-
 #include "rtc_up.h"
 
+#define RTC_SYNC_TIMEOUT_LOOPS  100000U
 
-void portRTC_init()
+static bool rtc_wait_new_regs(void)
 {
-    while(HW_RTC_STAT.B.NEW_REGS);
+    uint32_t timeout = RTC_SYNC_TIMEOUT_LOOPS;
 
-    HW_RTC_PERSISTENT0.B.XTAL32KHZ_PWRUP = 1;
-
-    while(HW_RTC_STAT.B.NEW_REGS);
-
-    HW_RTC_PERSISTENT0.B.CLOCKSOURCE = 1;
-
-    while(HW_RTC_STAT.B.NEW_REGS);
-
-    HW_RTC_PERSISTENT0.B.AUTO_RESTART = 0;
-
-    while(HW_RTC_STAT.B.NEW_REGS);
-
-    HW_RTC_PERSISTENT0.B.DISABLE_PSWITCH = 1;
-
-    while(HW_RTC_STAT.B.NEW_REGS);
-
-
-
+    while (HW_RTC_STAT.B.NEW_REGS != 0U) {
+        if (--timeout == 0U) {
+            return false;
+        }
+    }
+    return true;
 }
 
-uint32_t rtc_get_seconds()
+static bool rtc_wait_stale_regs(void)
 {
-    return HW_RTC_SECONDS.B.COUNT;
+    uint32_t timeout = RTC_SYNC_TIMEOUT_LOOPS;
+
+    while (HW_RTC_STAT.B.STALE_REGS != 0U) {
+        if (--timeout == 0U) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void portRTC_init(void)
+{
+    if (HW_RTC_STAT.B.XTAL32768_PRESENT != 0U) {
+        if (rtc_wait_new_regs()) {
+            HW_RTC_PERSISTENT0_SET(BM_RTC_PERSISTENT0_XTAL32KHZ_PWRUP);
+        }
+        if (rtc_wait_new_regs()) {
+            HW_RTC_PERSISTENT0_SET(BM_RTC_PERSISTENT0_CLOCKSOURCE);
+        }
+    }
+
+    if (rtc_wait_new_regs()) {
+        HW_RTC_PERSISTENT0_CLR(BM_RTC_PERSISTENT0_AUTO_RESTART);
+    }
+
+    if (rtc_wait_new_regs()) {
+        HW_RTC_PERSISTENT0_SET(BM_RTC_PERSISTENT0_DISABLE_PSWITCH);
+    }
+
+    (void)rtc_wait_new_regs();
+}
+
+uint32_t rtc_get_seconds(void)
+{
+    (void)rtc_wait_stale_regs();
+    return HW_RTC_SECONDS_RD();
 }
 
 void rtc_set_seconds(uint32_t s)
 {
-    
-    while(HW_RTC_STAT.B.NEW_REGS);
+    if (!rtc_wait_new_regs()) {
+        return;
+    }
+
     HW_RTC_SECONDS_WR(s);
-    while(HW_RTC_STAT.B.NEW_REGS);
+    (void)rtc_wait_new_regs();
 }

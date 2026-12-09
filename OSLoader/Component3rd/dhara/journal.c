@@ -472,6 +472,11 @@ dhara_page_t dhara_journal_capacity(const struct dhara_journal *j)
 {
 	const dhara_block_t max_bad = j->bb_last > j->bb_current ?
 		j->bb_last : j->bb_current;
+
+	if ((j->nand->num_blocks <= 1) ||
+	    (max_bad >= j->nand->num_blocks - 1))
+		return 0;
+
 	const dhara_block_t good_blocks = j->nand->num_blocks - max_bad - 1;
 	const int log2_cpb = j->nand->log2_ppb - j->log2_ppc;
 	const dhara_page_t good_cps = good_blocks << log2_cpb;
@@ -737,6 +742,17 @@ static int recover_from(struct dhara_journal *j,
 	if (is_aligned(old_head, j->nand->log2_ppb)) {
 		dhara_nand_mark_bad(j->nand, old_head >> j->nand->log2_ppb);
 		return 0;
+	}
+
+	/* Guard against empty journal or root outside failed block */
+	if ((j->root == DHARA_PAGE_NONE) ||
+	    !align_eq(j->root, old_head, j->nand->log2_ppb)) {
+		if (j->root == DHARA_PAGE_NONE)
+			j->tail = j->head;
+		hdr_clear_user(j->page_buf, j->nand->log2_page_size);
+		dhara_nand_mark_bad(j->nand, old_head >> j->nand->log2_ppb);
+		dhara_set_error(err, DHARA_E_RECOVER);
+		return -1;
 	}
 
 	j->recover_root = j->root;
