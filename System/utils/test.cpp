@@ -280,6 +280,7 @@ int kcas_main(int isAppli, unsigned short OptionNum);
 extern "C"{
 extern volatile bool khicasRunning;
 extern void kcas_timer_deinit(void);
+extern uint32_t getCurStackAdr(void);
 #include "SystemFs.h"
 //#include "filesystem/littlefs/lfs.h"
 #include "SysConf.h"
@@ -322,7 +323,6 @@ extern void kcas_timer_deinit(void);
 		}
 		 
 	#endif
-		uint32_t getCurStackAdr();
 		printf("KhiCAS STACK ADDR:%08lx\n", (unsigned long)getCurStackAdr() );
 
 		kcas_main(0,0);

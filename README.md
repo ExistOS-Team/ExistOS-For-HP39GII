@@ -1,6 +1,8 @@
 # [ExistOS-For-HP39GII](https://github.com/Repeerc/LibreCalc-For-HP39GII)
 
-[English readme](./README_en.md)
+[English readme](./README_en.md) | [安全加固与刷机指南 (`refactor/hardening`)](./HARDENING_GUIDE.md)
+
+> **分支说明 (`refactor/hardening`)**：本分支已对核心固件（`tools/*`、`OSLoader`、`System` 核心/FS/UI/KhiCAS）完成深度重构与安全加固（修复 NAND/FTL、电源/时钟、MMU/Cache、RTOS 栈对齐、KhiCAS 内存重叠等隐患），并支持 GCC 10.3 与 GCC 14.2 编译；USB 充电功能已补齐硬件安全联锁且默认编译关闭（`-DEXISTOS_ENABLE_USB_CHARGING=OFF`）。完整的改动说明、编译选项与真机 RAM 冒烟测试/刷写步骤请参阅 **[HARDENING_GUIDE.md](./HARDENING_GUIDE.md)**。
 
 一个开源的 HP39GII 固件项目
 
@@ -140,8 +142,8 @@ cd ExistOS-For-HP39GII
 以下步骤默认假设您已位于本项目根目录。
 
 请注意：
-- `gcc-arm-none-eabi` v10.3 测试通过，从[此处](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2)可获取适用 Linux 的二进制文件
-  - 使用其它版本可能导致 OSLoader 编译后无法运行
+- `gcc-arm-none-eabi` v10.3 为推荐基线版本，从[此处](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2)可获取适用 Linux 的二进制文件
+  - `refactor/hardening` 分支已修复链接脚本、内联汇编及 `naked` 函数问题，亦已验证兼容 `gcc-arm-none-eabi` 14.2（但因 `Libs/*.libcpp` 预编译库基于 GCC 10.3，真机刷写 `ExistOS.sys` 仍推荐使用 GCC 10.3；详见 [HARDENING_GUIDE.md](./HARDENING_GUIDE.md)）
 
 |系统|安装|
 |----|----|
@@ -485,7 +487,9 @@ def f():
 
 ## 实验性功能说明
 
-### 充电功能（未完全测试）
+### 充电功能（默认编译关闭，硬件保护已补齐）
+
+> **安全提示**：在 `refactor/hardening` 分支中，USB 充电已补齐 `STOP_ILIMIT` / `ENABLE_FAULT_DETECT` / VBUS 存在检测及关机/EDB 联锁，但通过 CMake 选项 `EXISTOS_ENABLE_USB_CHARGING`（默认 `OFF`，宏 `CONFIG_ENABLE_USB_CHARGING=0`）**默认在编译期关闭并隐藏 UI 开关**，以防装有不可充碱性电池时误充。如确认仅使用 1.2V NiMH 充电电池，可在配置 CMake 时传入 `-DEXISTOS_ENABLE_USB_CHARGING=ON` 重新编译启用。
 
 目前固件支持通过控制 SoC 内部 DCDC 和线性稳压器从 USB 取电，降压到 1.4V 后输出给电池仓进行充电，因此使用该功能时务必使用可充电电池，以防发生危险。
 
