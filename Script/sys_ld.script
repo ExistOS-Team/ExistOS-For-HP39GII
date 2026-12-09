@@ -31,7 +31,7 @@ SECTIONS
 		KEEP(*(.init.data))
 	} >vmROM
 
- 	.fini_array :
+	.fini_array :
  	{
  	  PROVIDE (__fini_array_start = .);
  	  KEEP (*(SORT_BY_INIT_PRIORITY(.fini_array.*) SORT_BY_INIT_PRIORITY(.dtors.*)))
@@ -39,7 +39,7 @@ SECTIONS
  	  PROVIDE (__fini_array_end = .);
  	} >vmROM
 
-  	.ctors :
+	.ctors :
   	{
 		PROVIDE(__ctors_start__ = .);
 		KEEP (*(SORT(.init_array.*)))
@@ -62,7 +62,7 @@ SECTIONS
 		*(.rodata .rodata.* .gnu.linkonce.r.*)
 		. = ALIGN(4);
 		fonts_hzk_start = .;
-		INCLUDE "../../fonts/fonts_hzk16s.ld"
+		INCLUDE "fonts_hzk16s.ld"
 		fonts_hzk_end = .;
 	} >vmROM
 

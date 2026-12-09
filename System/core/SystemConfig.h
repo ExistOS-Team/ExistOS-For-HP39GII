@@ -11,6 +11,7 @@ extern "C" {
 // 配置文件路径
 #define CONFIG_FILE_PATH     "/existos_config.json"
 #define CONFIG_TMP_FILE_PATH "/existos_config.tmp"
+#define CONFIG_BACKUP_FILE_PATH "/existos_config.bak"
 
 // 配置项默认值
 #define DEFAULT_LANGUAGE        UI_LANG_EN

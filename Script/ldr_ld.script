@@ -67,6 +67,6 @@ SECTIONS
 	. = ALIGN(8);
 	__HEAP_START = .;
 
-	/* Reserve room for mode stacks + minimum runtime heap inside 512 KB SRAM */
-	ASSERT(__HEAP_START < (ORIGIN(SRAM) + LENGTH(SRAM) - 16K), "OSLoader static image exceeds safe SRAM budget")
+	/* Reserve room for mode stacks (0x7DE00..0x80000) + RTOS tasks + runtime heap inside 512 KB SRAM */
+	ASSERT(__HEAP_START < (ORIGIN(SRAM) + LENGTH(SRAM) - 44K), "OSLoader static image exceeds safe SRAM budget")
 }

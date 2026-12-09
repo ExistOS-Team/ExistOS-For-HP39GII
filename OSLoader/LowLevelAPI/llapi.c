@@ -670,10 +670,12 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
 
             case LL_SWI_FLASH_PAGE_TRIM: {
                 int total_sec = FTL_GetSectorCount();
+                int ret = -1;
                 if ((total_sec > FLASH_FTL_DATA_SECTOR) &&
                     (currentCall.para0 < (uint32_t)(total_sec - FLASH_FTL_DATA_SECTOR))) {
-                    (void)FTL_TrimSector(FLASH_FTL_DATA_SECTOR + currentCall.para0);
+                    ret = FTL_TrimSector(FLASH_FTL_DATA_SECTOR + currentCall.para0);
                 }
+                *currentCall.pRet = (uint32_t)ret;
                 break;
             }
 
@@ -690,7 +692,7 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 break;
 
             case LL_SWI_FLASH_SYNC:
-                (void)FTL_Sync();
+                *currentCall.pRet = (uint32_t)FTL_Sync();
                 break;
 
             case LL_SWI_CHARGE_ENABLE: {

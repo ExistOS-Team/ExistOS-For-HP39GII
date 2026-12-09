@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 project(ExistOS-OSLoader VERSION 0.1.0.1)
 
 
-add_link_options(-T ${CMAKE_SOURCE_DIR}/Script/ldr_ld.script -Wl,--gc-sections)
+set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/Script/ldr_ld.script")
 
 SET(CMAKE_EXE_LINKER_FLAGS "-static")
 set(CMAKE_BUILD_TYPE "MinSizeRel") 
@@ -60,6 +60,8 @@ add_subdirectory(Scheduler)
 add_subdirectory(VmMgr)
 
 add_executable(rom.elf ${LOADER_SRCS} ./boot/core/boot_asm.S)
+target_link_options(rom.elf PRIVATE "LINKER:-T,${LINKER_SCRIPT}" "LINKER:--gc-sections")
+set_property(TARGET rom.elf APPEND PROPERTY LINK_DEPENDS "${LINKER_SCRIPT}")
 set_source_files_properties(./boot/core/boot_asm.S PROPERTIES COMPILE_OPTIONS "-marm")
 
 target_compile_options(kernel PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -Os)

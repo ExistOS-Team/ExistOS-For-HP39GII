@@ -29,6 +29,7 @@
 
 #include "FTL_up.h"
 #include "mtd_up.h"
+#include "boot/services/services.h"
 
 #if CFG_TUD_MSC
 
@@ -202,7 +203,13 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16
 }
 
 extern uint32_t CurMount;
-extern uint32_t g_MSC_Configuration;
+extern volatile uint32_t g_MSC_Configuration;
+
+bool tud_msc_is_writable_cb(uint8_t lun) {
+    (void)lun;
+    return g_MSC_Configuration == MSC_CONF_SYS_DATA ||
+           (g_MSC_Configuration == MSC_CONF_OSLOADER_EDB && usb_maintenance_enabled());
+}
 
 // Invoked when received Test Unit Ready command.
 // return true allowing host to read/write this LUN e.g SD card inserted
@@ -258,21 +265,26 @@ void tud_msc_capacity_cb(uint8_t lun, uint32_t *block_count, uint16_t *block_siz
     }
 }
 
-// Invoked when received Start Stop Unit command
-// - Start = 0 : stopped power mode, if load_eject = 1 : unload disk storage
-// - Start = 1 : active mode, if load_eject = 1 : load disk storage
+static bool sync_msc_data(uint8_t lun) {
+    if (g_MSC_Configuration != MSC_CONF_SYS_DATA) {
+        return true;
+    }
+    if (!FTL_inited()) {
+        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+        return false;
+    }
+    if (FTL_Sync() != 0) {
+        tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);
+        return false;
+    }
+    return true;
+}
+
+// START STOP UNIT with start = 0 requests a flush before stop or eject.
 bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject) {
-    (void)lun;
     (void)power_condition;
     (void)load_eject;
-
-    if (!start) {
-        if (g_MSC_Configuration == MSC_CONF_SYS_DATA && FTL_inited()) {
-            FTL_Sync();
-        }
-    }
-
-    return true;
+    return start || sync_msc_data(lun);
 }
 
 extern char *binBuf;
@@ -427,6 +439,10 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
 
     switch (g_MSC_Configuration) {
     case MSC_CONF_OSLOADER_EDB: {
+        if (!usb_maintenance_enabled()) {
+            tud_msc_set_sense(lun, SCSI_SENSE_DATA_PROTECT, 0x27, 0x00);
+            return -1;
+        }
         if (lba >= MSC_EDB_BLOCK_COUNT || offset > MSC_EDB_TOTAL_BYTES || bufsize > MSC_EDB_TOTAL_BYTES) {
             tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
             return -1;
@@ -439,10 +455,10 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
 
         if (lba == 40U && offset == 0U) {
             size_t len = strnlen((const char *)buffer, bufsize - 1U);
-            buffer[len] = '\0';
-            if (len > 0U) {
-                buffer[len - 1U] = '\0';
+            while (len > 0U && (buffer[len - 1U] == '\n' || buffer[len - 1U] == '\r')) {
+                --len;
             }
+            buffer[len] = '\0';
             parseCDCCommand((char *)buffer);
         } else if (lba >= 104U && lba <= 167U) {
             if (binBuf != NULL) {
@@ -525,57 +541,20 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
 // - READ_CAPACITY10, READ_FORMAT_CAPACITY, INQUIRY, MODE_SENSE6, REQUEST_SENSE
 // - READ10 and WRITE10 has their own callbacks
 int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const scsi_cmd[16], void *buffer, uint16_t bufsize) {
-    // read10 & write10 has their own callback and MUST not be handled here
-
-    void const *response = NULL;
-    int32_t resplen = 0;
-
-    // most scsi handled is input
-    bool in_xfer = true;
+    (void)buffer;
+    (void)bufsize;
 
     switch (scsi_cmd[0]) {
     case SCSI_CMD_PREVENT_ALLOW_MEDIUM_REMOVAL:
-        // Host is about to read/write etc ... better not to disconnect disk
-        resplen = 0;
-        break;
+        return 0;
 
     case SCSI_CMD_SYNCHRONIZE_CACHE_10:
-        if (g_MSC_Configuration == MSC_CONF_SYS_DATA) {
-            if (!FTL_inited()) {
-                tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
-                resplen = -1;
-            } else if (FTL_Sync() != 0) {
-                tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);
-                resplen = -1;
-            } else {
-                resplen = 0;
-            }
-        } else {
-            resplen = 0;
-        }
-        break;
+        return sync_msc_data(lun) ? 0 : -1;
 
     default:
-        // Set Sense = Invalid Command Operation
         tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00);
-
-        // negative means error -> tinyusb could stall and/or response with failed status
-        resplen = -1;
-        break;
+        return -1;
     }
-
-    // return resplen must not larger than bufsize
-    if (resplen > (int32_t)bufsize) {
-        resplen = (int32_t)bufsize;
-    }
-
-    if (response && (resplen > 0)) {
-        if (in_xfer) {
-            memcpy(buffer, response, (size_t)resplen);
-        }
-    }
-
-    return resplen;
 }
 
 #endif

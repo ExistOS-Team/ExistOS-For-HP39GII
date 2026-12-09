@@ -213,13 +213,12 @@ bool crash_log_create_file(const crash_log_t *log) {
     }
 
     if (ok) {
-        (void)f_sync(&g_crash_file);
+        ok = f_sync(&g_crash_file) == FR_OK;
     }
     if (f_close(&g_crash_file) != FR_OK) {
         ok = false;
     }
     if (ok) {
-        ll_flash_sync();
         printf("Crash log file created: %s\n", filename);
     }
     return ok;

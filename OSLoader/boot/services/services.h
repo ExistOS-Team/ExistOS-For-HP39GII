@@ -21,6 +21,7 @@ extern volatile bool g_vm_inited;
 
 /* USB service */
 void vTaskTinyUSB(void *pvParameters);
+bool usb_maintenance_enabled(void);
 
 /* MTD service */
 void vMTDSvc(void *pvParameters);

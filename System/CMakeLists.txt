@@ -47,12 +47,13 @@ add_subdirectory(applications/user/khicas)
 
 add_executable(sys.elf ${SYS_SRCS})
 
-set(LINKER_SCRIPT 
-${CMAKE_SOURCE_DIR}/Script/sys_ld.script
-)
-set(LINKER_FLAGS "SHELL:-T${LINKER_SCRIPT}")
-#-Wl,--gc-sections  
-target_link_options(sys.elf PRIVATE ${LINKER_FLAGS}) 
+set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/Script/sys_ld.script")
+set(FONT_DIR "${CMAKE_SOURCE_DIR}/fonts")
+target_link_options(sys.elf PRIVATE
+    "LINKER:-L,${FONT_DIR}"
+    "LINKER:-T,${LINKER_SCRIPT}")
+set_property(TARGET sys.elf APPEND PROPERTY LINK_DEPENDS
+    "${LINKER_SCRIPT}" "${FONT_DIR}/fonts_hzk16s.ld")
 
  
 #target_compile_options(gb PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Ofast)

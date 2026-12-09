@@ -2,7 +2,7 @@
 
 [English readme](./README_en.md) | [安全加固与刷机指南 (`refactor/hardening`)](./HARDENING_GUIDE.md)
 
-> **分支说明 (`refactor/hardening`)**：本分支已对核心固件（`tools/*`、`OSLoader`、`System` 核心/FS/UI/KhiCAS）完成深度重构与安全加固（修复 NAND/FTL、电源/时钟、MMU/Cache、RTOS 栈对齐、KhiCAS 内存重叠等隐患），并支持 GCC 10.3 与 GCC 14.2 编译；USB 充电功能已补齐硬件安全联锁且默认编译关闭（`-DEXISTOS_ENABLE_USB_CHARGING=OFF`）。完整的改动说明、编译选项与真机 RAM 冒烟测试/刷写步骤请参阅 **[HARDENING_GUIDE.md](./HARDENING_GUIDE.md)**。
+> **`refactor/hardening` 分支**覆盖 OSLoader、System、KhiCAS 移植层和宿主机工具。GCC 10.3.1 和 14.2.1 的固件构建及镜像校验均已通过，真机验证待完成。USB 充电默认编译关闭（`-DEXISTOS_ENABLE_USB_CHARGING=OFF`）。使用本分支构建的固件时，刷写前须按住 `F3` 启动 OSLoader 维护模式。[操作步骤](./HARDENING_GUIDE.md#5-真机安全验证与刷写流程hp-39gii) · [修复与验收记录](./HARDENING_GUIDE.md#6-复核修复与验收)
 
 一个开源的 HP39GII 固件项目
 
@@ -31,7 +31,7 @@
 | **[KhiCAS 基本使用](#khicas-的基本使用)** | [基本计算](#基本计算) | [示例 1: 绘图](#示例1-绘图) |
 | | [示例 2: 不定积分](#示例2-不定积分) | [示例 3: 定积分](#示例3-定积分) |
 | | [示例 4: 编程绘制 Logistic 方程映射 Feigenbaum 分岔图](#示例4-编程绘制-logistic-方程映射-feigenbaum-分岔图) | |
-| **[实验性功能](#实验性功能说明)** | [充电功能（未完全测试）](#充电功能未完全测试) | [Emu48 39/48 Saturn 模拟器](#emu48-3948-saturn模拟器) |
+| **[实验性功能](#实验性功能说明)** | [充电功能（默认编译关闭，待真机验证）](#充电功能默认编译关闭待真机验证) | [Emu48 39/48 Saturn 模拟器](#emu48-3948-saturn模拟器) |
 | **[如何卸载并刷回原生系统](#系统卸载并刷回原生系统)** | **[本项目贡献者](#贡献者)** | **[开源许可证](#许可协议)** |
 
 | | 开发者指引 | |
@@ -99,7 +99,7 @@
   - Windows 用户请从[此处](../../raw/main/tools/sbtools_win/sb_loader.exe)下载二进制文件；
   - Linux 用户请从[此处](../../archive/refs/heads/main.zip)下载压缩包并解压，进入 `tools/sbtools/` 目录，用 `make` 编译（无需安装）。
     - 可能需要安装crypto++依赖库才能编译成功，参考[此处](#准备环境)
-    - 您会得到 `sb_loader` 可执行文件。
+    - 您会得到 `sbloader` 可执行文件。
 - EDB（Exist Debug Bridge）：用于刷写固件。
   - Windows 用户请从[此处](../../raw/main/tools/edb.exe)下载二进制文件；
   - Linux 用户请从[此处](https://github.com/ExistOS-Team/edb-unix/archive/refs/heads/master.zip)下载压缩包并解压，使用如下命令编译：
@@ -112,16 +112,13 @@
 
 若您的 HP39gii 上没有安装 ExistOS，请先：
 1. 卸下计算器的所有电池
-2. 按住 `ON/C` 并连接 USB 到电脑
-3. 运行 `sbloader OSLoader.sb`
-  - 计算器将会启动 ExistOS 引导程序，然后将提示找不到系统（如下图），请不要断开计算器电源（USB），继续下面的步骤。
-  - ![OSL Boot](Image/1.png)
+2. 按住 `ON/C` 并连接 USB 到电脑，设备进入 HID 恢复模式后松开 `ON/C`。
+3. 按住 `F3` 运行 `sbloader OSLoader.sb`，直到显示 `USB EDB Maintenance`。保持 USB 连接并继续刷写。
 
-当计算器上已有安装 ExistOS 时：
-1. 连接 USB 到电脑
-2. 运行 `edb -r -f OSLoader.sb 1408 b`
-  - 计算器将重新启动，此步骤会刷入 `OSLoader` 引导程序
-3. 运行 `edb -r -f ExistOS.sys 1984`
+刷写到计算器：
+1. 连接 USB。已安装本分支 OSLoader 的设备应按住 `F3` 启动，等待维护界面出现。
+2. 按住 `F3` 运行 `edb -r -f OSLoader.sb 1408 b`，直到设备重启并再次进入维护界面。
+3. 枚举完成后运行 `edb -r -f ExistOS.sys 1984`
   - 计算器将重新启动，此步骤会刷入 `ExistOS` 主系统
 4. 享受 ExistOS 吧
   - 如果遇到问题，或者有意参与本项目，您可以加入 QQ 群（942419621）。
@@ -190,36 +187,24 @@ _Tips：`pkg-config` 会根据 `/usr/lib/pkgconfig/` 中存放的 `*.pc`文件�
 |系统|安装|
 |----|----|
 |Windows|已经预先编译好，在 `tools` 目录下|
-|Linux|`cd tools/sbtools/ && make`|
-||`cp sb_loader ../`|
-||`cp elftosb ../`|
-||`cd ../../`|
-||`cd Libs/src/micropython-master/ports/eoslib/ && make`|
-||`cd ../../../../../`|
+|Linux|`make -C tools/sbtools`（CMake 直接调用 `tools/sbtools/elftosb` 与 `tools/sbtools/sbloader`）|
 
 编译 EDB：
 |系统|安装|
 |----|----|
 |Windows|已经预先编译好，在 `tools` 目录下|
-|Linux|`cd tools/`|
-||`git clone https://github.com/ExistOS-Team/edb-unix.git`|
-||`cd edb-unix/`|
-||`mkdir build`|
-||`cmake -B build/`|
-||`cmake --build build/`|
-||`cp build/edb ../`|
-||`cd ../../`|
+|Linux|`git submodule update --init tools/edb-unix`|
+||`cmake -S tools/edb-unix -B tools/edb-unix/build`|
+||`cmake --build tools/edb-unix/build`|
+||`cp tools/edb-unix/build/edb tools/edb`|
 
 编译 sys_signer:
 |系统|安装|
 |----|----|
 |Windows|Binary executable in `tools/`|
-|Linux|`cd tools/sys_signer/`|
-||`mkdir build`|
-||`cmake -B build/`|
-||`cmake --build build/`|
-||`cp build/sys_signer ../`
-||`cd ../../`|
+|Linux|`cmake -S tools/sys_signer -B tools/sys_signer/build`|
+||`cmake --build tools/sys_signer/build`|
+||`cp tools/sys_signer/build/sysigner tools/sysigner`|
 
 ### 编译系统
 
@@ -250,7 +235,7 @@ cd build
 
 提示：已安装 ExistOS 的计算器不需要执行此步骤，除非，刷坏了……
 
-OSLoader 是引导程序，用于加载 ExistOS 并提供底层 API 和虚拟内存相关功能，使用下面的命令刷入 OSLoader（需要计算器处在刷写模式）。
+OSLoader 用于启动 ExistOS，并提供底层 API 和虚拟内存。下面的命令从 HID 恢复模式将 OSLoader 加载到 RAM。OSLoader 启动后仍可访问 NAND。测试显示、按键和 USB 时，在加载前按住 `F3`，直到显示 `USB EDB Maintenance`。
 
 要刷写 OSLoader，需要先将计算器完全断电（卸下所有电池），按住 `ON/C` 键不放，之后插入 USB 数据线。
 
@@ -258,10 +243,7 @@ Windows 系统下可以查看设备管理器是否出现一个名为 “USB 输�
 
 ![USBID](Image/0.png)
 
-|系统|安装|
-|----|----|
-|Windows|`ninja sb_flash`|
-|Linux|`make sb_flash`|
+在上一步的 `build/` 目录执行 `cmake --build . --target flash`。
 
 #### OSLoader
 
@@ -270,7 +252,7 @@ Windows 系统下可以查看设备管理器是否出现一个名为 “USB 输�
 |Windows|`ninja edb_flash_loader`|
 |Linux|`make edb_flash_loader`|
 
-刷入 OSLoader 后计算器会自动重启，此时已刷入新的 OSLoader。
+执行刷写前按住 `F3`，并保持到设备自动重启并再次显示维护界面。随后刷入同一次构建的 `ExistOS.sys`。
 
 #### ExistOS
 
@@ -301,7 +283,7 @@ Windows 系统下可以查看设备管理器是否出现一个名为 “USB 输�
 
 ### 初次使用
 
-系统编译和安装完成后，第一次开机将会见到如下系统界面，提示将 Flash 的数据区格式化为 FAT16 格式的文件系统，`ENTER` 点击 OK 开始格式化，大约耗时半分钟。
+空白数据区首次启动时，系统会提示按 `F2` 格式化。出现挂载 I/O 错误时，按 `Enter` 重试或按 `F6` 继续启动。格式化已有数据的设备前，请先备份。
 
 ![Sys1](Image/2.png)
 
@@ -487,9 +469,9 @@ def f():
 
 ## 实验性功能说明
 
-### 充电功能（默认编译关闭，硬件保护已补齐）
+### 充电功能（默认编译关闭，待真机验证）
 
-> **安全提示**：在 `refactor/hardening` 分支中，USB 充电已补齐 `STOP_ILIMIT` / `ENABLE_FAULT_DETECT` / VBUS 存在检测及关机/EDB 联锁，但通过 CMake 选项 `EXISTOS_ENABLE_USB_CHARGING`（默认 `OFF`，宏 `CONFIG_ENABLE_USB_CHARGING=0`）**默认在编译期关闭并隐藏 UI 开关**，以防装有不可充碱性电池时误充。如确认仅使用 1.2V NiMH 充电电池，可在配置 CMake 时传入 `-DEXISTOS_ENABLE_USB_CHARGING=ON` 重新编译启用。
+> **安全提示**：在 `refactor/hardening` 分支中，USB 充电已配置 `STOP_ILIMIT` / `ENABLE_FAULT_DETECT` / VBUS 存在检测及关机/EDB 联锁（真实硬件充电曲线待测），并通过 CMake 选项 `EXISTOS_ENABLE_USB_CHARGING`（默认 `OFF`，宏 `CONFIG_ENABLE_USB_CHARGING=0`）**默认在编译期关闭并隐藏 UI 开关**，以防装有不可充碱性电池时误充。如确认仅使用 1.2V NiMH 充电电池，可在配置 CMake 时传入 `-DEXISTOS_ENABLE_USB_CHARGING=ON` 重新编译启用。
 
 目前固件支持通过控制 SoC 内部 DCDC 和线性稳压器从 USB 取电，降压到 1.4V 后输出给电池仓进行充电，因此使用该功能时务必使用可充电电池，以防发生危险。
 

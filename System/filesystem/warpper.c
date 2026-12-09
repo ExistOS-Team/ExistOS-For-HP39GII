@@ -24,6 +24,7 @@
 
 typedef struct {
     bool in_use;
+    bool append;
     FIL *fp;
 } PosixFdEntry;
 
@@ -35,7 +36,11 @@ static StaticSemaphore_t g_console_mutex_buf;
 
 static void fd_lock(void) {
     if (g_fs_fd_mutex == NULL) {
-        g_fs_fd_mutex = xSemaphoreCreateMutexStatic(&g_fs_fd_mutex_buf);
+        taskENTER_CRITICAL();
+        if (g_fs_fd_mutex == NULL) {
+            g_fs_fd_mutex = xSemaphoreCreateMutexStatic(&g_fs_fd_mutex_buf);
+        }
+        taskEXIT_CRITICAL();
     }
     if (g_fs_fd_mutex != NULL && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
         (void)xSemaphoreTake(g_fs_fd_mutex, portMAX_DELAY);
@@ -50,7 +55,11 @@ static void fd_unlock(void) {
 
 static void console_lock(void) {
     if (g_console_mutex == NULL) {
-        g_console_mutex = xSemaphoreCreateMutexStatic(&g_console_mutex_buf);
+        taskENTER_CRITICAL();
+        if (g_console_mutex == NULL) {
+            g_console_mutex = xSemaphoreCreateMutexStatic(&g_console_mutex_buf);
+        }
+        taskEXIT_CRITICAL();
     }
     if (g_console_mutex != NULL && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
         (void)xSemaphoreTake(g_console_mutex, portMAX_DELAY);
@@ -130,6 +139,13 @@ int _open_r(struct _reent *pReent, const char *file, int flags, int mode) {
         fa_mode |= FA_WRITE;
     } else if (acc == O_RDWR) {
         fa_mode |= (FA_READ | FA_WRITE);
+    } else {
+        set_reent_errno(pReent, EINVAL);
+        return -1;
+    }
+    if ((flags & O_TRUNC) != 0 && (fa_mode & FA_WRITE) == 0) {
+        set_reent_errno(pReent, EINVAL);
+        return -1;
     }
 
     if ((flags & O_CREAT) != 0) {
@@ -144,45 +160,50 @@ int _open_r(struct _reent *pReent, const char *file, int flags, int mode) {
         fa_mode |= FA_OPEN_EXISTING;
     }
 
+    /* Keep the slot available to this caller until the file is ready. */
+    fd_lock();
+    int slot = -1;
+    for (int i = 0; i < POSIX_MAX_FDS; i++) {
+        if (!g_fd_table[i].in_use) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        fd_unlock();
+        set_reent_errno(pReent, EMFILE);
+        return -1;
+    }
+
     FIL *fp = (FIL *)pvPortMalloc(sizeof(FIL));
     if (fp == NULL) {
+        fd_unlock();
         set_reent_errno(pReent, ENOMEM);
         return -1;
     }
 
     FRESULT fr = f_open(fp, file, fa_mode);
+    bool append = (flags & O_APPEND) != 0;
+    if (fr == FR_OK) {
+        if ((flags & O_TRUNC) != 0 && (flags & O_CREAT) == 0) {
+            fr = f_truncate(fp);
+        }
+        if (fr == FR_OK && append) {
+            fr = f_lseek(fp, f_size(fp));
+        }
+        if (fr != FR_OK) {
+            (void)f_close(fp);
+        }
+    }
     if (fr != FR_OK) {
         vPortFree(fp);
+        fd_unlock();
         set_reent_errno(pReent, fresult_to_errno(fr));
         return -1;
     }
 
-    if ((flags & O_TRUNC) != 0 && (flags & O_CREAT) == 0) {
-        (void)f_truncate(fp);
-    }
-    if ((flags & O_APPEND) != 0) {
-        (void)f_lseek(fp, f_size(fp));
-    }
-
-    fd_lock();
-    int slot = -1;
-    for (int i = 0; i < POSIX_MAX_FDS; i++) {
-        if (!g_fd_table[i].in_use) {
-            g_fd_table[i].in_use = true;
-            g_fd_table[i].fp = fp;
-            slot = i;
-            break;
-        }
-    }
+    g_fd_table[slot] = (PosixFdEntry){.in_use = true, .append = append, .fp = fp};
     fd_unlock();
-
-    if (slot < 0) {
-        (void)f_close(fp);
-        vPortFree(fp);
-        set_reent_errno(pReent, EMFILE);
-        return -1;
-    }
-
     return POSIX_FD_BASE + slot;
 }
 
@@ -191,23 +212,18 @@ int _close_r(struct _reent *pReent, int fd) {
         return 0;
     }
 
-    FIL *fp = NULL;
     fd_lock();
     PosixFdEntry *e = get_fd_entry(fd);
-    if (e != NULL) {
-        fp = e->fp;
-        e->fp = NULL;
-        e->in_use = false;
-    }
-    fd_unlock();
-
-    if (fp == NULL) {
+    if (e == NULL) {
+        fd_unlock();
         set_reent_errno(pReent, EBADF);
         return -1;
     }
 
-    FRESULT fr = f_close(fp);
-    vPortFree(fp);
+    FRESULT fr = f_close(e->fp);
+    vPortFree(e->fp);
+    *e = (PosixFdEntry){0};
+    fd_unlock();
     if (fr != FR_OK) {
         set_reent_errno(pReent, fresult_to_errno(fr));
         return -1;
@@ -267,7 +283,10 @@ _ssize_t _write_r(struct _reent *pReent, int fd, const void *buf, size_t nbytes)
         return -1;
     }
     UINT bw = 0;
-    FRESULT fr = f_write(e->fp, buf, (UINT)nbytes, &bw);
+    FRESULT fr = e->append ? f_lseek(e->fp, f_size(e->fp)) : FR_OK;
+    if (fr == FR_OK) {
+        fr = f_write(e->fp, buf, (UINT)nbytes, &bw);
+    }
     fd_unlock();
 
     if (fr != FR_OK) {
@@ -441,12 +460,14 @@ int fsync(int fd) {
         return -1;
     }
     FRESULT fr = f_sync(e->fp);
+    if (fr == FR_OK && ll_flash_sync() != 0) {
+        fr = FR_DISK_ERR;
+    }
     fd_unlock();
 
     if (fr != FR_OK) {
         errno = fresult_to_errno(fr);
         return -1;
     }
-    ll_flash_sync();
     return 0;
 }

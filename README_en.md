@@ -99,7 +99,7 @@ Requires:
     - Install `crypto++` library. Following the "Install dependencies" section [here](#Prerequisites)
     - `cd tools/sbtools/`
     - `make`
-    - Then you will get the executable file `sb_loader`
+    - Then you will get the executable file `sbloader`.
 - EDB (ExistOS Debug Brige): Used to flash firmwares.
   - Windows: Download binary file from [here](../../raw/main/tools/edb.exe).
   - Linux: Download zip file from [here](https://github.com/ExistOS-Team/edb-unix/archive/refs/heads/master.zip) and extract it. Then run the following commands:
@@ -112,18 +112,14 @@ Put the mentioned files to a directory.
 
 If you haven't installed ExistOS on your calculator, please go through this to-do list first:
 1. Remove all batteries from your calculator.
-2. Hold `ON/C` key and connect your calculator to computer via USB cable.
-3. Run command `sbloader OSLoader.sb`
-  - Normally your calculator will boot into the OSLoader, and then a message will show up on the screen. There is no need to unplug the USB cable now. Just continue to do the following steps.
-  - ![OSL Boot](Image/1.png)
+2. Hold `ON/C` while connecting the USB cable. Release the key once the device enters HID recovery mode.
+3. Hold `F3` and run `sbloader OSLoader.sb`. Release `F3` when `USB EDB Maintenance` appears and keep the device connected.
 
-If ExistOS has already been installed on your device:
-1. Connect your calculator to computer via USB cable.
-2. Run command `edb -r -f OSLoader.sb 1408 b` to flash the OSLoader.
-  - Your calculator will reboot automatically.
-3. Run command `edb -r -f ExistOS.sys 1984` to flash the System.
-  - Your calculatr will reboot automatically.
-1. Enjoy ExistOS!
+To flash the firmware:
+1. Connect the calculator via USB. If the device already runs this branch's OSLoader, hold `F3` at startup until the maintenance screen appears.
+2. Hold `F3` and run `edb -r -f OSLoader.sb 1408 b`. Keep holding the key until the device reboots into maintenance mode again.
+3. After the device reconnects, run `edb -r -f ExistOS.sys 1984`. The calculator will reboot automatically.
+4. Enjoy ExistOS!
   - If you are in trouble with the installation or anything else, open an issue or join our Discord server to seek for help.
 
 ## Compiling and Installing
@@ -142,8 +138,7 @@ cd ExistOS-For-HP39GII
 Switch to the root directory of this project first.
 
 Note:
-- `gcc-arm-none-eabi` v10.3 is tested OK. Download binary executable files from [here](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2).
-  - Using other versions of GCC may cause OSLoader to not run.
+- GCC 10.3.1 and GCC 14.2.1 both passed firmware build and image checks on `refactor/hardening`. Hardware validation is pending. Use GCC 10.3.1 for the first hardware test to match the prebuilt KhiCAS libraries. [GCC 10.3.1 Linux download](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2) · [Build results and review findings](./HARDENING_GUIDE.md)
 
 |System|Install|
 |----|----|
@@ -189,36 +184,24 @@ Build `sbtool`:
 |System|Install|
 |----|----|
 |Windows|Pre-compiled executable in `tools/`|
-|Linux|`cd tools/sbtools/ && make`|
-||`cp sb_loader ../`|
-||`cp elftosb ../`|
-||`cd ../../`|
-||`cd Libs/src/micropython-master/ports/eoslib/ && make`|
-||`cd ../../../../../`|
+|Linux|`make -C tools/sbtools` (CMake invokes `tools/sbtools/elftosb` and `tools/sbtools/sbloader` directly)|
 
 Build `EDB`:
 |System|Install|
 |----|----|
 |Windows|Pre-compiled executable in `tools/`|
-|Linux|`cd tools/`|
-||`git clone https://github.com/ExistOS-Team/edb-unix.git`|
-||`cd edb-unix/`|
-||`mkdir build`|
-||`cmake -B build/`|
-||`cmake --build build/`|
-||`cp build/edb ../`|
-||`cd ../../`|
+|Linux|`git submodule update --init tools/edb-unix`|
+||`cmake -S tools/edb-unix -B tools/edb-unix/build`|
+||`cmake --build tools/edb-unix/build`|
+||`cp tools/edb-unix/build/edb tools/edb`|
 
 Build sys_signer:
 |System|Install|
 |----|----|
 |Windows|Pre-compiled executable in `tools/`|
-|Linux|`cd tools/sys_signer/`|
-||`mkdir build`|
-||`cmake -B build/`|
-||`cmake --build build/`|
-||`cp build/sys_signer ../`
-||`cd ../../`|
+|Linux|`cmake -S tools/sys_signer -B tools/sys_signer/build`|
+||`cmake --build tools/sys_signer/build`|
+||`cp tools/sys_signer/build/sysigner tools/sysigner`|
 
 ### Compiling ExistOS
 
@@ -248,7 +231,7 @@ Note: Please install drivers for HP39GII on your own.
 
 You can skip this step if the OSLoader has been installed on your device (unless it's bricked.)
 
-OSLoader boots ExistOS and provides low-level APIs and virtual memory service. Run commands below to load the OSLoader temporarily.
+OSLoader boots ExistOS and provides low-level APIs and virtual memory. The command below loads OSLoader into RAM, where it can still access NAND. For a display, keypad, and USB smoke test, hold `F3` before loading it and release the key when `USB EDB Maintenance` appears. [Hardware test and flashing guide](./HARDENING_GUIDE.md#5-真机安全验证与刷写流程hp-39gii)
 
 Before flashing, power off your calculator completely by removing the batteries, and then plug in USB cable while holding down the `ON/C` key. Then your calculator will enter the flashing mode.
 
@@ -256,10 +239,7 @@ An HID device named "USB Input Device" with the ID of 066F:3770 will show up in 
 
 ![USBID](Image/0.png)
 
-|System|Install|
-|---|---|
-|Windows|`ninja sb_flash`|
-|Linux|`make sb_flash`|
+From the `build/` directory used above, run `cmake --build . --target flash`.
 
 #### OSLoader
 
@@ -268,9 +248,7 @@ An HID device named "USB Input Device" with the ID of 066F:3770 will show up in 
 |Windows|`ninja edb_flash_loader`|
 |Linux|`make edb_flash_loader`|
 
-This will flash OSLoader to the calculator.
-
-Your calculator will reboot automatically.
+Hold `F3` before flashing and keep holding it through the automatic reboot. Once the maintenance screen returns, install the matching System image.
 
 #### ExistOS
 
@@ -303,7 +281,7 @@ Replace ExistOS.sys directly.
 
 ### Booting for the first time
 
-During the first boot after the installation you will see the following dialog, prompting you to format the data section of the flash as FAT16. Press `ENTER` to confirm the operation, which usually takes around 30 seconds.
+On first boot with a blank data partition, press `F2` when prompted to format it. If mounting fails with an I/O error, press `Enter` to retry or `F6` to continue booting. Back up existing data before formatting.
 
 ![Sys1](Image/2.png)
 
@@ -485,6 +463,8 @@ Final output:
 ## About Experimental Features
 
 ### Charging (Not fully tested)
+
+USB charging is disabled by default on `refactor/hardening`. The experimental charging control is available in builds configured with `-DEXISTOS_ENABLE_USB_CHARGING=ON`. Hardware validation is pending. [Charging configuration](./HARDENING_GUIDE.md#12-usb-充电安全策略默认编译关闭)
 
 ExistOS supports controlling the DC-DC and linear regulators inside the SoC to step-down 5V USB voltage, feeding 1.4V to the battery compartment. Make sure you're using rechargable batteries when using this feature to avoid possible danger.
 

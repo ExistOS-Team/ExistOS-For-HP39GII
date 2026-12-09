@@ -54,7 +54,7 @@ DRESULT disk_read(
         return RES_OK;
     }
 
-    return RES_PARERR;
+    return RES_ERROR;
 }
 
 /*-----------------------------------------------------------------------*/
@@ -76,7 +76,7 @@ DRESULT disk_write(
         return RES_OK;
     }
 
-    return RES_PARERR;
+    return RES_ERROR;
 }
 
 #endif
@@ -90,23 +90,24 @@ DRESULT disk_ioctl(
     BYTE cmd,  /* Control code */
     void *buff /* Buffer to send/receive control data */
 ) {
-    DRESULT res;
     DWORD val;
-    int result;
 
     switch (cmd) {
     case CTRL_SYNC:
-        ll_flash_sync();
-        return RES_OK;
+        return ll_flash_sync() == 0 ? RES_OK : RES_ERROR;
     case CTRL_TRIM: {
-        LBA_t *lba = (LBA_t *)buff;
-        uint32_t startLBA, endLBA;
-        startLBA = lba[0];
-        endLBA = lba[1];
-        for (; startLBA <= endLBA; startLBA++) {
-            ll_flash_page_trim(startLBA);
+        const LBA_t *lba = buff;
+        if (lba == NULL || lba[0] > lba[1] || lba[1] >= ll_flash_get_pages()) {
+            return RES_PARERR;
         }
-        return RES_OK;
+        for (LBA_t sector = lba[0]; ; ++sector) {
+            if (ll_flash_page_trim(sector) != 0) {
+                return RES_ERROR;
+            }
+            if (sector == lba[1]) {
+                return RES_OK;
+            }
+        }
     }
     case GET_BLOCK_SIZE:
         *((DWORD *)buff) = 1;

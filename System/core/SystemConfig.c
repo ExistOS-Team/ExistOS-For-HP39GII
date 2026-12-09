@@ -8,6 +8,8 @@
 #include "task.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,13 +21,18 @@
 static SystemConfig g_config = {0};
 static SemaphoreHandle_t g_config_mutex = NULL;
 static StaticSemaphore_t g_config_mutex_buf;
+static bool g_config_needs_sync;
 /* Keep large FIL (~2.1 KB) and JSON buffers off small FreeRTOS task stacks */
 static FIL g_config_file;
 static char g_config_io_buf[1024];
 
 static void config_lock(void) {
     if (g_config_mutex == NULL) {
-        g_config_mutex = xSemaphoreCreateMutexStatic(&g_config_mutex_buf);
+        taskENTER_CRITICAL();
+        if (g_config_mutex == NULL) {
+            g_config_mutex = xSemaphoreCreateMutexStatic(&g_config_mutex_buf);
+        }
+        taskEXIT_CRITICAL();
     }
     if (g_config_mutex != NULL && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
         (void)xSemaphoreTake(g_config_mutex, portMAX_DELAY);
@@ -44,7 +51,7 @@ static int find_json_value(const char *json, const char *key, char *value, int m
     }
 
     char search_key[64];
-    int key_len = snprintf(search_key, sizeof(search_key), "\"%s\":", key);
+    int key_len = snprintf(search_key, sizeof(search_key), "\"%s\"", key);
     if (key_len <= 0 || (size_t)key_len >= sizeof(search_key)) {
         return -1;
     }
@@ -55,6 +62,12 @@ static int find_json_value(const char *json, const char *key, char *value, int m
     }
 
     const char *value_start = key_pos + (size_t)key_len;
+    while (isspace((unsigned char)*value_start)) {
+        value_start++;
+    }
+    if (*value_start++ != ':') {
+        return -1;
+    }
     while (*value_start != '\0' && isspace((unsigned char)*value_start)) {
         value_start++;
     }
@@ -67,7 +80,7 @@ static int find_json_value(const char *json, const char *key, char *value, int m
         }
         size_t len = (size_t)(value_end - value_start);
         if (len >= (size_t)max_len) {
-            len = (size_t)(max_len - 1);
+            return -1;
         }
         memcpy(value, value_start, len);
         value[len] = '\0';
@@ -86,7 +99,7 @@ static int find_json_value(const char *json, const char *key, char *value, int m
             return -1;
         }
         if (len >= (size_t)max_len) {
-            len = (size_t)(max_len - 1);
+            return -1;
         }
         memcpy(value, value_start, len);
         value[len] = '\0';
@@ -111,53 +124,138 @@ void config_init(void) {
     config_load();
 }
 
+static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t *generation) {
+    FRESULT res = f_open(&g_config_file, path, FA_READ);
+    if (res != FR_OK) {
+        return res;
+    }
+
+    FSIZE_t size = f_size(&g_config_file);
+    UINT bytes_read = 0;
+    if (size > 0 && size < sizeof(g_config_io_buf)) {
+        res = f_read(&g_config_file, g_config_io_buf, (UINT)size, &bytes_read);
+    }
+    FRESULT close_res = f_close(&g_config_file);
+    if (res != FR_OK || close_res != FR_OK) {
+        return res != FR_OK ? res : close_res;
+    }
+    if (bytes_read == 0 || bytes_read != size ||
+        memchr(g_config_io_buf, '\0', bytes_read) != NULL) {
+        return FR_INVALID_OBJECT;
+    }
+    g_config_io_buf[bytes_read] = '\0';
+
+    const char *json = g_config_io_buf;
+    while (isspace((unsigned char)*json)) {
+        ++json;
+    }
+    while (bytes_read > 0 && isspace((unsigned char)g_config_io_buf[bytes_read - 1])) {
+        --bytes_read;
+    }
+    if (bytes_read < 2 || *json != '{' || g_config_io_buf[bytes_read - 1] != '}') {
+        return FR_INVALID_OBJECT;
+    }
+
+    char value[32];
+    *generation = 0;
+    bool versioned = find_json_value(json, "generation", value, sizeof(value)) == 0;
+    if (!versioned && strstr(json, "\"generation\"") != NULL) {
+        return FR_INVALID_OBJECT;
+    }
+    if (versioned) {
+        char *end = NULL;
+        errno = 0;
+        unsigned long number = strtoul(value, &end, 10);
+        if (!isdigit((unsigned char)value[0]) || *end != '\0' ||
+            errno == ERANGE || number > UINT32_MAX) {
+            return FR_INVALID_OBJECT;
+        }
+        *generation = (uint32_t)number;
+    }
+
+    unsigned fields = 0;
+    if (find_json_value(json, "language", value, sizeof(value)) == 0) {
+        char *end = NULL;
+        long language = strtol(value, &end, 10);
+        if (end == value || *end != '\0') {
+            return FR_INVALID_OBJECT;
+        }
+        config->language = (language == UI_LANG_EN || language == UI_LANG_CN)
+                               ? (int)language : DEFAULT_LANGUAGE;
+        ++fields;
+    }
+    if (find_json_value(json, "power_save", value, sizeof(value)) == 0) {
+        if (value[0] == '\0' || value[1] != '\0') {
+            return FR_INVALID_OBJECT;
+        }
+        char mode = value[0];
+        config->power_save = (mode == ' ' || mode == 'S' || mode == 'L') ? mode : DEFAULT_POWER_SAVE;
+        ++fields;
+    }
+    if (find_json_value(json, "enable_charge", value, sizeof(value)) == 0) {
+        if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
+            return FR_INVALID_OBJECT;
+        }
+        config->enable_charge = CONFIG_ENABLE_USB_CHARGING && strcmp(value, "true") == 0;
+        ++fields;
+    }
+    if (find_json_value(json, "enable_mem_swap", value, sizeof(value)) == 0) {
+        if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
+            return FR_INVALID_OBJECT;
+        }
+        config->enable_mem_swap = strcmp(value, "true") == 0;
+        ++fields;
+    }
+
+    /* Legacy files may omit settings. A versioned file must be complete. */
+    return fields != 0 && (!versioned || fields == 4) ? FR_OK : FR_INVALID_OBJECT;
+}
+
+static const char *const config_slots[] = {CONFIG_FILE_PATH, CONFIG_BACKUP_FILE_PATH};
+
+static FRESULT read_config_slots(SystemConfig *config, uint32_t *generation, int *latest_slot) {
+    int slot = -1;
+    uint32_t latest = 0;
+    FRESULT error = FR_OK;
+
+    for (int i = 0; i < 2; ++i) {
+        SystemConfig candidate = g_config;
+        uint32_t number;
+        FRESULT res = read_config_file(config_slots[i], &candidate, &number);
+        if (res == FR_OK) {
+            /* Adjacent generations differ by one, including after wraparound. */
+            uint32_t distance = number - latest;
+            if (slot < 0 || (distance != 0 && distance < UINT32_C(0x80000000))) {
+                latest = number;
+                slot = i;
+                if (config != NULL) {
+                    *config = candidate;
+                }
+            }
+        } else if (res != FR_NO_FILE && res != FR_INVALID_OBJECT) {
+            error = res;
+        }
+    }
+    *latest_slot = slot;
+    *generation = latest;
+    return error;
+}
+
 void config_load(void) {
     if (!SystemFSIsMounted()) {
         return;
     }
 
     config_lock();
-    FRESULT res = f_open(&g_config_file, CONFIG_FILE_PATH, FA_READ);
-    if (res != FR_OK) {
-        config_unlock();
-        return;
+    SystemConfig config = g_config;
+    uint32_t generation;
+    int slot;
+    FRESULT res = read_config_slots(&config, &generation, &slot);
+    /* Recover a file staged by firmware that used the old rename protocol. */
+    if (slot >= 0 || (res == FR_OK && read_config_file(CONFIG_TMP_FILE_PATH, &config, &generation) == FR_OK)) {
+        config.dirty = false;
+        g_config = config;
     }
-
-    UINT bytes_read = 0;
-    res = f_read(&g_config_file, g_config_io_buf, sizeof(g_config_io_buf) - 1U, &bytes_read);
-    (void)f_close(&g_config_file);
-
-    if (res != FR_OK) {
-        config_unlock();
-        return;
-    }
-    g_config_io_buf[bytes_read] = '\0';
-
-    char value[32];
-
-    if (find_json_value(g_config_io_buf, "language", value, (int)sizeof(value)) == 0) {
-        int lang = atoi(value);
-        g_config.language = (lang == UI_LANG_EN || lang == UI_LANG_CN) ? lang : DEFAULT_LANGUAGE;
-    }
-
-    if (find_json_value(g_config_io_buf, "power_save", value, (int)sizeof(value)) == 0) {
-        char ps = value[0];
-        g_config.power_save = (ps == ' ' || ps == 'S' || ps == 'L') ? ps : DEFAULT_POWER_SAVE;
-    }
-
-    if (find_json_value(g_config_io_buf, "enable_charge", value, (int)sizeof(value)) == 0) {
-#if CONFIG_ENABLE_USB_CHARGING
-        g_config.enable_charge = (strcmp(value, "true") == 0);
-#else
-        g_config.enable_charge = false;
-#endif
-    }
-
-    if (find_json_value(g_config_io_buf, "enable_mem_swap", value, (int)sizeof(value)) == 0) {
-        g_config.enable_mem_swap = (strcmp(value, "true") == 0);
-    }
-
-    g_config.dirty = false;
     config_unlock();
 }
 
@@ -172,6 +270,18 @@ void config_save(void) {
         return;
     }
 
+    /* A failed save may be visible in FTL before its journal is durable. */
+    if (g_config_needs_sync && ll_flash_sync() != 0) {
+        config_unlock();
+        return;
+    }
+    uint32_t generation;
+    int slot;
+    if (read_config_slots(NULL, &generation, &slot) != FR_OK) {
+        config_unlock();
+        return;
+    }
+
     bool persist_charge = false;
 #if CONFIG_ENABLE_USB_CHARGING
     persist_charge = g_config.enable_charge;
@@ -181,11 +291,13 @@ void config_save(void) {
         g_config_io_buf,
         sizeof(g_config_io_buf),
         "{\n"
+        "  \"generation\": %" PRIu32 ",\n"
         "  \"language\": %d,\n"
         "  \"power_save\": \"%c\",\n"
         "  \"enable_charge\": %s,\n"
         "  \"enable_mem_swap\": %s\n"
         "}\n",
+        generation + 1U,
         g_config.language,
         g_config.power_save,
         persist_charge ? "true" : "false",
@@ -197,8 +309,10 @@ void config_save(void) {
         return;
     }
 
-    /* Atomic save: write temp file -> sync -> close -> replace target */
-    FRESULT res = f_open(&g_config_file, CONFIG_TMP_FILE_PATH, FA_CREATE_ALWAYS | FA_WRITE);
+    /* Rewrite the inactive slot while leaving the latest valid file intact. */
+    const char *path = config_slots[slot == 0 ? 1 : 0];
+    g_config_needs_sync = true;
+    FRESULT res = f_open(&g_config_file, path, FA_CREATE_ALWAYS | FA_WRITE);
     if (res != FR_OK) {
         config_unlock();
         return;
@@ -211,19 +325,9 @@ void config_save(void) {
     }
     FRESULT close_res = f_close(&g_config_file);
 
-    if (res != FR_OK || close_res != FR_OK || bytes_written != (UINT)json_len) {
-        (void)f_unlink(CONFIG_TMP_FILE_PATH);
-        config_unlock();
-        return;
-    }
-
-    (void)f_unlink(CONFIG_FILE_PATH);
-    res = f_rename(CONFIG_TMP_FILE_PATH, CONFIG_FILE_PATH);
-    if (res == FR_OK) {
+    if (res == FR_OK && close_res == FR_OK && bytes_written == (UINT)json_len) {
+        g_config_needs_sync = false;
         g_config.dirty = false;
-        ll_flash_sync();
-    } else {
-        (void)f_unlink(CONFIG_TMP_FILE_PATH);
     }
     config_unlock();
 }

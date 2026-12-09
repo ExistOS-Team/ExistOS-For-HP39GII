@@ -45,11 +45,11 @@
 #endif
 
 /*
- * 280 KB total VM backing pool in SRAM:
- *   160 KB VROM cache + 40 KB VRAM cache + 80 KB ZRAM pool (= 240 KB logical ZRAM).
- * Leaves generous >32 KB OSLoader runtime heap below HEAP_END.
+ * 268 KB total VM backing pool in SRAM:
+ *   160 KB VROM cache + 40 KB VRAM cache + 68 KB ZRAM pool (= 204 KB logical ZRAM).
+ * Leaves ~39 KB total OSLoader heap (~15 KB free after FreeRTOS tasks/queues) below HEAP_END.
  */
-#define TOTAL_MEM_PAGE      (280)
+#define TOTAL_MEM_PAGE      (268)
 
 #if VMRAM_USE_FTL
     #if USE_TINY_PAGE

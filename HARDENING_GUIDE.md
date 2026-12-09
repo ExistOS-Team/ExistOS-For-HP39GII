@@ -2,6 +2,8 @@
 
 本文档记录 `refactor/hardening` 分支（基于上游 `main` @ `af62335` / `build-125`）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）核心固件与宿主机刷机工具链的系统性代码审计、架构重构、安全加固、工具链验证以及真机 RAM 冒烟测试 / Flash 刷写操作指南。
 
+本轮修复覆盖对刷写、文件持久化和构建流程的复核发现。真机启动、存储和充电验证待完成。[修复与验收记录](#6-复核修复与验收)
+
 ---
 
 ## 1. 范围与安全策略
@@ -15,9 +17,9 @@
 > 未启用/已注释的可选模块（`System/emu48`、`System/gb`、`OSLoader/drivers/clockman.c`）保持原样关闭，不纳入本次重构范围。
 
 ### 1.2 USB 充电安全策略（默认编译关闭）
-- **硬件安全联锁已补齐**：`OSLoader/drivers/stmp_power.c` 补齐了 5 V VBUS 存在检测、`HW_POWER_CHARGE.STOP_ILIMIT` 截止电流、`ENABLE_FAULT_DETECT` 故障检测，并在关机/重启/进入 EDB 刷写或拔出 VBUS 时强制关闭充电器。
+- `OSLoader/drivers/stmp_power.c` 配置了 5 V VBUS 检测、`HW_POWER_CHARGE.STOP_ILIMIT` 截止电流和 `ENABLE_FAULT_DETECT` 故障检测，并在关机、重启、进入 EDB 刷写或拔出 VBUS 时关闭充电器。充电行为仍需真机测量。
 - **默认编译期禁用**：根 `CMakeLists.txt` 提供开关 `EXISTOS_ENABLE_USB_CHARGING`（默认 `OFF`，编译宏 `CONFIG_ENABLE_USB_CHARGING=0`）：
-  - `OSLoader` 的 `portEnableCharge()`、`LL_SWI_CHARGE_ENABLE`、`parseCDCCommand()` 均在 `CONFIG_ENABLE_USB_CHARGING == 0` 时拒绝开启并保持硬件充电模块掉电；
+  - `OSLoader` 的 `portChargeEnable()`、`LL_SWI_CHARGE_ENABLE`、`vBatteryMon()` 均在 `CONFIG_ENABLE_USB_CHARGING == 0` 时拒绝开启并保持硬件充电模块掉电；
   - `System` 入口初始化及 `SystemConfig` 加载时强制关闭充电，UI 的 `Status` 页面隐藏/禁用充电复选框，防止装有不可充碱性电池时误操作引发漏液或过热风险。
   - 若确认仅使用 1.2 V NiMH 充电电池且需启用，请在配置 CMake 时显式传入 `-DEXISTOS_ENABLE_USB_CHARGING=ON`。
 
@@ -30,8 +32,8 @@
 | **Phase 0** | 环境、行尾与链接脚本 | 全仓恢复 LF 行尾并新增 `.gitattributes`；根 `CMakeLists.txt` 启用 `ASM` 与 `EXISTOS_ENABLE_USB_CHARGING`；重写 `Script/ldr_ld.script`（声明 512 KB `MEMORY`、补齐 `*(.text.*)`/`*(.rodata.*)`/`*(.data.*)`、静态 SRAM 预算 `ASSERT`，孤儿段 202 → 13）与 `Script/sys_ld.script`（`LOADADDR(.data)`、8 字节对齐 `SYSTEM_STACK`、`*(.text.*)`/`*(.rodata.*)`，孤儿段 21,356 → 19）；移除 `-fdelete-null-pointer-checks`（改为 `-fno-delete-null-pointer-checks`）、关闭 `kernel` LTO、修复静态库 `--start-group` 链接顺序、移除重复 `getentropy.c` 与 `-lrdimon`。 |
 | **Phase 1** | 宿主机刷机与签名工具 | **`edb-unix`**：修复 `do..while` 末尾多擦写 32 KB、`last_block = UINT32_MAX`、`MKNCB` 向上取整 `(fsize+2047)/2048`、刷写中途 `SIGFPE`、POSIX `-1` 转 `bool` 误判、`O_DIRECT` 回退、`ping()` 死等、`pipe/fork/execvp` 替换 `popen`、校验 `edb.flash()` 返回值后再 `reboot()`、异步信号安全 `SIGINT`（通过 10 项 ASan/UBSan 模拟刷写测试）。<br>**`sys_signer`**：修复文件缓冲无 NUL 终止、任意行长解析并跳过未定义符号 `U`/`w`、头魔数校验、全路径 I/O 错误检查，移除 `-static -lstdc++` 和无用 `libelf`。<br>**`sbtools`**：修复 C++17 `std::byte` 冲突、现代 `libcryptopp` 与 `g++` 链接探测、`sbloader` 退出码/参数解析/探测顺序/多设备防误刷/HID 多字节项解析、`elftosb` 与 `sb.c` 边界与错误处理。 |
 | **Phase 2** | OSLoader HAL 与驱动 | **NAND/FTL**：修复三层错误屏蔽（`MASK_AND_REFERENCE_VALUE=0x00010000`、写/擦 DMA 错链地址、Dhara 负错误码）；所有 `*err` 改用 `dhara_set_error()`（消除写穿 `0x00000000` 复位向量）；`FTL_Sync`/`FTL_ClearAllSector` 串行化入队；DMA 完成等待由只写 `INCREMENT_SEMA` 改为 `PHORE`；移除 `probe[16]=0x23` 死锁；同步读 ECC 与 DMA 完成并检查 `STATUS_AUX`；32B 对齐 DMA 缓冲；坏块检测与 Dhara 边界检查（宿主机 Dhara 测试 4/4 通过）。<br>**电源/时钟/LRADC**：修正 `IRQ → LRADC → Power → CLKCtrl` 初始化顺序；修复 `portPowerIRQ` 原子清中断与极性翻转（允许无电池纯 USB 恢复启动）；修复 10 位 `DCFUNCV.VDDD`；原子 `HW_POWER_RESET=0x3E770001`（移除 `PWD_OFF=1`）并在关机/重启前安全 `FTL_Sync()`；时钟切换加临界区并等待 `PLL LOCK`/`BUSY`；回绕安全延时与 LRADC 互斥。<br>**中断/RTC/Timer/UART/音频/stub**：修复 `portEnableIRQ` 越界与按优先级 `portAckIRQ`；移除 ISR 中 `printf`；修正 32,768 Hz TIMROT 重载；修复 `regsapbx.h` 8 通道位掩码与音频双缓冲竞态；修复 `stub.c` `log_buf[512]` 越界、`_sbrk` 溢出及 `__malloc_lock`。<br>**显示/键盘/USB**：消除 `DisplayFlushArea` 栈 UAF；LCDIF 正确等待 `PHORE && AHB && APB` 并修复右边界截断；键盘未选行切高阻并使用 `_SET/_CLR`（消除按键串扰与 3.3V-GND 短路）；修复 MSC `buffer[-1]` 下溢、`binBuf` 1536B 越界、`SYNCHRONIZE_CACHE` 刷盘；移除 `OTGSC_VBUS_DISCHARGE`、补齐 `SETUP_TRIPWIRE` 与 `QHD_MAX=8`。 |
-| **Phase 3** | OSLoader 汇编、VM/MMU、RTOS 与 LLAPI | 新增纯 ARM 汇编 `OSLoader/boot/core/boot_asm.S`（`0x0` 异常向量、D/I-Cache 与 TLB 清理、8B 对齐各模式栈、BSS 清零、含强制 `nop` 的 `arm_restore_context`），彻底消除 OSLoader 中所有 `naked` C 函数；重构 `mmu.c`/`vmMgr.c`/`mapList.c`（修正 CP15 `mrc` 输出约束与 `"memory"` clobber、完整 ARM926EJ-S VIVT D/I-Cache 一致性、首次缺页清零、ZRAM 压缩长度表与 `lzo1x_decompress_safe` + TLSF 互斥锁、`vmMgr_checkUserRangeValid` 拒绝 `< MEMORY_SIZE`）；FreeRTOS `portBYTE_ALIGNMENT=8`、`configCHECK_FOR_STACK_OVERFLOW=2`；支持 ARM+Thumb SWI 解码；补齐全部 LLAPI 用户指针校验与 `EventGroup` 启动服务同步屏障。 |
-| **Phase 4** | System 核心、RTOS、分配器与文件系统 | 新增纯 ARM 汇编 `System/core/sys_startup.S`（精确 16B 头 + `_sys_entry` + `IRQ_ISR` + `SWI_ISR`），消除 `naked` C 函数；修复 `SysIRQ.c`/`port.c`/`portISR.c` 中 `ulCriticalNesting` 在 SWI/IRQ 间丢失、18 字上下文帧一致、Thumb SWI 解码、`vAppExitTrampoline` 任务态退出、移除 ISR `printf`；`KhiCAS_STACK_SIZE` 调为 `8*1024`（32 KB）；移除 `-Wl,--wrap=malloc/free`；实现递归 `__malloc_lock`/`__malloc_unlock` 与受 OSLoader 3 MB `VM_RAM` 上限保护的 `_sbrk_r`；修复 `CrashLog.c` 与 `SystemConfig.c` OOM 递归与静态缓冲、`enable_mem_swap` JSON 解析 `\n` 分隔符及原子保存；统一 `SystemFSInit()` 静态 `FATFS` 挂载时序；补齐 `warpper.c` FatFs POSIX FD 表。 |
+| **Phase 3** | OSLoader 汇编、VM/MMU、RTOS 与 LLAPI | 新增纯 ARM 汇编 `OSLoader/boot/core/boot_asm.S`（`0x0` 异常向量、D/I-Cache 与 TLB 清理、8B 对齐各模式栈、BSS 清零、含强制 `nop` 的 `arm_restore_context`），彻底消除 OSLoader 中所有 `naked` C 函数；重构 `mmu.c`/`vmMgr.c`/`mapList.c`（修正 CP15 `mrc` 输出约束与 `"memory"` clobber、完整 ARM926EJ-S VIVT D/I-Cache 一致性、首次缺页清零、ZRAM 压缩长度表与 `lzo1x_decompress_safe` + TLSF 互斥锁、`vmMgr_checkUserRangeValid` 拒绝 `< MEMORY_SIZE`）；FreeRTOS `portBYTE_ALIGNMENT=8`、`configCHECK_FOR_STACK_OVERFLOW=2`；支持 ARM+Thumb SWI 解码；为多项 LLAPI 调用增加用户内存范围校验，并引入 `EventGroup` 启动服务同步。 |
+| **Phase 4** | System 核心、RTOS、分配器与文件系统 | 新增纯 ARM 汇编 `System/core/sys_startup.S`（精确 16B 头 + `_sys_entry` + `IRQ_ISR` + `SWI_ISR`），消除 `naked` C 函数；修复 `SysIRQ.c`/`port.c`/`portISR.c` 中 `ulCriticalNesting` 在 SWI/IRQ 间丢失、18 字上下文帧一致、Thumb SWI 解码、`vAppExitTrampoline` 任务态退出、移除 ISR `printf`；`KhiCAS_STACK_SIZE` 调为 `8*1024`（32 KB）；移除 `-Wl,--wrap=malloc/free`；实现递归 `__malloc_lock`/`__malloc_unlock` 与受 OSLoader 3 MB `VM_RAM` 上限保护的 `_sbrk_r`；修复 `CrashLog.c` 与 `SystemConfig.c` OOM 递归与静态缓冲、`enable_mem_swap` JSON 解析 `\n` 分隔符，并改用临时文件保存配置（断电恢复待完善）；统一 `SystemFSInit()` 静态 `FATFS` 挂载时序；补齐 `warpper.c` FatFs POSIX FD 表。 |
 | **Phase 5** | UI、KhiCAS 移植层与 `vmRAM` 重叠修复 | **重大内存重叠修复**：反汇编预编译 `Libs/libkcasgui.libcpp` / `Libs/libcas.libcpp` 发现 `kcas_main()` 将 `screen_1bpp`/`tab16`/`tab24`/`tab48` 固定映射于 `0x02000000..0x02007FFF`（共 32 KB），此前 `Script/sys_ld.script` `vmRAM ORIGIN = 0x02004000` 导致 KhiCAS 运行时直接踩坏 `ExistOS.sys` `.data`/`.bss`；现已将 `vmRAM ORIGIN` 上移至 **`0x02008000`** 彻底隔离。<br>**UI**：修复 `UI_Language.h` ODR、`UI_Task` 优先级与协作式挂起/恢复、`UI_Display` 8 象限直线/行裁剪/GBK 边界与 `emergencyBuffer()` 防误释放、`UICore.cpp` 纯 ASCII/UTF-8 编码与文件浏览器内存泄漏/越界、`CONFIG_ENABLE_USB_CHARGING=0` 隐藏充电开关。<br>**KhiCAS 移植层**：`kcasporing_gl.c` 不再 `vPortFree(screen_1bpp)` 且 1bpp 模式下跳过 32.5 KB `virtual_screen` 分配、修复 `orp_Ascii_6x12` 越界与区域裁剪、新增确定性 `vGL_DeInitialize()`、`vGL_getkey()` 休眠降功耗；`khicas_stub.cpp` 修复 `memory_load` 条件反转与泄漏、`Bfile_StrToName_ncpy` 越界、`file_exists` VLA 栈溢出与 `f_close` 泄漏、`Bfile_ReadFile_OS` 未初始化 `fr`、`Bfile_Find*` 目录句柄泄漏、分离 `IsKeyDown`/`GetKey` 修饰键消耗、修复 `SHIFT+ON` 退出后无法二次启动 KhiCAS（新增 `NotifyKhiCASExit()` + `kcas_timer_deinit()` + `vGL_DeInitialize()`）、`Sleep()` 改用 `vTaskDelay`、补齐 `Bdisp_DrawLineVRAM` 直线绘制与定时器并发保护；清理遗留 `.bak` 文件。 |
 
 ---
@@ -42,8 +44,8 @@
 | 地址范围 | 用途 | 备注 |
 | :--- | :--- | :--- |
 | `0x00000000 .. 0x00000043` | `.init.text` ARM 异常向量表与跳转池 | 位于 `OSLoader/boot/core/boot_asm.S` |
-| `0x00000044 .. __HEAP_START` | `.text` + `.rodata` + `.data` + `.bss` | GCC 10.3：`__HEAP_START = 0x000772C0`；GCC 14.2：`0x00077400` |
-| `__HEAP_START .. 0x0007DDFF` | OSLoader 运行时堆（`_sbrk`） | 约 26.5 ~ 27.4 KB 裕量（`HEAP_END = 0x0007DE00`） |
+| `0x00000044 .. __HEAP_START` | `.text` + `.rodata` + `.data` + `.bss` | GCC 10.3：`__HEAP_START = 0x000742C0`；GCC 14.2：`0x00074400` |
+| `__HEAP_START .. 0x0007DDFF` | OSLoader 运行时堆（`_sbrk`） | 约 38.5–38.8 KiB 总堆（14 个 RTOS 任务与队列占用后仍余约 15 KB，`HEAP_END = 0x0007DE00`） |
 | `0x0007DE00 .. 0x0007FFFF` | 各特权模式异常栈（8 字节对齐） | `SYS`/`SVC`/`IRQ`/`FIQ`/`UND`/`ABT` 独立栈，`ABT` 栈顶 `0x00080000` |
 
 ### 3.2 ExistOS.sys 虚拟 RAM 布局（`VM_RAM_BASE = 0x02000000`）
@@ -80,6 +82,7 @@ cmake --build tools/sys_signer/build
 cp tools/sys_signer/build/sysigner tools/sysigner
 
 # 3. edb-unix (Exist Debug Bridge)
+git submodule update --init tools/edb-unix
 cmake -S tools/edb-unix -B tools/edb-unix/build
 cmake --build tools/edb-unix/build
 cp tools/edb-unix/build/edb tools/edb
@@ -95,58 +98,71 @@ cmake --build build -j4
 ```
 > 若仅使用 NiMH 充电电池并明确需要 USB 充电功能，可将 `-DEXISTOS_ENABLE_USB_CHARGING=OFF` 改为 `ON`。
 
+切换 GCC 版本时使用独立构建目录。支持仓库外构建，修改链接脚本或字库后，CMake 会重新链接受影响的固件。
+
 ### 4.3 工具链实测对照（GCC 10.3.1 vs GCC 14.2.1）
-由于 Phase 0/3/4 根除了 `-fdelete-null-pointer-checks`、链接脚本漏段、`mmu.c` 内联汇编约束错误与 `naked` C 函数四类历史问题，本分支已在 **GCC 10.3.1** 与 **Arm GNU Toolchain 14.2.Rel1 (`14.2.1`)**（及 Ubuntu apt `gcc-arm-none-eabi 14.2.1` + `binutils 2.45`）下全部编译、链接、签名并校验通过：
+复核使用 **GCC 10.3.1** 和 **Arm GNU Toolchain 14.2.Rel1（14.2.1）**，每版分别以 `EXISTOS_ENABLE_USB_CHARGING=OFF` 和 `ON` 全量构建。四组 `OSLoader.sb` 均通过 `sbtoelf -n -z -d` 的容器校验，四组 `ExistOS.sys` 的头部魔数和符号表哈希均通过检查。四组 ELF 的 `_sys_entry` 都位于 `0x00100010`，`__data_start` 都位于 `0x02008000`。下表为充电关闭时的产物。
 
-| 工具链 | `rom.elf` (text / data / bss) | `OSLoader` `__HEAP_START` | `sys.elf` (text / data / bss) | `OSLoader.sb` `sbtoelf` 校验 | `ExistOS.sys` 签名头 |
+| 工具链 | `rom.elf` (text / data / bss) | `OSLoader` `__HEAP_START` | `sys.elf` (text / data / bss) | `OSLoader.sb` `sbtoelf` 校验 | `ExistOS.sys` 文件头 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **GCC 10.3.1（推荐刷机）** | `105661 / 2128 / 380336` | `0x000772C0` (~27.4 KB 堆余量) | `5161699 / 4868 / 33664` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 e9be663b` |
-| **GCC 14.2.1 (14.2.Rel1)** | `104401 / 2120 / 381920` | `0x00077400` (~26.5 KB 堆余量) | `5265703 / 6356 / 33336` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 94486ece` |
+| **GCC 10.3.1（推荐刷机）** | `105785 / 1984 / 368064` | `0x000742C0`（约 38.8 KiB 总堆） | `5163379 / 4868 / 33664` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 cd455d57` |
+| **GCC 14.2.1 (14.2.Rel1)** | `104513 / 1976 / 369664` | `0x00074400`（约 38.5 KiB 总堆） | `5267403 / 6356 / 33336` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 a56a7f42` |
 
-> **建议**：由于仓库预编译静态库 `Libs/libcas.libcpp`、`Libs/libkcasgui.libcpp`、`Libs/libgmp.libcpp`、`Libs/libtommath.libcpp` 最初使用 GCC 10.3 `libstdc++` 编译，**真机刷写 `ExistOS.sys` 仍推荐使用 GCC 10.3.1 构建产物（`build/`）**，以保持 C++ 标准库 ABI 完全一致；`OSLoader.sb` 为纯 C + ARM 汇编，两版编译器均 100% 兼容。
+充电开启时，GCC 10.3.1 和 14.2.1 构建的符号表哈希分别为 `15a9759f` 和 `3eb93356`。`ExistOS.sys` 的第四个头部字段用于记录符号表哈希，镜像发布者的身份应通过可信发布渠道确认。GCC 14.2 仍报告 KhiCAS 头文件和 ELF 的 RWX LOAD 段警告。真机验证优先使用 GCC 10.3.1，以匹配预编译库的构建工具链。请配套使用同一版本的 OSLoader 和 System，以正确传递刷盘和 TRIM 的返回状态。
 
 ---
 
 ## 5. 真机安全验证与刷写流程（HP 39gII）
 
-> **安全原则**：首次写入 NAND Flash 前，**必须先通过 `sbloader` 将 `OSLoader.sb` 仅加载到片上 SRAM 冒烟测试**，确认显示、按键与 USB 通信正常后再执行 Flash 刷写。
+首次写入 NAND Flash 前，先通过 `sbloader` 从 SRAM 启动 OSLoader，确认显示、按键与 USB 枚举。此构建仍会初始化 NAND，且默认尝试启动已安装的主系统。需要严格只读测试时，应使用禁用 NAND 写入的测试构建。
 
 ### 5.1 准备 udev 权限（Linux）
-确认已配置针对 `066f:3770`（STMP3770 HID 恢复模式）与 `03f0:d507`（HP 39gII / ExistOS 常规模式）的 udev 规则（含 `MODE="0666"`、`ID_MM_DEVICE_IGNORE="1"`、`MTP_NO_PROBE="1"`、`power/control="on"`）。
+Linux 下，仓库的 `99-hp39gii.rules` 覆盖 `066f:3770`（STMP3770 HID 恢复模式）。本分支 OSLoader 启动后使用 `cafe:4003`（CDC + MSC）。Unix EDB 通过 MSC 块设备通信，运行账户需要相应的块设备访问权限。
 
 ### 5.2 步骤 1：进入 STMP3770 HID 恢复模式（`066f:3770`）
 1. 拔出 USB 线，**取出计算器全部电池**使主板彻底断电；
 2. **持续按住 `ON/C` 键不放**，插入 USB 数据线到电脑，等待约 1~2 秒后松开 `ON/C`；
-3. 运行 `lsusb` 确认出现 `ID 066f:3770 SigmaTel, Inc.`（注：若显示 `03f0:d507` 则仍处于原生固件或已装系统，需重新断电按住 `ON/C` 进入恢复模式）。
+3. 运行 `lsusb` 确认出现 `ID 066f:3770 SigmaTel, Inc.`。若显示的是原厂系统或 ExistOS 的 USB 设备，请重新断电并按住 `ON/C` 进入恢复模式。
 
-### 5.3 步骤 2：RAM 冒烟测试（不修改 NAND Flash）
+### 5.3 步骤 2：从 RAM 启动进行冒烟测试
+
+进入 HID 恢复模式并松开 `ON/C` 后，可直接执行下列命令从 RAM 启动；若启动前未按住 `F3` 且尚未安装主系统，屏幕会显示 `No System Installed` 与 `Hold [F3] for EDB`，此时按住 `F3` 确认即可切换至 `USB EDB Maintenance` 并自动重新枚举为可写 EDB 卷（维护授权持续到下一次重启）：
+
 ```bash
 ./tools/sbtools/sbloader build/OSLoader/OSLoader.sb -d
 ```
-预期现象（此过程完全在 SRAM 运行，拔掉 USB 即恢复原状）：
-- 计算器屏幕点亮并显示 ExistOS OSLoader 启动日志（若未刷过 `ExistOS.sys`，会提示找不到系统并停留在引导等待界面）；
-- `lsusb` 重新枚举为 `03f0:d507`（或 ExistOS 复合设备），主机出现 `/dev/ttyACM*`；
-- 按键 `ON + [+]` / `ON + [-]` 可调节屏幕对比度；
-- 运行 `./tools/edb -r` 或查看串口日志确认 USB CDC/EDB 通信正常。
+
+观察屏幕提示和 `ON + [+]` / `ON + [-]` 对比度调节，用 `lsusb` 检查 `cafe:4003`，用 `lsblk -o NAME,VENDOR,MODEL` 查看 MSC 接口。EDB 的 `-r` 会重启设备，应留在需要重启的刷写流程中。
 
 ### 5.4 步骤 3：刷入 NAND Flash（确认步骤 2 正常后执行）
-保持计算器处于 OSLoader 运行状态（不要断开 USB）：
+先备份设备数据。确认屏幕显示 `USB EDB Maintenance` 后，在第一条命令执行前按住 `F3`，并保持到设备重启后再次显示维护界面。
 ```bash
 # 1. 刷入 OSLoader.sb 到引导分区（页地址 1408，标记 boot）并自动重启
 ./tools/edb -r -s -f build/OSLoader/OSLoader.sb 1408 b
 
-# 等待计算器重启并重新枚举 USB 后：
+# 等待设备重启并重新进入维护模式后执行
 # 2. 刷入 ExistOS.sys 主系统（页地址 1984）并自动重启
 ./tools/edb -r -s -f build/System/ExistOS.sys 1984
 ```
-> **提示**：也可直接在 `build/` 目录执行 `cmake --build build --target edb_flash_loader` 与 `cmake --build build --target edb_flash_sys`。
+也可从仓库根目录执行 `cmake --build build --target edb_flash_loader` 与 `cmake --build build --target edb_flash_sys`。若 EDB 报告引导元数据确认超时，先查看设备日志并检查 NAND。现有 EDB 在未收到成功确认时会中止刷写流程。
 
 ### 5.5 步骤 4：首次开机与核心功能验收清单
-1. **首次格式化**：首次进入主系统时，界面提示格式化数据区为 FAT16，按 `ENTER` 确认并等待完成（约半分钟）；
+1. **首次格式化**。仅在确认数据区为空或已备份、确实需要初始化时，按提示使用 `F2` 格式化。出现挂载 I/O 错误时，可按 `Enter` 重试或按 `F6` 继续启动。
 2. **USB 充电保护确认**：切换到 `Status` 页，确认默认配置下 USB 充电选项已隐藏/禁用；
 3. **KhiCAS 启动与多次重入测试**：
    - 在 `Application` 页选择 `KhiCAS` 按 `ENTER` 启动；
    - 执行简单符号计算（如 `diff(sin(x),x)`、`int(x^2,x)`）验证无内存踩踏；
    - 按 `SHIFT` + `ON/C` 保存会话并退出回主界面，再重新启动一次 `KhiCAS`，验证任务清理与二次重入正常；
-4. **USB MSC 模式测试**：按住 `F2` 开机进入 USB MSC 模式，挂载后拷贝测试文件并务必执行**安全弹出（`umount` / eject）**以触发 `SYNCHRONIZE_CACHE` 同步 FTL；
+4. **USB MSC 模式测试**。按住 `F2` 开机进入 USB MSC 模式，挂载后拷贝测试文件并安全弹出。重新挂载后核对测试文件，验证写入和刷盘结果。
 5. **刷回原生系统**：在任何界面按 `ON + F5` 进入恢复菜单选择全盘格式化，完成后重启即可在 Windows 环境下用官方工具刷回原厂 HP 39gII 固件。
+
+## 6. 复核修复与验收
+
+| 路径 | 行为与验证 |
+| :--- | :--- |
+| 启动元数据与 SRAM 堆 | 先写入并分块（256 B）回读验证备份元数据，再更新主副本；`TOTAL_MEM_PAGE` 调整为 `268` 并收紧 `ldr_ld.script` `ASSERT(-44K)`，将 OSLoader 运行时可用堆由 ~2.7 KB 提升至 ~15 KB，消除 `mkSTMPNandStructure()` 与 `F2` 退出报错横幅的 OOM 风险。[元数据写入](OSLoader/stmp37xxNandConf.c) · [内存配置](OSLoader/Config/SystemConfig.h) |
+| 刷盘与 TRIM | LLAPI 将 FTL 返回值传至 FatFs。刷盘失败后，文件状态仍可用于重试。`fsync`、MSC 停止介质和同步缓存均报告失败；修复 TinyUSB `WRITE10`/`READ10` 失败时未推进 `MSC_STAGE_STATUS` 的挂起隐患。[LLAPI](OSLoader/LowLevelAPI/llapi.c) · [FatFs](System/filesystem/fatfs/diskio.c) · [MSC](OSLoader/msc_disk.c) |
+| USB 维护 | 启动时采样 `F3`，普通模式下 EDB 的 MSC 卷为只读，CDC 的电源关闭、清理数据操作也要求维护授权；未安装系统界面支持按住 `F3` 现场授权并触发 USB 重枚举，避免只读死胡同。按 `F2` 启动的数据盘仍可写入。[启动授权](OSLoader/start.c) |
+| 配置恢复 | `/existos_config.json` 与 `/existos_config.bak` 交替保存。启动时选取最新有效副本，保留读取旧配置和旧 `.tmp` 文件的路径。宿主机已验证旧配置、部分写入和失败后重试。[配置保存](System/core/SystemConfig.c) |
+| 文件系统与 POSIX | 仅在 FatFs 判断文件系统不存在时提供格式化。FD 表已满时，在打开文件前返回 `EMFILE`。每次追加写入前定位文件尾。宿主机已验证截断保护和追加写入，格式化提示待真机验收。[格式化入口](System/graphics/UICore.cpp) · [POSIX 包装](System/filesystem/warpper.c) |
+| 构建 | 两版 GCC 的四组仓库外构建已通过。已确认修改字库或链接脚本会触发对应 ELF 重链。[System](System/CMakeLists.txt) · [OSLoader](OSLoader/CMakeLists.txt) |

@@ -498,7 +498,9 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
           if ( cb_result < 0 )
           {
             p_csw->status = MSC_CSW_STATUS_FAILED;
-            tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+            if (p_msc->sense_key == 0) {
+              tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+            }
           }else
           {
             p_csw->status = MSC_CSW_STATUS_PASSED;
@@ -521,7 +523,9 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
             p_csw->status       = MSC_CSW_STATUS_FAILED;
             p_msc->stage        = MSC_STAGE_STATUS;
 
-            tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+            if (p_msc->sense_key == 0) {
+              tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+            }
             break;
           }else
           {
@@ -665,8 +669,11 @@ static void proc_read10_cmd(uint8_t rhport, mscd_interface_t* p_msc)
     // negative means error -> pipe is stalled & status in CSW set to failed
     p_csw->data_residue = p_cbw->total_bytes - p_msc->xferred_len;
     p_csw->status       = MSC_CSW_STATUS_FAILED;
+    p_msc->stage        = MSC_STAGE_STATUS;
 
-    tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+    if (p_msc->sense_key == 0) {
+      tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+    }
     usbd_edpt_stall(rhport, p_msc->ep_in);
   }
   else if ( nbytes == 0 )
@@ -691,6 +698,7 @@ static void proc_write10_cmd(uint8_t rhport, mscd_interface_t* p_msc)
     msc_csw_t* p_csw = &p_msc->csw;
     p_csw->data_residue = p_cbw->total_bytes;
     p_csw->status       = MSC_CSW_STATUS_FAILED;
+    p_msc->stage        = MSC_STAGE_STATUS;
 
     tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_DATA_PROTECT, 0x27, 0x00); // Sense = Write protected
     usbd_edpt_stall(rhport, p_msc->ep_out);

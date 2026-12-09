@@ -54,9 +54,9 @@ DECDEF_LLSWI(int,          ll_flash_page_read,    (uint32_t start_page, uint32_t
                                                    uint8_t *buffer)                       ,LL_SWI_FLASH_PAGE_READ          );
 DECDEF_LLSWI(int,          ll_flash_page_write,   (uint32_t start_page, uint32_t pages,
                                                    uint8_t *buffer)                       ,LL_SWI_FLASH_PAGE_WRITE         );
-DECDEF_LLSWI(void,         ll_flash_page_trim,    (uint32_t page)                         ,LL_SWI_FLASH_PAGE_TRIM          );
+DECDEF_LLSWI(int,          ll_flash_page_trim,    (uint32_t page)                         ,LL_SWI_FLASH_PAGE_TRIM          );
 
-DECDEF_LLSWI(void,         ll_flash_sync,         (void)                                  ,LL_SWI_FLASH_SYNC               );
+DECDEF_LLSWI(int,          ll_flash_sync,         (void)                                  ,LL_SWI_FLASH_SYNC               );
 DECDEF_LLSWI(uint32_t,     ll_flash_get_pages,    (void)                                  ,LL_SWI_FLASH_PAGE_NUM           );
 DECDEF_LLSWI(uint32_t,     ll_flash_get_page_size,(void)                                  ,LL_SWI_FLASH_PAGE_SIZE_B        );
 

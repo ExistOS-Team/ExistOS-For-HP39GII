@@ -70,7 +70,7 @@ extern uint32_t g_mtd_ecc_fatal_cnt;
 uint32_t CurMount = 0U;
 volatile uint32_t g_FTL_status = 10U;
 bool g_sysfault_auto_reboot = true;
-uint32_t g_MSC_Configuration = MSC_CONF_OSLOADER_EDB;
+volatile uint32_t g_MSC_Configuration = MSC_CONF_OSLOADER_EDB;
 extern volatile uint32_t g_latest_key_status;
 volatile uint32_t g_vm_status = VM_STATUS_SUSPEND;
 bool vm_needto_reset = false;
@@ -171,7 +171,12 @@ static uint32_t waitAnyKey(void)
 
 uint32_t *bootAddr = NULL;
 uint32_t *atagsAddr = NULL;
-bool isInterrupted = false;
+static volatile bool usb_maintenance = false;
+
+bool usb_maintenance_enabled(void)
+{
+    return usb_maintenance;
+}
 
 void System(void *par)
 {
@@ -198,7 +203,7 @@ void System(void *par)
     vTaskDelay(pdMS_TO_TICKS(100));
     uint32_t k = 0U, kp = 0U;
     getKey(&k, &kp);
-    if ((k == KEY_F2) && (kp != 0U)) {
+    if (!usb_maintenance && (k == KEY_F2) && (kp != 0U)) {
         slowDownEnable(false);
         tud_disconnect();
 
@@ -215,12 +220,22 @@ void System(void *par)
             vTaskDelay(pdMS_TO_TICKS(200));
             getKey(&k, &kp);
             if ((k == KEY_VIEWS) && (kp != 0U)) {
-                (void)FTL_Sync();
-
+                /* Disconnect USB first so host cannot queue new writes while flushing FTL */
                 tud_disconnect();
+                vTaskDelay(pdMS_TO_TICKS(50));
+
+                if (FTL_Sync() != 0) {
+                    DisplayPutStr(56, 96, "Sync err: [Views]", 128, 255, 16);
+                    do {
+                        vTaskDelay(pdMS_TO_TICKS(20));
+                        getKey(&k, &kp);
+                    } while (k == KEY_VIEWS && kp != 0U);
+                    continue;
+                }
 
                 DisplayFillBox(42, 8, 210, 24, 255);
                 DisplayFillBox(32, 32, 224, 64, 255);
+                DisplayFillBox(48, 96, 208, 112, 255);
                 DisplayFlushArea(103, 32, 152, 56, (uint8_t *)&logo, false);
 
                 g_MSC_Configuration = MSC_CONF_OSLOADER_EDB;
@@ -235,13 +250,15 @@ void System(void *par)
         DisplayFillBox((uint32_t)(i - 2), 84, (uint32_t)i, 92, 72);
     }
 
-    isInterrupted = portIsKeyDown(KEY_F3);
-    if (((*bootAddr != 0xEF5AE0EFU) || (*(bootAddr + 1) != 0xFECDAFDEU)) || isInterrupted) {
+    if (usb_maintenance || *bootAddr != 0xEF5AE0EFU || *(bootAddr + 1) != 0xFECDAFDEU) {
         slowDownEnable(false);
 
         DisplayFillBox(32, 32, 224, 64, 128);
         DisplayFillBox(48, 80, 208, 96, 255);
-        DisplayPutStr(54, 42, isInterrupted ? " Boot  Interrupted  " : "No System Installed ", 255, 128, 16);
+        DisplayPutStr(54, 42, usb_maintenance ? "USB EDB Maintenance" : "No System Installed", 255, 128, 16);
+        if (!usb_maintenance) {
+            DisplayPutStr(56, 8, "Hold [F3] for EDB", 128, 255, 16);
+        }
 
         for (int i = 16; i >= 0; --i) {
             DisplayFillBox(115, 76, 141, 126, 255);
@@ -252,6 +269,28 @@ void System(void *par)
         }
 
         g_vm_status = VM_STATUS_SUSPEND;
+
+        /* Allow physical-presence F3 confirmation on the No System screen so fresh
+         * sbloader boots or post-reboot flashing never dead-end in read-only EDB. */
+        while (!usb_maintenance) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            getKey(&k, &kp);
+            if ((k == KEY_F3) && (kp != 0U) && !portIsKeyDown(KEY_ON)) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                getKey(&k, &kp);
+                if ((k == KEY_F3) && (kp != 0U) && !portIsKeyDown(KEY_ON)) {
+                    usb_maintenance = true;
+                    DisplayFillBox(48, 8, 208, 24, 255);
+                    DisplayFillBox(32, 32, 224, 64, 128);
+                    DisplayPutStr(54, 42, "USB EDB Maintenance", 255, 128, 16);
+                    /* Re-enumerate USB so host re-reads MODE_SENSE_6 as writable */
+                    tud_disconnect();
+                    vTaskDelay(pdMS_TO_TICKS(200));
+                    tud_connect();
+                }
+            }
+        }
+
         vTaskSuspend(NULL);
     }
 
@@ -424,11 +463,10 @@ char *binBuf = NULL;
 uint32_t cdcBlockCnt = 0U;
 
 void MscSetCmd(char *cmd);
-void mkSTMPNandStructure(uint32_t OLStartBlock, uint32_t OLPages);
 
 void parseCDCCommand(char *cmd)
 {
-    if (cmd == NULL) {
+    if (!usb_maintenance || cmd == NULL) {
         return;
     }
 
@@ -494,7 +532,7 @@ void parseCDCCommand(char *cmd)
         return;
     }
 
-    if (memcmp(cmd, "ERASEB", 6) == 0) {
+    if (strncmp(cmd, "ERASEB:", 7) == 0) {
         unsigned long erase_blk = 0UL;
         if ((sscanf(cmd, "ERASEB:%lu", &erase_blk) != 1) || (erase_blk >= NAND_TOTAL_BLOCKS)) {
             printf("ERASEB invalid cmd: %s\n", cmd);
@@ -508,7 +546,7 @@ void parseCDCCommand(char *cmd)
         return;
     }
 
-    if (memcmp(cmd, "PROGP", 5) == 0) {
+    if (strncmp(cmd, "PROGP:", 6) == 0) {
         unsigned long prog_page = 0UL;
         unsigned long wrMeta = 0UL;
         uint8_t mtbuff[32];
@@ -555,7 +593,7 @@ void parseCDCCommand(char *cmd)
         return;
     }
 
-    if (memcmp(cmd, "MKNCB", 5) == 0) {
+    if (strncmp(cmd, "MKNCB:", 6) == 0) {
         unsigned long stblock = 0UL;
         unsigned long pages = 0UL;
 
@@ -569,8 +607,8 @@ void parseCDCCommand(char *cmd)
             return;
         }
         printf("MKNCB:%lu,%lu\n", stblock, pages);
-        mkSTMPNandStructure((uint32_t)stblock, (uint32_t)pages);
-        MscSetCmd("MKOK\n");
+        int ret = mkSTMPNandStructure((uint32_t)stblock, (uint32_t)pages);
+        MscSetCmd(ret == 0 ? "MKOK\n" : "MKERR\n");
         return;
     }
 
@@ -661,9 +699,9 @@ void tud_cdc_rx_cb(uint8_t itf)
 
             if (strcmp(cdc_path_loader_buffer, "getstatus") == 0) {
                 printTaskList();
-            } else if (strcmp(cdc_path_loader_buffer, "poweroff") == 0) {
+            } else if (usb_maintenance && strcmp(cdc_path_loader_buffer, "poweroff") == 0) {
                 portBoardPowerOff();
-            } else if (strcmp(cdc_path_loader_buffer, "clearall") == 0) {
+            } else if (usb_maintenance && strcmp(cdc_path_loader_buffer, "clearall") == 0) {
                 VMSuspend();
                 FTL_ClearAllSector();
                 printf("clear all sector.\n");
@@ -1051,6 +1089,13 @@ void _startup(void)
     printf("OSLoader starting...\nreboot count: %d\n", bootTimes);
 
     boardInit();
+    /* Sample the physical key before USB and the keyboard task start. */
+    portKeyScan();
+    if (portIsKeyDown(KEY_F3)) {
+        portDelayus(10000);
+        portKeyScan();
+        usb_maintenance = portIsKeyDown(KEY_F3);
+    }
     printf("booting .....\n");
 
     g_boot_events = xEventGroupCreate();

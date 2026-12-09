@@ -518,7 +518,19 @@ void keyMsg(uint32_t key, int state) {
                 }
                 printf("Trig Power Off\n");
                 config_save();
-                ll_flash_sync();
+                if (ll_flash_sync() != 0) {
+                    if (uidisp != NULL) {
+                        uidisp->draw_printf(48, 96, 16, 0, 255, "Flash sync failed");
+                    }
+                    vTaskDelay(pdMS_TO_TICKS(1500));
+                    shift = 0;
+                    if (mainw != NULL) {
+                        mainw->refreshWindow();
+                    }
+                    drawPage(curPage);
+                    refreshIndicator();
+                    break;
+                }
                 vTaskDelay(pdMS_TO_TICKS(300));
                 (void)ll_power_off();
                 vTaskDelay(pdMS_TO_TICKS(300));
@@ -866,6 +878,24 @@ void keyMsg(uint32_t key, int state) {
     refreshIndicator();
 }
 
+static uint32_t waitForFsKey(bool can_format) {
+    while ((ll_vm_check_key() >> 16) != 0U) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        uint32_t event = ll_vm_check_key();
+        uint32_t key = event & 0xFFFFU;
+        if ((event >> 16) != 0U &&
+            (key == KEY_ENTER || key == KEY_F6 || (can_format && key == KEY_F2))) {
+            while ((ll_vm_check_key() >> 16) != 0U) {
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
+            return key;
+        }
+    }
+}
+
 static void checkFS(void) {
     if (SystemFSIsMounted()) {
         return;
@@ -877,26 +907,31 @@ static void checkFS(void) {
         return;
     }
 
-    FRESULT fres = f_mount(fs, FS_FLASH_PATH, 1);
-    if (fres == FR_OK) {
-        SystemFSSetMounted(true);
-        crash_log_init();
-        return;
-    }
-
-    uidisp->draw_printf(0, disp_off_y + 16U * 0U, 16, 0, -1, "The flash is not initialized.");
-    uidisp->draw_printf(0, disp_off_y + 16U * 1U, 16, 0, -1, "Press [F2] to format.");
-    uidisp->draw_printf(0, disp_off_y + 16U * 2U, 16, 0, -1, "%s", UI_FS_init1);
-    uidisp->draw_printf(0, disp_off_y + 16U * 3U, 16, 0, -1, "%s", UI_FS_init2);
-
-    /* Wait for fresh KEY_F2 press (require press bit == 1, not stale key release!) */
-    while ((ll_vm_check_key() >> 16) != 0U) {
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
+    FRESULT fres;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(20));
-        uint32_t k = ll_vm_check_key();
-        if (((k >> 16) != 0U) && ((k & 0xFFFFU) == KEY_F2)) {
+        fres = f_mount(fs, FS_FLASH_PATH, 1);
+        if (fres == FR_OK) {
+            SystemFSSetMounted(true);
+            crash_log_init();
+            return;
+        }
+
+        bool can_format = fres == FR_NO_FILESYSTEM;
+        uidisp->draw_box(1, disp_off_y, 253, disp_off_y + 63U, 255, 255);
+        if (can_format) {
+            uidisp->draw_printf(0, disp_off_y, 16, 0, -1, "The flash is not initialized.");
+            uidisp->draw_printf(0, disp_off_y + 16U, 16, 0, -1, "Press [F2] to format.");
+            uidisp->draw_printf(0, disp_off_y + 32U, 16, 0, -1, "%s", UI_FS_init1);
+        } else {
+            uidisp->draw_printf(0, disp_off_y, 16, 0, -1, "Flash mount error (%d).", (int)fres);
+        }
+        uidisp->draw_printf(0, disp_off_y + 48U, 16, 0, -1, "[Enter] Retry  [F6] Skip");
+
+        uint32_t key = waitForFsKey(can_format);
+        if (key == KEY_F6) {
+            return;
+        }
+        if (key == KEY_F2) {
             break;
         }
     }
@@ -907,6 +942,7 @@ static void checkFS(void) {
     BYTE *work = (BYTE *)pvPortMalloc(FF_MAX_SS);
     if (work == NULL) {
         uidisp->draw_printf(0, disp_off_y + 16U * 5U, 16, 0, 255, "Format OOM!");
+        vTaskDelay(pdMS_TO_TICKS(1500));
         return;
     }
 
@@ -915,12 +951,14 @@ static void checkFS(void) {
 
     if (fres == FR_OK) {
         fres = f_mount(fs, FS_FLASH_PATH, 1);
-        if (fres == FR_OK) {
-            SystemFSSetMounted(true);
-            ll_flash_sync();
-            crash_log_init();
-        }
     }
+    if (fres != FR_OK) {
+        uidisp->draw_printf(0, disp_off_y + 16U * 5U, 16, 0, 255, "Format failed (%d).", (int)fres);
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        return;
+    }
+    SystemFSSetMounted(true);
+    crash_log_init();
 }
 
 static void initConsole(void) {
