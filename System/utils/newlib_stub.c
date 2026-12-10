@@ -40,7 +40,7 @@ static uint32_t g_malloc_lock_depth = 0U;
 
 void __malloc_lock(struct _reent *r) {
     (void)r;
-    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+    if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
         vTaskSuspendAll();
         g_malloc_lock_depth++;
     }

@@ -208,6 +208,7 @@ int GetKey(int *key) {
 
                 if (XcasExitCb != NULL) {
                     XcasExitCb();
+                    (void)ll_flash_sync();
                 }
 
                 keyStatus = 0;
@@ -417,13 +418,7 @@ bool file_exists(const char *filename) {
     memset(dest, 0, sizeof(dest));
     Bfile_StrToName_ncpy(dest, (const unsigned char *)filename, (int)BFILE_PATH_MAX);
 #if FS_TYPE == FS_FATFS
-    FIL handle;
-    FRESULT fr = f_open(&handle, (const char *)dest, FA_OPEN_EXISTING | FA_READ);
-    if (fr != FR_OK) {
-        return false;
-    }
-    f_close(&handle);
-    return true;
+    return (f_stat((const char *)dest, NULL) == FR_OK);
 #else
     lfs_t *fs = (lfs_t *)GetFsObj();
     lfs_file_t handle;
@@ -489,7 +484,7 @@ int Bfile_CreateFile(unsigned short *pFile, int size) {
     }
     if (size > 0) {
         fr = f_expand(handle, (FSIZE_t)size, 1);
-        if (fr != FR_OK) {
+        if (fr != FR_OK && fr != FR_DENIED) {
             f_close(handle);
             vPortFree(handle);
             return -1;

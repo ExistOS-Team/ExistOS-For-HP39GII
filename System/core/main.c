@@ -146,18 +146,17 @@ static void khicasTask(void *arg) {
 
     SystemUISuspend();
     testcpp();
-    SystemUIResume();
-
     NotifyKhiCASExit();
+    SystemUIResume();
 
     vTaskDelete(NULL);
 }
 
-void StartKhiCAS(void) {
+bool StartKhiCAS(void) {
     taskENTER_CRITICAL();
     if (g_khicas_task_active) {
         taskEXIT_CRITICAL();
-        return;
+        return true;
     }
     g_khicas_task_active = true;
     taskEXIT_CRITICAL();
@@ -169,7 +168,9 @@ void StartKhiCAS(void) {
         g_khicas_task_active = false;
         taskEXIT_CRITICAL();
         printf("Failed to create KhiCAS task!\n");
+        return false;
     }
+    return true;
 }
 
 static void main_thread(void *arg) {

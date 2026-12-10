@@ -45,18 +45,20 @@
 #endif
 
 /*
- * 268 KB total VM backing pool in SRAM:
- *   160 KB VROM cache + 40 KB VRAM cache + 68 KB ZRAM pool (= 204 KB logical ZRAM).
- * Leaves ~39 KB total OSLoader heap (~15 KB free after FreeRTOS tasks/queues) below HEAP_END.
+ * 272 KB total VM backing pool in SRAM:
+ *   128 KB VROM cache + 40 KB VRAM cache + 104 KB ZRAM pool (= 312 KB logical ZRAM).
+ * Gives ExistOS.sys 312 KB on-chip logical RAM (sufficient for KhiCAS's 96 KB stack
+ * + Giac C++ heap without requiring swap) while keeping ~13 KB free OSLoader heap
+ * (~10.5 KB in RAM boot) and passing ldr_ld.script's 44 KB SRAM reserve assertion.
  */
-#define TOTAL_MEM_PAGE      (268)
+#define TOTAL_MEM_PAGE      (272)
 
 #if VMRAM_USE_FTL
     #if USE_TINY_PAGE
         #if USE_HARDWARE_DFLPT
             #if SEPARATE_VMM_CACHE
                 #if MEM_COMPRESSION_ALGORITHM
-                    #define NUM_CACHEPAGE_VROM             (160)
+                    #define NUM_CACHEPAGE_VROM             (128)
                     #define NUM_CACHEPAGE_VRAM             (40)
                     #define ZRAM_SIZE                      ((TOTAL_MEM_PAGE - NUM_CACHEPAGE_VROM - NUM_CACHEPAGE_VRAM) * 1024)
                     #define ZRAM_COMPRESSED_SIZE           (ZRAM_SIZE * 3) /* Assume compression ratio ~0.33 */

@@ -38,7 +38,6 @@ void SystemUIInit(void) {
 }
 
 void SystemUIRefresh(void) {
-    vTaskDelay(pdMS_TO_TICKS(50));
     UIForceRefresh = true;
 }
 
@@ -52,6 +51,9 @@ void SystemUICheckSuspendPoint(void) {
         if (g_ui_resume_sem != NULL) {
             (void)xSemaphoreTake(g_ui_resume_sem, portMAX_DELAY);
         }
+        /* Yield briefly so the IDLE task can reclaim exiting app stacks (e.g. 96 KB
+         * KhiCAS stack) before re-allocating the 32.5 KB UI framebuffer. */
+        vTaskDelay(pdMS_TO_TICKS(50));
         g_ui_is_suspended = false;
         g_ui_suspend_requested = false;
         UI_Resume();
@@ -71,6 +73,7 @@ void SystemUISuspend(void) {
     if (g_ui_suspend_ack != NULL) {
         if (xSemaphoreTake(g_ui_suspend_ack, pdMS_TO_TICKS(2000)) != pdTRUE) {
             /* Fallback only if UI_Task is blocked indefinitely */
+            g_ui_suspend_requested = false;
             vTaskSuspend(pUITask);
             UI_Suspend();
             g_ui_is_suspended = true;

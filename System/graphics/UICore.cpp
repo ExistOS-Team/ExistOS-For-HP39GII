@@ -66,7 +66,7 @@ const char *UI_Swap_Heap_Pre_Allocated = UI_Swap_Heap_Pre_Allocated_EN;
 const char *UI_Enable_Mem_Swap = UI_Enable_Mem_Swap_EN;
 
 extern void enableMemSwap(bool enable);
-extern void StartKhiCAS(void);
+extern bool StartKhiCAS(void);
 extern const unsigned char gImage_khicas_ico[48 * 48];
 extern uint32_t OnChipMemorySize;
 extern uint32_t TotalAllocatableSize;
@@ -225,6 +225,53 @@ static const char msg1[] = "!!Out of Memory!!";
 static const char msg2[] = "Enable Mem Swap or use";
 static const char msg3[] = "memory Compression.";
 static const char msg4[] = "[ON]+[F6] > Reboot";
+
+static void __puts_str(const char *s, int line, uint8_t fsize) {
+    if (uidisp == NULL || s == NULL) return;
+    int max_chars = (fsize == 16) ? 24 : 32;
+    for (int i = 0; i < max_chars && s[i] != '\0'; i++) {
+        uidisp->draw_char_ascii(16U + (uint32_t)(i * (fsize == 16 ? 8 : 6)),
+                                16U + (uint32_t)(line * 16), s[i], fsize, 255, 0);
+    }
+}
+
+static void fmt_hex_line(char *out, const char *pfx1, uint32_t v1, const char *pfx2, uint32_t v2) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t pos = 0U;
+    while (*pfx1 != '\0') out[pos++] = *pfx1++;
+    for (int sh = 28; sh >= 0; sh -= 4) out[pos++] = hex[(v1 >> sh) & 0xFU];
+    while (*pfx2 != '\0') out[pos++] = *pfx2++;
+    for (int sh = 28; sh >= 0; sh -= 4) out[pos++] = hex[(v2 >> sh) & 0xFU];
+    out[pos] = '\0';
+}
+
+void UI_CrashScreen(const char *desc, const char *task, uint32_t pc, uint32_t lr) {
+    if (uidisp == NULL) {
+        return;
+    }
+    uidisp->emergencyBuffer();
+    uidisp->draw_box(0, 0, 255, 126, 192, 192);
+    uidisp->draw_box(8, 8, 247, 118, 0, 0);
+    __puts_str("!!System Crash!!", 0, 16);
+    if (desc != NULL && desc[0] != '\0') {
+        __puts_str(desc, 2, 12);
+    }
+    if (task != NULL && task[0] != '\0') {
+        char tbuf[32];
+        tbuf[0] = 'T'; tbuf[1] = 'a'; tbuf[2] = 's'; tbuf[3] = 'k'; tbuf[4] = ':';
+        size_t i = 0U;
+        while (i < sizeof(tbuf) - 6U && task[i] != '\0') {
+            tbuf[5U + i] = task[i];
+            i++;
+        }
+        tbuf[5U + i] = '\0';
+        __puts_str(tbuf, 3, 12);
+    }
+    char rbuf[32];
+    fmt_hex_line(rbuf, "PC:", pc, " LR:", lr);
+    __puts_str(rbuf, 4, 12);
+    __puts_str("[ON]+[F6] > Reboot", 5, 12);
+}
 
 void UI_OOM(void) {
     if (uidisp == NULL) {
@@ -690,7 +737,12 @@ void keyMsg(uint32_t key, int state) {
         case KEY_ENTER:
             if (curPage == 0) {
                 if (appPage_select == 0) {
-                    StartKhiCAS();
+                    /* Release the 32.5 KB UI framebuffer before allocating KhiCAS's 96 KB stack */
+                    UI_Suspend();
+                    if (!StartKhiCAS()) {
+                        UI_Resume();
+                        UIForceRefresh = true;
+                    }
                 }
             } else if (curPage == 1) {
                 goto CONSOLE_KEY_EVENT;

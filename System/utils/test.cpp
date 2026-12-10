@@ -276,7 +276,103 @@ void tstrun(const char *s)
   
 #endif
 
-int kcas_main(int isAppli, unsigned short OptionNum);
+#include <string.h>
+#include "k_defs.h"
+
+extern int lang;
+
+namespace giac {
+extern logo_turtle &turtle();
+extern std::vector<logo_turtle> &turtle_stack();
+extern int confirm(const char *msg1, const char *msg2, bool acexit = false);
+}
+
+namespace xcas {
+extern int Console_Init(const giac::context *contextptr);
+extern int Console_Disp(int redraw_mode, const giac::context *contextptr);
+extern char *Console_GetLine(const giac::context *contextptr);
+extern int Console_Output(const char *str);
+extern int Console_NewLine(int pre_line_type, int pre_line_readonly);
+extern int restore_session(const char *fname, const giac::context *contextptr);
+extern void save_session(const giac::context *contextptr);
+extern void run(const char *s, int do_logo_graph_eqw, const giac::context *contextptr);
+}
+
+extern "C" {
+extern void SetQuitHandler(void (*callback)(void));
+extern char keyStatus;
+extern int rshift;
+extern void flush_indBit(void);
+}
+
+static void existos_quit_save_session(void) {
+    if (contextptr != NULL) {
+        xcas::save_session(contextptr);
+    }
+}
+
+/*
+ * ExistOS wrapper replacing precompiled libkcasgui's kcas_main():
+ * Upstream HP39 kcas_main() mistakenly showed confirm("memory error","") and entered
+ * an infinite GetKey() loop whenever Console_GetLine() returned NULL (which is the
+ * normal return value when quitting via HOME menu / KEY_CTRL_MENU or KEY_SHUTDOWN).
+ */
+static int existos_kcas_main(void) {
+    size_t rambase = 0x02000000U + 4096U; /* 4 KB reserved for screen_1bpp */
+    giac::tab16 = (giac::four_int *)rambase;
+    giac::tab24 = (giac::six_int *)((size_t)giac::tab16 + 4096U);
+    giac::tab48 = (giac::twelve_int *)((size_t)giac::tab24 + 16U * 32U * 24U);
+
+    SetQuitHandler(existos_quit_save_session);
+
+    giac::turtle();
+    giac::turtle_stack();
+
+    giac::context ct;
+    contextptr = &ct;
+    xcas::Console_Init(contextptr);
+    giac::_srand(giac::vecteur(0), contextptr);
+    xcas::restore_session("session", contextptr);
+    xcas::Console_Disp(1, contextptr);
+    lang = 0;
+
+    for (;;) {
+        char *expr = xcas::Console_GetLine(contextptr);
+        if (expr == NULL) {
+            vGL_clearArea(0, 0, VIR_LCD_PIX_W, VIR_LCD_PIX_H);
+            vGL_putString(0, 0, "Quitting...", 0, 255, 16);
+            vGL_putString(0, 16, "Waiting session save...", 0, 255, 16);
+            vGL_FlushVScreen();
+            xcas::save_session(contextptr);
+            (void)ll_flash_sync();
+            break;
+        }
+        if (strcmp(expr, "restart") == 0) {
+            if (giac::confirm(lang ? "Effacer variables?" : "Clear variables?",
+                              lang ? "F1: annul,  F6: confirmer" : "F1: cancel,  F6: confirm",
+                              false) != KEY_CTRL_F6) {
+                xcas::Console_Output(" cancelled");
+                xcas::Console_NewLine(1 /* LINE_TYPE_OUTPUT */, 1);
+                xcas::Console_Disp(1, contextptr);
+                continue;
+            }
+        }
+        if (strcmp(expr, "=>") == 0 || strcmp(expr, "=>\n") == 0) {
+            xcas::save_session(contextptr);
+            (void)ll_flash_sync();
+            xcas::Console_Output("Session saved");
+        } else {
+            xcas::run(expr, 7, contextptr);
+        }
+        xcas::Console_NewLine(1 /* LINE_TYPE_OUTPUT */, 1);
+        xcas::Console_Disp(1, contextptr);
+    }
+
+    SetQuitHandler(NULL);
+    contextptr = NULL;
+    return 0;
+}
+
 extern "C"{
 extern volatile bool khicasRunning;
 extern void kcas_timer_deinit(void);
@@ -325,8 +421,11 @@ extern uint32_t getCurStackAdr(void);
 	#endif
 		printf("KhiCAS STACK ADDR:%08lx\n", (unsigned long)getCurStackAdr() );
 
-		kcas_main(0,0);
+		existos_kcas_main();
 
+		keyStatus = 0;
+		rshift = 0;
+		flush_indBit();
 		khicasRunning = false;
 		kcas_timer_deinit();
 		vGL_DeInitialize();

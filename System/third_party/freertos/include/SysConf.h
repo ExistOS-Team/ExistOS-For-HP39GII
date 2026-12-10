@@ -42,8 +42,10 @@ malloc() priority:
 */
 
 
-/* 8192 words = 32 KB task stack (adequate for Giac/KhiCAS recursion without exhausting 160 KB SRAM) */
-#define KhiCAS_STACK_SIZE   (8 * 1024)
+/* 24576 words = 96 KB task stack: precompiled giac::giac_yyparse() alone allocates
+ * 40,548 bytes (~39.6 KB) in a single stack frame, plus load_console_state_smem VLAs
+ * and recursive symbolic evaluation. */
+#define KhiCAS_STACK_SIZE   (24 * 1024)
 
 
 #endif

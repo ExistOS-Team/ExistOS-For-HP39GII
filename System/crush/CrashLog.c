@@ -27,6 +27,7 @@
 #define CRASH_LOG_DIR            "/crash"
 
 extern uint32_t TotalAllocatableSize;
+extern void UI_CrashScreen(const char *desc, const char *task, uint32_t pc, uint32_t lr);
 
 static crash_log_t crash_logs[CRASH_LOG_MAX_COUNT];
 static int crash_log_count = 0;
@@ -415,6 +416,10 @@ void crash_handler(crash_type_t type, const char *file, int line, const char *de
 
     /* Now disable virtual IRQs and halt cleanly in low-power idle */
     ll_enable_irq(false);
+
+    if (type != CRASH_TYPE_OUT_OF_MEMORY) {
+        UI_CrashScreen(g_crash_desc_buf, g_crash_task_buf, pc, lr);
+    }
 
     printf("\n\n=== SYSTEM CRASH ===\n");
     printf("Type: %d\n", (int)type);
