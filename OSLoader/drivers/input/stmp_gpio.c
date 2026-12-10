@@ -9,16 +9,19 @@
 #define KBD_ROWS (11U)
 
 #define KBD_COL_BANK1_MASK   ((1U << 22) | (1U << 23) | (1U << 25) | (1U << 26) | (1U << 27))
+/* STMP3770 HW_PINCTRL_PULL1 supports pull-ups on BANK1 pins 22, 25, 26, 27 (pin 23 has no bit) */
+#define KBD_COL_PULL1_MASK   (BM_PINCTRL_PULL1_BANK1_PIN22 | BM_PINCTRL_PULL1_BANK1_PIN25 | \
+                              BM_PINCTRL_PULL1_BANK1_PIN26 | BM_PINCTRL_PULL1_BANK1_PIN27)
 #define KBD_ROW_BANK0_MASK   (1U << 20)
 #define KBD_ROW_BANK1_MASK   (1U << 24)
 #define KBD_ROW_BANK2_MASK   ((1U << 14) | (1U << 8) | (1U << 7) | (1U << 6) | \
                               (1U << 5) | (1U << 4) | (1U << 3) | (1U << 2))
 #define KBD_KEYON_BANK0_MASK (1U << 14)
 
-uint8_t key_matrix[5][11] = {0};
+volatile uint8_t key_matrix[5][11] = {0};
 uint8_t key_matrix_last[5][11] = {0};
 
-Keys_t ChangedKey = (Keys_t)255;
+volatile Keys_t ChangedKey = (Keys_t)255;
 
 static void release_all_row_lines(void) {
     /* Keep all unselected keypad row lines Hi-Z (input) to prevent push-pull shorts */
@@ -27,7 +30,20 @@ static void release_all_row_lines(void) {
     HW_PINCTRL_DOE2_CLR(KBD_ROW_BANK2_MASK);
 }
 
+static void precharge_col_lines(void) {
+    /* All row lines MUST be Hi-Z before pulsing columns HIGH.
+     * Actively pre-charging columns eliminates slow RC recovery and same-column ghosting
+     * (including BANK1_PIN23 which lacks an internal STMP3770 pull-up) without any
+     * row-to-row push-pull short hazard when multiple keys are held. */
+    HW_PINCTRL_DOUT1_SET(KBD_COL_BANK1_MASK);
+    HW_PINCTRL_DOE1_SET(KBD_COL_BANK1_MASK);
+    portDelayus(2);
+    HW_PINCTRL_DOE1_CLR(KBD_COL_BANK1_MASK);
+}
+
 void portKeyboardGPIOInit(void) {
+    HW_PINCTRL_CTRL_CLR(BM_PINCTRL_CTRL_CLKGATE);
+
     BF_CS6(
         PINCTRL_MUXSEL3,
         BANK1_PIN22, 3,
@@ -60,9 +76,10 @@ void portKeyboardGPIOInit(void) {
         PINCTRL_MUXSEL1,
         BANK0_PIN20, 3);
 
-    /* Column pins: inputs (atomic bitmask operations touch only keypad pins) */
+    /* Column pins: inputs with internal pull-ups enabled where supported */
     HW_PINCTRL_DOE1_CLR(KBD_COL_BANK1_MASK);
     HW_PINCTRL_DOUT1_SET(KBD_COL_BANK1_MASK);
+    HW_PINCTRL_PULL1_SET(KBD_COL_PULL1_MASK);
 
     /* Row pins: idle Hi-Z inputs with DOUT pre-cleared to 0 (open-drain style active-low scan) */
     release_all_row_lines();
@@ -73,11 +90,14 @@ void portKeyboardGPIOInit(void) {
     /* Key ON: Bank 0 Pin 14 input */
     HW_PINCTRL_DOE0_CLR(KBD_KEYON_BANK0_MASK);
     HW_PINCTRL_DOUT0_SET(KBD_KEYON_BANK0_MASK);
+
+    precharge_col_lines();
 }
 
 static void set_row_line(int row_line) {
-    /* Always release all row lines to Hi-Z before enabling the active row */
+    /* Always release all row lines to Hi-Z and pre-charge columns before driving one row LOW */
     release_all_row_lines();
+    precharge_col_lines();
 
     /* Drive ONLY the selected row LOW (DOUT=0, DOE=1) */
     switch (row_line) {
@@ -126,18 +146,18 @@ static void set_row_line(int row_line) {
     }
 }
 
-static unsigned int read_col_line(int col_line) {
+static unsigned int read_col_from_din1(uint32_t din1, int col_line) {
     switch (col_line) {
     case 0:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 23) & 1U;
+        return (din1 >> 23) & 1U;
     case 1:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 25) & 1U;
+        return (din1 >> 25) & 1U;
     case 2:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 27) & 1U;
+        return (din1 >> 27) & 1U;
     case 3:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 26) & 1U;
+        return (din1 >> 26) & 1U;
     case 4:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 22) & 1U;
+        return (din1 >> 22) & 1U;
     default:
         break;
     }
@@ -146,16 +166,16 @@ static unsigned int read_col_line(int col_line) {
 
 Keys_t portGetChangedKey(void) {
     Keys_t ret;
-    if ((uint32_t)ChangedKey == 255U) {
+    uint32_t k = (uint32_t)ChangedKey;
+    if (k == 255U) {
         return (Keys_t)255;
     }
 
-    uint32_t k = (uint32_t)ChangedKey;
     uint32_t col = k % 8U;
     uint32_t row = k >> 3;
     if (col < KBD_COLS && row < KBD_ROWS) {
         key_matrix_last[col][row] = key_matrix[col][row];
-        ret = ChangedKey;
+        ret = (Keys_t)k;
     } else {
         ret = (Keys_t)255;
     }
@@ -177,10 +197,12 @@ bool portIsKeyDown(Keys_t key) {
 void portKeyScan(void) {
     for (int y = 0; y < 10; y++) {
         set_row_line(y);
-        portDelayus(5);
+        portDelayus(25);
+        uint32_t din1 = HW_PINCTRL_DIN1_RD();
         for (int x = 0; x < 5; x++) {
-            key_matrix[x][y] = (uint8_t)(!read_col_line(x));
-            if (key_matrix_last[x][y] != key_matrix[x][y]) {
+            uint8_t pressed = (uint8_t)(!read_col_from_din1(din1, x));
+            key_matrix[x][y] = pressed;
+            if (key_matrix_last[x][y] != pressed) {
                 if ((uint32_t)ChangedKey == 255U) {
                     ChangedKey = (Keys_t)((y << 3) + x);
                 }
@@ -189,10 +211,12 @@ void portKeyScan(void) {
     }
 
     release_all_row_lines();
+    precharge_col_lines();
 
-    key_matrix[0][10] = (uint8_t)((BF_RD(PINCTRL_DIN0, DIN) >> 14) & 1U);
+    uint8_t on_pressed = (uint8_t)((BF_RD(PINCTRL_DIN0, DIN) >> 14) & 1U);
+    key_matrix[0][10] = on_pressed;
 
-    if (key_matrix_last[0][10] != key_matrix[0][10]) {
+    if (key_matrix_last[0][10] != on_pressed) {
         if ((uint32_t)ChangedKey == 255U) {
             ChangedKey = (Keys_t)((10 << 3) + 0);
         }

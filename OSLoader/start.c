@@ -32,6 +32,7 @@
 #include "regs.h"
 #include "regsclkctrl.h"
 #include "regsdigctl.h"
+#include "regspinctrl.h"
 #include "regspower.h"
 
 #include "logo.h"
@@ -114,6 +115,12 @@ void printTaskList(void)
     printf("Flash ECC FATAL:%lu\n", (unsigned long)g_mtd_ecc_fatal_cnt);
     printf("Batt Charge:%u\n", (unsigned int)HW_POWER_STS.B.CHRGSTS);
     printf("PWD_BATTCHRG:%u\n", (unsigned int)HW_POWER_CHARGE.B.PWD_BATTCHRG);
+    printf("USB Maint:%u MSC:%lu\n", (unsigned int)usb_maintenance_enabled(), (unsigned long)g_MSC_Configuration);
+    printf("Keys: F2=%u F3=%u ON=%u DIN1=%08lx\n",
+           (unsigned int)portIsKeyDown(KEY_F2),
+           (unsigned int)portIsKeyDown(KEY_F3),
+           (unsigned int)portIsKeyDown(KEY_ON),
+           (unsigned long)HW_PINCTRL_DIN1_RD());
     printf("RTC:%lu\n", (unsigned long)rtc_get_seconds());
 
     float sum = 0.0f;
@@ -204,7 +211,7 @@ void System(void *par)
     vTaskDelay(pdMS_TO_TICKS(100));
     uint32_t k = 0U, kp = 0U;
     getKey(&k, &kp);
-    if (!usb_maintenance && (k == KEY_F2) && (kp != 0U)) {
+    if (!usb_maintenance && (portIsKeyDown(KEY_F2) || ((k == KEY_F2) && (kp != 0U)))) {
         slowDownEnable(false);
         tud_disconnect();
 
@@ -220,16 +227,14 @@ void System(void *par)
 
         for (;;) {
             vTaskDelay(pdMS_TO_TICKS(200));
-            getKey(&k, &kp);
-            if ((k == KEY_VIEWS) && (kp != 0U)) {
+            if (portIsKeyDown(KEY_VIEWS)) {
                 msc_stop_data_io();
 
                 if (FTL_Sync() != 0) {
                     DisplayPutStr(56, 96, "Sync err: [Views]", 128, 255, 16);
-                    do {
+                    while (portIsKeyDown(KEY_VIEWS)) {
                         vTaskDelay(pdMS_TO_TICKS(20));
-                        getKey(&k, &kp);
-                    } while (k == KEY_VIEWS && kp != 0U);
+                    }
                     continue;
                 }
 
@@ -270,15 +275,13 @@ void System(void *par)
 
         g_vm_status = VM_STATUS_SUSPEND;
 
-        /* Allow physical-presence F3 confirmation on the No System screen so fresh
-         * sbloader boots or post-reboot flashing never dead-end in read-only EDB. */
+        /* Allow physical-presence F3 confirmation on the No System screen using the
+         * live key matrix (immune to single-slot edge-event overwrite). */
         while (!usb_maintenance) {
             vTaskDelay(pdMS_TO_TICKS(50));
-            getKey(&k, &kp);
-            if ((k == KEY_F3) && (kp != 0U) && !portIsKeyDown(KEY_ON)) {
+            if (portIsKeyDown(KEY_F3) && !portIsKeyDown(KEY_ON)) {
                 vTaskDelay(pdMS_TO_TICKS(50));
-                getKey(&k, &kp);
-                if ((k == KEY_F3) && (kp != 0U) && !portIsKeyDown(KEY_ON)) {
+                if (portIsKeyDown(KEY_F3) && !portIsKeyDown(KEY_ON)) {
                     usb_maintenance = true;
                     DisplayFillBox(48, 8, 208, 24, 255);
                     DisplayFillBox(32, 32, 224, 64, 128);
