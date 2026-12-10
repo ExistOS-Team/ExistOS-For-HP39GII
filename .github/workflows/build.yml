@@ -1,109 +1,93 @@
-name: Build
+name: Build & Release
 
-on: 
+on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
 
-env:
-  ACTIONS_ALLOW_UNSECURE_COMMANDS: true
-  
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v3
-    - name: Initialize submodules
-      run: |
-        git submodule update --init
-    - name: Install gcc-arm-none-eabi-10.3
-      run: |
-        wget -q "https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2"
-        sudo tar -xf gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2 -C /opt
-        echo '/opt/gcc-arm-none-eabi-10.3-2021.10/bin' >> $GITHUB_PATH
-    - name: Install packages build sbtools required
-      run: |
-        sudo apt-get update
-        sudo apt-get install libcrypto++-dev libusb-1.0-0-dev -y
-    - uses: actions/cache@v3
-      id: sbtools-cache
-      with:
-        path: tools/sbtools
-        key: ${{ runner.os }}-${{ hashFiles('tools/sbtools/*') }}
-    - name: Build sbtools
-      if: steps.sbtools-cache.outputs.cache-hit != 'true'
-      run: |
-        cd tools/sbtools
-        make
-        cd ../..
-    - uses: actions/cache@v3
-      id: sys_signer-cache
-      with:
-        path: |
-          tools/sys_signer
-          tools/sysigner
-        key: ${{ runner.os }}-${{ hashFiles('tools/sys_signer/**/*') }}
-    - name: Build sys signer
-      if: steps.sys_signer-cache.outputs.cache-hit != 'true'
-      run: |
-        cd tools/sys_signer
-        cmake .
-        cmake --build .
-        cp sysigner ../
-        cd ../..
-    - uses: actions/cache@v3
-      id: mpy-cache
-      with:
-        path: Libs/src/micropython-master/ports/eoslib
-        key: ${{ runner.os }}-${{ hashFiles('Libs/src/micropython-master/ports/eoslib/**/*') }}
-    - name: Build micropython
-      if: steps.mpy-cache.outputs.cache-hit != 'true'
-      run: |
-        cd Libs/src/micropython-master/ports/eoslib
-        make
-        cd ../../../../..
-    - uses: actions/cache@v3
-      id: khicas-cache
-      with:
-        path: |
-          Libs/libcas.libcpp
-          Libs/libcasgui.libcpp
-        key: ${{ runner.os }}-${{ hashFiles('Libs/src/khicas/*') }}
-    - name: Build KhiCAS
-      if: steps.khicas-cache.outputs.cache-hit != 'true'
-      run: |
-        cd Libs/src/khicas/
-        make clean
-        make
-        cd ../../..
-    - name: CMake configure
-      run: |
-        echo "#pragma once" >  System/graphics/UI_build_stamp.h
-        echo "#define BUILD_STAMP \"Release build ${{ github.run_number }}\"" >> System/graphics/UI_build_stamp.h
-        mkdir build
-        cmake -S . -B build
-    - name : CMake build
-      run: |
-        cmake --build build
-    - name: Create GitHub release
-      if: github.ref_name == 'main'
-      uses: marvinpinto/action-automatic-releases@latest
-      with:
-        repo_token: "${{ secrets.GITHUB_TOKEN }}"
-        automatic_release_tag:  build-${{ github.run_number }}
-        title: build ${{ github.run_number }}
-        prerelease: false
-        files: |
-          build/System/ExistOS.sys
-          build/OSLoader/OSLoader.sb
-          build/System/sys_symtab.txt
-    - name: Upload Build outputs
-      if: github.ref_name != 'main'
-      uses: actions/upload-artifact@v4
-      with:
-        name: Build-outputs
-        path: |
-          build/System/ExistOS.sys
-          build/OSLoader/OSLoader.sb
-          build/System/sys_symtab.txt
+      - uses: actions/checkout@v4
+
+      - name: Install gcc-arm-none-eabi 10.3.1
+        run: |
+          wget -q "https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2"
+          sudo tar -xf gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2 -C /opt
+          rm -f gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2
+          echo '/opt/gcc-arm-none-eabi-10.3-2021.10/bin' >> "$GITHUB_PATH"
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake make pkg-config libcrypto++-dev libusb-1.0-0-dev
+
+      - name: Build host tools (sbtools, sysigner, edb)
+        run: |
+          make -C tools/sbtools -j"$(nproc)"
+          make -C tools/sbtools clean
+          cmake -S tools/sys_signer -B /tmp/sys_signer_build
+          cmake --build /tmp/sys_signer_build -j"$(nproc)"
+          cp /tmp/sys_signer_build/sysigner tools/sysigner
+          cmake -S tools/edb-unix -B /tmp/edb_build
+          cmake --build /tmp/edb_build -j"$(nproc)"
+          cp /tmp/edb_build/edb tools/edb
+
+      - name: Set build stamp
+        run: |
+          STAMP="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            STAMP="Release build ${GITHUB_RUN_NUMBER}"
+          fi
+          {
+            echo "#pragma once"
+            echo "#define BUILD_STAMP \"${STAMP}\""
+          } > System/graphics/UI_build_stamp.h
+
+      - name: Configure and build firmware (USB charging OFF)
+        run: |
+          cmake -S . -B build -DEXISTOS_ENABLE_USB_CHARGING=OFF
+          cmake --build build -j"$(nproc)"
+
+      - name: Verify firmware outputs
+        run: |
+          ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
+          arm-none-eabi-objdump -d build/System/sys.elf | grep -A 12 "<_ZN4giac12giac_yyparseEPv>:" | grep "#200"
+
+      - name: Upload Build Outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExistOS-HP39gII-firmware
+          path: |
+            build/OSLoader/OSLoader.sb
+            build/System/ExistOS.sys
+            build/System/sys_symtab.txt
+            tools/edb
+            tools/sbtools/sbloader
+            99-hp39gii.rules
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ExistOS HP 39gII {0}', github.ref_name) || format('ExistOS HP 39gII build-{0}', github.run_number) }}
+          generate_release_notes: true
+          files: |
+            build/OSLoader/OSLoader.sb
+            build/System/ExistOS.sys
+            build/System/sys_symtab.txt
+            tools/edb
+            tools/sbtools/sbloader
+            99-hp39gii.rules

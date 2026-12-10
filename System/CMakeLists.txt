@@ -11,15 +11,8 @@ include_directories(./third_party/freertos/include)
 
 include_directories(./filesystem)
 include_directories(./filesystem/fatfs)
-#include_directories(./filesystem/littlefs) 
+#include_directories(./filesystem/littlefs)
 
-
-
-#include_directories(./KLib/lvgl)
-
-#include_directories(${CMAKE_SOURCE_DIR}/Libs/src/micropython-master/)
-#include_directories(${CMAKE_SOURCE_DIR}/Libs/src/micropython-master/ports/eoslib)
-#include_directories(${CMAKE_SOURCE_DIR}/Libs/src/micropython-master/ports/eoslib/build)
 include_directories(${CMAKE_SOURCE_DIR}/Libs/src/libtommath-0.39/)
 include_directories(${CMAKE_SOURCE_DIR}/Libs/src/khicas/)
 include_directories(${CMAKE_SOURCE_DIR}/Libs/src/gmp/include/)
@@ -39,7 +32,6 @@ aux_source_directory(./crush                                         SYS_SRCS)
 list(APPEND SYS_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/core/sys_startup.S)
 
 #add_subdirectory(gb)
-#add_subdirectory(KLib)
 #add_subdirectory(emu48)
 
 # Compile Giac's input_parser.cc with HP39 YYINITDEPTH=200 (2.4 KB stack frame
