@@ -467,6 +467,42 @@ uint32_t cdcBlockCnt = 0U;
 
 void MscSetCmd(char *cmd);
 
+static bool parse_u32_decimal(const char *s, const char **endp, uint32_t *out)
+{
+    if (s == NULL || out == NULL || *s < '0' || *s > '9') {
+        return false;
+    }
+    uint32_t val = 0U;
+    while (*s >= '0' && *s <= '9') {
+        uint32_t digit = (uint32_t)(*s - '0');
+        if (val > (UINT32_MAX - digit) / 10U) {
+            return false;
+        }
+        val = val * 10U + digit;
+        ++s;
+    }
+    *out = val;
+    if (endp != NULL) {
+        *endp = s;
+    }
+    return true;
+}
+
+static bool parse_one_u32_arg(const char *s, uint32_t *a)
+{
+    const char *p = NULL;
+    return parse_u32_decimal(s, &p, a) && (*p == '\0');
+}
+
+static bool parse_two_u32_args(const char *s, uint32_t *a, uint32_t *b)
+{
+    const char *p = NULL;
+    if (!parse_u32_decimal(s, &p, a) || *p != ',') {
+        return false;
+    }
+    return parse_u32_decimal(p + 1, &p, b) && (*p == '\0');
+}
+
 void parseCDCCommand(char *cmd)
 {
     if (!usb_maintenance || cmd == NULL) {
@@ -536,22 +572,22 @@ void parseCDCCommand(char *cmd)
     }
 
     if (strncmp(cmd, "ERASEB:", 7) == 0) {
-        unsigned long erase_blk = 0UL;
-        if ((sscanf(cmd, "ERASEB:%lu", &erase_blk) != 1) || (erase_blk >= NAND_TOTAL_BLOCKS)) {
+        uint32_t erase_blk = 0U;
+        if (!parse_one_u32_arg(cmd + 7, &erase_blk) || (erase_blk >= NAND_TOTAL_BLOCKS)) {
             printf("ERASEB invalid cmd: %s\n", cmd);
             MscSetCmd("ERERR\n");
             return;
         }
-        printf("ERASEB:%lu\n", erase_blk);
+        printf("ERASEB:%lu\n", (unsigned long)erase_blk);
 
-        int ret = MTD_ErasePhyBlock((uint32_t)erase_blk);
+        int ret = MTD_ErasePhyBlock(erase_blk);
         MscSetCmd((ret == 0) ? "EROK\n" : "ERERR\n");
         return;
     }
 
     if (strncmp(cmd, "PROGP:", 6) == 0) {
-        unsigned long prog_page = 0UL;
-        unsigned long wrMeta = 0UL;
+        uint32_t prog_page = 0U;
+        uint32_t wrMeta = 0U;
         uint8_t mtbuff[32];
 
         if (binBuf == NULL) {
@@ -560,15 +596,15 @@ void parseCDCCommand(char *cmd)
             return;
         }
         if (!MTD_isDeviceInited() || MTD_getDeviceInfo()->PageSize_B != NAND_PAGE_SIZE ||
-            (sscanf(cmd, "PROGP:%lu,%lu", &prog_page, &wrMeta) != 2) ||
+            !parse_two_u32_args(cmd + 6, &prog_page, &wrMeta) ||
             (prog_page > (NAND_TOTAL_PAGES - CDC_BINMODE_PAGES))) {
             printf("PROGP invalid cmd: %s\n", cmd);
             MscSetCmd("PGERR\n");
             return;
         }
-        printf("PROGP:%lu,%lu\n", prog_page, wrMeta);
+        printf("PROGP:%lu,%lu\n", (unsigned long)prog_page, (unsigned long)wrMeta);
 
-        if (wrMeta != 0UL) {
+        if (wrMeta != 0U) {
             memset(mtbuff, 0xFF, sizeof(mtbuff));
             mtbuff[1] = 0x00;
             mtbuff[2] = 0x53; /* S */
@@ -579,9 +615,9 @@ void parseCDCCommand(char *cmd)
 
         int ret = 0;
         for (uint32_t i = 0U; i < CDC_BINMODE_PAGES; i++) {
-            uint32_t page = (uint32_t)prog_page + i;
+            uint32_t page = prog_page + i;
             uint8_t *data = (uint8_t *)&binBuf[i * NAND_PAGE_SIZE];
-            if (wrMeta != 0UL) {
+            if (wrMeta != 0U) {
                 ret = MTD_WritePhyPageWithMeta(page, 6U, data, mtbuff);
             } else {
                 ret = MTD_WritePhyPage(page, data);
@@ -591,7 +627,7 @@ void parseCDCCommand(char *cmd)
                 break;
             }
 
-            ret = MTD_VerifyPhyPage(page, data, wrMeta != 0UL ? 6U : 0U, mtbuff);
+            ret = MTD_VerifyPhyPage(page, data, wrMeta != 0U ? 6U : 0U, mtbuff);
             if (ret != 0) {
                 printf("PROGP readback failed at page %lu\n", (unsigned long)page);
                 break;
@@ -603,20 +639,20 @@ void parseCDCCommand(char *cmd)
     }
 
     if (strncmp(cmd, "MKNCB:", 6) == 0) {
-        unsigned long stblock = 0UL;
-        unsigned long pages = 0UL;
+        uint32_t stblock = 0U;
+        uint32_t pages = 0U;
 
-        if ((sscanf(cmd, "MKNCB:%lu,%lu", &stblock, &pages) != 2) ||
+        if (!parse_two_u32_args(cmd + 6, &stblock, &pages) ||
             (stblock >= NAND_TOTAL_BLOCKS) ||
-            (pages == 0UL) ||
+            (pages == 0U) ||
             (pages > (NAND_TOTAL_PAGES - (stblock * NAND_PAGES_PER_BLOCK))) ||
             !MTD_isDeviceInited()) {
             printf("MKNCB invalid cmd/state: %s\n", cmd);
             MscSetCmd("MKERR\n");
             return;
         }
-        printf("MKNCB:%lu,%lu\n", stblock, pages);
-        int ret = mkSTMPNandStructure((uint32_t)stblock, (uint32_t)pages);
+        printf("MKNCB:%lu,%lu\n", (unsigned long)stblock, (unsigned long)pages);
+        int ret = mkSTMPNandStructure(stblock, pages);
         MscSetCmd(ret == 0 ? "MKOK\n" : "MKERR\n");
         return;
     }
@@ -1115,11 +1151,11 @@ void _startup(void)
 
     create_task_or_panic(vTask1, "Status Print", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, &pStatusPrintTask);
     create_task_or_panic(vMTDSvc, "MTD Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 2, NULL);
-    create_task_or_panic(vFTLSvc, "FTL Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 3, NULL);
+    create_task_or_panic(vFTLSvc, "FTL Svc", configMINIMAL_STACK_SIZE + 64U, NULL, configMAX_PRIORITIES - 3, NULL);
     create_task_or_panic(vDispSvc, "Display Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, &pDispTask);
 
     create_task_or_panic(TaskUSBLog, "USB Log", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 7, &pUSBLOGTask);
-    create_task_or_panic(vTaskTinyUSB, "TinyUSB", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 4, NULL);
+    create_task_or_panic(vTaskTinyUSB, "TinyUSB", configMINIMAL_STACK_SIZE + 128U, NULL, configMAX_PRIORITIES - 4, NULL);
 
     /* Keep vVMMgrSvc strictly above any task touching VM memory to prevent page-fault livelock */
     create_task_or_panic(vVMMgrSvc, "VM Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 2, NULL);
