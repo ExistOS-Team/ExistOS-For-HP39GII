@@ -1,6 +1,6 @@
 # ExistOS-For-HP39GII 深度重构与安全加固说明（`refactor/hardening`）
 
-本文档记录 `refactor/hardening` 分支（基于上游 `main` @ `af62335` / `build-125`）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）核心固件与宿主机刷机工具链的系统性代码审计、架构重构、安全加固、工具链验证以及真机 RAM 冒烟测试 / Flash 刷写操作指南。
+本文档记录 `refactor/hardening` 分支（基于上游 `main` @ `af62335` / `build-125`，由 **Gemini + GPT** 协同完成代码审计、重构与复核）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）核心固件与宿主机刷机工具链的系统性代码审计、架构重构、安全加固、工具链验证以及真机 RAM 冒烟测试 / Flash 刷写操作指南。
 
 本轮修复覆盖对刷写、文件持久化、键盘扫描与栈安全及构建流程的全部复核发现。**`18337e8` 版 `OSLoader.sb` 与 `ExistOS.sys` 已完成真机 RAM 冒烟测试、`F3` 维护授权验证（`RO=1 → RO=0`）、逐页回读 NAND 全量刷写及冷启动验收**；首次数据区格式化、KhiCAS 与 `F2` MSC 模式可在真机界面按第 5.5 节继续验收。[修复与验收记录](#6-复核修复与验收)
 

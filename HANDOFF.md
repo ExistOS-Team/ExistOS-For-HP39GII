@@ -1,7 +1,8 @@
 # ExistOS for HP 39gII — 项目交接文档 (`refactor/hardening`)
 
 > **最后更新**：2026-12-10  
-> **代码仓库**：`/home/zzy/Documents/HP39gII/ExistOS-For-HP39GII`  
+> **重构说明**：本分支由 **Gemini + GPT** 协同完成架构重构、安全加固、交叉代码审计与文档编写  
+> **代码仓库**：`<workspace>/ExistOS-For-HP39GII`  
 > **工作分支**：`refactor/hardening`（基于上游 `main` @ `af62335`，未改动 `main`）  
 > **目标硬件**：HP 39gII（STMP3770 / ARM926EJ-S @ 404 MHz，512 KB 片上 SRAM，128 MB SLC NAND，256×127 8-bit 灰阶 LCD，49 键矩阵键盘）
 
@@ -117,15 +118,15 @@
 ## 5. 编译、验证与刷机运维手册
 
 ### 5.1 本机独立交叉工具链目录（不污染系统）
-- **发布与刷机基线（GCC 10.3.1）**：`/home/zzy/Documents/HP39gII/toolchains/gcc-arm-none-eabi-10.3-2021.10/bin`
-- **新版兼容验证（GCC 14.2.1）**：`/home/zzy/Documents/HP39gII/toolchains/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin`
+- **发布与刷机基线（GCC 10.3.1）**：`<workspace>/toolchains/gcc-arm-none-eabi-10.3-2021.10/bin`
+- **新版兼容验证（GCC 14.2.1）**：`<workspace>/toolchains/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin`
 - **已编译宿主机工具**：`tools/edb`、`tools/sysigner`、`tools/sbtools/{elftosb,sbloader,sbtoelf}`
 - **udev 规则**：本机已部署 `/etc/udev/rules.d/60-hp39gii.rules`（覆盖 `03f0:d507`、`066f:3770` 及 `power/control="on"`）。
 
 ### 5.2 标准构建命令（默认关闭 USB 充电）
 ```bash
-cd /home/zzy/Documents/HP39gII/ExistOS-For-HP39GII
-export PATH="/home/zzy/Documents/HP39gII/toolchains/gcc-arm-none-eabi-10.3-2021.10/bin:$PATH"
+cd <workspace>/ExistOS-For-HP39GII
+export PATH="<workspace>/toolchains/gcc-arm-none-eabi-10.3-2021.10/bin:$PATH"
 cmake -S . -B build -DEXISTOS_ENABLE_USB_CHARGING=OFF
 cmake --build build -j"$(nproc)"
 ```

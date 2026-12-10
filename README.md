@@ -2,7 +2,7 @@
 
 [English readme](./README_en.md) | [安全加固与刷机指南 (`refactor/hardening`)](./HARDENING_GUIDE.md) | [项目交接文档 (`HANDOFF.md`)](./HANDOFF.md)
 
-> **`refactor/hardening` 分支**覆盖 OSLoader、System、现代灰阶桌面与低延迟输入/显示管线、**ExistOS 原生现代灰阶 CAS 计算器与 2D 绘图器（`Calc`）**、Giac `YYINITDEPTH=200` 栈瘦身与防碎片静态栈架构，以及宿主机工具链加固。GCC 10.3.1 与 14.2.1 四组构建、镜像校验及 HP 39gII 真机长期运行遥测均已通过。USB 充电默认编译关闭（`-DEXISTOS_ENABLE_USB_CHARGING=OFF`）；刷写前须按住 `F3` 进入 `USB EDB Maintenance`。[交接文档](./HANDOFF.md) · [刷写流程](./HARDENING_GUIDE.md#5-真机安全验证与刷写流程hp-39gii) · [修复与验收记录](./HARDENING_GUIDE.md#6-复核修复与验收)
+> **`refactor/hardening` 分支**（由 **Gemini + GPT** 协同重构与交叉审计）覆盖 OSLoader、System、现代灰阶桌面与低延迟输入/显示管线、**ExistOS 原生现代灰阶 CAS 计算器与 2D 绘图器（`Calc`）**、Giac `YYINITDEPTH=200` 栈瘦身与防碎片静态栈架构，以及宿主机工具链加固。GCC 10.3.1 与 14.2.1 四组构建、镜像校验及 HP 39gII 真机长期运行遥测均已通过。USB 充电默认编译关闭（`-DEXISTOS_ENABLE_USB_CHARGING=OFF`）；刷写前须按住 `F3` 进入 `USB EDB Maintenance`。[交接文档](./HANDOFF.md) · [刷写流程](./HARDENING_GUIDE.md#5-真机安全验证与刷写流程hp-39gii) · [修复与验收记录](./HARDENING_GUIDE.md#6-复核修复与验收)
 
 一个开源的 HP39GII 固件项目
 
