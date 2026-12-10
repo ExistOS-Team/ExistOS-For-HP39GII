@@ -53,6 +53,8 @@
 #define UI_SET_PWR_OFF_EN           "Off"
 #define UI_SET_PWR_SAVE_EN          "Save (S)"
 #define UI_SET_PWR_LOW_EN           "Low (L)"
+#define UI_SET_CONTRAST_EN          "LCD Contrast"
+#define UI_SET_AUTOOFF_EN           "Auto Off"
 #define UI_SET_SWAP_EN              "Memory Swap"
 #define UI_SET_SWAP_REBOOT_EN       "Reboot"
 #define UI_SET_AUTO_CAS_EN          "Auto Start"

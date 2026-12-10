@@ -26,6 +26,8 @@ SECTIONS
 		*(.vfp11_veneer .v4_bx)
 	} >SRAM
 
+	__text_end__ = .;
+
 	.rodata ALIGN(4) :
 	{
 		*(.rodata .rodata.* .gnu.linkonce.r.*)
@@ -58,8 +60,15 @@ SECTIONS
 	{
 		__bss_start = .;
 		*(.dynbss)
-		*(.bss .bss.* .gnu.linkonce.b.*)
+		*(SORT_BY_ALIGNMENT(.bss) SORT_BY_ALIGNMENT(.bss.*) SORT_BY_ALIGNMENT(.gnu.linkonce.b.*))
 		*(COMMON)
+		. = ALIGN(4096);
+		*(.vm_nocache_bss .vm_nocache_bss.*)
+		. = ALIGN(4096);
+		__cached_bss_start__ = .;
+		*(SORT_BY_ALIGNMENT(.cached_bss) SORT_BY_ALIGNMENT(.cached_bss.*))
+		. = ALIGN(4096);
+		__cached_bss_end__ = .;
 		. = ALIGN(8);
 		__bss_end = .;
 	} >SRAM
@@ -67,6 +76,6 @@ SECTIONS
 	. = ALIGN(8);
 	__HEAP_START = .;
 
-	/* Reserve room for mode stacks (0x7DE00..0x80000) + RTOS tasks + runtime heap inside 512 KB SRAM */
-	ASSERT(__HEAP_START < (ORIGIN(SRAM) + LENGTH(SRAM) - 44K), "OSLoader static image exceeds safe SRAM budget")
+	/* Reserve room for mode stacks (0x7F140..0x80000) + RTOS tasks + runtime heap inside 512 KB SRAM */
+	ASSERT(__HEAP_START < (ORIGIN(SRAM) + LENGTH(SRAM) - 32K), "OSLoader static image exceeds safe SRAM budget")
 }

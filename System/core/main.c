@@ -32,7 +32,6 @@ extern void IRQ_ISR(void);
 extern void SWI_ISR(void);
 extern void SystemUIInit(void);
 extern void UI_OOM(void);
-extern void testcpp(void);
 
 extern uint32_t SYSTEM_STACK;
 extern bool g_system_in_emulator;
@@ -70,8 +69,8 @@ void enableMemSwap(bool enable) {
 
 volatile unsigned long ulHighFrequencyTimerTicks = 0;
 
-void printTaskList(void) {
-    char *pcWriteBuffer = (char *)pvPortMalloc(1024);
+void SystemPrintStats(void) {
+    char *pcWriteBuffer = (char *)malloc(1024);
     if (pcWriteBuffer == NULL) {
         return;
     }
@@ -80,11 +79,6 @@ void printTaskList(void) {
     vTaskList(pcWriteBuffer);
     printf("=============SYSTEM STATUS=================\r\n");
     printf("Task Name         Task Status   Priority   Stack   ID\n");
-    printf("%s\n", pcWriteBuffer);
-
-    pcWriteBuffer[0] = '\0';
-    vTaskGetRunTimeStats(pcWriteBuffer);
-    printf("Task Name                Running Count         CPU %%\n");
     printf("%s\n", pcWriteBuffer);
     printf("Status:  X-Running  R-Ready  B-Block  S-Suspend  D-Delete\n");
 
@@ -104,15 +98,11 @@ void printTaskList(void) {
     printf("SRAM Heap Pre-allocated: %lu KB\n", (unsigned long)(getOnChipHeapAllocated() / 1024U));
     printf("Swap Heap Pre-allocated: %lu KB\n", (unsigned long)(getSwapMemHeapAllocated() / 1024U));
 
-    vPortFree(pcWriteBuffer);
+    free(pcWriteBuffer);
 }
 
-static void vTask1(void *par1) {
-    (void)par1;
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(10000));
-        printTaskList();
-    }
+void printTaskList(void) {
+    SystemPrintStats();
 }
 
 void softDelayMs(uint32_t ms) {
@@ -133,15 +123,13 @@ void vApplicationIdleHook(void) {
 #define EMU_DATA_PORT       ((volatile uint8_t *)0x20000000)
 #define EMU_DATA_MAX_FSIZE  (1024U * 1024U)
 
-static volatile bool g_khicas_task_active = false;
 static volatile bool g_cas_stack_busy = false;
 
-/* Dedicated static framebuffer for UI_Display & Calc (31.75 KB) so UI/CrashScreen
- * never overlap any running task stack and never fragment the dynamic heap. */
-static uint8_t g_ui_framebuffer[LCD_PIX_W * LCD_PIX_H] __attribute__((aligned(8)));
+/* Dedicated static 4bpp framebuffer for UI_Display & Calc (16,256 B = 128 B/row x 127 rows),
+ * halving static RAM & VRAM footprint (16/64 pages) with zero loss on 16-level LCD. */
+static uint8_t g_ui_framebuffer[(LCD_PIX_W / 2U) * LCD_PIX_H] __attribute__((aligned(8)));
 
-/* Shared static CAS stack + TCB (40 KB, down from 96 KB after YYINITDEPTH=200),
- * used mutually exclusively by native Calc's CAS eval worker or classic KhiCAS. */
+/* Static CAS eval worker stack + TCB (28 KB, after removing legacy KhiCAS UI). */
 static StaticTask_t g_cas_tcb;
 static StackType_t g_cas_stack[KhiCAS_STACK_SIZE] __attribute__((aligned(8)));
 
@@ -170,51 +158,6 @@ void SystemReleaseCasStack(void) {
     taskEXIT_CRITICAL();
 }
 
-void NotifyKhiCASExit(void) {
-    taskENTER_CRITICAL();
-    g_khicas_task_active = false;
-    g_cas_stack_busy = false;
-    taskEXIT_CRITICAL();
-}
-
-static void khicasTask(void *arg) {
-    (void)arg;
-
-    SystemUISuspend();
-    testcpp();
-    NotifyKhiCASExit();
-    SystemUIResume();
-
-    vTaskDelete(NULL);
-}
-
-bool StartKhiCAS(void) {
-    taskENTER_CRITICAL();
-    if (g_khicas_task_active) {
-        taskEXIT_CRITICAL();
-        return true;
-    }
-    if (g_cas_stack_busy) {
-        taskEXIT_CRITICAL();
-        return false;
-    }
-    g_khicas_task_active = true;
-    g_cas_stack_busy = true;
-    taskEXIT_CRITICAL();
-
-    TaskHandle_t h = xTaskCreateStatic(khicasTask, "KhiCAS", KhiCAS_STACK_SIZE, NULL,
-                                       configMAX_PRIORITIES - 3, g_cas_stack, &g_cas_tcb);
-    if (h == NULL) {
-        taskENTER_CRITICAL();
-        g_khicas_task_active = false;
-        g_cas_stack_busy = false;
-        taskEXIT_CRITICAL();
-        printf("Failed to create KhiCAS task!\n");
-        return false;
-    }
-    return true;
-}
-
 static void main_thread(void *arg) {
     (void)arg;
 
@@ -223,19 +166,19 @@ static void main_thread(void *arg) {
     crash_log_init();
     SystemUIInit();
 
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(3000));
-    }
+    /* Reclaim main_thread's stack & TCB once boot initialization is done */
+    vTaskDelete(NULL);
 }
 
 int main(void) {
     uintptr_t stack_top = ((uintptr_t)&SYSTEM_STACK) & ~(uintptr_t)7U;
 
     /* OSLoader LL_SWI_SET_IRQ_VECTOR stores para0 verbatim (restored via SUBS PC, LR, #4),
-     * while LL_SWI_SET_SVC_VECTOR adds +4 inside OSLoader (llapi.c:358). */
+     * while LL_SWI_SET_SVC_VECTOR adds +4 inside OSLoader (llapi.c:358).
+     * 4 KB .sys_stack split: top 1.5 KB IRQ stack, lower 2.5 KB SVC/boot stack. */
     ll_set_irq_stack((uint32_t)stack_top);
     ll_set_irq_vector(((uint32_t)IRQ_ISR) + 4U);
-    ll_set_svc_stack((uint32_t)(stack_top - 0x800U));
+    ll_set_svc_stack((uint32_t)(stack_top - 0x600U));
     ll_set_svc_vector((uint32_t)SWI_ISR);
     ll_enable_irq(false);
 
@@ -257,10 +200,6 @@ int main(void) {
     printf("System Booting...\n");
     printf("SP:%08lx\n", (unsigned long)getCurStackAdr());
 
-    /* Lower PrintTask priority so it never starves UI/KhiCAS, give adequate stacks */
-    if (xTaskCreate(vTask1, "PrintTask", 640, NULL, tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
-        printf("Failed to create PrintTask\n");
-    }
     if (xTaskCreate(main_thread, "System", 1024, NULL, configMAX_PRIORITIES - 3, NULL) != pdPASS) {
         PANIC("Failed to create System main_thread");
     }
@@ -282,17 +221,6 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName) {
 void vAssertCalled(const char *file, int line) {
     crash_handler(CRASH_TYPE_ASSERT, file, line,
                   "SYS ASSERTION FAILED AT %s:%d", file ? file : "Unknown", line);
-}
-
-void vApplicationGetTimerTaskMemory(StaticTask_t **ppxTimerTaskTCBBuffer,
-                                    StackType_t **ppxTimerTaskStackBuffer,
-                                    uint32_t *pulTimerTaskStackSize) {
-    static StaticTask_t xTimerTaskTCB;
-    static StackType_t uxTimerTaskStack[configTIMER_TASK_STACK_DEPTH] __attribute__((aligned(8)));
-
-    *ppxTimerTaskTCBBuffer = &xTimerTaskTCB;
-    *ppxTimerTaskStackBuffer = uxTimerTaskStack;
-    *pulTimerTaskStackSize = configTIMER_TASK_STACK_DEPTH;
 }
 
 void vApplicationMallocFailedHook(void) {

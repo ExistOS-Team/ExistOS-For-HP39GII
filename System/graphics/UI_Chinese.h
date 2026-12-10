@@ -53,6 +53,8 @@
 #define UI_SET_PWR_OFF_CN           "\xB9\xD8\xB1\xD5"
 #define UI_SET_PWR_SAVE_CN          "\xB5\xCD\xB9\xA6\xBA\xC4(S)"
 #define UI_SET_PWR_LOW_CN           "\xB3\xAC\xB5\xCD(L)"
+#define UI_SET_CONTRAST_CN          "\xC6\xC1\xC4\xBB\xB6\xD4\xB1\xC8\xB6\xC8"
+#define UI_SET_AUTOOFF_CN           "\xD7\xD4\xB6\xAF\xB9\xD8\xBB\xFA"
 #define UI_SET_SWAP_CN              "\xD0\xE9\xC4\xE2\xC4\xDA\xB4\xE6"
 #define UI_SET_SWAP_REBOOT_CN       "\xD0\xE8\xD6\xD8\xC6\xF4"
 #define UI_SET_AUTO_CAS_CN          "\xBF\xAA\xBB\xFA\xC6\xF4\xB6\xAF"

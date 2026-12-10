@@ -1,12 +1,12 @@
-/* Reserve 0x02000000..0x02007FFF (32 KB) for KhiCAS precompiled fixed buffers:
- *   0x02000000..0x02000FFF (4 KB)  : screen_1bpp (kcasporing_gl.c)
- *   0x02001000..0x02001FFF (4 KB)  : giac::tab16 (ALLOC16=256 * 16B)
- *   0x02002000..0x02004FFF (12 KB) : giac::tab24 (ALLOC24=512 * 24B)
- *   0x02005000..0x02007FFF (12 KB) : giac::tab48 (ALLOC48=256 * 48B)
+/* Reserve 0x02000000..0x02006FFF (28 KB) for Giac fixed small-object slabs:
+ *   0x02000000..0x02000FFF (4 KB)  : giac::tab16 (ALLOC16=256 * 16B)
+ *   0x02001000..0x02003FFF (12 KB) : giac::tab24 (ALLOC24=512 * 24B)
+ *   0x02004000..0x02006FFF (12 KB) : giac::tab48 (ALLOC48=256 * 48B)
+ * (Legacy 4 KB screen_1bpp reclaimed after removing legacy KhiCAS UI.)
  */
 MEMORY
 {
-  vmRAM    (rwx) : ORIGIN = 0x02008000, LENGTH = 200K
+  vmRAM    (rwx) : ORIGIN = 0x02007000, LENGTH = 368K
   vmROM    (rx ) : ORIGIN = 0x00100000, LENGTH = 6M
 }
 
@@ -50,6 +50,10 @@ SECTIONS
 	. = ALIGN(4);
 	.text :
 	{
+		*UICore.cpp.obj(.text .text.*)
+		*CalcApp.cpp.obj(.text .text.*)
+		*CalcEngine.cpp.obj(.text .text.*)
+		*CasStubs.cpp.obj(.text .text.*)
 		*(.text .text.* .gnu.linkonce.t.*)
 		*(.glue_7 .glue_7t)
 		*(.vfp11_veneer .v4_bx)
@@ -59,6 +63,7 @@ SECTIONS
 	.rodata :
 	{
 		. = ALIGN(4);
+		*vgafont.c.obj(.rodata .rodata.*)
 		*(.rodata .rodata.* .gnu.linkonce.r.*)
 		. = ALIGN(4);
 		fonts_hzk_start = .;
@@ -104,7 +109,7 @@ SECTIONS
 	. = ALIGN(8);
 	.sys_stack (NOLOAD) :
 	{
-		. = . + 0x1800;
+		. = . + 0x1000;
 		. = ALIGN(8);
 		SYSTEM_STACK = .;
 	} > vmRAM

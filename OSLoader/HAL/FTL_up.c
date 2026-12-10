@@ -254,7 +254,7 @@ int FTL_MapInit() {
 int FTL_init() {
     int ret;
 
-    FTL_Operates_Queue = xQueueCreate(32, sizeof(FTL_Operates));
+    FTL_Operates_Queue = xQueueCreate(8, sizeof(FTL_Operates));
     if (FTL_Operates_Queue == NULL) {
         return -1;
     }

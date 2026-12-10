@@ -51,6 +51,8 @@ extern const char *UI_SET_PWR;
 extern const char *UI_SET_PWR_OFF;
 extern const char *UI_SET_PWR_SAVE;
 extern const char *UI_SET_PWR_LOW;
+extern const char *UI_SET_CONTRAST;
+extern const char *UI_SET_AUTOOFF;
 extern const char *UI_SET_SWAP;
 extern const char *UI_SET_SWAP_REBOOT;
 extern const char *UI_SET_AUTO_CAS;

@@ -10,7 +10,7 @@
 #define configUSE_TICK_HOOK                     0
 #define configTICK_RATE_HZ                      ( ( TickType_t ) 100 )
 #define configMAX_PRIORITIES                    ( 5 )
-#define configMINIMAL_STACK_SIZE                ( ( unsigned short ) 400 )
+#define configMINIMAL_STACK_SIZE                ( ( unsigned short ) 160 )
 #define configMAX_TASK_NAME_LEN                 ( 16 )
 #define configUSE_TRACE_FACILITY                1
 #define configUSE_16_BIT_TICKS                  0
@@ -25,7 +25,7 @@
 #define configCHECK_FOR_STACK_OVERFLOW          2
 
 #define configUSE_NEWLIB_REENTRANT              1
-#define configGENERATE_RUN_TIME_STATS           1
+#define configGENERATE_RUN_TIME_STATS           0
 
 /* Critical nesting is tracked via ulCriticalNesting in portISR.c and SysIRQ.c */
 #define portCRITICAL_NESTING_IN_TCB             0

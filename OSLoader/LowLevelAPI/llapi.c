@@ -266,8 +266,6 @@ void LLIRQ_task(void *pvParameters)
 
         while (xQueueReceive(LLIRQ_Queue, &curIRQ, portMAX_DELAY) == pdTRUE) {
             for (;;) {
-                vTaskDelay(2);
-
                 taskENTER_CRITICAL();
                 if (!g_vm_in_pagefault && vm_enable_irq && !vm_in_exception && g_llapi_fin) {
                     if (vm_save_context_locked()) {
@@ -278,6 +276,7 @@ void LLIRQ_task(void *pvParameters)
                     break;
                 }
                 taskEXIT_CRITICAL();
+                vTaskDelay(1);
             }
         }
     }
@@ -310,7 +309,7 @@ void LLAPI_init(TaskHandle_t upSys)
 {
     vm_sys = upSys;
     LLAPI_Queue = xQueueCreate(8, sizeof(LLAPI_CallInfo_t));
-    LLIRQ_Queue = xQueueCreate(32, sizeof(LLIRQ_Info_t));
+    LLIRQ_Queue = xQueueCreate(8, sizeof(LLIRQ_Info_t));
     vm_timer = xTimerCreate("Tick Timer", pdMS_TO_TICKS(10), pdTRUE, NULL, tickTimer);
     if ((LLAPI_Queue == NULL) || (LLIRQ_Queue == NULL) || (vm_timer == NULL)) {
         INFO("LLAPI_init: failed to allocate queue/timer\n");
@@ -555,6 +554,45 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 break;
             }
 
+            case LL_SWI_DISPLAY_FLUSH_4BPP: {
+                if (!vmMgr_checkUserRangeValid(currentCall.sp, sizeof(uint32_t), PERM_R)) {
+                    *currentCall.pRet = (uint32_t)-1;
+                    break;
+                }
+
+                uint32_t y1_val = 0U;
+                memcpy(&y1_val, (const void *)currentCall.sp, sizeof(y1_val));
+
+                uint32_t x0 = currentCall.para1;
+                uint32_t y0 = currentCall.para2;
+                uint32_t x1 = currentCall.para3;
+                uint32_t y1 = y1_val;
+
+                if ((x0 > x1) || (y0 > y1) || (x1 >= 256U) || (y1 >= 127U)) {
+                    *currentCall.pRet = (uint32_t)-1;
+                    break;
+                }
+
+                uint32_t row_off = y0 * 128U;
+                uint32_t row_bytes = (y1 - y0 + 1U) * 128U;
+                if (!vmMgr_checkUserRangeValid(currentCall.para0 + row_off, row_bytes, PERM_R)) {
+                    *currentCall.pRet = (uint32_t)-1;
+                    break;
+                }
+
+                DisplayFlushArea4bpp(x0, y0, x1, y1, (const uint8_t *)currentCall.para0, true);
+                *currentCall.pRet = 0U;
+                break;
+            }
+
+            case LL_SWI_DISPLAY_SET_CONTRAST: {
+                extern uint32_t g_lcd_contrast;
+                g_lcd_contrast = currentCall.para0 & 0x7FU;
+                DisplaySetContrast((uint8_t)g_lcd_contrast);
+                *currentCall.pRet = 0U;
+                break;
+            }
+
             case LL_SWI_CLKCTL_GET_DIV: {
                 if (!vmMgr_checkUserRangeValid(currentCall.para0, 3U * sizeof(uint32_t), PERM_W)) {
                     *currentCall.pRet = (uint32_t)-1;
@@ -722,6 +760,10 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
 
             case LL_SWI_PWR_POWEROFF:
                 portBoardPowerOff();
+                break;
+
+            case LL_SWI_PWR_RESET:
+                portBoardReset();
                 break;
 
             case LL_SWI_MEM_PHY_INFO: {

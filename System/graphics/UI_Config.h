@@ -17,16 +17,16 @@
 #define KEY_MESSAGE_RET_FOCUS_NEXT      2
 #define KEY_MESSAGE_RET_FOCUS_PREV      3
 
-/* Modern 8-bit Grayscale Palette (0 = black .. 255 = white) */
+/* Modern 16-level Grayscale Palette (exact 4bpp multiples of 17: 0x00..0xFF) */
 #define UI_COL_WHITE        255
-#define UI_COL_ALT_ROW      248
-#define UI_COL_SURFACE      242
-#define UI_COL_PILL_BG      228
-#define UI_COL_BORDER       184
-#define UI_COL_MUTED        104
-#define UI_COL_FOCUS_BG      24
-#define UI_COL_TEXT          20
-#define UI_COL_INK           16
+#define UI_COL_ALT_ROW      238
+#define UI_COL_SURFACE      221
+#define UI_COL_PILL_BG      204
+#define UI_COL_BORDER       170
+#define UI_COL_MUTED        102
+#define UI_COL_FOCUS_BG      34
+#define UI_COL_TEXT          17
+#define UI_COL_INK           17
 #define UI_COL_BLACK          0
 
 /* Screen Layout Geometry (256x127 LCD) */

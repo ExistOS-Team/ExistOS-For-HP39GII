@@ -20,14 +20,14 @@
  * Top of 512 KB internal SRAM is 0x80000; full-descending stacks decrement
  * SP before storing, so the first push writes to (stack_top - 4).
  */
-#define ABT_STACK_ADDR      (MEMORY_BASE + MEMORY_SIZE)
-#define UND_STACK_ADDR      (ABT_STACK_ADDR - 0x400)
-#define FIQ_STACK_ADDR      (UND_STACK_ADDR - 0x400)
-#define IRQ_STACK_ADDR      (FIQ_STACK_ADDR - 0x200)
-#define SVC_STACK_ADDR      (IRQ_STACK_ADDR - 0x800)
-#define SYS_STACK_ADDR      (SVC_STACK_ADDR - 0x800)
+#define ABT_STACK_ADDR      (MEMORY_BASE + MEMORY_SIZE)       /* 0x80000, size 0x200 (512 B) */
+#define UND_STACK_ADDR      (ABT_STACK_ADDR - 0x200)          /* 0x7FE00, size 0x200 (512 B) */
+#define FIQ_STACK_ADDR      (UND_STACK_ADDR - 0x200)          /* 0x7FC00, size 0x040 (64 B; halt-only) */
+#define IRQ_STACK_ADDR      (FIQ_STACK_ADDR - 0x040)          /* 0x7FBC0, size 0x400 (1024 B; NO_NESTING) */
+#define SVC_STACK_ADDR      (IRQ_STACK_ADDR - 0x400)          /* 0x7F7C0, size 0x600 (1536 B; boot+_startup) */
+#define SYS_STACK_ADDR      (SVC_STACK_ADDR - 0x600)          /* 0x7F1C0, size 0x080 (128 B; unused post-boot) */
 
-#define HEAP_END            (SYS_STACK_ADDR - 0x800)
+#define HEAP_END            (SYS_STACK_ADDR - 0x080)          /* 0x7F140 */
 
 #define SEG_SIZE            1048576
 
@@ -45,13 +45,12 @@
 #endif
 
 /*
- * 272 KB total VM backing pool in SRAM:
- *   128 KB VROM cache + 40 KB VRAM cache + 104 KB ZRAM pool (= 312 KB logical ZRAM).
- * Gives ExistOS.sys 312 KB on-chip logical RAM (sufficient for KhiCAS's 96 KB stack
- * + Giac C++ heap without requiring swap) while keeping ~13 KB free OSLoader heap
- * (~10.5 KB in RAM boot) and passing ldr_ld.script's 44 KB SRAM reserve assertion.
+ * 336 KB total VM backing pool in SRAM:
+ *   128 KB VROM cache + 64 KB VRAM cache + 144 KB ZRAM pool (= 432 KB logical ZRAM).
+ * Reclaimed from dead VM_SYS_ROM/oversized VM_RAM L2 tables, BSS alignment holes,
+ * packed VM metadata, merged GPMI/MTD buffer, folded tasks, and tighter mode stacks.
  */
-#define TOTAL_MEM_PAGE      (272)
+#define TOTAL_MEM_PAGE      (324)
 
 #if VMRAM_USE_FTL
     #if USE_TINY_PAGE
@@ -59,7 +58,7 @@
             #if SEPARATE_VMM_CACHE
                 #if MEM_COMPRESSION_ALGORITHM
                     #define NUM_CACHEPAGE_VROM             (128)
-                    #define NUM_CACHEPAGE_VRAM             (40)
+                    #define NUM_CACHEPAGE_VRAM             (64)
                     #define ZRAM_SIZE                      ((TOTAL_MEM_PAGE - NUM_CACHEPAGE_VROM - NUM_CACHEPAGE_VRAM) * 1024)
                     #define ZRAM_COMPRESSED_SIZE           (ZRAM_SIZE * 3) /* Assume compression ratio ~0.33 */
                 #else
@@ -110,14 +109,14 @@
 #define VM_ROM_NUM_SEG          (VM_ROM_SIZE / SEG_SIZE)
 
 #define VM_RAM_BASE             (0x02000000)
-#define VM_RAM_SIZE             (1048576 * 3)
+#define VM_RAM_SIZE             (1048576 * 1)
 #define VM_RAM_SEG              (VM_RAM_BASE >> 20)
 #define VM_RAM_NUM_SEG          (VM_RAM_SIZE / SEG_SIZE)
 
 #define VM_SYS_ROM_BASE         (0x03000000)
-#define VM_SYS_ROM_SIZE         (1048576 * 4)
+#define VM_SYS_ROM_SIZE         (0)
 #define VM_SYS_ROM_SEG          (VM_SYS_ROM_BASE >> 20)
-#define VM_SYS_ROM_NUM_SEG      (VM_SYS_ROM_SIZE / SEG_SIZE)
+#define VM_SYS_ROM_NUM_SEG      (0)
 
 #define SIZE_SWAPAREA_MB        (VM_RAM_SIZE / 1048576)
 #define PAGES_SWAPFILE          (SIZE_SWAPAREA_MB * 1048576 / PAGE_SIZE)

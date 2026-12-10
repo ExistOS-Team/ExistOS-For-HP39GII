@@ -63,20 +63,35 @@ add_executable(rom.elf ${LOADER_SRCS} ./boot/core/boot_asm.S)
 target_link_options(rom.elf PRIVATE "LINKER:-T,${LINKER_SCRIPT}" "LINKER:--gc-sections")
 set_property(TARGET rom.elf APPEND PROPERTY LINK_DEPENDS "${LINKER_SCRIPT}")
 set_source_files_properties(./boot/core/boot_asm.S PROPERTIES COMPILE_OPTIONS "-marm")
+set_source_files_properties(
+    ./msc_disk.c
+    ./stmp37xxNandConf.c
+    ./utilities.c
+    ./boot/core/boot_manager.c
+    ./LowLevelAPI/llapi.c
+    ./boot/services/display_service.c
+    ./boot/services/ftl_service.c
+    ./boot/services/key_service.c
+    ./boot/services/llapi_service.c
+    ./boot/services/mtd_service.c
+    ./boot/services/usb_service.c
+    ./boot/services/vm_service.c
+    PROPERTIES COMPILE_OPTIONS "-mthumb;-mthumb-interwork"
+)
 
-target_compile_options(kernel PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -Os)
-target_compile_options(hal PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb  -Os )
-target_compile_options(drivers PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(display PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(input PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(timer PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(tusb PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(dhara PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(vmmgr PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(vmmgr_mmu PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -Os)
+target_compile_options(kernel PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(hal PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(drivers PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(display PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(input PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(timer PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(tusb PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(dhara PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(vmmgr PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(vmmgr_mmu PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -Os)
 #target_compile_options(quicklz PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -O3)
-target_compile_options(minilzo PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -O3)
-target_compile_options(tlsf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
+target_compile_options(minilzo PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -O3)
+target_compile_options(tlsf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
 
 target_link_libraries(
 rom.elf
@@ -99,7 +114,7 @@ tlsf
 #set_property(TARGET hal_hardware PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 #set_property(TARGET dhara PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 
-target_compile_options(rom.elf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -marm -Wall
+target_compile_options(rom.elf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -marm -mthumb-interwork -Wall
 #-O2
 -Os -DNDEBUG
 -pipe

@@ -23,7 +23,8 @@
 #define SCREEN_WIDTH (256U)
 #define SCREEN_HEIGHT (127U)
 
-#define LCDIF_DMA_TIMEOUT_US (10000U)
+#define LCDIF_RESET_TIMEOUT_US (10000U)
+#define LCDIF_DMA_TIMEOUT_MS   (50U)
 
 typedef struct LCDIF_DMADesc {
     struct LCDIF_DMADesc *pNext;
@@ -83,7 +84,6 @@ static volatile uint32_t lcdif_err_cnt;
 /* 288 bytes (9 x 32-byte cache lines): holds max 258-byte readback + canary */
 static uint8_t lineBuffer[288] __attribute__((aligned(32)));
 static uint32_t lcdif_dma_buf[8] __attribute__((aligned(32)));
-static uint32_t lcdif_clean_buf[8] __attribute__((aligned(32)));
 
 void portDispInterfaceInit(void) {
     BF_CS8(
@@ -134,7 +134,7 @@ static void LCDIF_EnableDMAChannel(bool enable) {
 
 static void LCDIF_ResetDMAChannel(void) {
     BF_SETV(APBH_CTRL0, RESET_CHANNEL, 0x1);
-    uint32_t timeout = LCDIF_DMA_TIMEOUT_US;
+    uint32_t timeout = LCDIF_RESET_TIMEOUT_US;
     while ((HW_APBH_CTRL0.B.RESET_CHANNEL & 0x1U) && (timeout-- > 0U)) {
         portDelayus(1);
     }
@@ -187,8 +187,8 @@ static void LCDIF_WriteCMD(uint8_t *dat, uint32_t len) {
         return;
     }
 
-    driverWaitTrueF(LCDIF_checkSendFinish, LCDIF_DMA_TIMEOUT_US);
-    driverWaitTrueF(LCDIF_checkDMAFin, LCDIF_DMA_TIMEOUT_US);
+    driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
 
     chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);
     chains_wr.PioWord.B.DATA_SELECT = 0; // 0:command mode   1:data mode
@@ -201,8 +201,8 @@ static void LCDIF_WriteCMD(uint8_t *dat, uint32_t len) {
     BF_WRn(APBH_CHn_NXTCMDAR, 0, CMD_ADDR, (reg32_t)&chains_wr);
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
 
-    driverWaitTrueF(LCDIF_checkDMAFin, LCDIF_DMA_TIMEOUT_US);
-    driverWaitTrueF(LCDIF_checkSendFinish, LCDIF_DMA_TIMEOUT_US);
+    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
 }
 
 static void LCDIF_WriteDAT(uint8_t *dat, uint32_t len) {
@@ -210,8 +210,8 @@ static void LCDIF_WriteDAT(uint8_t *dat, uint32_t len) {
         return;
     }
 
-    driverWaitTrueF(LCDIF_checkSendFinish, LCDIF_DMA_TIMEOUT_US);
-    driverWaitTrueF(LCDIF_checkDMAFin, LCDIF_DMA_TIMEOUT_US);
+    driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
 
     chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);
     chains_wr.PioWord.B.DATA_SELECT = 1; // 0:command mode   1:data mode
@@ -224,8 +224,8 @@ static void LCDIF_WriteDAT(uint8_t *dat, uint32_t len) {
     BF_WRn(APBH_CHn_NXTCMDAR, 0, CMD_ADDR, (reg32_t)&chains_wr);
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
 
-    driverWaitTrueF(LCDIF_checkDMAFin, LCDIF_DMA_TIMEOUT_US);
-    driverWaitTrueF(LCDIF_checkSendFinish, LCDIF_DMA_TIMEOUT_US);
+    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
 }
 
 static void LCDIF_ReadDAT(uint8_t *dat, uint32_t len) {
@@ -233,8 +233,8 @@ static void LCDIF_ReadDAT(uint8_t *dat, uint32_t len) {
         return;
     }
 
-    driverWaitTrueF(LCDIF_checkReceiveFinish, LCDIF_DMA_TIMEOUT_US);
-    driverWaitTrueF(LCDIF_checkDMAFin, LCDIF_DMA_TIMEOUT_US);
+    driverWaitTrueF(LCDIF_checkReceiveFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
 
     chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_WRITE);
     chains_wr.PioWord.B.DATA_SELECT = 1; // 0:command mode   1:data mode
@@ -247,8 +247,8 @@ static void LCDIF_ReadDAT(uint8_t *dat, uint32_t len) {
     BF_WRn(APBH_CHn_NXTCMDAR, 0, CMD_ADDR, (reg32_t)&chains_wr);
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
 
-    driverWaitTrueF(LCDIF_checkReceiveFinish, LCDIF_DMA_TIMEOUT_US);
-    driverWaitTrueF(LCDIF_checkDMAFin, LCDIF_DMA_TIMEOUT_US);
+    driverWaitTrueF(LCDIF_checkReceiveFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
 }
 
 static void LCDIF_CMD8(uint8_t x) {
@@ -297,18 +297,16 @@ void portDispClean(void) {
     LCDIF_DAT32(BigEnd16(start_y) | (BigEnd16(end_y) << 16));
     LCDIF_CMD8(0x2C);
 
-    for (uint32_t i = 0; i < (sizeof(lcdif_clean_buf) / sizeof(uint32_t)); i++) {
-        lcdif_clean_buf[i] = DISPLAY_INVERSE ? 0xFFFFFFFFU : 0x00000000U;
-    }
+    memset(lineBuffer, DISPLAY_INVERSE ? 0xFF : 0x00, 258U);
 
     uint32_t total = ((uint32_t)(end_x - start_x + 1U) * (uint32_t)(end_y - start_y + 1U)) * 3U;
     uint32_t sent = 0;
     while (sent < total) {
         uint32_t chunk = total - sent;
-        if (chunk > sizeof(lcdif_clean_buf)) {
-            chunk = sizeof(lcdif_clean_buf);
+        if (chunk > 258U) {
+            chunk = 258U;
         }
-        LCDIF_WriteDAT((uint8_t *)lcdif_clean_buf, chunk);
+        LCDIF_WriteDAT(lineBuffer, chunk);
         sent += chunk;
     }
 }
@@ -316,12 +314,8 @@ void portDispClean(void) {
 int save_bat = 0;
 int save_ind_bit = 0;
 void portDispSetIndicate(int indicateBit, int batteryBit) {
-    uint32_t sx, sy, ex, ey;
+    uint32_t sx = 0, ex = 86, sy = 0, ey = 24;
     uint8_t setbit, setBat;
-    sx = 0;
-    ex = 86;
-    sy = 0;
-    ey = 24;
 
     if (indicateBit == -1) {
         setbit = (uint8_t)save_ind_bit;
@@ -345,51 +339,25 @@ void portDispSetIndicate(int indicateBit, int batteryBit) {
 
     LCDIF_CMD8(0x2C);
 
-    for (uint32_t y = sy; y < ey; y++) {
-        for (uint32_t x = sx; x < ex; x++) {
-            switch (x) {
-            case 84: // Battery Box
-                LCDIF_DAT8(0);
-                break;
-            case 76: // Battery 1st Indication
-                LCDIF_DAT8((setBat >> 0) & 1 ? 0 : 0xFF);
-                break;
-            case 75: // Battery 3rd Indication
-                LCDIF_DAT8((setBat >> 2) & 1 ? 0 : 0xFF);
-                break;
-            case 77: // Battery 2rd Indication
-                LCDIF_DAT8((setBat >> 1) & 1 ? 0 : 0xFF);
-                break;
-            case 78: // Battery 4th Indication
-                LCDIF_DAT8((setBat >> 3) & 1 ? 0 : 0xFF);
-                break;
-            case 10: // A..Z
-                LCDIF_DAT8((setbit >> 2) & 1 ? 0 : 0xFF);
-                break;
-            case 28: // TX
-                LCDIF_DAT8((setbit >> 5) & 1 ? 0 : 0xFF);
-                break;
-            case 37: // Left
-                LCDIF_DAT8((setbit >> 0) & 1 ? 0 : 0xFF);
-                break;
-            case 44: // a..z
-                LCDIF_DAT8((setbit >> 3) & 1 ? 0 : 0xFF);
-                break;
-            case 50: // RX
-                LCDIF_DAT8((setbit >> 6) & 1 ? 0 : 0xFF);
-                break;
-            case 64: // Right
-                LCDIF_DAT8((setbit >> 1) & 1 ? 0 : 0xFF);
-                break;
-            case 82: // Busy
-                LCDIF_DAT8((setbit >> 4) & 1 ? 0 : 0xFF);
-                break;
+    /* Build 86-byte pattern once and replicate 3x into 258-byte DMA bursts (8 * 258 = 24 * 86) */
+    memset(lineBuffer, 0xFF, 86U);
+    lineBuffer[84] = 0x00;                                      /* Battery Box */
+    lineBuffer[76] = ((setBat >> 0) & 1U) ? 0x00 : 0xFF;        /* Battery 1st */
+    lineBuffer[77] = ((setBat >> 1) & 1U) ? 0x00 : 0xFF;        /* Battery 2nd */
+    lineBuffer[75] = ((setBat >> 2) & 1U) ? 0x00 : 0xFF;        /* Battery 3rd */
+    lineBuffer[78] = ((setBat >> 3) & 1U) ? 0x00 : 0xFF;        /* Battery 4th */
+    lineBuffer[10] = ((setbit >> 2) & 1U) ? 0x00 : 0xFF;        /* A..Z */
+    lineBuffer[28] = ((setbit >> 5) & 1U) ? 0x00 : 0xFF;        /* TX */
+    lineBuffer[37] = ((setbit >> 0) & 1U) ? 0x00 : 0xFF;        /* Left */
+    lineBuffer[44] = ((setbit >> 3) & 1U) ? 0x00 : 0xFF;        /* a..z */
+    lineBuffer[50] = ((setbit >> 6) & 1U) ? 0x00 : 0xFF;        /* RX */
+    lineBuffer[64] = ((setbit >> 1) & 1U) ? 0x00 : 0xFF;        /* Right */
+    lineBuffer[82] = ((setbit >> 4) & 1U) ? 0x00 : 0xFF;        /* Busy */
+    memcpy(&lineBuffer[86], lineBuffer, 86U);
+    memcpy(&lineBuffer[172], lineBuffer, 86U);
 
-            default:
-                LCDIF_DAT8(0xFF);
-                break;
-            }
-        }
+    for (uint32_t i = 0U; i < 8U; i++) {
+        LCDIF_WriteDAT(lineBuffer, 258U);
     }
 }
 
@@ -467,6 +435,85 @@ void portDispFlushAreaBuf(uint32_t x_start, uint32_t y_start, uint32_t x_end, ui
     }
 }
 
+void portDispFillArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32_t y_end, uint8_t color) {
+    if (x_start > x_end || x_end >= SCREEN_WIDTH ||
+        y_start > y_end || y_end >= SCREEN_HEIGHT) {
+        return;
+    }
+
+    uint32_t ystart = y_start + SCREEN_START_Y;
+    uint32_t yend = y_end + SCREEN_START_Y;
+    uint32_t x_off = x_start % 3U;
+    uint32_t width = x_end - x_start + 1U;
+    uint32_t tx_len = x_off + width;
+    if (tx_len > (sizeof(lineBuffer) - 1U)) {
+        return;
+    }
+
+    LCDIF_CMD8(0x2A);
+    LCDIF_DAT32(BigEnd16(x_start / 3U) | (BigEnd16(x_end / 3U) << 16));
+
+    memset(&lineBuffer[x_off], color, width);
+    for (uint32_t line_i = ystart; line_i <= yend; line_i++) {
+        LCDIF_CMD8(0x2B);
+        LCDIF_DAT32(BigEnd16(line_i) | (BigEnd16(line_i) << 16));
+
+        if (x_off != 0U) {
+            LCDIF_CMD8(0x2E);
+            LCDIF_ReadDAT(lineBuffer, 3);
+            memset(&lineBuffer[x_off], color, width);
+        }
+
+        LCDIF_CMD8(0x2C);
+        LCDIF_WriteDAT(lineBuffer, tx_len);
+    }
+}
+
+void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32_t y_end, const uint8_t *fb4bpp) {
+    if (fb4bpp == NULL ||
+        x_start > x_end || x_end >= SCREEN_WIDTH ||
+        y_start > y_end || y_end >= SCREEN_HEIGHT) {
+        return;
+    }
+
+    uint32_t ystart = y_start + SCREEN_START_Y;
+    uint32_t yend = y_end + SCREEN_START_Y;
+    uint32_t x_off = x_start % 3U;
+    uint32_t width = x_end - x_start + 1U;
+    uint32_t tx_len = x_off + width;
+    if (tx_len > (sizeof(lineBuffer) - 1U)) {
+        return;
+    }
+
+    LCDIF_CMD8(0x2A);
+    LCDIF_DAT32(BigEnd16(x_start / 3U) | (BigEnd16(x_end / 3U) << 16));
+
+    lineBuffer[sizeof(lineBuffer) - 1U] = 0x5A;
+    for (uint32_t row = y_start, line_i = ystart; line_i <= yend; row++, line_i++) {
+        LCDIF_CMD8(0x2B);
+        LCDIF_DAT32(BigEnd16(line_i) | (BigEnd16(line_i) << 16));
+
+        if (x_off != 0U) {
+            LCDIF_CMD8(0x2E);
+            LCDIF_ReadDAT(lineBuffer, 3);
+        }
+
+        const uint8_t *src_row = fb4bpp + (row * 128U);
+        uint8_t *dst = &lineBuffer[x_off];
+        for (uint32_t x = x_start; x <= x_end; x++) {
+            uint8_t packed = src_row[x >> 1];
+            uint8_t nib = (x & 1U) ? (packed & 0x0FU) : (packed >> 4);
+            *dst++ = (uint8_t)((nib << 4) | nib);
+        }
+
+        LCDIF_CMD8(0x2C);
+        LCDIF_WriteDAT(lineBuffer, tx_len);
+    }
+    if (lineBuffer[sizeof(lineBuffer) - 1U] != 0x5A) {
+        INFO("LineBuffer Error.\n");
+    }
+}
+
 void DisplayPrepareBatchIn(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
     if (x0 > x1 || x1 >= SCREEN_WIDTH || y0 > y1 || y1 > SCREEN_END_Y) {
         return;
@@ -513,7 +560,7 @@ void portDispDeviceInit(void) {
     BF_CS1(LCDIF_CTRL1, FIRST_READ_DUMMY, 1);
 
     BF_CLR(LCDIF_CTRL1, RESET);
-    portDelayus(120000);
+    vTaskDelay(pdMS_TO_TICKS(120));
     BF_SET(LCDIF_CTRL1, RESET);
 
     opaFinish = true;
@@ -523,17 +570,17 @@ void portDispDeviceInit(void) {
     LCDIF_CMD8(0xE0); // EE Read/write mode
     LCDIF_DAT8(0x00); // Set read mode
 
-    portDelayus(100000);
+    vTaskDelay(pdMS_TO_TICKS(100));
 
     LCDIF_CMD8(0xE3); // Read active
 
-    portDelayus(100000);
+    vTaskDelay(pdMS_TO_TICKS(100));
 
     LCDIF_CMD8(0xE1); // Cancel control
 
     LCDIF_CMD8(0x11); // sleep out
 
-    portDelayus(500000);
+    vTaskDelay(pdMS_TO_TICKS(500));
 
     LCDIF_CMD8(0x28); // Display off
 

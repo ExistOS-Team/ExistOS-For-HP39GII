@@ -16,15 +16,18 @@ extern "C" {
 // Auto-start mode on boot
 #define AUTO_START_OFF          0
 #define AUTO_START_CALC         1
-#define AUTO_START_KHICAS       2
 
 // 配置项默认值
 #define DEFAULT_LANGUAGE        UI_LANG_EN
-#define DEFAULT_POWER_SAVE      ' '  // ' ' = off, 'S' = save, 'L' = low power
+#define DEFAULT_POWER_SAVE      'S'  // ' ' = off, 'S' = save (WFI + idle clock), 'L' = low power
 #define DEFAULT_ENABLE_CHARGE   false
 #define DEFAULT_ENABLE_MEM_SWAP false
-#define DEFAULT_AUTO_KHICAS     false
-#define DEFAULT_AUTO_START      AUTO_START_OFF
+#define DEFAULT_AUTO_START      AUTO_START_CALC
+#define DEFAULT_CONTRAST        62
+#define DEFAULT_AUTO_OFF_MIN    10
+#define DEFAULT_CALC_DEG        false
+#define DEFAULT_CALC_APPROX     false
+#define DEFAULT_CALC_PRETTY     true
 
 // System configuration structure
 typedef struct {
@@ -34,8 +37,12 @@ typedef struct {
     bool charging;          // Runtime charging state (not persisted)
     bool enable_mem_swap;   // Enable memory swap
     bool mem_swap;          // Runtime memory swap status
-    bool auto_khicas;       // Legacy compatibility flag (true when auto_start == AUTO_START_KHICAS)
-    int auto_start;         // Boot auto-start mode (AUTO_START_OFF / CALC / KHICAS)
+    int auto_start;         // Boot auto-start mode (AUTO_START_OFF / AUTO_START_CALC)
+    int contrast;           // LCD contrast (20..110)
+    int auto_off_min;       // Auto power-off timeout in minutes (0=Off, 5, 10, 15)
+    bool calc_deg;          // Persisted Calc angle mode (false=RAD, true=DEG)
+    bool calc_approx;       // Persisted Calc numeric mode (false=EXACT, true=DEC)
+    bool calc_pretty;       // Persisted Calc inline 2D natural display (default true)
     bool dirty;             // Modified since last save
 } SystemConfig;
 
@@ -43,6 +50,7 @@ typedef struct {
 void config_init(void);
 void config_load(void);
 void config_save(void);
+void config_flush_if_dirty(void);
 void config_reset_to_default(void);
 SystemConfig *config_get(void);
 
@@ -57,10 +65,18 @@ bool config_get_charging(void);
 void config_set_charging(bool charging);
 bool config_get_enable_mem_swap(void);
 void config_set_enable_mem_swap(bool enable);
-bool config_get_auto_khicas(void);
-void config_set_auto_khicas(bool enable);
 int config_get_auto_start(void);
 void config_set_auto_start(int mode);
+int config_get_contrast(void);
+void config_set_contrast(int contrast);
+int config_get_auto_off_min(void);
+void config_set_auto_off_min(int minutes);
+bool config_get_calc_deg(void);
+void config_set_calc_deg(bool deg);
+bool config_get_calc_approx(void);
+void config_set_calc_approx(bool approx);
+bool config_get_calc_pretty(void);
+void config_set_calc_pretty(bool pretty);
 
 #ifdef __cplusplus
 }

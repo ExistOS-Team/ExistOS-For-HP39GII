@@ -22,7 +22,6 @@ include_directories(./filesystem/fatfs)
 #include_directories(${CMAKE_SOURCE_DIR}/Libs/src/micropython-master/ports/eoslib/build)
 include_directories(${CMAKE_SOURCE_DIR}/Libs/src/libtommath-0.39/)
 include_directories(${CMAKE_SOURCE_DIR}/Libs/src/khicas/)
-include_directories(./applications/user/khicas)
 include_directories(${CMAKE_SOURCE_DIR}/Libs/src/gmp/include/)
 
 
@@ -41,9 +40,7 @@ list(APPEND SYS_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/core/sys_startup.S)
 
 #add_subdirectory(gb)
 #add_subdirectory(KLib)
-add_subdirectory(KLib/tjpgdec)
 #add_subdirectory(emu48)
-add_subdirectory(applications/user/khicas)
 
 # Compile Giac's input_parser.cc with HP39 YYINITDEPTH=200 (2.4 KB stack frame
 # instead of the 40.5 KB desktop YYINITDEPTH=4000 copy baked into libcas.libcpp).
@@ -79,9 +76,10 @@ target_compile_options(giac_parser_hp39 PRIVATE
     -w
 )
 
-# Native Calc CAS & 2D RPN plotter engine (compiled with exact Giac C++11/KHICAS ABI)
+# Native Calc CAS & 2D RPN plotter engine + Giac stubs (compiled with exact Giac C++11/KHICAS ABI)
 add_library(calc_engine OBJECT
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcEngine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CasStubs.cpp
 )
 target_include_directories(calc_engine PRIVATE
     ${CMAKE_SOURCE_DIR}
@@ -90,6 +88,8 @@ target_include_directories(calc_engine PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/drivers
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics
     ${CMAKE_CURRENT_SOURCE_DIR}/utils
+    ${CMAKE_CURRENT_SOURCE_DIR}/filesystem
+    ${CMAKE_CURRENT_SOURCE_DIR}/filesystem/fatfs
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc
     ${CMAKE_CURRENT_SOURCE_DIR}/kernel/scheduler/freertos/core
     ${CMAKE_CURRENT_SOURCE_DIR}/kernel/scheduler/freertos/port
@@ -106,62 +106,80 @@ target_compile_options(calc_engine PRIVATE
     -mcpu=arm926ej-s
     -mlittle-endian
     -mfloat-abi=soft
-    -marm
+    -mthumb
+    -mthumb-interwork
+    --specs=nano.specs
     -std=c++11
     -fno-use-cxa-atexit
     -fno-strict-aliasing
     -fno-rtti
     -fno-exceptions
+    -ffunction-sections
+    -fdata-sections
     -DHP39
     -DKHICAS
     -DHAVE_CONFIG_H
 )
 
-list(APPEND SYS_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcApp.cpp)
+list(APPEND SYS_SRCS
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcApp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcCatalog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPretty.cpp
+)
 
 add_executable(sys.elf ${SYS_SRCS} $<TARGET_OBJECTS:giac_parser_hp39> $<TARGET_OBJECTS:calc_engine>)
 
 set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/Script/sys_ld.script")
 set(FONT_DIR "${CMAKE_SOURCE_DIR}/fonts")
 target_link_options(sys.elf PRIVATE
+    --specs=nano.specs
+    -nostartfiles
     "LINKER:-L,${FONT_DIR}"
-    "LINKER:-T,${LINKER_SCRIPT}")
+    "LINKER:-T,${LINKER_SCRIPT}"
+    "LINKER:--gc-sections"
+    "LINKER:-u,_printf_float"
+    "LINKER:-u,_scanf_float")
 set_property(TARGET sys.elf APPEND PROPERTY LINK_DEPENDS
     "${LINKER_SCRIPT}" "${FONT_DIR}/fonts_hzk16s.ld")
 
- 
-#target_compile_options(gb PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Ofast)
-#target_compile_options(emu48 PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-#target_compile_options(lvgl PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(tjpgd PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb-interwork -mthumb -Os)
+# Keep ARM-mode assembly / 16-bit SWI / CPSR-access files in ARM mode
+set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/sys_startup.S
+    ./utils/sys_llapi.c
+    ./crush/CrashLog.c
+    ./kernel/scheduler/freertos/port/port.c
+    ./kernel/scheduler/freertos/port/portISR.c
+    PROPERTIES COMPILE_OPTIONS "-marm;-mthumb-interwork"
+)
 
+target_compile_options(sys.elf PRIVATE
+    -mtune=arm926ej-s
+    -mcpu=arm926ej-s
+    -mlittle-endian
+    -mfloat-abi=soft
+    -mthumb
+    -mthumb-interwork
+    --specs=nano.specs
+    -Os
+    -pipe
+    -DHP39
+    -ffunction-sections
+    -fdata-sections
+    -fno-exceptions
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-use-cxa-atexit>
+)
 
-#-mthumb
-target_compile_options(sys.elf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm
--Os -pipe 
--DHP39
-#-ffunction-sections -fno-strict-aliasing -fomit-frame-pointer
-#-fcommon -fno-strict-aliasing -fomit-frame-pointer
-#-fpermissive  -fdata-sections
-#-fno-exceptions 
-) 
-
-#set_property(TARGET lvgl PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-#set_property(TARGET gb PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-
-target_link_libraries(sys.elf -lm -lc -lgcc -lstdc++ -nostartfiles
-tjpgd
-#gb 
-#emu48
-#lvgl
-${CMAKE_SOURCE_DIR}/Libs/libkcasgui.libcpp
-#${CMAKE_SOURCE_DIR}/Libs/libmpy.libc
-${CMAKE_SOURCE_DIR}/Libs/libcas.libcpp
-#${CMAKE_SOURCE_DIR}/Libs/libgiac1.4.9.libcpp
-#${CMAKE_SOURCE_DIR}/Libs/libgiac1.2.0.libcpp
-${CMAKE_SOURCE_DIR}/Libs/libtommath.libcpp
-${CMAKE_SOURCE_DIR}/Libs/libgmp.libcpp   
-khicas_lib
+target_link_libraries(sys.elf
+    -Wl,--start-group
+    ${CMAKE_SOURCE_DIR}/Libs/libcas.libcpp
+    ${CMAKE_SOURCE_DIR}/Libs/libtommath.libcpp
+    ${CMAKE_SOURCE_DIR}/Libs/libgmp.libcpp
+    -lstdc++_nano
+    -lc_nano
+    -lm
+    -lgcc
+    -Wl,--end-group
 )
 
 # build time in UTC ISO 8601

@@ -6,19 +6,12 @@ typedef struct CheckKey_t {
 } CheckKey_t;
 
 volatile uint32_t g_latest_key_status = 0;
-static QueueHandle_t KeyCheckList = NULL;
 
 void key_svcInit(void) {
-    if (KeyCheckList == NULL) {
-        KeyCheckList = xQueueCreate(4, sizeof(TaskHandle_t));
-    }
 }
 
 void key_register_notify(TaskHandle_t task) {
-    if (KeyCheckList == NULL || task == NULL) {
-        return;
-    }
-    (void)xQueueSend(KeyCheckList, &task, 0);
+    (void)task;
 }
 
 #define VM_KEY_FIFO_SIZE (32U)
@@ -59,105 +52,67 @@ bool key_vm_is_down(uint32_t key) {
     return portIsKeyDown((Keys_t)key);
 }
 
-QueueHandle_t keyQueue = NULL;
-
-uint32_t ck = 0, cp = 0;
-uint32_t key_notify = 0;
 int capt_ON_Key(int ck, int cp);
 
-void key_task_capt(void) {
-    int state = 0;
-    uint32_t kval = 0;
-    int capt_ck = 0;
+static void key_process_event(uint32_t kval) {
+    static int state = 0;
+    static int capt_ck = 0;
 
-    if (keyQueue == NULL) {
-        vTaskSuspend(NULL);
-    }
+    uint32_t ck = kval & 0xFFFFU;
+    uint32_t cp = (kval >> 16) & 1U;
 
-    for (;;) {
-        if (xQueueReceive(keyQueue, &kval, portMAX_DELAY) != pdTRUE) {
-            continue;
+    switch (state) {
+    case 0:
+        if (ck == KEY_ON && cp) {
+            state = 1;
         }
-        ck = kval & 0xFFFFU;
-        cp = (kval >> 16) & 1U;
+        g_latest_key_status = kval;
+        vm_key_fifo_push(kval);
+        break;
 
-        switch (state) {
-        case 0:
-            if (ck == KEY_ON && cp) {
-                state = 1;
-            }
-            g_latest_key_status = kval;
-            vm_key_fifo_push(kval);
-            break;
-
-        case 1:
-            if ((ck == KEY_ON) && !cp) {
-                uint32_t on_up = (0U << 16) | (uint32_t)KEY_ON;
-                state = 0;
-                capt_ck = 0;
-                g_latest_key_status = on_up;
-                vm_key_fifo_push(on_up);
-            } else if (ck != KEY_ON && cp) {
-                g_on_combo_active = true;
-                state = 2;
-                capt_ck = (int)ck;
-                capt_ON_Key(capt_ck, 1);
-            }
-            break;
-
-        case 2:
-            if (cp == 0U) {
-                capt_ON_Key(capt_ck, 0);
-                capt_ck = 0;
-                g_on_combo_active = false;
-                state = 0;
-            }
-            break;
-
-        default:
+    case 1:
+        if ((ck == KEY_ON) && !cp) {
+            uint32_t on_up = (0U << 16) | (uint32_t)KEY_ON;
             state = 0;
             capt_ck = 0;
-            g_on_combo_active = false;
-            break;
+            g_latest_key_status = on_up;
+            vm_key_fifo_push(on_up);
+        } else if (ck != KEY_ON && cp) {
+            g_on_combo_active = true;
+            state = 2;
+            capt_ck = (int)ck;
+            capt_ON_Key(capt_ck, 1);
         }
-    }
-}
+        break;
 
-void __attribute__((target("arm"))) key_task_capt_arm(void *pvParameters) {
-    (void)pvParameters;
-    key_task_capt();
+    case 2:
+        if (cp == 0U) {
+            capt_ON_Key(capt_ck, 0);
+            capt_ck = 0;
+            g_on_combo_active = false;
+            state = 0;
+        }
+        break;
+
+    default:
+        state = 0;
+        capt_ck = 0;
+        g_on_combo_active = false;
+        break;
+    }
 }
 
 void key_task(void) {
     Keys_t k;
-    uint8_t press = 0;
-    BaseType_t capt_created = pdFAIL;
-
-    if (keyQueue == NULL) {
-        keyQueue = xQueueCreate(32, sizeof(uint32_t));
-    }
-
-    if (keyQueue != NULL) {
-        capt_created = xTaskCreate(key_task_capt_arm, "keyCapt", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 2, NULL);
-    }
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10));
         portKeyScan();
 
         while ((uint32_t)(k = portGetChangedKey()) != 255U) {
-            press = portIsKeyDown(k) ? 1U : 0U;
-            key_notify = ((uint32_t)press << 16) | ((uint32_t)k & 0xFFFFU);
-
-            if (keyQueue != NULL && capt_created == pdPASS) {
-                if (xQueueSend(keyQueue, &key_notify, pdMS_TO_TICKS(50)) != pdTRUE) {
-                    g_latest_key_status = key_notify;
-                    vm_key_fifo_push(key_notify);
-                }
-            } else {
-                g_latest_key_status = key_notify;
-                vm_key_fifo_push(key_notify);
-            }
+            uint8_t press = portIsKeyDown(k) ? 1U : 0U;
+            uint32_t kval = ((uint32_t)press << 16) | ((uint32_t)k & 0xFFFFU);
+            key_process_event(kval);
         }
     }
 }

@@ -16,7 +16,7 @@
 
 #if USE_HARDWARE_DFLPT
     #define DFLPT_BASE          (0x800C0000U)
-    #define MAX_SEG_SUPPORTED   (15U)
+    #define MAX_SEG_SUPPORTED   (8U)
     #define HW_MPTE_SLOT_MIN    (1U)
     #define HW_MPTE_SLOT_MAX    (7U)
     #define INC_HW_MPTE_Ptr()   do { HW_MPTE_Ptr++; if (HW_MPTE_Ptr > HW_MPTE_SLOT_MAX) { HW_MPTE_Ptr = HW_MPTE_SLOT_MIN; } } while (0)
@@ -31,15 +31,18 @@
 
     static struct {
         uint32_t l2[TOTAL_VM_SEG * (USE_TINY_PAGE ? 1024U : 256U)];
+        uint32_t seg0_l2[256U];
         struct MPTE_Table_t mpte[MAX_SEG_SUPPORTED];
-    } mmu_tables __attribute__((aligned(USE_TINY_PAGE ? 4096 : 1024)));
+    } mmu_tables __attribute__((section(".vm_nocache_bss"), aligned(USE_TINY_PAGE ? 4096 : 1024)));
 
     #define L2PTE_BLOCK         (mmu_tables.l2)
+    #define SEG0_L2_TABLE       (mmu_tables.seg0_l2)
     #define MPTE_Table          (mmu_tables.mpte)
 #else
-    static uint32_t L1PTE[L1PTE_NUM] __attribute__((aligned(16384))); /* Must be 16KB aligned */
+    static uint32_t L1PTE[L1PTE_NUM] __attribute__((section(".vm_nocache_bss"), aligned(16384))); /* Must be 16KB aligned */
     #define DFLPT_BASE          ((uint32_t)L1PTE)
-    static uint32_t L2PTE_BLOCK[TOTAL_VM_SEG * (USE_TINY_PAGE ? 1024U : 256U)] __attribute__((aligned(USE_TINY_PAGE ? 4096 : 1024)));
+    static uint32_t L2PTE_BLOCK[TOTAL_VM_SEG * (USE_TINY_PAGE ? 1024U : 256U)] __attribute__((section(".vm_nocache_bss"), aligned(USE_TINY_PAGE ? 4096 : 1024)));
+    static uint32_t SEG0_L2_TABLE[256U] __attribute__((section(".vm_nocache_bss"), aligned(1024)));
 #endif
 
 #if USE_TINY_PAGE
@@ -142,6 +145,12 @@ void mmu_invalidate_tlb(void)
 {
     uint32_t value = 0U;
     __asm volatile("mcr p15, 0, %0, c8, c7, 0" : : "r"(value) : "memory");
+}
+
+void mmu_invalidate_tlb_mva(uint32_t mva)
+{
+    uint32_t aligned = mva & ~0x3FFU;
+    __asm volatile("mcr p15, 0, %0, c8, c7, 1" : : "r"(aligned) : "memory");
 }
 
 void mmu_invalidate_icache(void)
@@ -493,6 +502,13 @@ void mmu_unmap_page(uint32_t vaddr)
 #endif
 
     mmu_drain_buffer();
+    mmu_invalidate_tlb_mva(vaddr);
+}
+
+void mmu_unmap_all_vm(void)
+{
+    memset(L2PTE_BLOCK, 0, sizeof(L2PTE_BLOCK));
+    mmu_drain_buffer();
     mmu_invalidate_tlb();
 }
 
@@ -536,7 +552,7 @@ void mmu_map_page(uint32_t vaddr, uint32_t paddr,
     VM_INFO("map page L2PTE:VAL:%08lx\n", (unsigned long)val);
 
     mmu_drain_buffer();
-    mmu_invalidate_tlb();
+    mmu_invalidate_tlb_mva(vaddr);
 }
 
 #if USE_HARDWARE_DFLPT
@@ -590,7 +606,12 @@ int reload_DFLPT_seg(uint32_t vseg)
 
 void mmu_init(void)
 {
+    extern uint8_t __text_end__[];
+    extern uint8_t __cached_bss_start__[];
+    extern uint8_t __cached_bss_end__[];
+
     memset(L2PTE_BLOCK, 0, sizeof(L2PTE_BLOCK));
+    memset(SEG0_L2_TABLE, 0, sizeof(SEG0_L2_TABLE));
 
 #if USE_HARDWARE_DFLPT
     HW_MPTE_Ptr = HW_MPTE_SLOT_MIN;
@@ -600,8 +621,33 @@ void mmu_init(void)
     memset(L1PTE, 0, sizeof(L1PTE));
 #endif
 
-    SetL1PTE(0U,      L1PTE_INTERPRET_SECTION, 0U,          OSLOADER_MEMORY_DOMAIN, AP_SYSRW_USROR,   false, false);
-    SetL1PTE(0x800U,  L1PTE_INTERPRET_SECTION, 0x80000000U, HARDWARE_MEMORY_DOMAIN, AP_SYSRW_USRNONE, false, false);
+    /*
+     * Map Seg 0 (512 KB internal SRAM: 0x00000000..0x0007FFFF) via Coarse L2 (4 KB pages).
+     * Enable I/D-Cache (C=1, B=1) ONLY on:
+     *   - complete 4 KB pages strictly inside .init.text/.text (< __text_end__ rounded down),
+     *   - CPU-only .cached_bss (ZRAM, MiniLZO buffers, VM metadata tables).
+     * Keep .rodata (USB descriptors), .data, DMA buffers, CachePageTotal, mmu_tables, and heap
+     * non-cacheable (C=0, B=0) for 100% DMA & VIVT coherency.
+     */
+    uint32_t text_cached_end = ((uint32_t)(uintptr_t)__text_end__) & ~0xFFFU;
+    uint32_t cbss_start = ((uint32_t)(uintptr_t)__cached_bss_start__) & ~0xFFFU;
+    uint32_t cbss_end = ((uint32_t)(uintptr_t)__cached_bss_end__) & ~0xFFFU;
+    uint32_t seg0_ap = ((AP_SYSRW_USROR & 0x3U) << 4) |
+                       ((AP_SYSRW_USROR & 0x3U) << 6) |
+                       ((AP_SYSRW_USROR & 0x3U) << 8) |
+                       ((AP_SYSRW_USROR & 0x3U) << 10);
+    for (uint32_t p = 0U; p < (MEMORY_SIZE / 4096U); p++) {
+        uint32_t addr = p * 4096U;
+        bool cached = (addr < text_cached_end) || ((addr >= cbss_start) && (addr < cbss_end));
+        uint32_t entry = (addr & 0xFFFFF000U) | seg0_ap | 2U; /* ARMv5 Small Page (4 KB) */
+        if (cached) {
+            entry |= (1U << 3) | (1U << 2); /* C=1, B=1 */
+        }
+        SEG0_L2_TABLE[p] = entry;
+    }
+
+    SetL1PTE(0U,      L1PTE_INTERPRET_COARSE,  (uint32_t)SEG0_L2_TABLE, OSLOADER_MEMORY_DOMAIN, AP_SYSRW_USROR,   false, false);
+    SetL1PTE(0x800U,  L1PTE_INTERPRET_SECTION, 0x80000000U,             HARDWARE_MEMORY_DOMAIN, AP_SYSRW_USRNONE, false, false);
 
     uint32_t j = 0U;
     for (uint32_t i = 0U; i < VM_ROM_NUM_SEG; i++) {
@@ -638,6 +684,7 @@ void mmu_init(void)
 #endif
     }
 
+#if VM_SYS_ROM_NUM_SEG > 0
     for (uint32_t i = 0U; i < VM_SYS_ROM_NUM_SEG; i++) {
         if (j >= TOTAL_VM_SEG) {
             break;
@@ -654,6 +701,7 @@ void mmu_init(void)
                  VM_ROM_DOMAIN, AP_SYSRW_USROR, true, true);
 #endif
     }
+#endif
 
     mmu_SetDomainPermCheck(HARDWARE_MEMORY_DOMAIN, true);
     mmu_SetDomainPermCheck(OSLOADER_MEMORY_DOMAIN, true);

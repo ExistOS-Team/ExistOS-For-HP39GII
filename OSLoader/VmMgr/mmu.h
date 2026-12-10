@@ -32,6 +32,7 @@ void mmu_map_page(
 );
 
 void mmu_unmap_page(uint32_t vaddr);
+void mmu_unmap_all_vm(void);
 
 void mmu_clean_invalidated_cache_index(uint32_t index);
 void mmu_clean_invalidated_dcache(uint32_t buffer, uint32_t size);
@@ -39,6 +40,7 @@ void mmu_clean_dcache(uint32_t buffer, uint32_t size);
 void mmu_invalidate_dcache(uint32_t buffer, uint32_t size);
 void mmu_clean_invalidate_dcache_all(void);
 void mmu_invalidate_tlb(void);
+void mmu_invalidate_tlb_mva(uint32_t mva);
 void mmu_invalidate_icache(void);
 void mmu_invalidate_icache_mva(uint32_t mva);
 void mmu_invalidate_icache_range(uint32_t buffer, uint32_t size);

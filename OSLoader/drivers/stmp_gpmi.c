@@ -54,7 +54,7 @@ typedef struct GPMI_Timing_t {
     unsigned char DataSetup_ns;
     unsigned char DataHold_ns;
     unsigned char AddressSetup_ns;
-    float SampleDelay_cyc;
+    uint8_t SampleDelay_half_cyc;
 } GPMI_Timing_t;
 
 static struct GPMI_Timing_t defaultTiming =
@@ -62,7 +62,7 @@ static struct GPMI_Timing_t defaultTiming =
         .DataSetup_ns = 6 + 2,
         .DataHold_ns = 5 + 2,
         .AddressSetup_ns = 6 + 2,
-        .SampleDelay_cyc = 3.0,
+        .SampleDelay_half_cyc = 6U,
         .tREAD_us = 7,
         .tPROG_us = 15,
         .tBERS_us = 2000
@@ -90,8 +90,8 @@ static uint32_t FlashSendParaBuffer[4] __attribute__((aligned(32)));
 static uint32_t FlashRecCommandBuffer[4] __attribute__((aligned(32)));
 static volatile uint32_t ECCResult = 0;
 
-static uint32_t GPMI_DataBuffer[2048 / 4] __attribute__((aligned(32)));
-static uint32_t GPMI_AuxiliaryBuffer[512 / 4] __attribute__((aligned(32)));
+extern uint8_t MTD_PageBuffer[2048];
+static uint32_t GPMI_AuxiliaryBuffer[128 / 4] __attribute__((aligned(32)));
 
 static uint8_t gpmi_row_bytes = 2;
 static uint32_t gpmi_pages_per_block = 64;
@@ -185,7 +185,7 @@ static void GPMI_SetAccessTiming(GPMI_Timing_t timing)
 
     BF_CS2(
         GPMI_CTRL1,
-        DSAMPLE_TIME, (uint32_t)(timing.SampleDelay_cyc * 2),
+        DSAMPLE_TIME, (uint32_t)timing.SampleDelay_half_cyc,
         BURST_EN, 1);
 }
 
@@ -1038,7 +1038,7 @@ static inline void GPMI_ReadPage(uint32_t ColumnAddress, uint32_t RowAddress, ui
     if (data != NULL) {
         chains_read[4].gpmi_data_ptr = (uint32_t)data;
     } else {
-        chains_read[4].gpmi_data_ptr = (uint32_t)GPMI_DataBuffer;
+        chains_read[4].gpmi_data_ptr = (uint32_t)MTD_PageBuffer;
     }
 
     if (auxData != NULL) {
@@ -1132,8 +1132,8 @@ static inline void GPMI_WritePage(uint32_t ColumnAddress, uint32_t RowAddress, u
     cmdBuf[idx] = NAND_CMD_STATUS;
 
     if (data == NULL) {
-        memset(GPMI_DataBuffer, 0xFF, sizeof(GPMI_DataBuffer));
-        chains_write[1].dma_bar = (uint32_t)GPMI_DataBuffer;
+        memset(MTD_PageBuffer, 0xFF, sizeof(MTD_PageBuffer));
+        chains_write[1].dma_bar = (uint32_t)MTD_PageBuffer;
     } else {
         chains_write[1].dma_bar = (uint32_t)data;
     }
@@ -1180,7 +1180,7 @@ static inline void GPMI_CopyPage(uint32_t srcPage, uint32_t dstPage)
     }
     cmdBuf[idx] = NAND_CMD_READSTART;
 
-    chains_read[4].gpmi_data_ptr = (uint32_t)GPMI_DataBuffer;
+    chains_read[4].gpmi_data_ptr = (uint32_t)MTD_PageBuffer;
     chains_read[4].gpmi_aux_ptr = (uint32_t)GPMI_AuxiliaryBuffer;
 
     read_ecc_done = false;
@@ -1224,7 +1224,7 @@ static inline void GPMI_CopyPage(uint32_t srcPage, uint32_t dstPage)
     cmdBuf[idx++] = NAND_CMD_PAGEPROG;
     cmdBuf[idx] = NAND_CMD_STATUS;
 
-    chains_write[1].dma_bar = (uint32_t)GPMI_DataBuffer;
+    chains_write[1].dma_bar = (uint32_t)MTD_PageBuffer;
     chains_write[2].dma_bar = (uint32_t)GPMI_AuxiliaryBuffer;
 
     GPMI_CopyState = 1;

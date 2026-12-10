@@ -193,13 +193,31 @@ bool portIsKeyDown(Keys_t key) {
 }
 
 void portKeyScan(void) {
-    for (int y = 0; y < 10; y++) {
-        set_row_line(y);
-        portDelayus(25);
-        uint32_t din1 = HW_PINCTRL_DIN1_RD();
+    /* Fast-idle check: drive all 10 row lines LOW simultaneously (zero push-pull conflict)
+     * and test if any column pulls LOW. Skips 9/10 row scans when idle (~27 us vs ~270 us). */
+    release_all_row_lines();
+    precharge_col_lines();
+    HW_PINCTRL_DOE0_SET(KBD_ROW_BANK0_MASK);
+    HW_PINCTRL_DOE1_SET(KBD_ROW_BANK1_MASK);
+    HW_PINCTRL_DOE2_SET(KBD_ROW_BANK2_MASK);
+    portDelayus(25);
+    uint32_t idle_din1 = HW_PINCTRL_DIN1_RD();
+
+    if ((idle_din1 & KBD_COL_BANK1_MASK) == KBD_COL_BANK1_MASK) {
         for (int x = 0; x < 5; x++) {
-            uint8_t pressed = (uint8_t)(!read_col_from_din1(din1, x));
-            key_matrix[x][y] = pressed;
+            for (int y = 0; y < 10; y++) {
+                key_matrix[x][y] = 0U;
+            }
+        }
+    } else {
+        for (int y = 0; y < 10; y++) {
+            set_row_line(y);
+            portDelayus(25);
+            uint32_t din1 = HW_PINCTRL_DIN1_RD();
+            for (int x = 0; x < 5; x++) {
+                uint8_t pressed = (uint8_t)(!read_col_from_din1(din1, x));
+                key_matrix[x][y] = pressed;
+            }
         }
     }
 

@@ -22,9 +22,12 @@ static SystemConfig g_config = {0};
 static SemaphoreHandle_t g_config_mutex = NULL;
 static StaticSemaphore_t g_config_mutex_buf;
 static bool g_config_needs_sync;
-/* Keep large FIL (~2.1 KB) and JSON buffers off small FreeRTOS task stacks */
+static bool g_config_slot_known = false;
+static uint32_t g_last_generation = 0U;
+static int g_last_slot = -1;
+/* Tiny FIL (~44 B with FF_FS_TINY=1) and compact 384 B JSON buffer */
 static FIL g_config_file;
-static char g_config_io_buf[1024];
+static char g_config_io_buf[384];
 
 static void config_lock(void) {
     if (g_config_mutex == NULL) {
@@ -115,8 +118,12 @@ void config_reset_to_default(void) {
     g_config.charging = false;
     g_config.enable_mem_swap = DEFAULT_ENABLE_MEM_SWAP;
     g_config.mem_swap = false;
-    g_config.auto_khicas = DEFAULT_AUTO_KHICAS;
     g_config.auto_start = DEFAULT_AUTO_START;
+    g_config.contrast = DEFAULT_CONTRAST;
+    g_config.auto_off_min = DEFAULT_AUTO_OFF_MIN;
+    g_config.calc_deg = DEFAULT_CALC_DEG;
+    g_config.calc_approx = DEFAULT_CALC_APPROX;
+    g_config.calc_pretty = DEFAULT_CALC_PRETTY;
     g_config.dirty = false;
     config_unlock();
 }
@@ -217,8 +224,8 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
         if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
             return FR_INVALID_OBJECT;
         }
-        config->auto_khicas = strcmp(value, "true") == 0;
-        config->auto_start = config->auto_khicas ? AUTO_START_KHICAS : AUTO_START_OFF;
+        /* Legacy flag mapped gracefully to Calc auto-start */
+        config->auto_start = (strcmp(value, "true") == 0) ? AUTO_START_CALC : AUTO_START_OFF;
         ++fields;
     } else if (strstr(json, "\"auto_khicas\"") != NULL) {
         return FR_INVALID_OBJECT;
@@ -226,15 +233,36 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
     if (find_json_value(json, "auto_start", value, sizeof(value)) == 0) {
         char *end = NULL;
         long mode = strtol(value, &end, 10);
-        if (end == value || *end != '\0' ||
-            mode < AUTO_START_OFF || mode > AUTO_START_KHICAS) {
+        if (end == value || *end != '\0' || mode < 0 || mode > 2) {
             return FR_INVALID_OBJECT;
         }
-        config->auto_start = (int)mode;
-        config->auto_khicas = (config->auto_start == AUTO_START_KHICAS);
+        config->auto_start = (mode == AUTO_START_OFF) ? AUTO_START_OFF : AUTO_START_CALC;
         ++fields;
     } else if (strstr(json, "\"auto_start\"") != NULL) {
         return FR_INVALID_OBJECT;
+    }
+    if (find_json_value(json, "contrast", value, sizeof(value)) == 0) {
+        char *end = NULL;
+        long c = strtol(value, &end, 10);
+        if (end != value && *end == '\0' && c >= 20 && c <= 110) {
+            config->contrast = (int)c;
+        }
+    }
+    if (find_json_value(json, "auto_off_min", value, sizeof(value)) == 0) {
+        char *end = NULL;
+        long m = strtol(value, &end, 10);
+        if (end != value && *end == '\0' && (m == 0 || m == 5 || m == 10 || m == 15)) {
+            config->auto_off_min = (int)m;
+        }
+    }
+    if (find_json_value(json, "calc_deg", value, sizeof(value)) == 0) {
+        config->calc_deg = (strcmp(value, "true") == 0);
+    }
+    if (find_json_value(json, "calc_approx", value, sizeof(value)) == 0) {
+        config->calc_approx = (strcmp(value, "true") == 0);
+    }
+    if (find_json_value(json, "calc_pretty", value, sizeof(value)) == 0) {
+        config->calc_pretty = (strcmp(value, "true") == 0);
     }
 
     /* Legacy files may omit settings. Versioned files must contain the 4 core fields
@@ -286,6 +314,9 @@ void config_load(void) {
     if (slot >= 0 || (res == FR_OK && read_config_file(CONFIG_TMP_FILE_PATH, &config, &generation) == FR_OK)) {
         config.dirty = false;
         g_config = config;
+        g_last_generation = generation;
+        g_last_slot = slot;
+        g_config_slot_known = true;
     }
     config_unlock();
 }
@@ -306,11 +337,16 @@ void config_save(void) {
         config_unlock();
         return;
     }
-    uint32_t generation;
-    int slot;
-    if (read_config_slots(NULL, &generation, &slot) != FR_OK) {
-        config_unlock();
-        return;
+    uint32_t generation = g_last_generation;
+    int slot = g_last_slot;
+    if (!g_config_slot_known) {
+        if (read_config_slots(NULL, &generation, &slot) != FR_OK) {
+            config_unlock();
+            return;
+        }
+        g_last_generation = generation;
+        g_last_slot = slot;
+        g_config_slot_known = true;
     }
 
     bool persist_charge = false;
@@ -327,16 +363,24 @@ void config_save(void) {
         "  \"power_save\": \"%c\",\n"
         "  \"enable_charge\": %s,\n"
         "  \"enable_mem_swap\": %s,\n"
-        "  \"auto_khicas\": %s,\n"
-        "  \"auto_start\": %d\n"
+        "  \"auto_start\": %d,\n"
+        "  \"contrast\": %d,\n"
+        "  \"auto_off_min\": %d,\n"
+        "  \"calc_deg\": %s,\n"
+        "  \"calc_approx\": %s,\n"
+        "  \"calc_pretty\": %s\n"
         "}\n",
         generation + 1U,
         g_config.language,
         g_config.power_save,
         persist_charge ? "true" : "false",
         g_config.enable_mem_swap ? "true" : "false",
-        (g_config.auto_start == AUTO_START_KHICAS) ? "true" : "false",
-        g_config.auto_start
+        g_config.auto_start,
+        g_config.contrast,
+        g_config.auto_off_min,
+        g_config.calc_deg ? "true" : "false",
+        g_config.calc_approx ? "true" : "false",
+        g_config.calc_pretty ? "true" : "false"
     );
 
     if (json_len <= 0 || (size_t)json_len >= sizeof(g_config_io_buf)) {
@@ -345,7 +389,8 @@ void config_save(void) {
     }
 
     /* Rewrite the inactive slot while leaving the latest valid file intact. */
-    const char *path = config_slots[slot == 0 ? 1 : 0];
+    int next_slot = (slot == 0) ? 1 : 0;
+    const char *path = config_slots[next_slot];
     g_config_needs_sync = true;
     FRESULT res = f_open(&g_config_file, path, FA_CREATE_ALWAYS | FA_WRITE);
     if (res != FR_OK) {
@@ -363,8 +408,14 @@ void config_save(void) {
     if (res == FR_OK && close_res == FR_OK && bytes_written == (UINT)json_len) {
         g_config_needs_sync = false;
         g_config.dirty = false;
+        g_last_generation = generation + 1U;
+        g_last_slot = next_slot;
     }
     config_unlock();
+}
+
+void config_flush_if_dirty(void) {
+    config_save();
 }
 
 SystemConfig *config_get(void) {
@@ -382,17 +433,12 @@ void config_set_language(int lang) {
     if (lang != UI_LANG_EN && lang != UI_LANG_CN) {
         return;
     }
-    bool changed = false;
     config_lock();
     if (g_config.language != lang) {
         g_config.language = lang;
         g_config.dirty = true;
-        changed = true;
     }
     config_unlock();
-    if (changed) {
-        config_save();
-    }
 }
 
 char config_get_power_save(void) {
@@ -406,17 +452,12 @@ void config_set_power_save(char mode) {
     if (mode != ' ' && mode != 'S' && mode != 'L') {
         return;
     }
-    bool changed = false;
     config_lock();
     if (g_config.power_save != mode) {
         g_config.power_save = mode;
         g_config.dirty = true;
-        changed = true;
     }
     config_unlock();
-    if (changed) {
-        config_save();
-    }
 }
 
 bool config_get_enable_charge(void) {
@@ -432,17 +473,12 @@ bool config_get_enable_charge(void) {
 
 void config_set_enable_charge(bool enable) {
 #if CONFIG_ENABLE_USB_CHARGING
-    bool changed = false;
     config_lock();
     if (g_config.enable_charge != enable) {
         g_config.enable_charge = enable;
         g_config.dirty = true;
-        changed = true;
     }
     config_unlock();
-    if (changed) {
-        config_save();
-    }
 #else
     (void)enable;
     config_lock();
@@ -465,7 +501,6 @@ bool config_get_charging(void) {
 }
 
 void config_set_charging(bool charging) {
-    /* Transient runtime status: do NOT trigger flash wear via config_save() */
     config_lock();
 #if CONFIG_ENABLE_USB_CHARGING
     g_config.charging = charging;
@@ -484,28 +519,12 @@ bool config_get_enable_mem_swap(void) {
 }
 
 void config_set_enable_mem_swap(bool enable) {
-    bool changed = false;
     config_lock();
     if (g_config.enable_mem_swap != enable) {
         g_config.enable_mem_swap = enable;
         g_config.dirty = true;
-        changed = true;
     }
     config_unlock();
-    if (changed) {
-        config_save();
-    }
-}
-
-bool config_get_auto_khicas(void) {
-    config_lock();
-    bool v = (g_config.auto_start == AUTO_START_KHICAS);
-    config_unlock();
-    return v;
-}
-
-void config_set_auto_khicas(bool enable) {
-    config_set_auto_start(enable ? AUTO_START_KHICAS : AUTO_START_OFF);
 }
 
 int config_get_auto_start(void) {
@@ -516,19 +535,96 @@ int config_get_auto_start(void) {
 }
 
 void config_set_auto_start(int mode) {
-    if (mode < AUTO_START_OFF || mode > AUTO_START_KHICAS) {
-        return;
-    }
-    bool changed = false;
+    int normalized = (mode == AUTO_START_OFF) ? AUTO_START_OFF : AUTO_START_CALC;
     config_lock();
-    if (g_config.auto_start != mode) {
-        g_config.auto_start = mode;
-        g_config.auto_khicas = (mode == AUTO_START_KHICAS);
+    if (g_config.auto_start != normalized) {
+        g_config.auto_start = normalized;
         g_config.dirty = true;
-        changed = true;
     }
     config_unlock();
-    if (changed) {
-        config_save();
+}
+
+int config_get_contrast(void) {
+    config_lock();
+    int v = g_config.contrast;
+    config_unlock();
+    return v;
+}
+
+void config_set_contrast(int contrast) {
+    if (contrast < 20) contrast = 20;
+    if (contrast > 110) contrast = 110;
+    config_lock();
+    if (g_config.contrast != contrast) {
+        g_config.contrast = contrast;
+        g_config.dirty = true;
     }
+    config_unlock();
+}
+
+int config_get_auto_off_min(void) {
+    config_lock();
+    int v = g_config.auto_off_min;
+    config_unlock();
+    return v;
+}
+
+void config_set_auto_off_min(int minutes) {
+    if (minutes != 0 && minutes != 5 && minutes != 10 && minutes != 15) {
+        return;
+    }
+    config_lock();
+    if (g_config.auto_off_min != minutes) {
+        g_config.auto_off_min = minutes;
+        g_config.dirty = true;
+    }
+    config_unlock();
+}
+
+bool config_get_calc_deg(void) {
+    config_lock();
+    bool v = g_config.calc_deg;
+    config_unlock();
+    return v;
+}
+
+void config_set_calc_deg(bool deg) {
+    config_lock();
+    if (g_config.calc_deg != deg) {
+        g_config.calc_deg = deg;
+        g_config.dirty = true;
+    }
+    config_unlock();
+}
+
+bool config_get_calc_approx(void) {
+    config_lock();
+    bool v = g_config.calc_approx;
+    config_unlock();
+    return v;
+}
+
+void config_set_calc_approx(bool approx) {
+    config_lock();
+    if (g_config.calc_approx != approx) {
+        g_config.calc_approx = approx;
+        g_config.dirty = true;
+    }
+    config_unlock();
+}
+
+bool config_get_calc_pretty(void) {
+    config_lock();
+    bool v = g_config.calc_pretty;
+    config_unlock();
+    return v;
+}
+
+void config_set_calc_pretty(bool pretty) {
+    config_lock();
+    if (g_config.calc_pretty != pretty) {
+        g_config.calc_pretty = pretty;
+        g_config.dirty = true;
+    }
+    config_unlock();
 }

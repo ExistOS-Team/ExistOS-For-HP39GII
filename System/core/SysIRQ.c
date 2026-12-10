@@ -112,12 +112,19 @@ void SysSWI_Handler(void) {
         vTaskSwitchContext();
         break;
 
-    case SYS_APP_EXIT:
+    case SYS_APP_EXIT: {
         /* Redirect saved task context to run vTaskDelete(NULL) in task mode */
-        cur_task_sp[1] &= ~0x20U; /* ARM mode for vAppExitTrampoline */
-        cur_task_sp[1 + 16] = ((uint32_t)vAppExitTrampoline) + 4U;
+        uint32_t tramp = (uint32_t)vAppExitTrampoline;
+        if ((tramp & 1U) != 0U) {
+            cur_task_sp[1] |= 0x20U;  /* Thumb mode */
+            cur_task_sp[1 + 16] = (tramp & ~1U) + 4U;
+        } else {
+            cur_task_sp[1] &= ~0x20U; /* ARM mode */
+            cur_task_sp[1 + 16] = tramp + 4U;
+        }
         cur_task_sp[0] = 0U;      /* Ensure IRQs enabled when trampoline runs */
         break;
+    }
 
     case SYS_APP_SLEEP_MS:
         break;

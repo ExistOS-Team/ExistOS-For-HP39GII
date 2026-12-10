@@ -78,6 +78,8 @@ const char *UI_SET_PWR          = UI_SET_PWR_EN;
 const char *UI_SET_PWR_OFF      = UI_SET_PWR_OFF_EN;
 const char *UI_SET_PWR_SAVE     = UI_SET_PWR_SAVE_EN;
 const char *UI_SET_PWR_LOW      = UI_SET_PWR_LOW_EN;
+const char *UI_SET_CONTRAST     = UI_SET_CONTRAST_EN;
+const char *UI_SET_AUTOOFF      = UI_SET_AUTOOFF_EN;
 const char *UI_SET_SWAP         = UI_SET_SWAP_EN;
 const char *UI_SET_SWAP_REBOOT  = UI_SET_SWAP_REBOOT_EN;
 const char *UI_SET_AUTO_CAS     = UI_SET_AUTO_CAS_EN;
@@ -93,8 +95,7 @@ const char *UI_INFO_PROJECT     = UI_INFO_PROJECT_EN;
 
 extern void enableMemSwap(bool enable);
 extern bool isSwapHeapActive(void);
-extern bool StartKhiCAS(void);
-extern const unsigned char gImage_khicas_ico[48 * 48];
+extern void SystemPrintStats(void);
 extern uint32_t OnChipMemorySize;
 extern uint32_t TotalAllocatableSize;
 extern bool MemorySwapEnable;
@@ -116,10 +117,11 @@ enum UIPage {
 #define FM_PATH_MAX          (2048U)
 #define FM_VISIBLE_ROWS      (5U)
 #define FM_MAX_ENTRIES       (256U)
+#define FM_NAME_ARENA_BYTES  (4096U)
 #define VIEWER_MAX_BYTES     (4096U)
 #define VIEWER_COLS          (40U)
 #define VIEWER_VISIBLE_LINES (11U)
-#define SET_ITEM_COUNT       (6)
+#define SET_ITEM_COUNT       (8)
 #define SET_VISIBLE_ROWS     (5)
 
 UI_Display *uidisp = NULL;
@@ -127,7 +129,7 @@ SimpShell *console = NULL;
 volatile bool UIForceRefresh = false;
 
 static int curPage = PAGE_APPS;
-static int home_sel = 0; /* 0=KhiCAS hero, 1=Files, 2=Term, 3=Sys, 4=Set */
+static int home_sel = 0; /* 0=Calc hero, 1=Files, 2=Term, 3=Sys, 4=Set */
 static int set_sel = 0;
 static int set_scroll = 0;
 static bool clock_edit_mode = false;
@@ -135,7 +137,43 @@ static int clock_edit_field = 0; /* 0=HH, 1=MM, 2=SS */
 static uint32_t swap_reboot_notice_until = 0U;
 
 static int alpha = 0; /* 0=off, 1=A..Z, 2=a..z */
-static int shift = 0; /* 0=off, 1=left-shift, 2=right-shift */
+static int shift = 0; /* 0=off, 1=shift */
+
+/* Auto-power-off & low-battery protection state */
+static uint32_t g_last_activity_ms = 0U;
+static uint8_t g_low_batt_secs = 0U;
+
+/* Terminal 4-entry command history */
+#define TERM_HIST_MAX 4
+static char term_hist[TERM_HIST_MAX][80];
+static int term_hist_count = 0;
+static int term_hist_pos = -1;
+
+void SystemNotifyUserActivity(void) {
+    g_last_activity_ms = ll_get_time_ms();
+}
+
+bool SystemCheckAutoPowerOff(void) {
+    uint32_t mv = ll_get_bat_voltage();
+    /* Low-battery protection: 400..950 mV sustained for 15 s on battery */
+    if (mv >= 400U && mv <= 950U) {
+        if (++g_low_batt_secs >= 15U) {
+            return true;
+        }
+    } else {
+        g_low_batt_secs = 0U;
+    }
+
+    /* Idle auto-power-off (only when running on battery, not USB) */
+    uint32_t mins = config_get_auto_off_min();
+    if (mins > 0U && mv >= 400U) {
+        uint32_t idle_ms = ll_get_time_ms() - g_last_activity_ms;
+        if (idle_ms >= mins * 60000U) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /* Cached FATFS disk stats for Sys dashboard */
 static uint32_t sys_disk_total_kb = 0U;
@@ -159,6 +197,7 @@ static char *fm_path_buf = NULL;
 static struct PathNode *fm_path_head = NULL;
 static struct PathNode *fm_path_tail = NULL;
 static FmEntry *fm_entries = NULL;
+static char *fm_name_arena = NULL;
 static uint32_t fm_count = 0U;
 static uint32_t fm_sel = 0U;
 static uint32_t fm_scroll = 0U;
@@ -173,6 +212,7 @@ static uint32_t viewer_line_count = 0U;
 static uint32_t viewer_top = 0U;
 static char viewer_name[64];
 static bool viewer_open_err = false;
+static bool viewer_has_gbk = false;
 
 /* Forward declarations */
 void UI_Suspend(void);
@@ -238,6 +278,8 @@ static void UI_keyScanner(void *arg);
     UI_SET_PWR_OFF      = UI_SET_PWR_OFF_##lang;             \
     UI_SET_PWR_SAVE     = UI_SET_PWR_SAVE_##lang;            \
     UI_SET_PWR_LOW      = UI_SET_PWR_LOW_##lang;             \
+    UI_SET_CONTRAST     = UI_SET_CONTRAST_##lang;            \
+    UI_SET_AUTOOFF      = UI_SET_AUTOOFF_##lang;             \
     UI_SET_SWAP         = UI_SET_SWAP_##lang;                \
     UI_SET_SWAP_REBOOT  = UI_SET_SWAP_REBOOT_##lang;         \
     UI_SET_AUTO_CAS     = UI_SET_AUTO_CAS_##lang;            \
@@ -380,9 +422,12 @@ int exf_getfree(uint8_t *drv, uint32_t *total, uint32_t *free_kb) {
     if (res == FR_OK && fs1 != NULL) {
         uint64_t tot_sect = (uint64_t)(fs1->n_fatent - 2U) * fs1->csize;
         uint64_t fre_sect = (uint64_t)fre_clust * fs1->csize;
-#if FF_MAX_SS != 512
+#if FF_MAX_SS != FF_MIN_SS
         tot_sect *= (fs1->ssize / 512U);
         fre_sect *= (fs1->ssize / 512U);
+#elif FF_MAX_SS != 512
+        tot_sect *= (FF_MAX_SS / 512U);
+        fre_sect *= (FF_MAX_SS / 512U);
 #endif
         if (total != NULL) *total = (uint32_t)(tot_sect >> 1);
         if (free_kb != NULL) *free_kb = (uint32_t)(fre_sect >> 1);
@@ -403,27 +448,14 @@ static void sysRefreshDisk(void) {
     }
 }
 
-static void launchKhiCAS(void) {
-    drainKeyFifo();
-    /* Suspend UI_Task while KhiCAS owns the LCD & 40 KB shared CAS stack */
-    UI_Suspend();
-    if (!StartKhiCAS()) {
-        UI_Resume();
-        UIForceRefresh = true;
-    }
-}
-
 static void launchCalc(void) {
+    config_flush_if_dirty();
     drainKeyFifo();
     int ret = RunNativeCalc(uidisp);
     drainKeyFifo();
     shift = 0;
     alpha = 0;
     refreshIndicator();
-    if (ret == CALC_EXIT_KHICAS) {
-        launchKhiCAS();
-        return;
-    }
     if (ret == CALC_EXIT_SHUTDOWN) {
         performShutdown();
         return;
@@ -661,17 +693,11 @@ static void drawMicroIcon(int cx, int cy, int tile_idx, uint8_t col) {
     int x = cx - 7;
     int y = cy - 5;
     switch (tile_idx) {
-    case 1: /* KhiCAS classic emblem (framed K / CAS icon) */
-        uidisp->draw_round_rect(x, y, 14, 11, col, -1);
-        uidisp->draw_vline(x + 4, y + 2, y + 8, col);
-        uidisp->draw_line((uint32_t)(x + 5), (uint32_t)(y + 5), (uint32_t)(x + 9), (uint32_t)(y + 2), col);
-        uidisp->draw_line((uint32_t)(x + 5), (uint32_t)(y + 5), (uint32_t)(x + 9), (uint32_t)(y + 8), col);
-        break;
-    case 2: /* Folder */
+    case 1: /* Folder (Files) */
         uidisp->draw_rect(x, y, 6, 3, col, col);
         uidisp->draw_round_rect(x, y + 2, 14, 9, col, -1);
         break;
-    case 3: /* Terminal >_ */
+    case 2: /* Terminal >_ (Term) */
         uidisp->draw_round_rect(x, y, 14, 11, col, -1);
         uidisp->draw_point((uint32_t)(x + 3), (uint32_t)(y + 3), col);
         uidisp->draw_point((uint32_t)(x + 4), (uint32_t)(y + 4), col);
@@ -680,7 +706,13 @@ static void drawMicroIcon(int cx, int cy, int tile_idx, uint8_t col) {
         uidisp->draw_point((uint32_t)(x + 3), (uint32_t)(y + 7), col);
         uidisp->draw_hline(x + 7, x + 10, y + 7, col);
         break;
-    case 4: /* Settings sliders */
+    case 3: /* System bar-chart (Sys) */
+        uidisp->draw_round_rect(x, y, 14, 11, col, -1);
+        uidisp->draw_rect(x + 2, y + 5, 2, 4, -1, col);
+        uidisp->draw_rect(x + 6, y + 3, 2, 6, -1, col);
+        uidisp->draw_rect(x + 10, y + 2, 2, 7, -1, col);
+        break;
+    case 4: /* Settings sliders (Set) */
         uidisp->draw_hline(x, x + 13, y + 3, col);
         uidisp->draw_rect(x + 3, y + 1, 3, 5, -1, col);
         uidisp->draw_hline(x, x + 13, y + 8, col);
@@ -758,8 +790,8 @@ static void drawPageApps(void) {
         uidisp->draw_text_centered(px, py + 2, 56, 8, UI_COL_MUTED, -1, "[ENTER]");
     }
 
-    /* Right 2x2 Quick Tiles: KhiCAS, Files, Term, Set */
-    const char *tile_labels[4] = { "KhiCAS", UI_TAB_FILES, UI_TAB_TERM, UI_TAB_SET };
+    /* Right 2x2 Quick Tiles: Files, Term, Sys, Set */
+    const char *tile_labels[4] = { UI_TAB_FILES, UI_TAB_TERM, UI_TAB_SYS, UI_TAB_SET };
     const int tx_col[2] = { 134, 195 };
     const int ty_row[2] = { 20, 65 };
     const int tw = 56, th = 40;
@@ -791,11 +823,12 @@ static void drawPageApps(void) {
 
 static void freeDirEntries(void) {
     if (fm_entries != NULL) {
-        for (uint32_t i = 0U; i < fm_count; i++) {
-            vPortFree(fm_entries[i].name);
-        }
-        vPortFree(fm_entries);
+        free(fm_entries);
         fm_entries = NULL;
+    }
+    if (fm_name_arena != NULL) {
+        free(fm_name_arena);
+        fm_name_arena = NULL;
     }
     fm_count = 0U;
     fm_sel = 0U;
@@ -886,66 +919,46 @@ static bool refreshDir(void) {
         return false;
     }
 
-    DIR *dir = (DIR *)pvPortMalloc(sizeof(DIR));
-    FILINFO *fno = (FILINFO *)pvPortMalloc(sizeof(FILINFO));
-    if (dir == NULL || fno == NULL) {
-        vPortFree(dir);
-        vPortFree(fno);
+    DIR *dir = (DIR *)malloc(sizeof(DIR));
+    FILINFO *fno = (FILINFO *)malloc(sizeof(FILINFO));
+    fm_entries = (FmEntry *)malloc(FM_MAX_ENTRIES * sizeof(FmEntry));
+    fm_name_arena = (char *)malloc(FM_NAME_ARENA_BYTES);
+    if (dir == NULL || fno == NULL || fm_entries == NULL || fm_name_arena == NULL) {
+        free(fno);
+        free(dir);
+        freeDirEntries();
         return false;
     }
 
-    /* Pass 1: count entries (capped at FM_MAX_ENTRIES) */
-    uint32_t count = 0U;
+    /* Single-pass directory scan with contiguous name arena (zero fragmentation, non-fatal OOM) */
+    uint32_t filled = 0U;
+    size_t arena_pos = 0U;
     if (f_opendir(dir, fm_path_buf) != FR_OK) {
-        vPortFree(fno);
-        vPortFree(dir);
+        free(fno);
+        free(dir);
+        freeDirEntries();
         return false;
     }
-    while (count < FM_MAX_ENTRIES) {
+    while (filled < FM_MAX_ENTRIES) {
         if (f_readdir(dir, fno) != FR_OK || fno->fname[0] == '\0') {
             break;
         }
-        count++;
+        size_t nlen = strlen(fno->fname);
+        if (arena_pos + nlen + 1U > FM_NAME_ARENA_BYTES) {
+            break;
+        }
+        char *nm = fm_name_arena + arena_pos;
+        memcpy(nm, fno->fname, nlen + 1U);
+        arena_pos += nlen + 1U;
+        fm_entries[filled].name = nm;
+        fm_entries[filled].size = (uint32_t)fno->fsize;
+        fm_entries[filled].is_dir = ((fno->fattrib & AM_DIR) != 0U);
+        filled++;
     }
     (void)f_closedir(dir);
 
-    if (count == 0U) {
-        vPortFree(fno);
-        vPortFree(dir);
-        return true;
-    }
-
-    fm_entries = (FmEntry *)pvPortMalloc(count * sizeof(FmEntry));
-    if (fm_entries == NULL) {
-        vPortFree(fno);
-        vPortFree(dir);
-        return false;
-    }
-    memset(fm_entries, 0, count * sizeof(FmEntry));
-
-    /* Pass 2: populate entries with exact-fit name strings */
-    uint32_t filled = 0U;
-    if (f_opendir(dir, fm_path_buf) == FR_OK) {
-        while (filled < count) {
-            if (f_readdir(dir, fno) != FR_OK || fno->fname[0] == '\0') {
-                break;
-            }
-            size_t nlen = strlen(fno->fname);
-            char *nm = (char *)pvPortMalloc(nlen + 1U);
-            if (nm == NULL) {
-                break;
-            }
-            memcpy(nm, fno->fname, nlen + 1U);
-            fm_entries[filled].name = nm;
-            fm_entries[filled].size = (uint32_t)fno->fsize;
-            fm_entries[filled].is_dir = ((fno->fattrib & AM_DIR) != 0U);
-            filled++;
-        }
-        (void)f_closedir(dir);
-    }
-
-    vPortFree(fno);
-    vPortFree(dir);
+    free(fno);
+    free(dir);
 
     fm_count = filled;
     sortDirEntries();
@@ -980,6 +993,50 @@ static bool openFileManager(void) {
     return true;
 }
 
+static uint32_t viewerVisibleLines(void) {
+    bool truncated = (viewer_file_size > VIEWER_MAX_BYTES);
+    uint32_t line_h = viewer_has_gbk ? 16U : 8U;
+    uint32_t avail_h = truncated ? (UI_CONTENT_H - 14U) : (UI_CONTENT_H - 6U);
+    uint32_t vis = avail_h / line_h;
+    return (vis > 0U) ? vis : 1U;
+}
+
+static uint32_t viewerAdvanceLine(uint32_t pos) {
+    const uint32_t max_px = (uint32_t)(LCD_PIX_W - 12);
+    uint32_t px = 0U;
+    while (pos < viewer_len) {
+        unsigned char ch = (unsigned char)viewer_buf[pos];
+        if (ch == '\r') {
+            pos++;
+            if (pos < viewer_len && viewer_buf[pos] == '\n') {
+                pos++;
+            }
+            break;
+        }
+        if (ch == '\n') {
+            pos++;
+            break;
+        }
+        if (viewer_has_gbk && ch >= 0xA1U && ch <= 0xFEU && pos + 1U < viewer_len) {
+            unsigned char lo = (unsigned char)viewer_buf[pos + 1U];
+            if (lo >= 0xA1U && lo <= 0xFEU) {
+                if (px > 0U && px + 16U > max_px) {
+                    break;
+                }
+                pos += 2U;
+                px += 16U;
+                continue;
+            }
+        }
+        if (px > 0U && px + 6U > max_px) {
+            break;
+        }
+        pos++;
+        px += 6U;
+    }
+    return pos;
+}
+
 static void viewerBuildLineIndex(void) {
     if (viewer_line_ofs != NULL) {
         vPortFree(viewer_line_ofs);
@@ -995,23 +1052,7 @@ static void viewerBuildLineIndex(void) {
     uint32_t pos = 0U;
     while (pos < viewer_len) {
         lines++;
-        uint32_t col = 0U;
-        while (pos < viewer_len && col < VIEWER_COLS) {
-            char ch = viewer_buf[pos];
-            if (ch == '\r') {
-                pos++;
-                if (pos < viewer_len && viewer_buf[pos] == '\n') {
-                    pos++;
-                }
-                break;
-            }
-            if (ch == '\n') {
-                pos++;
-                break;
-            }
-            pos++;
-            col++;
-        }
+        pos = viewerAdvanceLine(pos);
     }
 
     viewer_line_ofs = (uint16_t *)pvPortMalloc((lines + 1U) * sizeof(uint16_t));
@@ -1024,23 +1065,7 @@ static void viewerBuildLineIndex(void) {
     pos = 0U;
     while (pos < viewer_len && idx < lines) {
         viewer_line_ofs[idx++] = (uint16_t)pos;
-        uint32_t col = 0U;
-        while (pos < viewer_len && col < VIEWER_COLS) {
-            char ch = viewer_buf[pos];
-            if (ch == '\r') {
-                pos++;
-                if (pos < viewer_len && viewer_buf[pos] == '\n') {
-                    pos++;
-                }
-                break;
-            }
-            if (ch == '\n') {
-                pos++;
-                break;
-            }
-            pos++;
-            col++;
-        }
+        pos = viewerAdvanceLine(pos);
     }
     viewer_line_ofs[idx] = (uint16_t)viewer_len;
     viewer_line_count = idx;
@@ -1092,11 +1117,21 @@ static void openFileViewer(const char *full_path, const char *display_name) {
         }
         viewer_len = (uint32_t)br;
         viewer_buf[viewer_len] = '\0';
+        viewer_has_gbk = false;
+        for (uint32_t i = 0U; i + 1U < viewer_len; i++) {
+            unsigned char b0 = (unsigned char)viewer_buf[i];
+            unsigned char b1 = (unsigned char)viewer_buf[i + 1U];
+            if (b0 >= 0xA1U && b0 <= 0xFEU && b1 >= 0xA1U && b1 <= 0xFEU) {
+                viewer_has_gbk = true;
+                break;
+            }
+        }
         viewerBuildLineIndex();
     } else {
         (void)f_close(fp);
         vPortFree(fp);
         viewer_len = 0U;
+        viewer_has_gbk = false;
         viewer_line_count = 0U;
     }
 }
@@ -1116,8 +1151,12 @@ static void drawPageViewer(void) {
         return;
     }
 
-    const int start_y = UI_CONTENT_Y + 5; /* y = 19..106 for 11 lines * 8px */
-    for (uint32_t r = 0U; r < VIEWER_VISIBLE_LINES; r++) {
+    bool truncated = (viewer_file_size > VIEWER_MAX_BYTES);
+    uint32_t line_h = viewer_has_gbk ? 16U : 8U;
+    uint32_t vis_lines = viewerVisibleLines();
+
+    const int start_y = UI_CONTENT_Y + 3;
+    for (uint32_t r = 0U; r < vis_lines; r++) {
         uint32_t li = viewer_top + r;
         if (li >= viewer_line_count) break;
         uint32_t ofs = viewer_line_ofs[li];
@@ -1125,25 +1164,43 @@ static void drawPageViewer(void) {
         if (end > viewer_len) end = viewer_len;
 
         int x = 4;
-        int y = start_y + (int)(r * 8U);
-        uint32_t col = 0U;
-        for (uint32_t p = ofs; p < end && col < VIEWER_COLS; p++) {
+        int y = start_y + (int)(r * line_h);
+        int max_x = LCD_PIX_W - 8;
+        for (uint32_t p = ofs; p < end && x < max_x; p++) {
             unsigned char ch = (unsigned char)viewer_buf[p];
             if (ch == '\r' || ch == '\n') break;
+            if (viewer_has_gbk && ch >= 0xA1U && ch <= 0xFEU && p + 1U < end) {
+                unsigned char lo = (unsigned char)viewer_buf[p + 1U];
+                if (lo >= 0xA1U && lo <= 0xFEU) {
+                    if (x + 16 > max_x) break;
+                    uidisp->draw_char_GBK16(x, y, (uint16_t)((ch << 8) | lo), UI_COL_TEXT, -1);
+                    x += 16;
+                    p++;
+                    continue;
+                }
+            }
             if (ch == '\t') {
                 ch = ' ';
             } else if (ch < 0x20U || ch > 0x7EU) {
                 ch = '.';
             }
-            uidisp->draw_char_ascii(x, y, (char)ch, 8, UI_COL_TEXT, -1);
+            uidisp->draw_char_ascii(x, viewer_has_gbk ? (y + 4) : y, (char)ch, 8, UI_COL_TEXT, -1);
             x += 6;
-            col++;
         }
     }
 
-    if (viewer_line_count > VIEWER_VISIBLE_LINES) {
+    if (truncated) {
+        char tbuf[48];
+        char fsz[16];
+        formatHumanSize(viewer_file_size, fsz, sizeof(fsz));
+        snprintf(tbuf, sizeof(tbuf), "[Preview: first 4K of %s]", fsz);
+        uidisp->draw_box(0, UI_CONTENT_Y + UI_CONTENT_H - 11, LCD_PIX_W - 7, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_SURFACE);
+        uidisp->draw_text_centered(2, UI_CONTENT_Y + UI_CONTENT_H - 10, LCD_PIX_W - 10, 8, UI_COL_MUTED, -1, tbuf);
+    }
+
+    if (viewer_line_count > vis_lines) {
         uidisp->draw_scrollbar(LCD_PIX_W - 5, UI_CONTENT_Y + 4, UI_CONTENT_H - 8,
-                               viewer_line_count, VIEWER_VISIBLE_LINES, viewer_top);
+                               viewer_line_count, vis_lines, viewer_top);
     }
 
     uidisp->endFrame();
@@ -1384,6 +1441,18 @@ static void termExecCommand(SimpShell *sh, const char *cmdline) {
     while (*cmdline == ' ' || *cmdline == '\t') cmdline++;
     if (*cmdline == '\0') return;
 
+    /* Record into 4-entry terminal history (deduplicated against most recent) */
+    if (term_hist_count == 0 || strcmp(term_hist[term_hist_count - 1], cmdline) != 0) {
+        if (term_hist_count >= TERM_HIST_MAX) {
+            memmove(&term_hist[0], &term_hist[1], (TERM_HIST_MAX - 1) * sizeof(term_hist[0]));
+            term_hist_count = TERM_HIST_MAX - 1;
+        }
+        strncpy(term_hist[term_hist_count], cmdline, sizeof(term_hist[0]) - 1U);
+        term_hist[term_hist_count][sizeof(term_hist[0]) - 1U] = '\0';
+        term_hist_count++;
+    }
+    term_hist_pos = -1;
+
     char cmd[24];
     size_t clen = 0U;
     while (cmdline[clen] != '\0' && cmdline[clen] != ' ' && cmdline[clen] != '\t' && clen + 1U < sizeof(cmd)) {
@@ -1402,18 +1471,29 @@ static void termExecCommand(SimpShell *sh, const char *cmdline) {
     memcpy(argbuf, arg, alen);
     argbuf[alen] = '\0';
 
-    if (strcmp(cmd, "reboot") == 0 || strcmp(cmd, "off") == 0) {
+    if (strcmp(cmd, "off") == 0) {
         sh->puts("Syncing & powering off...\n");
         performShutdown();
+        return;
+    }
+    if (strcmp(cmd, "reboot") == 0) {
+        sh->puts("Syncing & rebooting...\n");
+        config_flush_if_dirty();
+        (void)ll_flash_sync();
+        vTaskDelay(pdMS_TO_TICKS(150));
+        ll_power_reset();
         return;
     }
 
     if (uidisp != NULL) uidisp->beginFrame();
 
     if (strcmp(cmd, "help") == 0) {
-        sh->puts("help clear ver free sys df\n"
+        sh->puts("help clear ver free sys ps df\n"
                  "ls [dir]  cat <file>  rm <path>\n"
                  "sync  reboot  off\n");
+    } else if (strcmp(cmd, "ps") == 0) {
+        SystemPrintStats();
+        sh->printf("Tasks: %lu (stats -> UART)\n", (unsigned long)uxTaskGetNumberOfTasks());
     } else if (strcmp(cmd, "clear") == 0) {
         sh->clear();
     } else if (strcmp(cmd, "ver") == 0) {
@@ -1691,6 +1771,8 @@ static void drawPageSet(void) {
     const char *row_labels[SET_ITEM_COUNT] = {
         UI_SET_LANG,
         UI_SET_PWR,
+        UI_SET_CONTRAST,
+        UI_SET_AUTOOFF,
         UI_SET_SWAP,
         UI_SET_AUTO_CAS,
         UI_SET_CLOCK,
@@ -1740,7 +1822,26 @@ static void drawPageSet(void) {
             uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, ps_val);
             break;
         }
-        case 2: { /* Memory Swap */
+        case 2: { /* LCD Contrast */
+            char cbuf[12];
+            snprintf(cbuf, sizeof(cbuf), "%u", (unsigned)config_get_contrast());
+            int vw = uidisp->measure_text_px(cbuf, 12);
+            uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, cbuf);
+            break;
+        }
+        case 3: { /* Auto Off */
+            uint8_t mins = config_get_auto_off_min();
+            char abuf[12];
+            if (mins == 0U) {
+                snprintf(abuf, sizeof(abuf), "%s", UI_SET_PWR_OFF);
+            } else {
+                snprintf(abuf, sizeof(abuf), "%um", (unsigned)mins);
+            }
+            int vw = uidisp->measure_text_px(abuf, 12);
+            uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, abuf);
+            break;
+        }
+        case 4: { /* Memory Swap */
             uidisp->draw_toggle(rx_end - 22, ry + 3, MemorySwapEnable, focused);
             bool show_reboot = false;
             if (MemorySwapEnable && !config_get_enable_mem_swap()) {
@@ -1755,16 +1856,14 @@ static void drawPageSet(void) {
             }
             break;
         }
-        case 3: { /* Auto Start: Off / Calc / KhiCAS */
+        case 5: { /* Auto Start: Off / Calc */
             int am = config_get_auto_start();
-            const char *am_val = (am == AUTO_START_CALC) ? "Calc" :
-                                 ((am == AUTO_START_KHICAS) ? "KhiCAS" : UI_SET_PWR_OFF);
+            const char *am_val = (am == AUTO_START_CALC) ? "Calc" : UI_SET_PWR_OFF;
             int vw = uidisp->measure_text_px(am_val, 12);
             uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, am_val);
             break;
         }
-
-        case 4: { /* Clock (normal or inline edit mode) */
+        case 6: { /* Clock (normal or inline edit mode) */
             uint32_t sec = ll_rtc_get_sec();
             char hh[4], mm[4], ss[4];
             snprintf(hh, sizeof(hh), "%02lu", (unsigned long)((sec / 3600U) % 24U));
@@ -1790,7 +1889,7 @@ static void drawPageSet(void) {
             }
             break;
         }
-        case 5: /* USB Charge */
+        case 7: /* USB Charge */
 #if CONFIG_ENABLE_USB_CHARGING
             uidisp->draw_toggle(rx_end - 22, ry + 3, config_get_enable_charge(), focused);
 #else
@@ -1921,6 +2020,7 @@ static void switchPage(int newPage) {
     }
     if (curPage == PAGE_SET && newPage != PAGE_SET) {
         clock_edit_mode = false;
+        config_flush_if_dirty();
     }
     if (curPage == PAGE_TERM && newPage != PAGE_TERM) {
         alpha = 0;
@@ -1959,7 +2059,7 @@ static void performShutdown(void) {
         }
 
         printf("Trig Power Off\n");
-        config_save();
+        config_flush_if_dirty();
 
         if (ll_flash_sync() == 0) {
             vTaskDelay(pdMS_TO_TICKS(250));
@@ -2007,7 +2107,29 @@ static void handleSettingsAdjust(int dir) {
         renderFullUI();
         break;
     }
-    case 2: { /* Memory Swap */
+    case 2: { /* LCD Contrast (20..110 step 5, live preview) */
+        int cur = (int)config_get_contrast();
+        int next = cur + (dir >= 0 ? 5 : -5);
+        if (next < 20) next = 20;
+        if (next > 110) next = 110;
+        config_set_contrast((uint8_t)next);
+        ll_disp_set_contrast((uint8_t)next);
+        drawPageSet();
+        break;
+    }
+    case 3: { /* Auto Off: 0 / 5 / 10 / 15 min */
+        static const uint8_t kAutoOffSteps[4] = { 0, 5, 10, 15 };
+        uint8_t cur = config_get_auto_off_min();
+        int idx = 0;
+        for (int i = 0; i < 4; i++) {
+            if (kAutoOffSteps[i] == cur) { idx = i; break; }
+        }
+        idx = (dir >= 0) ? ((idx + 1) & 3) : ((idx + 3) & 3);
+        config_set_auto_off_min(kAutoOffSteps[idx]);
+        drawPageSet();
+        break;
+    }
+    case 4: { /* Memory Swap */
         if (!MemorySwapEnable) {
             enableMemSwap(true);
             config_set_enable_mem_swap(true);
@@ -2024,14 +2146,13 @@ static void handleSettingsAdjust(int dir) {
         renderFullUI();
         break;
     }
-    case 3: { /* Auto Start: Off / Calc / KhiCAS */
+    case 5: { /* Auto Start: Off / Calc */
         int am = config_get_auto_start();
-        int next_am = (dir >= 0) ? ((am + 1) % 3) : ((am + 2) % 3);
-        config_set_auto_start(next_am);
+        config_set_auto_start((am == AUTO_START_CALC) ? AUTO_START_OFF : AUTO_START_CALC);
         drawPageSet();
         break;
     }
-    case 4: { /* Clock -> enter inline field edit */
+    case 6: { /* Clock -> enter inline field edit */
         clock_edit_mode = true;
         clock_edit_field = 0;
         uidisp->beginFrame();
@@ -2040,7 +2161,7 @@ static void handleSettingsAdjust(int dir) {
         uidisp->endFrame();
         break;
     }
-    case 5: { /* USB Charge */
+    case 7: { /* USB Charge */
 #if CONFIG_ENABLE_USB_CHARGING
         if (config_get_enable_charge()) {
             config_set_enable_charge(false);
@@ -2071,6 +2192,24 @@ static void handleSettingsAdjust(int dir) {
 
 static void handleTermKey(uint32_t key) {
     if (console == NULL) return;
+
+    /* Recall 4-entry command history with UP/DOWN */
+    if ((key == KEY_UP || key == KEY_DOWN) && term_hist_count > 0) {
+        if (key == KEY_UP) {
+            if (term_hist_pos < 0) term_hist_pos = term_hist_count - 1;
+            else if (term_hist_pos > 0) term_hist_pos--;
+        } else {
+            if (term_hist_pos >= 0 && term_hist_pos + 1 < term_hist_count) term_hist_pos++;
+            else term_hist_pos = -1;
+        }
+        while (console->cmd_len > 0U) {
+            console->handleInput("\b");
+        }
+        if (term_hist_pos >= 0 && term_hist_pos < term_hist_count) {
+            console->handleInput(term_hist[term_hist_pos]);
+        }
+        return;
+    }
 
     const char *out = NULL;
     bool consume_shift = false;
@@ -2142,6 +2281,7 @@ static void keyMsg(uint32_t key, int state) {
     if (!is_trig && !is_rep) {
         return;
     }
+    SystemNotifyUserActivity();
 
     /* Global SHIFT + ON: safe shutdown */
     if (is_trig && key == KEY_ON && shift != 0) {
@@ -2149,9 +2289,9 @@ static void keyMsg(uint32_t key, int state) {
         return;
     }
 
-    /* Global modifier keys */
+    /* Global modifier keys (2-state Shift toggle) */
     if (is_trig && key == KEY_SHIFT) {
-        shift = (shift + 1) % 3;
+        shift = shift ? 0 : 1;
         refreshIndicator();
         return;
     }
@@ -2200,8 +2340,9 @@ static void keyMsg(uint32_t key, int state) {
 
     /* ---- Sub-mode 1: Built-in Text Viewer ---- */
     if (curPage == PAGE_FILES && viewer_active) {
-        uint32_t max_top = (viewer_line_count > VIEWER_VISIBLE_LINES)
-                               ? (viewer_line_count - VIEWER_VISIBLE_LINES) : 0U;
+        uint32_t vis_lines = viewerVisibleLines();
+        uint32_t max_top = (viewer_line_count > vis_lines)
+                               ? (viewer_line_count - vis_lines) : 0U;
         switch (key) {
         case KEY_UP:
             if (viewer_top > 0U) {
@@ -2223,7 +2364,7 @@ static void keyMsg(uint32_t key, int state) {
             break;
         case KEY_F2:
         case KEY_SUBTRACTION: {
-            uint32_t step = VIEWER_VISIBLE_LINES - 1U;
+            uint32_t step = (vis_lines > 1U) ? (vis_lines - 1U) : 1U;
             uint32_t next_top = (viewer_top > step) ? (viewer_top - step) : 0U;
             if (next_top != viewer_top) {
                 viewer_top = next_top;
@@ -2233,7 +2374,7 @@ static void keyMsg(uint32_t key, int state) {
         }
         case KEY_F3:
         case KEY_PLUS: {
-            uint32_t step = VIEWER_VISIBLE_LINES - 1U;
+            uint32_t step = (vis_lines > 1U) ? (vis_lines - 1U) : 1U;
             uint32_t next_top = viewer_top + step;
             if (next_top > max_top) next_top = max_top;
             if (next_top != viewer_top) {
@@ -2350,9 +2491,9 @@ static void keyMsg(uint32_t key, int state) {
             break;
         case KEY_ENTER:
             if (home_sel == 0) launchCalc();
-            else if (home_sel == 1) launchKhiCAS();
-            else if (home_sel == 2) switchPage(PAGE_FILES);
-            else if (home_sel == 3) switchPage(PAGE_TERM);
+            else if (home_sel == 1) switchPage(PAGE_FILES);
+            else if (home_sel == 2) switchPage(PAGE_TERM);
+            else if (home_sel == 3) switchPage(PAGE_SYS);
             else if (home_sel == 4) switchPage(PAGE_SET);
             break;
         default:
@@ -2596,14 +2737,16 @@ static bool isRepeatableKey(uint32_t key) {
 void UI_Task(void *arg) {
     (void)arg;
 
-    uidisp = new UI_Display(LCD_PIX_W, LCD_PIX_H, ll_disp_put_area);
+    uidisp = new UI_Display(LCD_PIX_W, LCD_PIX_H, ll_disp_put_area_4bpp);
 
     /* Ensure filesystem is mounted before initializing/loading config */
     checkFS();
     config_init();
+    g_last_activity_ms = ll_get_time_ms();
 
     /* Apply persisted settings without redundant boot-time flash writes */
     UI_ApplyLang(config_get_language());
+    ll_disp_set_contrast(config_get_contrast());
 
     char power_save_mode = config_get_power_save();
     if (power_save_mode == 'S') {
@@ -2625,18 +2768,18 @@ void UI_Task(void *arg) {
     }
 
     /* Optional Auto-Start boot (hold HOME or VIEWS during boot to stay on desktop) */
+    bool rendered = false;
     int boot_app = config_get_auto_start();
-    if (boot_app != AUTO_START_OFF &&
+    if (boot_app == AUTO_START_CALC &&
         !ll_vm_is_key_down(KEY_HOME) &&
         !ll_vm_is_key_down(KEY_VIEWS)) {
-        if (boot_app == AUTO_START_CALC) {
-            launchCalc();
-        } else if (boot_app == AUTO_START_KHICAS) {
-            launchKhiCAS();
-        }
+        launchCalc();
+        rendered = true;
     }
 
-    renderFullUI();
+    if (!rendered) {
+        renderFullUI();
+    }
     UI_keyScanner(NULL);
 }
 
@@ -2645,6 +2788,9 @@ static void UI_keyScanner(void *arg) {
     uint32_t held_key = 0xFFFFU;
     uint32_t next_repeat_ms = 0U;
     uint32_t last_sec = ll_rtc_get_sec();
+    uint32_t last_hm = (last_sec / 60U) % 1440U;
+    uint32_t init_mv = ll_get_bat_voltage();
+    uint32_t last_batt_dv = (init_mv < 400U) ? 0U : (init_mv / 100U);
     uint32_t last_blink_ms = ll_get_time_ms();
 
     for (;;) {
@@ -2700,20 +2846,40 @@ static void UI_keyScanner(void *arg) {
             console->toggleCursor();
         }
 
-        /* Smooth 1 Hz live status refresh (zero-flicker batched) */
+        /* 1 Hz check: Auto-Power-Off + only redraw TopBar when HH:MM or 0.1V battery changes */
         uint32_t cur_sec = ll_rtc_get_sec();
         if (cur_sec != last_sec) {
             last_sec = cur_sec;
-            if (uidisp != NULL && uidisp->hasBuffer()) {
+            if (SystemCheckAutoPowerOff()) {
+                performShutdown();
+                continue;
+            }
+
+            uint32_t cur_hm = (cur_sec / 60U) % 1440U;
+            uint32_t mv = ll_get_bat_voltage();
+            uint32_t cur_dv = (mv < 400U) ? 0U : (mv / 100U);
+            bool top_dirty = (cur_hm != last_hm || cur_dv != last_batt_dv);
+            if (top_dirty) {
+                last_hm = cur_hm;
+                last_batt_dv = cur_dv;
+            }
+
+            bool set_clock_vis = (curPage == PAGE_SET && 6 >= set_scroll && 6 < set_scroll + SET_VISIBLE_ROWS);
+            bool swap_expired = (curPage == PAGE_SET && swap_reboot_notice_until != 0U &&
+                                 (int32_t)(now_ms - swap_reboot_notice_until) >= 0);
+            if (swap_expired) {
+                swap_reboot_notice_until = 0U;
+            }
+
+            if ((top_dirty || curPage == PAGE_SYS || set_clock_vis || swap_expired) &&
+                uidisp != NULL && uidisp->hasBuffer()) {
                 uidisp->beginFrame();
-                drawTopBar();
+                if (top_dirty) {
+                    drawTopBar();
+                }
                 if (curPage == PAGE_SYS) {
                     drawPageSys();
-                } else if (curPage == PAGE_SET) {
-                    if (swap_reboot_notice_until != 0U &&
-                        (int32_t)(now_ms - swap_reboot_notice_until) >= 0) {
-                        swap_reboot_notice_until = 0U;
-                    }
+                } else if (set_clock_vis || swap_expired) {
                     drawPageSet();
                 }
                 uidisp->endFrame();

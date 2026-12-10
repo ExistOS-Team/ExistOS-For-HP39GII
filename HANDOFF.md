@@ -19,7 +19,11 @@
 | `fa3d7f8`..`86f935e` | Phase 0–5 全链路安全加固：宿主机工具（`sbtools`/`edb-unix`/`sysigner`）修复、NAND 逐页写后回读校验、引导元数据备份/主副本双写、FTL/FatFs/MSC 刷盘错误传播、`F3` 开机维护模式写保护、双槽交替 JSON 配置（`existos_config.json`/`.bak`）、USB 充电默认编译关闭、键盘列线上拉/鬼键修复、`TinyUSB` 栈溢出消除与真机首次冷启动验收。 |
 | `99c51f1` | KhiCAS 崩溃与退出修复：捕获实机 `SYS StackOverflowHook:KhiCAS` 根因（原版 `giac_yyparse` 40.5 KB 栈帧），OSLoader VM 池重平衡为 `128 KB VROM + 40 KB VRAM + 104 KB ZRAM`（`312 KB` 片上逻辑 RAM），修复 `__malloc_lock()` 嵌套解锁与 `file_exists()` 栈上 `FIL`，实现零堆 `UI_CrashScreen()` 及 `existos_kcas_main()` 修复 `HOME` 菜单退出误报 `memory error`。 |
 | `e8f83c8` | 输入/显示加速 + 现代灰阶 UI + 静态栈防碎片里程碑：OSLoader 10 ms 键盘轮询 + 32 槽 FIFO + Fast SWI（`POP_KEY` / `IS_KEY_DOWN`）+ 零 `malloc` 显示队列；KhiCAS 16 行查表脏区条带刷屏（光标闪烁 127→1 SWI，空闲 0 缺页）+ 260/45 ms 长按连发 + `BUSY` 指示灯；ExistOS 现代灰阶桌面（单次 DMA 帧缓冲、文件预览器、交互终端、系统仪表盘、统一设置页）；全部 KhiCAS 任务静态化 + `Bfile_CloseAll()` 句柄回收。 |
-| **当前提交（本交接版本）** | **Giac `YYINITDEPTH=200` 栈瘦身 + 原生现代灰阶 `Calc` 计算器与 2D 绘图器 + 长期内存/VRAM 稳定化**：覆盖编译 `input_parser.cc` 将 `giac_yyparse` 栈帧从 40.5 KB 降至 ~2.4 KB；分离 31.75 KB 永久 `g_ui_framebuffer` 与 40 KB 共享静态 `g_cas_stack`（净增 **+24.1 KB** 连续动态堆）；新增原生 `CalcEngine` + `CalcApp`（异步 Giac CAS + `<2ms` 纯 C RPN 2D 绘图器 + `ON/C` 实时中断）；局部 16 行光标闪烁消除空闲 VRAM 缺页；`Calc` 状态改用非致命 `malloc`/`std::nothrow` 防止极端碎片触发死锁 OOM。 |
+| `9015afc` | Giac `YYINITDEPTH=200` 栈瘦身 + 原生现代灰阶 `Calc` 计算器与 2D 绘图器 + 长期内存/VRAM 稳定化：覆盖编译 `input_parser.cc` 将 `giac_yyparse` 栈帧从 40.5 KB 降至 ~2.4 KB；分离 31.75 KB 永久 `g_ui_framebuffer` 与 40 KB 共享静态 `g_cas_stack`（净增 **+24.1 KB** 连续动态堆）；新增原生 `CalcEngine` + `CalcApp`（异步 Giac CAS + `<2ms` 纯 C RPN 2D 绘图器 + `ON/C` 实时中断）；局部 16 行光标闪烁消除空闲 VRAM 缺页；`Calc` 状态改用非致命 `malloc`/`std::nothrow`。 |
+| **Phase 1（已验证）** | **OSLoader 物理 SRAM 压榨、Seg-0 缓存、VM/ZRAM/NAND/LCDIF/WFI 全面升级**：移除死区 `VM_SYS_ROM` 4 张 L2 页表并将 `VM_RAM` 收缩至 1 MB（7 段完美契合 STMP3770 硬件 DFLPT 7 槽，消除 MPTE 槽位抖动）；12 个子库补齐 `-ffunction-sections -fdata-sections` + `SORT_BY_ALIGNMENT` 消除 6.3 KB 对齐空洞；纯 C 切 `-mthumb` + 消除软浮点 `__aeabi_f*` + TLSF 改 ARM `CLZ` & 缩表（ZRAM 内立省 2.35 KB）；压缩 `CachePageInfo_t` 32→8 B & `ZRAMOffset_Tab` 16-bit + 全零页 0 字节存储 + `free+malloc` 替代 `tlsf_realloc`；合并 `GPMI_DataBuffer` 到 `MTD_PageBuffer` 并启用 1 页 NAND 读缓存；合并 4 个杂项任务 + 收缩异常栈 + `stdout` 零缓冲；`TOTAL_MEM_PAGE` 由 272 扩至 **324 KB**（`128 VROM + 64 VRAM + 132 ZRAM = 396 KB` 片上逻辑 RAM，**+84 KB**）；启用 OSLoader Seg-0 Coarse L2 局部 I/D-Cache（`.text` + `.cached_bss`）；修复双重 WFI 功耗 Bug（`LL_FAST_SWI_SYSTEM_IDLE` 改 `vTaskDelayInSWI(1)` + 无条件 `WFI`）；键盘 10× 空闲快速扫描；LCDIF 258× 指示灯 DMA 合并、820 ms 初始化并行化与新增 `LL_SWI_DISPLAY_FLUSH_4BPP` / `LL_SWI_DISPLAY_SET_CONTRAST` / `LL_SWI_PWR_RESET` 接口。 |
+| **Phase 2（已验证）** | **彻底移除老式 KhiCAS UI、System 内存/体积深度压榨与核心稳定性修复**：删除 `System/applications/user/khicas/`、`System/utils/test.cpp`、`System/graphics/GuiLite.h` 并断链 `libkcasgui.libcpp` 与 `tjpgd`，新建 `CasStubs.cpp` 接管 Giac 28 KB Slab（`0x02000000..0x02006FFF`，回收 4 KB `screen_1bpp`）与全部运行时桩函数；`System` 启用 `--specs=nano.specs`、`-mthumb -mthumb-interwork`、`--gc-sections`、`-fno-exceptions -fno-rtti -fno-use-cxa-atexit`（补齐 GCC 14 `newlib-nano` 弱宽字符桩）；帧缓冲改 4bpp（`16,256 B`，减半）+ 2D 脏矩形刷屏 + `orp_Ascii_6x12` 字体；`g_cas_stack` 缩至 28 KB、`FF_FS_TINY=1` + `FF_MIN_SS=2048`、非递归 `FS_DeleteIntFile()`、`CrashLog` 延迟建目录；`sys.elf` `.text` 暴降 **-794 KB**、`.bss` 暴降 **-54.4 KB**、片上连续动态堆由 `154.1 KB` 跃升至 **`302.8 KB`（近翻倍）**；修复 `CalcApp` 输入/BUSY 局部重绘、1 Hz 顶栏无变化零刷屏、原子历史落盘、`CalcEngine` 并发安全与整数幂快路径、设置页 LCD 对比度/自动关机与低电保护、终端 `reboot`/`ps`/4 条历史、文本预览器 GBK16 与 4 KB 截断提示。 |
+| **Phase 3（已验证）** | **原生现代 CAS 全面超越老式 KhiCAS & 中英双语精修**：新增 12×12 UI 汉字点阵表（`ui_hanzi12.c`，176 字仅 `4.5 KB .rodata`、0 B RAM），12px 顶栏/底栏/列表中文零裁切；`Calc` 异步冷启动（`<30 ms` 首帧秒开，`CalcEval` 后台初始化 Giac）；新增可搜索 CAS 命令目录（`CalcCatalog`，123 条常用指令、8 分类、直打字母实时筛选）、`VARS` 变量管理与 `/calc_vars.txt` 跨会话原子持久化、2D 数学公式自然排版查看器（`CalcPretty`，分式/上标/根号/绝对值/希腊符号/2D 矩阵 + 方向键平移）、双函数 `f1(x)`/`f2(x)` 同图绘制（实线/虚线区分）+ 数值求根/极值/交点 + `NUM` 函数值表格（`MODE_TABLE`）。GCC 10.3.1 与 14.2.1 双工具链全量通过，`__HEAP_START = 0x020174B0`（Phase 3 全套新功能仅增 +16 B 静态 RAM）。 |
+| **Phase 4（已验证）** | **UTF-8 `π` 丢失、Python 兼容模式 `x**2` / `x+x` 未化简、定积分 `at_int` 根因修复与全场景 2D 自然数学排版**：定位预编译 `libcas.libcpp` 诸多根因——① `-DKHICAS` 输出 UTF-8 `π`（`0xCF 0x80`）被 GBK 绘制器静默丢弃；② `global::global()` 默认将 `_python_compat_` 置 `1` 导致幂输出 `x**2`（`ksymbolic.cc`）且单参 `int(f)` 走 `_floor`；③ 无论是原版 HP 39gII `libkcasgui`（`do_run`）还是此前 `CalcEngine` 均仅调用 `giac::eval(equaltosto(g), 1, ctx)`，未像桌面版 Xcas 那样套用 `giac::add_autosimplify()`（故 `_plus` 原样返回 `x+x`）；④ `static_lexer_numworks.h` 将 `"int"` 词法映射为 `at_int`（`ti89.cc`）而非 `at_integrate`，导致此前后化简漏掉 `int(sqrt(1-x^2),x,0,1)`。现已在 `CalcEngine` 新增 `calcNormalizeMathUtf8()` 规范 UTF-8 符号，并在上下文初始化/重置时配置 `python_compat(0)` 与 `autosimplify("regroup")`、`eval` 前经 `wrapAutoSimplify()`（复用 `add_autosimplify` 且深入 2 元 `at_sto` 右值：既自动合并 `x+x -> 2*x`、`a:=x+x` 存 `2*x`、`int(sqrt(1-x^2),x,0,1) -> pi/4`，又通过 `do_not_autosimplify` 保留 `factor`/`expand`/`partfrac`/`diff` 原样输出），同时为后化简兜底补齐 `at_int`；`CalcPretty`（192 节点零静态 BSS）与 RPN 编译器同步支持 `^` 与 `**` 幂语法，并全面适配**积分 `∫`（含上下限与 `dx`）、求和 `∑`、连乘 `∏`、极限 `lim`、微分 `d/dx` / `dⁿ/dxⁿ`、n 次根号、指数 `e^u`、二项式、下标、集合 `{}`、阶乘 `!`、撇号 `'`、隐式乘法与自适应分式/括号**；新增默认开启的**行内自适应 2D 历史卡片**（`SystemConfig` 持久化 `calc_pretty`）、升级全屏 2D 查看器（`Both`/`Res`/`In` + `<Prev`/`Next>` + `SHIFT+F4`）、`([{}])` 栈补全与 127 条 `CalcCatalog`。宿主机 39 项 2D 公式单测 + 7 项富文本检测 + 5 项 UTF-8 规范化单测与 GCC 10.3.1/14.2.1 双工具链全通过，`__HEAP_START = 0x020174B0`（`0 B` 静态 RAM 增量）。 |
 
 ### 明确的范围约束（交接须知）
 - **暂不启用/重构模块**：`System/emu48`、`System/gb`、`clockman.c` 保持禁用状态，未纳入本次变更。
@@ -32,17 +36,17 @@
 
 ### 2.1 SRAM 与虚拟内存布局（GCC 10.3.1 发布基线）
 
-- **OSLoader（512 KB 物理 SRAM）**：
-  - `rom.elf`：`text=102,535 B`、`data=1,984 B`、`bss=371,320 B`，`__HEAP_START=0x000742C0`（距 `-44K` 断言留有 3,392 B 余量）。
-  - VM 内存池 `TOTAL_MEM_PAGE = 272`：`128 KB VROM` + `40 KB VRAM` + `104 KB ZRAM` → 向 `System` 提供 **`312 KB` 片上逻辑 RAM**（外加可选 2 MB Flash Swap）。
-- **System（虚拟内存 `0x02000000` 起）**：
-  - `0x02000000..0x02000FFF`（4 KB）：KhiCAS `screen_1bpp` 显存。
-  - `0x02001000..0x02007FFF`（28 KB）：Giac 固定快速小块分配表 `tab16` / `tab24` / `tab48`（由 `giac_ensure_slab_init()` 幂等初始化，`Calc` 与 `KhiCAS` 互斥共享）。
-  - `0x02008000..0x02025F88`：`.data` + `.bss`，其中：
-    - `g_cas_stack`（`0x0200ADE8`）：**40 KB**（`10 * 1024` words）静态栈，由 `CalcEval` 与经典 `KhiCAS` 经 `SystemAcquireCasStack()` / `SystemReleaseCasStack()` 互斥复用。
-    - `g_ui_framebuffer`（`0x02014DE8`）：**31.75 KB**（`256 × 127`）永久独立灰阶帧缓冲，不与任何任务栈重叠，保证 `Calc` 异步计算期实时刷新与 `UI_CrashScreen()` 零堆瞬时绘制。
-  - `0x02025F88..0x02027790`：6 KB 系统异常/IRQ/SVC 栈。
-  - `0x02027790..0x0204E000`：**`154.1 KB` 纯连续片上动态堆**（相较 `e8f83c8` 净增加 **+24.1 KB**）。
+- **OSLoader（512 KB 物理 SRAM，Phase 1 升级后）**：
+  - `rom.elf`（GCC 10.3.1）：`text=82,584 B`、`rodata=7,595 B`、`data=2,000 B`、`bss=395,232 B`（`OSLoader.sb = 92,416 B`，较此前缩减 **-12.3 KB**，零 `__aeabi_f*` 软浮点）；`__HEAP_START=0x00077000`、`HEAP_END=0x0007F140`（OSLoader 动态堆 **32.31 KB**，距 `-32K` 断言留有 4,096 B 余量；GCC 14.2.1 下 `__HEAP_START=0x00076000`、`OSLoader.sb = 90,720 B`）。
+  - Seg-0 缓存布局（Coarse L2 4 KB 页）：`0x00000000..0x00013FFF`（`.text` 97%）与 `0x00054000..0x00076FFF`（`.cached_bss`：ZRAM/MiniLZO/VM 元数据）启用 `C=1, B=1`；`.rodata`/`.data`/DMA 缓冲/`CachePageTotal`/`mmu_tables`/堆保持 `C=0, B=0`。
+  - VM 内存池 `TOTAL_MEM_PAGE = 324`：`128 KB VROM` + **`64 KB VRAM`**（+60%）+ **`132 KB ZRAM`**（+27%，且 TLSF 头缩减释放 +2.35 KB）→ 向 `System` 提供 **`396 KB` 片上逻辑 RAM**（较此前净增 **+84 KB**，外加可选 1 MB Flash Swap 空间；7 段 VM 页表刚好装满 7 个硬件 DFLPT MPTE 槽位）。
+- **System（虚拟内存 `0x02000000` 起，Phase 3 最终版）**：
+  - `0x02000000..0x02006FFF`（28 KB）：Giac 固定快速小块分配表 `tab16` / `tab24` / `tab48`（由 `CasStubs.cpp` 中 `giac_ensure_slab_init()` 幂等初始化；原 4 KB `screen_1bpp` 已彻底回收）。
+  - `0x02007000..0x020164B0`：`.data`（`1,692 B`）+ `.bss`（`60,936 B`，较 `9015afc` 缩减 **-54.4 KB**），其中：
+    - `g_cas_stack`（`0x020078D8`）：**28 KB**（`7 * 1024` words）静态栈，专供 `CalcEval` 工作线程使用。
+    - `g_ui_framebuffer`（`0x0200E998`）：**15.88 KB**（`16,256 B`，`256 × 127` 4bpp 打包 16 级灰阶帧缓冲，空间与 VRAM 占用减半，配合 2D 脏矩形刷屏）。
+  - `0x020164B0..0x020174B0`：4 KB 系统异常/IRQ/SVC 栈（`.sys_stack`）。
+  - `0x020174B0..0x02063000`：**`302.8 KB` 纯连续片上动态堆**（相较 `9015afc` 的 `154.1 KB` 净增加 **+148.7 KB，几乎翻倍！**；`sys.elf` `.text = 2,886,728 B`、`.rodata = 808,888 B`、`.ARM.exidx = 8 B`、`ExistOS.sys = 3.6 MB`；GCC 14.2.1 下 `__HEAP_START = 0x020175A0`）。
 
 ### 2.2 实机长期运行遥测与内存审计结论：**适合长期稳定日常使用**
 
@@ -76,19 +80,20 @@
 
 ## 3. 核心代码目录导航
 
-### 新增模块（原生现代灰阶 `Calc`）
-- `System/applications/user/calc/CalcEngine.h` / `CalcEngine.cpp`：异步 Giac CAS 求值工作线程（复用 40 KB 共享静态栈、`ON/C` 即时中断、自动 `ans` 维护、上下文重启）+ 2D 绘图器引擎（Giac 符号化简 + 纯 C 双精度递归下降 RPN 编译器 `<2 ms` 全屏采样 + 复杂函数 Giac 回退 + 抗渐近线自适应 Y 轴）。
-- `System/applications/user/calc/CalcApp.h` / `CalcApp.cpp`：256 级灰阶现代计算器 UI（顶栏状态胶囊、可横滚历史卡片、单行光顺光标编辑、自动 `ans` 续算、`F1:CAS` / `F2:Func` / `F5:Menu` 浮窗、`/calc_history.txt` 持久化、Trace/Pan/Zoom/Auto 2D 函数绘图器）。
+### 新增与核心模块（原生现代灰阶 `Calc` + 12×12 中文 UI）
+- `System/applications/user/calc/CasStubs.cpp`：轻量级 Giac 运行时与平台桩层（彻底取代 `libkcasgui.libcpp` 与 `System/applications/user/khicas/`），初始化 28 KB `tab16/24/48`、接管 `back_key_pressed()` 中断与 `dConsolePut()` 输出。
+- `System/applications/user/calc/CalcEngine.h` / `CalcEngine.cpp`：异步非阻塞启动 Giac CAS 工作线程（28 KB 静态栈、`ON/C` 即时中断、自动 `ans`、`python_compat(0)` + `autosimplify("regroup")`、`wrapAutoSimplify()` 自动合并代数项并保留 `factor`/`expand` 等 58 条指令不化简、`at_int`/`at_integrate`/`at_sum`/`at_limit` 精确结果后化简、`calcNormalizeMathUtf8()`、`VARS` `/calc_vars.txt` 原子持久化）+ 双槽（`f1`/`f2`）纯 C RPN 2D 绘图器引擎（支持 `^`/`**`、整数幂快路径与 Giac 回退）。
+- `System/applications/user/calc/CalcCatalog.h` / `CalcCatalog.cpp`：127 条常用 Giac CAS 命令目录（8 分类，`.rodata` 零 RAM 占用，支持大小写无关前缀优先筛选）。
+- `System/applications/user/calc/CalcPretty.h` / `CalcPretty.cpp`：192 节点 2D 数学公式自然排版渲染器（同时兼容 `^` 与 `**` 幂运算、积分 `∫`、求和 `∑`、连乘 `∏`、极限 `lim`、微分 `d/dx`、n 次根号、分式、上标、下标、`e^u`、二项式、绝对值、集合 `{}`、阶乘/撇号、希腊/数学符号、2D 矩阵、隐式乘法与自适应圆括号，支持行内测量/截断渲染与全屏平移，按需堆分配、零空闲 RAM）。
+- `System/applications/user/calc/CalcApp.h` / `CalcApp.cpp`：16 级灰阶现代计算器/绘图器/函数表格一体化 UI（脏区位掩码局部刷新、1 Hz 顶栏缓存、自动 `ans` 续算、`([{}])` 栈式自动补全括号、原子 `/calc_history.txt` 落盘与旧 UTF-8 历史自动修复、默认开启的行内自适应 2D 自然排版历史卡片与 2D/1D 切换、可搜索 CAS 目录、`VARS` 管理器、`Both`/`Res`/`In` + `<Prev`/`Next>` 全屏 2D 公式查看器、`f1`/`f2` 双曲线绘制 + 数值求根/极值/交点 + `NUM` 函数值表格、中英双语界面）。
+- `System/graphics/ui_hanzi12.h` / `ui_hanzi12.c`：176 字 12×12 UI 汉字点阵表（`4,576 B .rodata`，0 B RAM），由 `UICore.h` 在 `fontSize==12` 时优先匹配渲染。
 
 ### 关键修改文件
-- `Libs/src/khicas/input_parser.cc`：第 120 行新增 `|| defined HP39`，启用 `YYINITDEPTH=200` / `YYMAXDEPTH=201`。
-- `System/CMakeLists.txt`：新增 `giac_parser_hp39`（`OBJECT` 库优先链接覆盖 `libcas.libcpp(input_parser.o)`）与 `calc_engine`（严格匹配 `-std=c++11 -DKHICAS -DHAVE_CONFIG_H` ABI）。
-- `System/third_party/freertos/include/SysConf.h`：`KhiCAS_STACK_SIZE` 调整为 `10 * 1024`（40 KB）。
-- `System/core/main.c`：独立永久 `g_ui_framebuffer[256*127]`；提供 `SystemAcquireCasStack()` / `SystemReleaseCasStack()` 互斥管理 40 KB `g_cas_stack`。
-- `System/utils/test.cpp`：导出幂等 `giac_ensure_slab_init()`；保留 `existos_kcas_main()`。
-- `System/applications/user/khicas/khicas_stub.cpp`：`chkEsc()` 同步写入 `giac::ctrl_c` / `interrupted` / `kbd_interrupted`；保留 `Bfile_CloseAll()` 句柄回收。
-- `System/core/SystemConfig.h` / `SystemConfig.c`：新增三档 `auto_start`（`0=Off` / `1=Calc` / `2=KhiCAS`），完全向后兼容旧版 `auto_khicas` JSON 配置。
-- `System/graphics/UICore.cpp` / `UICore.h` / `UI_English.h` / `UI_Chinese.h`：主屏 Hero 卡片升级为原生 `Calc`，右侧 2×2 磁贴保留 `KhiCAS` / `Files` / `Term` / `Set`，设置页接入三档开机自启与启动期 `HOME`/`VIEWS` 跳过机制。
+- `Libs/src/khicas/input_parser.cc`：第 120 行启用 `|| defined HP39`，`YYINITDEPTH=200` / `YYMAXDEPTH=201`。
+- `System/CMakeLists.txt` & `Script/sys_ld.script`：断链 `libkcasgui.libcpp` / `tjpgd`，全量启用 `--specs=nano.specs`、`-mthumb -mthumb-interwork`、`--gc-sections`、`-fno-exceptions -fno-rtti`，`vmRAM` 起始 `0x02007000`（368K）。
+- `System/core/main.c` & `System/third_party/freertos/include/SysConf.h`：4bpp `g_ui_framebuffer`（`16,256 B`）与 28 KB `g_cas_stack`，移除旧 `KhiCAS` / `PrintTask`，`main_thread` 初始化后自毁释放栈。
+- `System/core/SystemConfig.h` / `SystemConfig.c`：两档开机自启（`Off` / `Calc`，兼容旧 JSON）、持久化 `contrast` / `auto_off_min` / `calc_deg` / `calc_approx` / `calc_pretty`、脏标志延迟落盘。
+- `System/graphics/UICore.cpp` / `UICore.h` / `UI_English.h` / `UI_Chinese.h`：4bpp + 2D 脏矩形 + `orp_Ascii_6x12` + 12×12 UI 汉字；主屏 Hero `Calc` + 2×2 磁贴（`Files` / `Term` / `Sys` / `Set`）；设置页新增屏幕对比度实时调节与自动关机/低电保护；终端 `reboot`（硬件复位）/`ps`/4 条历史；文本预览器 GBK16 与 4 KB 截断提示。
 
 ---
 
@@ -107,11 +112,14 @@
 | 开机按住 `F2` | 进入 USB 大容量存储数据模式（退出前在电脑安全弹出再按 `VIEWS`） |
 | 开机按住 `F3` | 进入 `USB EDB Maintenance` 可写刷机模式（`RO=0`） |
 
-### 原生 `Calc` 与 2D 绘图器快捷键
-- **计算模式**：`F1:CAS`（微分/积分/解方程/因式分解/展开/化简/极限/泰勒级数等模板，插入后光标自动落入参数位）、`F2:Func`（常用函数与常量）、`F3:S<>D`（或 `APPS`/`NUM`：精确/小数实时切换）、`F4:Rad/Deg`、`F5:Menu`（插入 `ans` / 绘图 / 清空历史 / 重启 CAS / 打开经典 `KhiCAS Pro` / 返回桌面）、`F6:Plot`（或实体 `PLOT` 键：自动绘制编辑栏或最近含 `x` 的历史结果）。
-- **历史浏览**：编辑栏按 `UP` 进入历史，`LEFT/RIGHT` 横滚查看超长符号输出，`ENTER` 复制算式，`F2` 复制结果，`F3` 转换精确/小数，`F4` 删除该条，`DOWN`/`ON` 返回编辑栏。
+### 原生 `Calc`、2D 公式、绘图器与函数表格快捷键
+- **计算模式**：
+  - `F1:CAS`（常用微积分/代数模板；弹窗内按 `F2` 直达完整目录）、`F2:Func`（常用函数与常量）、`F3:S<>D`（或 `APPS`/`NUM`：精确/小数切换）、`F4:Rad/Deg`、`F5:Menu`（CAS 目录 / 变量 VARS / 2D 公式查看器 / 2D 历史排版开关 / 绘图 f1/f2 / 插入 `ans` / 清空历史 / 重启 CAS / 返回桌面）、`F6:Plot`（或实体 `PLOT` 键）、`SHIFT+F4` 直开当前最近一条结果的 2D 公式查看器。
+  - 实体 `MATH` 键：直开**可搜索 CAS 目录**（`LEFT/RIGHT` 切 8 分类，直接按字母键实时过滤无需切 ALPHA，`ENTER` 插入模板）。
+  - 实体 `VARS` 键：打开**变量管理器**（`ENTER` 插入变量名，`BACKSPACE`/`F4` 删除变量；用户变量退出时自动持久化到 `/calc_vars.txt`）。
+- **历史浏览 & 2D 自然排版**：历史区默认开启**行内自适应 2D 自然排版**（积分/求和/极限/分式/根号/矩阵等直接以 2D 卡片渲染，可在 `F5:Menu` 一键切换 2D/1D）。编辑栏按 `UP` 进入历史，`LEFT`/`RIGHT` 横向平移超宽算式或结果，`F1` 复制算式，`F2` 复制结果，`F3` 转换精确/小数，**`F4` 打开全屏 2D 自然排版公式卡片**（方向键平移、`F2` 切换 `Both`/`Res`/`In`、`F4`/`F5` 切换上一条/下一条历史、`S<>D` 复位视角），`F5`/`BACKSPACE` 删除该条，`F6`/`ON` 返回编辑栏。
 - **中断计算**：计算中按 `ON/C` 立即向 Giac 发出中断信号停止运算。
-- **2D 绘图模式**：默认 `Trace` 模式（顶栏实时显示 `x=... y=...`，`LEFT/RIGHT` 滑动、`SHIFT+左右` 步进 10 px）；`F1` 切换 `Trace`/`Pan`；`F2`/`F3`（或 `+`/`-`）缩放；`F4` 自适应 Y 轴（`SHIFT+F4` 重置默认视窗）；`F5`（或 `SYMB`）内联编辑 `f(x)=`；`F6`/`VIEWS` 返回计算模式。
+- **2D 多函数绘图模式（`f1`/`f2`）**：默认 `Trace` 模式（顶栏显示 `f1/f2 x=... y=...`，`LEFT/RIGHT` 滑动、`SHIFT+左右` 步进 10 px，`UP/DOWN` 在 `f1`/`f2` 间切换追踪曲线、`SHIFT+上下` 平移 Y）；`F1` 切换 `Trace`/`Pan`；`F2`/`F3`（或 `+`/`-`）缩放；`F4` 自适应 Y 轴；`SHIFT+F4` 或 `MATH` 打开**图形分析菜单**（求根 `f1=0` / 最小值 / 最大值 / 交点 `f1=f2` / 函数表格）；`F5`（或 `SYMB`）编辑 `f1(x)`/`f2(x)`（`F1`/`UP`/`DOWN` 切换槽位）；`NUM` 键直开 **`NUM` 函数值表格**（`UP/DOWN` 滚动、`LEFT/RIGHT`/`F4` 切步长、`F3` 重置 `x=0`）；`F6`/`VIEWS` 返回。
 
 ---
 
@@ -130,16 +138,16 @@ export PATH="<workspace>/toolchains/gcc-arm-none-eabi-10.3-2021.10/bin:$PATH"
 cmake -S . -B build -DEXISTOS_ENABLE_USB_CHARGING=OFF
 cmake --build build -j"$(nproc)"
 ```
-- 输出镜像：
-  - `build/OSLoader/OSLoader.sb`（`104,752 B`）
-  - `build/System/ExistOS.sys`（`5,212,152 B`）
+- 输出镜像（GCC 10.3.1 基线）：
+  - `build/OSLoader/OSLoader.sb`（`92,416 B`；GCC 14.2.1 为 `90,720 B`）
+  - `build/System/ExistOS.sys`（`~3.6 MB`，较此前 `5.2 MB` 缩减 **-1.6 MB**）
 - 关键二进制验证命令：
   ```bash
   ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
-  arm-none-eabi-nm build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|RunNativeCalc)$"
+  arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|ui_find_hanzi12|RunNativeCalc|IRQ_ISR|SWI_ISR)$"
   arm-none-eabi-objdump -d build/System/sys.elf | grep -A 10 "<_ZN4giac12giac_yyparseEPv>:"
   ```
-  正常预期：`__HEAP_START = 0x02027790`，且 `giac_yyparse` 含 `movs r3, #200`。
+  正常预期：`__HEAP_START = 0x020174B0`（片上连续动态堆 `302.8 KB`），`IRQ_ISR`/`SWI_ISR` 为偶数 ARM 地址，零旧版 KhiCAS/`tjpgd` 符号，且 `giac_yyparse` 含 `movs r3, #200`。
 
 ### 5.3 真机刷写命令
 1. 计算器按住 **`F3`** 同时按 **`ON + F6`** 重启，保持按住 `F3` 直到屏幕显示 `USB EDB Maintenance`。
@@ -155,7 +163,7 @@ cmake --build build -j"$(nproc)"
    # 若同步更新 OSLoader（刷完后继续按住 F3 进入维护模式再刷 ExistOS.sys）
    sudo ./tools/edb -f build/OSLoader/OSLoader.sb 1408 b -r
    ```
-4. **当前真机同步说明**：机内当前稳定运行的是已验证的 `5,211,992 B` 版本；本交接版本已在 `build/System/ExistOS.sys`（`5,212,152 B`）中额外合入了**空闲光标 16 行局部重绘（省电 + 消除空闲 VRAM 缺页）**与**非致命 `malloc`/`std::nothrow` OOM 保护**，随时可通过上面单条 `edb -f build/System/ExistOS.sys 1984 -r` 在 4 秒内无损更新。
+4. **刷机注意事项**：本版本同步升级了 `OSLoader`（`TOTAL_MEM_PAGE=324` + `LL_SWI_DISPLAY_FLUSH_4BPP` + `LL_SWI_DISPLAY_SET_CONTRAST` + `LL_SWI_PWR_RESET`），首次升级时**必须先刷 `OSLoader.sb` 再刷 `ExistOS.sys`**。
 
 ### 5.4 实时串口遥测（14400 bps `/dev/ttyACM0`）
 OSLoader 通过 USB CDC-ACM 在 14400 bps 输出任务状态、堆栈水位、ZRAM 压缩率与 NAND ECC 统计；需使用 Linux `TCSETS2`（`BOTHER`）设置 14400 bps 并置 `DTR=1, RTS=0`。仓库外辅助脚本见会话工作区 `scratch/cdc_capture.py`。
@@ -163,7 +171,6 @@ OSLoader 通过 USB CDC-ACM 在 14400 bps 输出任务状态、堆栈水位、ZR
 ---
 
 ## 6. 后续可选演进方向
-1. **2D 数学公式自然排版（Pretty-Print）**：在 `CalcApp` 历史结果区增加轻量级分式/根号/上标 2D 排版渲染，同时保留单行编辑器的高效输入。
-2. **多函数同图绘制 & 交点/零点求解**：扩展 `CalcPlotData` 支持 `f1(x)`/`f2(x)` 实线/虚线双曲线对比，并调用 Giac `fsolve` 一键标出零点/极值/交点。
-3. **矩阵与统计小工具**：利用现有 `UI_Display` 网格与 Giac `rref`/`det`/`eigenvals`，增加原生灰阶矩阵编辑器。
-4. **刷回原厂 / 救砖路径**：任何时候拔电池 + 按住 `ON/C` 插 USB 可进硬件不可变 `066f:3770` HID 恢复模式，用 `./tools/sbtools/sbloader build/OSLoader/OSLoader.sb -d` 即可恢复。
+1. **交互式矩阵与统计网格编辑器**：利用现有 `UI_Display` 与 Giac `rref`/`det`/`eigenvals`，增加原生灰阶电子表格/矩阵录入器。
+2. **真机电池端 USB PHY 动态功耗验证**：在实机热插拔测试下进一步压低电池待机电流。
+3. **刷回原厂 / 救砖路径**：任何时候拔电池 + 按住 `ON/C` 插 USB 可进硬件不可变 `066f:3770` HID 恢复模式，用 `./tools/sbtools/sbloader build/OSLoader/OSLoader.sb -d` 即可恢复。

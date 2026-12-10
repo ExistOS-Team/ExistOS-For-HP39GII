@@ -86,21 +86,57 @@ volatile int32_t g_core_temp = 0;
 volatile uint32_t g_batt_volt = 0U;
 volatile uint32_t g_core_cur_freq_mhz = 1U;
 
-uint32_t check_frequency(void)
+static void update_cpu_freq(void)
 {
-    volatile uint32_t s0, s1;
-    s0 = *((volatile uint32_t *)0x8001C020);
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    s1 = *((volatile uint32_t *)0x8001C020);
-    return (uint32_t)(s1 - s0);
+    uint32_t cpu_frac = HW_CLKCTRL_FRAC.B.CPUFRAC;
+    uint32_t div_cpu = HW_CLKCTRL_CPU.B.DIV_CPU;
+    uint32_t hbus_div = HW_CLKCTRL_HBUS.B.DIV;
+    if ((cpu_frac >= 18U) && (div_cpu >= 1U) && (hbus_div >= 1U)) {
+        uint32_t cpu_mhz = (480U * 18U) / (cpu_frac * div_cpu);
+        g_core_cur_freq_mhz = cpu_mhz;
+        HCLK_Freq = (cpu_mhz / hbus_div) * 1000000U;
+    }
 }
 
-float mem_cr = 0.0f;
+/* Pure-integer IEEE-754 binary32 encoder for positive ratio num/den (avoids linking soft-float). */
+static uint32_t u32_ratio_to_f32_bits(uint32_t num, uint32_t den)
+{
+    if ((num == 0U) || (den == 0U)) {
+        return 0U;
+    }
+    uint64_t n = (uint64_t)num;
+    uint64_t d = (uint64_t)den;
+    int32_t exp = 127;
+    while (n < d) {
+        n <<= 1;
+        exp--;
+    }
+    while (n >= (d << 1)) {
+        d <<= 1;
+        exp++;
+    }
+    if (exp <= 0) {
+        return 0U;
+    }
+    if (exp >= 255) {
+        return 0x7F800000U;
+    }
+    uint32_t mant = (uint32_t)(((n << 23) + (d >> 1)) / d);
+    if (mant >= (1U << 24)) {
+        mant >>= 1;
+        exp++;
+    }
+    return (((uint32_t)exp & 0xFFU) << 23) | (mant & 0x7FFFFFU);
+}
+
+uint32_t mem_cr_bits = 0U;
 uint32_t g_mem_comp_rate[16];
 uint32_t g_mem_comp_rate_ptr = 0U;
 
-void printTaskList(void)
+void __attribute__((target("thumb"))) printTaskList(void)
 {
+    update_cpu_freq();
+
     printf("Free PhyMem:   %u Bytes\n", (unsigned int)xPortGetFreeHeapSize());
 
     printf("=================OS Loader Info==================\r\n");
@@ -123,36 +159,16 @@ void printTaskList(void)
            (unsigned long)HW_PINCTRL_DIN1_RD());
     printf("RTC:%lu\n", (unsigned long)rtc_get_seconds());
 
-    float sum = 0.0f;
+    uint32_t sum = 0U;
     for (int i = 0; i < 16; i++) {
-        sum += (float)g_mem_comp_rate[i];
+        sum += g_mem_comp_rate[i];
     }
-    float cr = (sum / 16.0f) / 100.0f;
-    mem_cr = cr;
+    mem_cr_bits = u32_ratio_to_f32_bits(sum, 1600U);
 
-    int cr_whole = (int)cr;
-    int cr_frac = (int)(cr * 100.0f) % 100;
-    if (cr_frac < 0) {
-        cr_frac = -cr_frac;
-    }
-    printf("Memory Compression Rate:%d.%02d\n", cr_whole, cr_frac);
+    uint32_t cr_pct = sum / 16U;
+    printf("Memory Compression Rate:%lu.%02lu\n",
+           (unsigned long)(cr_pct / 100U), (unsigned long)(cr_pct % 100U));
     printf("=============================================\r\n\n");
-}
-
-void vTask1(void *pvParameters)
-{
-    (void)pvParameters;
-    int c = 0;
-    for (;;) {
-        HCLK_Freq = check_frequency();
-        uint32_t hbus_div = (*((volatile uint32_t *)0x80040030) & 0x1FU);
-        g_core_cur_freq_mhz = (HCLK_Freq / 1000000U) * hbus_div;
-        c++;
-        if (c == 30) {
-            printTaskList();
-            c = 0;
-        }
-    }
 }
 
 static void getKey(uint32_t *key, uint32_t *press)
@@ -761,6 +777,116 @@ static volatile bool eraseDataMenu = false;
 static volatile bool transScr = false;
 static volatile int contrast_adj = 0;
 
+extern uint32_t log_i;
+extern uint32_t log_j;
+extern char log_buf[SYS_LOG_BUFSIZE];
+
+static void __attribute__((target("thumb"))) flush_usb_log_once(void)
+{
+    if (g_CDC_TransTo != CDC_PATH_LOADER) {
+        return;
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t ava = tud_cdc_write_available();
+        uint32_t cur_i = *(volatile uint32_t *)&log_i;
+        uint32_t cur_j = *(volatile uint32_t *)&log_j;
+
+        if (cur_i >= SYS_LOG_BUFSIZE) {
+            cur_i = 0U;
+        }
+        if (cur_j >= SYS_LOG_BUFSIZE) {
+            cur_j = 0U;
+            *(volatile uint32_t *)&log_j = 0U;
+        }
+
+        if ((ava == 0U) || (cur_j == cur_i)) {
+            break;
+        }
+
+        uint32_t chunk = (cur_j < cur_i) ? (cur_i - cur_j) : (SYS_LOG_BUFSIZE - cur_j);
+        if (chunk > ava) {
+            chunk = ava;
+        }
+        uint32_t written = tud_cdc_write(&log_buf[cur_j], chunk);
+        if (written == 0U) {
+            break;
+        }
+        tud_cdc_write_flush();
+        cur_j += written;
+        if (cur_j >= SYS_LOG_BUFSIZE) {
+            cur_j = 0U;
+        }
+        *(volatile uint32_t *)&log_j = cur_j;
+    }
+}
+
+static void __attribute__((target("thumb"))) battery_mon_step(bool verbose_log)
+{
+    static int last_bat_ind = -1;
+
+    uint32_t batt_voltage = portGetBatterVoltage_mv();
+    int32_t ch4 = (int32_t)portLRADCConvCh(4, 5);
+    int32_t ch3 = (int32_t)portLRADCConvCh(3, 5);
+    int32_t coreTemp = ((ch4 - ch3) * 253 - 273150) / 1000;
+
+    extern bool g_chargeEnable;
+#if CONFIG_ENABLE_USB_CHARGING
+    if (g_chargeEnable) {
+        if (batt_voltage >= 1420U) {
+            HW_POWER_5VCTRL.B.ENABLE_DCDC = 0;
+            if (batt_voltage >= 1500U) {
+                portChargeEnable(false);
+            }
+        }
+    }
+#else
+    if (g_chargeEnable || (HW_POWER_CHARGE.B.PWD_BATTCHRG == 0U)) {
+        portChargeEnable(false);
+    }
+#endif
+
+    g_core_temp = coreTemp;
+    g_batt_volt = batt_voltage;
+
+    if (verbose_log) {
+        uint32_t vatt_adc = portLRADCConvCh(7, 5);
+        uint32_t vdd5v_voltage = (portLRADCConvCh(5, 5) * 9U) / 5U;
+        uint32_t vddio_mv = (portLRADCConvCh(6, 5) * 9U) / 10U;
+        printf("Batt. voltage:%lu mv, adc:%lu\n", (unsigned long)batt_voltage, (unsigned long)vatt_adc);
+        printf("VDDIO: %lu mV\n", (unsigned long)vddio_mv);
+        printf("VDD5V: %lu mV\n", (unsigned long)vdd5v_voltage);
+        printf("Core Temp: %ld C\n", (long)coreTemp);
+        printf("Power Speed:%lu\n", (unsigned long)portGetPWRSpeed());
+    }
+
+    uint32_t show_bat_val = batt_voltage;
+    if (show_bat_val > 1500U) {
+        show_bat_val = 1500U;
+    }
+    if (show_bat_val < 800U) {
+        show_bat_val = 800U;
+    }
+
+    int n = 0;
+    uint32_t pct = ((show_bat_val - 800U) * 100U) / (1500U - 800U);
+    if (pct >= 25U) {
+        n |= (1 << 0);
+    }
+    if (pct >= 50U) {
+        n |= (1 << 1);
+    }
+    if (pct >= 75U) {
+        n |= (1 << 2);
+    }
+    if (pct >= 100U) {
+        n |= (1 << 3);
+    }
+    if (n != last_bat_ind) {
+        last_bat_ind = n;
+        DisplaySetIndicate(-1, n);
+    }
+}
+
 void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters)
 {
     (void)pvParameters;
@@ -775,6 +901,7 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
 
     setHCLKDivider(2);
     setCPUDivider(2);
+    update_cpu_freq();
 
     printf("FTL Code:%ld\n", (long)(int32_t)g_FTL_status);
 
@@ -784,9 +911,29 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
 
     /* Keep charger disabled via safe HAL helper without disturbing battery-only DC-DC power rails */
     portChargeEnable(false);
+    battery_mon_step(false);
+
+    uint32_t tick100 = 0U;
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(100));
+        tick100++;
+
+        if ((tick100 % 2U) == 0U) {
+            flush_usb_log_once();
+        }
+        if ((tick100 % 10U) == 0U) {
+            update_cpu_freq();
+#if CONFIG_ENABLE_USB_CHARGING
+            battery_mon_step(false);
+#endif
+        }
+        if ((tick100 % 30U) == 0U) {
+            battery_mon_step(tud_cdc_connected());
+        }
+        if ((tick100 % 300U) == 0U) {
+            printTaskList();
+        }
 
         int adj = contrast_adj;
         if (adj != 0) {
@@ -952,163 +1099,21 @@ int __attribute__((target("thumb"))) capt_ON_Key(int ck, int cp)
     return 0;
 }
 
-void vBatteryMon(void *__n)
-{
-    (void)__n;
-    uint32_t vatt_adc = 0U;
-    uint32_t batt_voltage = 0U;
-    uint32_t vdd5v_voltage = 0U;
-    int32_t coreTemp = 0;
-    long t = 0;
-
-    for (;;) {
-        vatt_adc = portLRADCConvCh(7, 5);
-        batt_voltage = portGetBatterVoltage_mv();
-        vdd5v_voltage = (uint32_t)((float)portLRADCConvCh(5, 5) * 0.45f * 4.0f);
-
-        int32_t ch4 = (int32_t)portLRADCConvCh(4, 5);
-        int32_t ch3 = (int32_t)portLRADCConvCh(3, 5);
-        coreTemp = (int32_t)((float)(ch4 - ch3) * 1.012f / 4.0f - 273.15f);
-
-        extern bool g_chargeEnable;
-#if CONFIG_ENABLE_USB_CHARGING
-        if (g_chargeEnable) {
-            if (batt_voltage >= 1420U) {
-                HW_POWER_5VCTRL.B.ENABLE_DCDC = 0;
-                printf("Disable DCDC\n");
-
-                if (batt_voltage >= 1500U) {
-                    portChargeEnable(false);
-                }
-            }
-        }
-#else
-        if (g_chargeEnable || (HW_POWER_CHARGE.B.PWD_BATTCHRG == 0U)) {
-            portChargeEnable(false);
-        }
-#endif
-
-        if ((t % 3) == 0) {
-            g_core_temp = coreTemp;
-            g_batt_volt = batt_voltage;
-
-            printf("Batt. voltage:%lu mv, adc:%lu\n",
-                   (unsigned long)batt_voltage, (unsigned long)vatt_adc);
-            printf("VDDIO: %d mV\n", (int)((float)portLRADCConvCh(6, 5) * 0.9f));
-            printf("VDD5V: %lu mV\n", (unsigned long)vdd5v_voltage);
-            printf("Core Temp: %ld ℃\n", (long)coreTemp);
-            printf("Power Speed:%lu\n", (unsigned long)portGetPWRSpeed());
-        }
-        t++;
-
-        uint32_t show_bat_val = batt_voltage;
-        if (show_bat_val > 1500U) {
-            show_bat_val = 1500U;
-        }
-        if (show_bat_val < 800U) {
-            show_bat_val = 800U;
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(1000));
-
-        int n = 0;
-        uint32_t pct = ((show_bat_val - 800U) * 100U) / (1500U - 800U);
-        if (pct >= 25U) {
-            n |= (1 << 0);
-        }
-        if (pct >= 50U) {
-            n |= (1 << 1);
-        }
-        if (pct >= 75U) {
-            n |= (1 << 2);
-        }
-        if (pct >= 100U) {
-            n |= (1 << 3);
-        }
-        DisplaySetIndicate(-1, n);
-    }
-}
-
-extern uint32_t log_i;
-extern uint32_t log_j;
-extern char log_buf[SYS_LOG_BUFSIZE];
-
-void TaskUSBLog(void *_)
-{
-    (void)_;
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    for (;;) {
-        if (g_CDC_TransTo == CDC_PATH_LOADER) {
-            for (;;) {
-                uint32_t ava = tud_cdc_write_available();
-                uint32_t cur_i = *(volatile uint32_t *)&log_i;
-                uint32_t cur_j = *(volatile uint32_t *)&log_j;
-
-                if (cur_i >= SYS_LOG_BUFSIZE) {
-                    cur_i = 0U;
-                }
-                if (cur_j >= SYS_LOG_BUFSIZE) {
-                    cur_j = 0U;
-                    *(volatile uint32_t *)&log_j = 0U;
-                }
-
-                if ((ava == 0U) || (cur_j == cur_i)) {
-                    break;
-                }
-
-                if (cur_j < cur_i) {
-                    uint32_t chunk = cur_i - cur_j;
-                    if (chunk > ava) {
-                        chunk = ava;
-                    }
-                    uint32_t written = tud_cdc_write(&log_buf[cur_j], chunk);
-                    tud_cdc_write_flush();
-                    cur_j += written;
-                    if (cur_j >= SYS_LOG_BUFSIZE) {
-                        cur_j = 0U;
-                    }
-                    *(volatile uint32_t *)&log_j = cur_j;
-                    break;
-                } else {
-                    uint32_t tail = SYS_LOG_BUFSIZE - cur_j;
-                    uint32_t chunk = (tail <= ava) ? tail : ava;
-                    uint32_t written = tud_cdc_write(&log_buf[cur_j], chunk);
-                    tud_cdc_write_flush();
-                    cur_j += written;
-                    if (cur_j >= SYS_LOG_BUFSIZE) {
-                        cur_j = 0U;
-                    }
-                    *(volatile uint32_t *)&log_j = cur_j;
-                    if (written == 0U) {
-                        break;
-                    }
-                    vTaskDelay(pdMS_TO_TICKS(200));
-                }
-            }
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(200));
-    }
-}
-
-void waitIRQ(int r)
+void __attribute__((target("arm"), noinline)) waitIRQ(int r)
 {
     (void)r;
 
     enterSlowDown();
-    if (clkctrl_is_slowdown_enabled()) {
-        HW_CLKCTRL_CPU.B.INTERRUPT_WAIT = 1;
-        __asm volatile(
-            "mov    r0, #0                  \n\t"
-            "mcr    p15, 0, r0, c7, c0, 4   \n\t"
-            "nop                            \n\t"
-            :
-            :
-            : "r0", "memory"
-        );
-        HW_CLKCTRL_CPU.B.INTERRUPT_WAIT = 0;
-    }
+    HW_CLKCTRL_CPU.B.INTERRUPT_WAIT = 1;
+    __asm volatile(
+        "mov    r0, #0                  \n\t"
+        "mcr    p15, 0, r0, c7, c0, 4   \n\t"
+        "nop                            \n\t"
+        :
+        :
+        : "r0", "memory"
+    );
+    HW_CLKCTRL_CPU.B.INTERRUPT_WAIT = 0;
     exitSlowDown();
 }
 
@@ -1132,6 +1137,9 @@ static void create_task_or_panic(TaskFunction_t fn,
 
 void _startup(void)
 {
+    /* Avoid allocating a 1 KB newlib stdout buffer on the first printf() */
+    setvbuf(stdout, NULL, _IONBF, 0);
+
     printf("OSLoader starting...\nreboot count: %d\n", bootTimes);
 
     boardInit();
@@ -1149,12 +1157,10 @@ void _startup(void)
         PANIC("Failed to create g_boot_events\n");
     }
 
-    create_task_or_panic(vTask1, "Status Print", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, &pStatusPrintTask);
     create_task_or_panic(vMTDSvc, "MTD Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 2, NULL);
     create_task_or_panic(vFTLSvc, "FTL Svc", configMINIMAL_STACK_SIZE + 64U, NULL, configMAX_PRIORITIES - 3, NULL);
-    create_task_or_panic(vDispSvc, "Display Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, &pDispTask);
+    create_task_or_panic(vDispSvc, "Display Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 3, &pDispTask);
 
-    create_task_or_panic(TaskUSBLog, "USB Log", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 7, &pUSBLOGTask);
     create_task_or_panic(vTaskTinyUSB, "TinyUSB", configMINIMAL_STACK_SIZE + 128U, NULL, configMAX_PRIORITIES - 4, NULL);
 
     /* Keep vVMMgrSvc strictly above any task touching VM memory to prevent page-fault livelock */
@@ -1163,12 +1169,12 @@ void _startup(void)
     create_task_or_panic(vKeysSvc, "Keys Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, &pKevSvcTask);
 
     create_task_or_panic(vLLAPISvc, "LLAPI Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 5, &pLLAPITask);
-    create_task_or_panic(LLIRQ_task, "LLIRQ Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 6, &pLLIRQTask);
+    create_task_or_panic(LLIRQ_task, "LLIRQ Svc", 140U, NULL, configMAX_PRIORITIES - 6, &pLLIRQTask);
 
-    create_task_or_panic(System, "System", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 7, &pSysTask);
+    create_task_or_panic(System, "System", 160U, NULL, configMAX_PRIORITIES - 7, &pSysTask);
 
-    create_task_or_panic(vBatteryMon, "Battery Mon", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, &pBattmon);
-    create_task_or_panic(vMainThread, "Main Thread", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, &pMainThread);
+    /* Main Thread absorbs periodic Status Print, USB Log, and Battery Mon */
+    create_task_or_panic(vMainThread, "Main Thread", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 4, &pMainThread);
 
     vTaskStartScheduler();
     printf("booting fail.\n");

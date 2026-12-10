@@ -7,6 +7,8 @@
 #define CALC_EXPR_MAX          192U
 #define CALC_OUT_MAX           256U
 #define CALC_PLOT_MAX_SAMPLES  256
+#define CALC_VAR_MAX           24
+#define CALC_PLOT_SLOTS        2
 
 enum CalcStatus {
     CALC_OK = 0,
@@ -24,6 +26,7 @@ struct CalcEvalResult {
 };
 
 struct CalcPlotData {
+    int slot;
     bool valid;
     bool used_fast_rpn;
     bool aborted;
@@ -36,6 +39,20 @@ struct CalcPlotData {
     float y_min_auto;
     float y_max_auto;
 };
+
+struct CalcVarItem {
+    char name[24];
+    char preview[48];
+};
+
+struct CalcVarList {
+    int count;
+    CalcVarItem items[CALC_VAR_MAX];
+};
+
+/* Normalizes Giac UTF-8 math output (π, θ, ∞, ±, −, √, ≤, ≥, ≠, ×, ·, →, ², ³)
+ * into clean canonical ASCII safe for GBK UI rendering, CopyR, CalcPretty, and disk. */
+void calcNormalizeMathUtf8(const char *src, char *dst, size_t cap);
 
 /*
  * Async CAS & 2D plotting engine backed by Giac on the shared 40 KB static
@@ -58,23 +75,38 @@ public:
     bool start();
     void stop();
     bool isRunning() const { return m_running; }
+    bool isReady() const { return m_ready; }
     bool isBusy() const { return m_busy; }
 
     /* Async symbolic / numeric evaluation */
     bool beginEval(const char *expr, bool approx_mode, bool deg_mode);
     bool takeEvalResult(CalcEvalResult *out);
 
-    /* Async 2D plot compile & initial sampling */
+    /* Async 2D plot compile & initial sampling (slot 0 = f1, slot 1 = f2) */
     bool beginPlotCompile(const char *expr, bool deg_mode,
-                          double x_min, double x_max, int samples);
+                          double x_min, double x_max, int samples, int slot = 0);
     bool takePlotResult(CalcPlotData *out);
 
     /* Fast synchronous re-sample / trace using compiled RPN (returns false if
      * the current plot expression required Giac fallback). */
-    bool hasFastPlot() const { return m_rpn_valid; }
+    bool hasFastPlot(int slot = 0) const {
+        return (slot >= 0 && slot < CALC_PLOT_SLOTS) ? m_rpn_valid[slot] : false;
+    }
+    void clearPlotSlot(int slot) {
+        if (slot >= 0 && slot < CALC_PLOT_SLOTS) {
+            m_rpn_valid[slot] = false;
+            m_rpn_len[slot] = 0;
+        }
+    }
     bool evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
-                      CalcPlotData *out) const;
-    bool evalPlotPointFast(double x, bool deg_mode, double *y_out) const;
+                      CalcPlotData *out, int slot = 0) const;
+    bool evalPlotPointFast(double x, bool deg_mode, double *y_out, int slot = 0) const;
+
+    /* Async VARS inspection & purge */
+    bool beginListVars();
+    bool takeVarsList(CalcVarList *out);
+    bool beginPurgeVar(const char *name);
+    bool takePurgeDone();
 
     /* Async CAS context reset (clears all variables and reclaims Giac heap) */
     bool beginReset();
@@ -87,17 +119,14 @@ public:
     static void computeAutoYRange(const float *y, int count,
                                   float *out_ymin, float *out_ymax);
 
-    struct RpnInstr {
-        uint8_t op;
-        double val;
-    };
-
 private:
     enum WorkerCmd {
         CMD_NONE = 0,
         CMD_EVAL,
         CMD_PLOT,
         CMD_RESET,
+        CMD_LIST_VARS,
+        CMD_PURGE_VAR,
         CMD_QUIT
     };
 
@@ -107,8 +136,12 @@ private:
     void workerLoop();
     void runEvalJob();
     void runPlotJob();
-    bool compileRpn(const char *expr);
-    bool evalRpnAt(double x, bool deg_mode, double *y_out) const;
+    void runListVarsJob();
+    void runPurgeVarJob();
+    void loadVarsFromDisk();
+    void saveVarsToDisk();
+    bool compileRpn(int slot, const char *expr);
+    bool evalRpnAt(int slot, double x, bool deg_mode, double *y_out) const;
 
     void *m_task_handle;
     void *m_req_sem;
@@ -116,17 +149,22 @@ private:
     void *m_ctx; /* giac::context* */
 
     volatile bool m_running;
+    volatile bool m_ready;
     volatile bool m_busy;
     volatile bool m_aborted;
     volatile bool m_eval_ready;
     volatile bool m_plot_ready;
     volatile bool m_reset_ready;
+    volatile bool m_vars_ready;
+    volatile bool m_purge_ready;
     volatile int m_cmd;
+    bool m_vars_dirty;
 
     /* Request parameters (written by UI while !m_busy, read by worker) */
     char m_req_expr[CALC_EXPR_MAX];
     bool m_req_approx;
     bool m_req_deg;
+    int m_req_slot;
     double m_req_xmin;
     double m_req_xmax;
     int m_req_samples;
@@ -134,9 +172,11 @@ private:
     /* Results (written by worker before setting *_ready, read by UI) */
     CalcEvalResult m_eval_res;
     CalcPlotData m_plot_res;
+    CalcVarList m_vars_res;
 
-    /* Fast RPN program for instant 2D pan/zoom/trace */
-    bool m_rpn_valid;
-    int m_rpn_len;
-    RpnInstr m_rpn[RPN_MAX_OPS];
+    /* Fast RPN programs for instant 2D pan/zoom/trace (2 slots: f1, f2) */
+    volatile bool m_rpn_valid[CALC_PLOT_SLOTS];
+    int m_rpn_len[CALC_PLOT_SLOTS];
+    uint8_t m_rpn_op[CALC_PLOT_SLOTS][RPN_MAX_OPS];
+    double m_rpn_val[CALC_PLOT_SLOTS][RPN_MAX_OPS];
 };

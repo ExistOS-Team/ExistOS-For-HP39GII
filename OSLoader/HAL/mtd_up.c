@@ -24,7 +24,8 @@ uint32_t g_mtd_erase_cnt = 0;
 uint32_t g_mtd_ecc_cnt = 0;
 uint32_t g_mtd_ecc_fatal_cnt = 0;
 
-uint32_t last_read_page = 0xFFFFFFFF;
+uint32_t last_read_page = 0xFFFFFFFFU;
+static int last_read_status = 0;
 
 void MTD_InterfaceInit()
 {
@@ -32,7 +33,7 @@ void MTD_InterfaceInit()
 }
 
 
-static uint8_t MTD_PageBuffer[2048] __attribute__((aligned(32)));
+uint8_t MTD_PageBuffer[2048] __attribute__((aligned(32)));
 
 static bool uncorrectable_ecc(uint32_t result)
 {
@@ -74,6 +75,25 @@ void MTD_Task()
         if (xQueueReceive(MTD_Operates_Queue, &curOpa, portMAX_DELAY) == pdTRUE) {
             enterSlowDown();
 
+            if ((curOpa.opa == MTD_PHY_READ) &&
+                curOpa.needToMoveData &&
+                (curOpa.buf != NULL) &&
+                (last_read_page != 0xFFFFFFFFU) &&
+                (last_read_page == curOpa.page)) {
+                if (curOpa.offset < mtdinfo.PageSize_B) {
+                    uint32_t copy_len = curOpa.len;
+                    if (copy_len > (mtdinfo.PageSize_B - curOpa.offset)) {
+                        copy_len = mtdinfo.PageSize_B - curOpa.offset;
+                    }
+                    if (copy_len > 0U) {
+                        memcpy(curOpa.buf, MTD_PageBuffer + curOpa.offset, copy_len);
+                    }
+                }
+                xTaskNotify(curOpa.task, (uint32_t)last_read_status, eSetValueWithOverwrite);
+                exitSlowDown();
+                continue;
+            }
+
             retry_cnt = 5;
 retry:
             MTD_INFO("MTD REC OPA\n");
@@ -90,31 +110,39 @@ retry:
                               (unsigned long)curOpa.page, curOpa.buf, (unsigned long)curOpa.len, curOpa.needToMoveData);
 
                 if (curOpa.needToMoveData) {
+                    last_read_page = 0xFFFFFFFFU;
                     MTD_INFO_READ("Move Dat Read,page:%lu,%p\n", (unsigned long)curOpa.page, MTD_PageBuffer);
                     portMTDReadPage(curOpa.page, MTD_PageBuffer);
                 } else {
+                    if (curOpa.buf == NULL) {
+                        last_read_page = 0xFFFFFFFFU;
+                    }
                     portMTDReadPage(curOpa.page, curOpa.buf);
                 }
 
                 break;
 
             case MTD_PHY_READ_META:
+                last_read_page = 0xFFFFFFFFU;
                 MTD_INFO_READ("MTD READ META:page:%lu\n", (unsigned long)curOpa.page);
                 portMTDReadPage(curOpa.page, NULL);
                 break;
 
             case MTD_PHY_VERIFY:
+                last_read_page = 0xFFFFFFFFU;
                 memset(MTD_PageBuffer, 0xFF, mtdinfo.PageSize_B);
                 memset(portMTDGetMetaData(), 0xFF, mtdinfo.MetaSize_B);
                 portMTDReadPage(curOpa.page, MTD_PageBuffer);
                 break;
 
             case MTD_PHY_ERASE:
+                last_read_page = 0xFFFFFFFFU;
                 MTD_INFO_ERASE("MTD ERASE:b %lu\n", (unsigned long)curOpa.page);
                 portMTDEraseBlock(curOpa.page);
                 break;
 
             case MTD_PHY_WRITE:
+                last_read_page = 0xFFFFFFFFU;
                 MTD_INFO_WRITE("MTD WRITE, page:%lu,data:%p, move:%d\n",
                                (unsigned long)curOpa.page, curOpa.buf, curOpa.needToMoveData);
                 if (curOpa.needToMoveData && curOpa.buf != NULL) {
@@ -127,6 +155,7 @@ retry:
                 break;
 
             case MTD_PHY_WRITE_META: {
+                last_read_page = 0xFFFFFFFFU;
                 uint32_t copyLen = curOpa.len;
                 if (copyLen > mtdinfo.MetaSize_B) {
                     copyLen = mtdinfo.MetaSize_B;
@@ -148,6 +177,7 @@ retry:
             }
 
             case MTD_PHY_COPY:
+                last_read_page = 0xFFFFFFFFU;
                 portMTDCopyPage(curOpa.page, curOpa.copyDstPage);
                 break;
 
@@ -168,6 +198,7 @@ retry:
                 INFO("Cur opa.needToMoveData:%d\n", curOpa.needToMoveData);
                 INFO("Cur opa.buf:%p\n", curOpa.buf);
 
+                last_read_page = 0xFFFFFFFFU;
                 portMTDReset();
 
                 if (retry_cnt > 0) {
@@ -214,19 +245,23 @@ retry:
 
                 if (uncorrectable_ecc(eccRes)) {
                     g_mtd_ecc_fatal_cnt++;
+                    last_read_page = 0xFFFFFFFFU;
                     MTD_WARN("BAD BLOCK:%lu\n", (unsigned long)curOpa.page);
                     xTaskNotify(curOpa.task, (uint32_t)-1, eSetValueWithOverwrite);
                 } else if (eccRes == 0x0F0F0F0F) {
+                    last_read_page = 0xFFFFFFFFU;
                     xTaskNotify(curOpa.task, 1, eSetValueWithOverwrite);
                     MTD_INFO_READ("EMPTY PAGE\n");
                 } else {
                     if (eccRes != 0) {
                         g_mtd_ecc_cnt++;
                     }
+                    if ((curOpa.opa == MTD_PHY_READ) && curOpa.needToMoveData) {
+                        last_read_page = curOpa.page;
+                        last_read_status = 0;
+                    }
                     xTaskNotify(curOpa.task, 0, eSetValueWithOverwrite);
                 }
-
-                last_read_page = curOpa.page;
                 break;
 
             case MTD_PHY_VERIFY: {
@@ -246,7 +281,7 @@ retry:
                         ret = 0;
                     }
                 }
-                last_read_page = curOpa.page;
+                last_read_page = 0xFFFFFFFFU;
                 xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
                 break;
             }

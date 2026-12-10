@@ -21,7 +21,7 @@
 #endif
 
 /* Keep only 2 in-RAM records (saves ~4 KB SRAM over previous 10-entry array) */
-#define CRASH_LOG_MAX_COUNT      2
+#define CRASH_LOG_MAX_COUNT      1
 #define CRASH_LOG_FILE_PREFIX    "crash_"
 #define CRASH_LOG_FILE_EXTENSION ".log"
 #define CRASH_LOG_DIR            "/crash"
@@ -60,30 +60,11 @@ void crash_log_init(void) {
     crash_log_count = 0;
 
     if (!SystemFSIsMounted()) {
-        /* Leave uninitialized so a later mount can still create /crash */
         return;
     }
 
-#if FS_TYPE == FS_FATFS
-    FRESULT res = f_mkdir(CRASH_LOG_DIR);
-    if (res != FR_OK && res != FR_EXIST) {
-        printf("Failed to create crash directory: %d\n", (int)res);
-        return;
-    }
-#else
-    lfs_t *lfs = (lfs_t *)GetFsObj();
-    if (lfs == NULL) {
-        return;
-    }
-    int err = lfs_mkdir(lfs, CRASH_LOG_DIR);
-    if (err != LFS_ERR_OK && err != LFS_ERR_EXIST) {
-        printf("Failed to create crash directory: %d\n", err);
-        return;
-    }
-#endif
-
+    /* Defer f_mkdir("/crash") until an actual crash occurs to avoid boot NAND I/O */
     crash_log_initialized = true;
-    printf("Crash log system initialized\n");
 }
 
 static uint32_t crash_copy_stack_from(uint32_t sp, uint8_t *buffer, uint32_t buffer_size) {
@@ -155,6 +136,7 @@ bool crash_log_create_file(const crash_log_t *log) {
              CRASH_LOG_FILE_EXTENSION);
 
 #if FS_TYPE == FS_FATFS
+    (void)f_mkdir(CRASH_LOG_DIR);
     FRESULT res = f_open(&g_crash_file, filename, FA_CREATE_ALWAYS | FA_WRITE);
     if (res != FR_OK) {
         printf("Failed to create crash log file: %s, error: %d\n", filename, (int)res);

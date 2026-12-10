@@ -156,8 +156,8 @@ void arm_do_swi(uint32_t *pRegFram)
             break;
 
         case LL_FAST_SWI_SYSTEM_IDLE:
-            /* Never invoke waitIRQ() directly inside SWI (IRQs are masked in SVC mode).
-             * Yield to FreeRTOS so ready OSLoader tasks run and Idle task enters WFI safely. */
+            /* Delay pSysTask by 1 tick (1 ms) so OSLoader Idle task runs and enters ARM926 WFI safely. */
+            vTaskDelayInSWI(1);
             pRegFram[0 + 2] = 0U;
             vTaskSwitchContext();
             break;
@@ -180,8 +180,8 @@ void arm_do_swi(uint32_t *pRegFram)
             break;
 
         case LL_FAST_SWI_MEM_COMPRATE: {
-            extern float mem_cr;
-            memcpy(&pRegFram[0 + 2], &mem_cr, sizeof(uint32_t));
+            extern uint32_t mem_cr_bits;
+            pRegFram[0 + 2] = mem_cr_bits;
             break;
         }
 
