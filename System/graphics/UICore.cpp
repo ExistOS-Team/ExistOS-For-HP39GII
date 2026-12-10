@@ -23,6 +23,7 @@
 #include "filesystem/fatfs/ff.h"
 #include "SystemFs.h"
 #include "timestamp.h"
+#include "applications/user/calc/CalcApp.h"
 
 #ifndef CONFIG_ENABLE_USB_CHARGING
 #define CONFIG_ENABLE_USB_CHARGING 0
@@ -404,12 +405,30 @@ static void sysRefreshDisk(void) {
 
 static void launchKhiCAS(void) {
     drainKeyFifo();
-    /* Release the 32.5 KB UI framebuffer before allocating KhiCAS's 96 KB stack */
+    /* Suspend UI_Task while KhiCAS owns the LCD & 40 KB shared CAS stack */
     UI_Suspend();
     if (!StartKhiCAS()) {
         UI_Resume();
         UIForceRefresh = true;
     }
+}
+
+static void launchCalc(void) {
+    drainKeyFifo();
+    int ret = RunNativeCalc(uidisp);
+    drainKeyFifo();
+    shift = 0;
+    alpha = 0;
+    refreshIndicator();
+    if (ret == CALC_EXIT_KHICAS) {
+        launchKhiCAS();
+        return;
+    }
+    if (ret == CALC_EXIT_SHUTDOWN) {
+        performShutdown();
+        return;
+    }
+    renderFullUI();
 }
 
 /* ============================================================================
@@ -642,11 +661,17 @@ static void drawMicroIcon(int cx, int cy, int tile_idx, uint8_t col) {
     int x = cx - 7;
     int y = cy - 5;
     switch (tile_idx) {
-    case 1: /* Folder */
+    case 1: /* KhiCAS classic emblem (framed K / CAS icon) */
+        uidisp->draw_round_rect(x, y, 14, 11, col, -1);
+        uidisp->draw_vline(x + 4, y + 2, y + 8, col);
+        uidisp->draw_line((uint32_t)(x + 5), (uint32_t)(y + 5), (uint32_t)(x + 9), (uint32_t)(y + 2), col);
+        uidisp->draw_line((uint32_t)(x + 5), (uint32_t)(y + 5), (uint32_t)(x + 9), (uint32_t)(y + 8), col);
+        break;
+    case 2: /* Folder */
         uidisp->draw_rect(x, y, 6, 3, col, col);
         uidisp->draw_round_rect(x, y + 2, 14, 9, col, -1);
         break;
-    case 2: /* Terminal >_ */
+    case 3: /* Terminal >_ */
         uidisp->draw_round_rect(x, y, 14, 11, col, -1);
         uidisp->draw_point((uint32_t)(x + 3), (uint32_t)(y + 3), col);
         uidisp->draw_point((uint32_t)(x + 4), (uint32_t)(y + 4), col);
@@ -654,11 +679,6 @@ static void drawMicroIcon(int cx, int cy, int tile_idx, uint8_t col) {
         uidisp->draw_point((uint32_t)(x + 4), (uint32_t)(y + 6), col);
         uidisp->draw_point((uint32_t)(x + 3), (uint32_t)(y + 7), col);
         uidisp->draw_hline(x + 7, x + 10, y + 7, col);
-        break;
-    case 3: /* Sys bar chart */
-        uidisp->draw_rect(x + 1, y + 5, 3, 6, -1, col);
-        uidisp->draw_rect(x + 6, y + 1, 3, 10, -1, col);
-        uidisp->draw_rect(x + 11, y + 3, 3, 8, -1, col);
         break;
     case 4: /* Settings sliders */
         uidisp->draw_hline(x, x + 13, y + 3, col);
@@ -671,11 +691,46 @@ static void drawMicroIcon(int cx, int cy, int tile_idx, uint8_t col) {
     }
 }
 
+static void drawCalcHeroGraphic(int x, int y, int w, int h) {
+    /* Clean modern grayscale mini-graph + f(x) emblem */
+    uidisp->draw_round_rect(x, y, w, h, UI_COL_BORDER, UI_COL_SURFACE);
+    int cx = x + w / 2;
+    int cy = y + h / 2 + 2;
+    /* Subtle coordinate axes */
+    uidisp->draw_hline(x + 6, x + w - 7, cy, UI_COL_BORDER);
+    uidisp->draw_vline(cx, y + 6, y + h - 5, UI_COL_BORDER);
+
+    /* Crisp precomputed sine-wave path across 68 px (no libm needed) */
+    static const int8_t wave_dy[17] = {
+        0, -5, -10, -13, -14, -13, -10, -5, 0,
+        5, 10, 13, 14, 13, 10, 5, 0
+    };
+    int x_start = x + 10;
+    int step = 4;
+    for (int i = 0; i < 16; i++) {
+        int px0 = x_start + i * step;
+        int py0 = cy + wave_dy[i];
+        int px1 = x_start + (i + 1) * step;
+        int py1 = cy + wave_dy[i + 1];
+        uidisp->draw_line((uint32_t)px0, (uint32_t)py0, (uint32_t)px1, (uint32_t)py1, UI_COL_INK);
+        uidisp->draw_line((uint32_t)px0, (uint32_t)(py0 + 1), (uint32_t)px1, (uint32_t)(py1 + 1), UI_COL_INK);
+    }
+
+    /* Ringed trace dot near first peak */
+    int tx = x_start + 4 * step;
+    int ty = cy + wave_dy[4];
+    uidisp->draw_round_rect(tx - 2, ty - 2, 5, 5, UI_COL_INK, UI_COL_WHITE);
+    uidisp->draw_point((uint32_t)tx, (uint32_t)ty, UI_COL_INK);
+
+    /* Corner label "f(x)" */
+    uidisp->draw_text_raw(x + 5, y + 3, 8, UI_COL_MUTED, -1, "f(x)");
+}
+
 static void drawPageApps(void) {
     uidisp->beginFrame();
     uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
 
-    /* Left Hero Card: x=6..126 (w=121), y=20..104 (h=85) */
+    /* Left Hero Card: Native Modern Calc — x=6..126 (w=121), y=20..104 (h=85) */
     const int hx = 6, hy = 20, hw = 121, hh = 85;
     bool hero_focus = (home_sel == 0);
     if (hero_focus) {
@@ -685,15 +740,16 @@ static void drawPageApps(void) {
         uidisp->draw_round_rect(hx, hy, hw, hh, UI_COL_BORDER, UI_COL_WHITE);
     }
 
-    /* KhiCAS 48x48 icon */
-    uidisp->draw_bmp((const char *)gImage_khicas_ico, (uint32_t)(hx + (hw - 48) / 2), (uint32_t)(hy + 3), 48, 48);
+    /* Modern vector function-curve emblem */
+    drawCalcHeroGraphic(hx + 18, hy + 6, 85, 42);
+
     /* Title & Subtitle */
-    uidisp->draw_text_centered(hx + 4, hy + 52, hw - 8, 12, UI_COL_INK, -1, "KhiCAS");
+    uidisp->draw_text_centered(hx + 4, hy + 50, hw - 8, 12, UI_COL_INK, -1, "Calc");
     uidisp->draw_text_centered(hx + 4, hy + 62, hw - 8, 8, UI_COL_MUTED, -1, UI_APPS_SUB_CAS);
 
     /* [ENTER] pill */
     const int px = hx + (hw - 56) / 2;
-    const int py = hy + 71;
+    const int py = hy + 72;
     if (hero_focus) {
         uidisp->draw_round_rect(px, py, 56, 11, UI_COL_INK, UI_COL_INK);
         uidisp->draw_text_centered(px, py + 2, 56, 8, UI_COL_WHITE, -1, "[ENTER]");
@@ -702,8 +758,8 @@ static void drawPageApps(void) {
         uidisp->draw_text_centered(px, py + 2, 56, 8, UI_COL_MUTED, -1, "[ENTER]");
     }
 
-    /* Right 2x2 Quick Tiles: x=134..250, y=20..104 */
-    const char *tile_labels[4] = { UI_TAB_FILES, UI_TAB_TERM, UI_TAB_SYS, UI_TAB_SET };
+    /* Right 2x2 Quick Tiles: KhiCAS, Files, Term, Set */
+    const char *tile_labels[4] = { "KhiCAS", UI_TAB_FILES, UI_TAB_TERM, UI_TAB_SET };
     const int tx_col[2] = { 134, 195 };
     const int ty_row[2] = { 20, 65 };
     const int tw = 56, th = 40;
@@ -1699,9 +1755,14 @@ static void drawPageSet(void) {
             }
             break;
         }
-        case 3: /* Auto KhiCAS */
-            uidisp->draw_toggle(rx_end - 22, ry + 3, config_get_auto_khicas(), focused);
+        case 3: { /* Auto Start: Off / Calc / KhiCAS */
+            int am = config_get_auto_start();
+            const char *am_val = (am == AUTO_START_CALC) ? "Calc" :
+                                 ((am == AUTO_START_KHICAS) ? "KhiCAS" : UI_SET_PWR_OFF);
+            int vw = uidisp->measure_text_px(am_val, 12);
+            uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, am_val);
             break;
+        }
 
         case 4: { /* Clock (normal or inline edit mode) */
             uint32_t sec = ll_rtc_get_sec();
@@ -1963,8 +2024,10 @@ static void handleSettingsAdjust(int dir) {
         renderFullUI();
         break;
     }
-    case 3: { /* Auto KhiCAS */
-        config_set_auto_khicas(!config_get_auto_khicas());
+    case 3: { /* Auto Start: Off / Calc / KhiCAS */
+        int am = config_get_auto_start();
+        int next_am = (dir >= 0) ? ((am + 1) % 3) : ((am + 2) % 3);
+        config_set_auto_start(next_am);
         drawPageSet();
         break;
     }
@@ -2286,10 +2349,10 @@ static void keyMsg(uint32_t key, int state) {
             drawPageApps();
             break;
         case KEY_ENTER:
-            if (home_sel == 0) launchKhiCAS();
-            else if (home_sel == 1) switchPage(PAGE_FILES);
-            else if (home_sel == 2) switchPage(PAGE_TERM);
-            else if (home_sel == 3) switchPage(PAGE_SYS);
+            if (home_sel == 0) launchCalc();
+            else if (home_sel == 1) launchKhiCAS();
+            else if (home_sel == 2) switchPage(PAGE_FILES);
+            else if (home_sel == 3) switchPage(PAGE_TERM);
             else if (home_sel == 4) switchPage(PAGE_SET);
             break;
         default:
@@ -2561,11 +2624,16 @@ void UI_Task(void *arg) {
         enableMemSwap(true);
     }
 
-    /* Optional Auto-KhiCAS boot (hold HOME or VIEWS during boot to stay on desktop) */
-    if (config_get_auto_khicas() &&
+    /* Optional Auto-Start boot (hold HOME or VIEWS during boot to stay on desktop) */
+    int boot_app = config_get_auto_start();
+    if (boot_app != AUTO_START_OFF &&
         !ll_vm_is_key_down(KEY_HOME) &&
         !ll_vm_is_key_down(KEY_VIEWS)) {
-        launchKhiCAS();
+        if (boot_app == AUTO_START_CALC) {
+            launchCalc();
+        } else if (boot_app == AUTO_START_KHICAS) {
+            launchKhiCAS();
+        }
     }
 
     renderFullUI();

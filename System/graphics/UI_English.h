@@ -24,7 +24,7 @@
 #define UI_NO_EN                    "No"
 
 /* Home launcher */
-#define UI_APPS_SUB_CAS_EN          "CAS & Python"
+#define UI_APPS_SUB_CAS_EN          "CAS & Plot"
 
 /* File manager & text viewer */
 #define UI_FILES_ITEMS_EN           "items"
@@ -55,7 +55,7 @@
 #define UI_SET_PWR_LOW_EN           "Low (L)"
 #define UI_SET_SWAP_EN              "Memory Swap"
 #define UI_SET_SWAP_REBOOT_EN       "Reboot"
-#define UI_SET_AUTO_CAS_EN          "Auto KhiCAS"
+#define UI_SET_AUTO_CAS_EN          "Auto Start"
 #define UI_SET_CLOCK_EN             "Clock"
 #define UI_SET_CHARGE_EN            "USB Charge"
 #define UI_SET_LOCKED_OFF_EN        "Locked OFF"

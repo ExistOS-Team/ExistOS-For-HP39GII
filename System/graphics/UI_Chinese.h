@@ -24,7 +24,7 @@
 #define UI_NO_CN                    "\xB7\xF1"
 
 /* Home launcher */
-#define UI_APPS_SUB_CAS_CN          "CAS / Python"
+#define UI_APPS_SUB_CAS_CN          "CAS & Plot"
 
 /* File manager & text viewer */
 #define UI_FILES_ITEMS_CN           "\xCF\xEE"
@@ -55,7 +55,7 @@
 #define UI_SET_PWR_LOW_CN           "\xB3\xAC\xB5\xCD(L)"
 #define UI_SET_SWAP_CN              "\xD0\xE9\xC4\xE2\xC4\xDA\xB4\xE6"
 #define UI_SET_SWAP_REBOOT_CN       "\xD0\xE8\xD6\xD8\xC6\xF4"
-#define UI_SET_AUTO_CAS_CN          "\xBF\xAA\xBB\xFA\xBD\xF8" "CAS"
+#define UI_SET_AUTO_CAS_CN          "\xBF\xAA\xBB\xFA\xC6\xF4\xB6\xAF"
 #define UI_SET_CLOCK_CN             "\xCF\xB5\xCD\xB3\xCA\xB1\xBC\xE4"
 #define UI_SET_CHARGE_CN            "USB\xB3\xE4\xB5\xE7"
 #define UI_SET_LOCKED_OFF_CN        "\xD2\xD1\xBD\xFB\xD3\xC3"

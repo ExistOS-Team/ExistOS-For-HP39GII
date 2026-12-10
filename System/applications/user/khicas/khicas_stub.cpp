@@ -885,8 +885,20 @@ void SetQuitHandler(void (*callback)(void)) {
 
 } // extern "C"
 
+namespace giac {
+extern volatile bool ctrl_c;
+extern volatile bool interrupted;
+extern volatile bool kbd_interrupted;
+}
+
 bool chkEsc(void) {
-    return vGL_chkEsc();
+    if (vGL_chkEsc()) {
+        giac::kbd_interrupted = true;
+        giac::ctrl_c = true;
+        giac::interrupted = true;
+        return true;
+    }
+    return false;
 }
 
 #define KTIMER_COUNT 6

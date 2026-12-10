@@ -116,6 +116,7 @@ void config_reset_to_default(void) {
     g_config.enable_mem_swap = DEFAULT_ENABLE_MEM_SWAP;
     g_config.mem_swap = false;
     g_config.auto_khicas = DEFAULT_AUTO_KHICAS;
+    g_config.auto_start = DEFAULT_AUTO_START;
     g_config.dirty = false;
     config_unlock();
 }
@@ -217,13 +218,27 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
             return FR_INVALID_OBJECT;
         }
         config->auto_khicas = strcmp(value, "true") == 0;
+        config->auto_start = config->auto_khicas ? AUTO_START_KHICAS : AUTO_START_OFF;
         ++fields;
     } else if (strstr(json, "\"auto_khicas\"") != NULL) {
         return FR_INVALID_OBJECT;
     }
+    if (find_json_value(json, "auto_start", value, sizeof(value)) == 0) {
+        char *end = NULL;
+        long mode = strtol(value, &end, 10);
+        if (end == value || *end != '\0' ||
+            mode < AUTO_START_OFF || mode > AUTO_START_KHICAS) {
+            return FR_INVALID_OBJECT;
+        }
+        config->auto_start = (int)mode;
+        config->auto_khicas = (config->auto_start == AUTO_START_KHICAS);
+        ++fields;
+    } else if (strstr(json, "\"auto_start\"") != NULL) {
+        return FR_INVALID_OBJECT;
+    }
 
     /* Legacy files may omit settings. Versioned files must contain the 4 core fields
-     * (auto_khicas is optional for full backward compatibility with 4-field configs). */
+     * (auto_khicas / auto_start are optional for full backward compatibility). */
     return fields != 0 && (!versioned || (core_fields == 4 && fields >= 4)) ? FR_OK : FR_INVALID_OBJECT;
 }
 
@@ -312,14 +327,16 @@ void config_save(void) {
         "  \"power_save\": \"%c\",\n"
         "  \"enable_charge\": %s,\n"
         "  \"enable_mem_swap\": %s,\n"
-        "  \"auto_khicas\": %s\n"
+        "  \"auto_khicas\": %s,\n"
+        "  \"auto_start\": %d\n"
         "}\n",
         generation + 1U,
         g_config.language,
         g_config.power_save,
         persist_charge ? "true" : "false",
         g_config.enable_mem_swap ? "true" : "false",
-        g_config.auto_khicas ? "true" : "false"
+        (g_config.auto_start == AUTO_START_KHICAS) ? "true" : "false",
+        g_config.auto_start
     );
 
     if (json_len <= 0 || (size_t)json_len >= sizeof(g_config_io_buf)) {
@@ -482,16 +499,31 @@ void config_set_enable_mem_swap(bool enable) {
 
 bool config_get_auto_khicas(void) {
     config_lock();
-    bool v = g_config.auto_khicas;
+    bool v = (g_config.auto_start == AUTO_START_KHICAS);
     config_unlock();
     return v;
 }
 
 void config_set_auto_khicas(bool enable) {
+    config_set_auto_start(enable ? AUTO_START_KHICAS : AUTO_START_OFF);
+}
+
+int config_get_auto_start(void) {
+    config_lock();
+    int v = g_config.auto_start;
+    config_unlock();
+    return v;
+}
+
+void config_set_auto_start(int mode) {
+    if (mode < AUTO_START_OFF || mode > AUTO_START_KHICAS) {
+        return;
+    }
     bool changed = false;
     config_lock();
-    if (g_config.auto_khicas != enable) {
-        g_config.auto_khicas = enable;
+    if (g_config.auto_start != mode) {
+        g_config.auto_start = mode;
+        g_config.auto_khicas = (mode == AUTO_START_KHICAS);
         g_config.dirty = true;
         changed = true;
     }

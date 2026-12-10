@@ -45,7 +45,81 @@ add_subdirectory(KLib/tjpgdec)
 #add_subdirectory(emu48)
 add_subdirectory(applications/user/khicas)
 
-add_executable(sys.elf ${SYS_SRCS})
+# Compile Giac's input_parser.cc with HP39 YYINITDEPTH=200 (2.4 KB stack frame
+# instead of the 40.5 KB desktop YYINITDEPTH=4000 copy baked into libcas.libcpp).
+# Linking this OBJECT library directly into sys.elf defines giac_yyparse before
+# libcas.libcpp is scanned, cleanly overriding input_parser.o without mutating
+# the precompiled archive.
+add_library(giac_parser_hp39 OBJECT
+    ${CMAKE_SOURCE_DIR}/Libs/src/khicas/input_parser.cc
+)
+target_include_directories(giac_parser_hp39 PRIVATE
+    ${CMAKE_SOURCE_DIR}/Libs/src/libtommath-0.39
+    ${CMAKE_SOURCE_DIR}/Libs/src/khicas
+)
+target_compile_options(giac_parser_hp39 PRIVATE
+    -Os
+    -mtune=arm926ej-s
+    -mcpu=arm926ej-s
+    -mlittle-endian
+    -mfloat-abi=soft
+    -mthumb
+    -mthumb-interwork
+    -std=c++11
+    -fpermissive
+    -fno-use-cxa-atexit
+    -fno-strict-aliasing
+    -fno-rtti
+    -fno-exceptions
+    -DHP39
+    -DKHICAS
+    -DHAVE_CONFIG_H
+    -ffunction-sections
+    -fdata-sections
+    -w
+)
+
+# Native Calc CAS & 2D RPN plotter engine (compiled with exact Giac C++11/KHICAS ABI)
+add_library(calc_engine OBJECT
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcEngine.cpp
+)
+target_include_directories(calc_engine PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/drivers
+    ${CMAKE_CURRENT_SOURCE_DIR}/graphics
+    ${CMAKE_CURRENT_SOURCE_DIR}/utils
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc
+    ${CMAKE_CURRENT_SOURCE_DIR}/kernel/scheduler/freertos/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/kernel/scheduler/freertos/port
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/freertos/include
+)
+target_include_directories(calc_engine SYSTEM PRIVATE
+    ${CMAKE_SOURCE_DIR}/Libs/src/libtommath-0.39
+    ${CMAKE_SOURCE_DIR}/Libs/src/khicas
+    ${CMAKE_SOURCE_DIR}/Libs/src/gmp/include
+)
+target_compile_options(calc_engine PRIVATE
+    -Os
+    -mtune=arm926ej-s
+    -mcpu=arm926ej-s
+    -mlittle-endian
+    -mfloat-abi=soft
+    -marm
+    -std=c++11
+    -fno-use-cxa-atexit
+    -fno-strict-aliasing
+    -fno-rtti
+    -fno-exceptions
+    -DHP39
+    -DKHICAS
+    -DHAVE_CONFIG_H
+)
+
+list(APPEND SYS_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcApp.cpp)
+
+add_executable(sys.elf ${SYS_SRCS} $<TARGET_OBJECTS:giac_parser_hp39> $<TARGET_OBJECTS:calc_engine>)
 
 set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/Script/sys_ld.script")
 set(FONT_DIR "${CMAKE_SOURCE_DIR}/fonts")

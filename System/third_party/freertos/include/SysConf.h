@@ -42,10 +42,11 @@ malloc() priority:
 */
 
 
-/* 24576 words = 96 KB task stack: precompiled giac::giac_yyparse() alone allocates
- * 40,548 bytes (~39.6 KB) in a single stack frame, plus load_console_state_smem VLAs
- * and recursive symbolic evaluation. */
-#define KhiCAS_STACK_SIZE   (24 * 1024)
+/* 10240 words = 40 KB shared static CAS task stack (used mutually exclusively by
+ * native Calc eval worker and classic KhiCAS). With giac_parser_hp39 compiled using
+ * YYINITDEPTH=200, giac::giac_yyparse() uses only ~2.4 KB (down from 40.5 KB), leaving
+ * >30 KB headroom for deep symbolic evaluation while reclaiming +24 KB dynamic heap. */
+#define KhiCAS_STACK_SIZE   (10 * 1024)
 
 
 #endif

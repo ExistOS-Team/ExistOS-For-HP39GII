@@ -317,11 +317,17 @@ static void existos_quit_save_session(void) {
  * an infinite GetKey() loop whenever Console_GetLine() returned NULL (which is the
  * normal return value when quitting via HOME menu / KEY_CTRL_MENU or KEY_SHUTDOWN).
  */
+extern "C" void giac_ensure_slab_init(void) {
+    if (giac::tab16 == NULL) {
+        size_t rambase = 0x02000000U + 4096U; /* 4 KB reserved for screen_1bpp */
+        giac::tab16 = (giac::four_int *)rambase;
+        giac::tab24 = (giac::six_int *)((size_t)giac::tab16 + 4096U);
+        giac::tab48 = (giac::twelve_int *)((size_t)giac::tab24 + 16U * 32U * 24U);
+    }
+}
+
 static int existos_kcas_main(void) {
-    size_t rambase = 0x02000000U + 4096U; /* 4 KB reserved for screen_1bpp */
-    giac::tab16 = (giac::four_int *)rambase;
-    giac::tab24 = (giac::six_int *)((size_t)giac::tab16 + 4096U);
-    giac::tab48 = (giac::twelve_int *)((size_t)giac::tab24 + 16U * 32U * 24U);
+    giac_ensure_slab_init();
 
     SetQuitHandler(existos_quit_save_session);
 

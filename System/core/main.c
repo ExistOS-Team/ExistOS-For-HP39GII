@@ -134,20 +134,46 @@ void vApplicationIdleHook(void) {
 #define EMU_DATA_MAX_FSIZE  (1024U * 1024U)
 
 static volatile bool g_khicas_task_active = false;
+static volatile bool g_cas_stack_busy = false;
 
-/* Dedicated static stack + TCB for KhiCAS (96 KB), also shared mutually exclusively
- * with UI_Display's 32.5 KB framebuffer while KhiCAS is not running. Eliminates large
- * contiguous 96 KB / 32.5 KB heap allocations and prevents fragmentation OOM on re-entry. */
-static StaticTask_t g_khicas_tcb;
-static StackType_t g_khicas_stack[KhiCAS_STACK_SIZE] __attribute__((aligned(8)));
+/* Dedicated static framebuffer for UI_Display & Calc (31.75 KB) so UI/CrashScreen
+ * never overlap any running task stack and never fragment the dynamic heap. */
+static uint8_t g_ui_framebuffer[LCD_PIX_W * LCD_PIX_H] __attribute__((aligned(8)));
+
+/* Shared static CAS stack + TCB (40 KB, down from 96 KB after YYINITDEPTH=200),
+ * used mutually exclusively by native Calc's CAS eval worker or classic KhiCAS. */
+static StaticTask_t g_cas_tcb;
+static StackType_t g_cas_stack[KhiCAS_STACK_SIZE] __attribute__((aligned(8)));
 
 uint8_t *SystemGetSharedUiBuffer(void) {
-    return (uint8_t *)g_khicas_stack;
+    return g_ui_framebuffer;
+}
+
+bool SystemAcquireCasStack(StackType_t **out_stack, uint32_t *out_words, StaticTask_t **out_tcb) {
+    taskENTER_CRITICAL();
+    if (g_cas_stack_busy) {
+        taskEXIT_CRITICAL();
+        return false;
+    }
+    g_cas_stack_busy = true;
+    taskEXIT_CRITICAL();
+
+    if (out_stack != NULL) *out_stack = g_cas_stack;
+    if (out_words != NULL) *out_words = KhiCAS_STACK_SIZE;
+    if (out_tcb != NULL) *out_tcb = &g_cas_tcb;
+    return true;
+}
+
+void SystemReleaseCasStack(void) {
+    taskENTER_CRITICAL();
+    g_cas_stack_busy = false;
+    taskEXIT_CRITICAL();
 }
 
 void NotifyKhiCASExit(void) {
     taskENTER_CRITICAL();
     g_khicas_task_active = false;
+    g_cas_stack_busy = false;
     taskEXIT_CRITICAL();
 }
 
@@ -168,14 +194,20 @@ bool StartKhiCAS(void) {
         taskEXIT_CRITICAL();
         return true;
     }
+    if (g_cas_stack_busy) {
+        taskEXIT_CRITICAL();
+        return false;
+    }
     g_khicas_task_active = true;
+    g_cas_stack_busy = true;
     taskEXIT_CRITICAL();
 
     TaskHandle_t h = xTaskCreateStatic(khicasTask, "KhiCAS", KhiCAS_STACK_SIZE, NULL,
-                                       configMAX_PRIORITIES - 3, g_khicas_stack, &g_khicas_tcb);
+                                       configMAX_PRIORITIES - 3, g_cas_stack, &g_cas_tcb);
     if (h == NULL) {
         taskENTER_CRITICAL();
         g_khicas_task_active = false;
+        g_cas_stack_busy = false;
         taskEXIT_CRITICAL();
         printf("Failed to create KhiCAS task!\n");
         return false;
