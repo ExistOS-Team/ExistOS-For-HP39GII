@@ -1,4 +1,4 @@
-# ExistOS for HP 39gII (Community Hardened Edition)
+# ExistOS for HP 39gII（Gemini + GPT 重构版）
 
 [English README](./README_en.md) | [深度重构与安全加固说明](./HARDENING_GUIDE.md) | [项目交接与架构文档](./HANDOFF.md) | [开源协议 (GPL-3.0)](./LICENSE)
 
@@ -73,7 +73,7 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 
 ### 2.3 现代灰阶桌面与低延迟输入/显示管线
 
-- **全面重绘的 16 级灰阶 UI**：基于 `4bpp` 打包帧缓冲（`16,256 B`）与 2D 脏矩形提交，配合自制 `12×12` 常用 UI 汉字点阵表（[ui_hanzi12.c](./System/graphics/ui_hanzi12.c)，176 字仅占用 `4.5 KB .rodata`、零 RAM 占用），顶栏/底栏/设置列表中文零裁切。
+- **全面重绘的 16 级灰阶 UI**：基于 `4bpp` 打包帧缓冲（`16,256 B`）与 2D 脏矩形提交，配合自制 `12×12` 常用 UI 汉字点阵表（[ui_hanzi12.c](./System/graphics/ui_hanzi12.c)，176 字仅占用 `4.5 KB .rodata`、零 RAM 占用，并下移 `1 px` 与 ASCII 居中对齐）；统一精校全局顶栏/底栏/主屏瓷砖/文件/设置/弹窗基线，并移除老旧模糊栅格 `ExistOSlogo.h` 与 `logo.h`，改用纯矢量计算器标志、`IEC` 电源图标及极简居中开机屏。
 - **无痛桌面工作台**：统一 `F1`–`F6` 顶层导航（`Apps` 主屏、`Files` 文件浏览与 4 KB 文本/GBK16 预览器、`Term` 交互终端、`Sys` 实时性能仪表盘、`Set` 滚动设置页、`Info` 系统信息）。
 - **低功耗空闲与防误触**：顶栏仅在分钟或电池 `0.1V` 变化时局部重绘；`Calc` 光标闪烁仅重绘 16 行编辑框，空闲 VRAM 缺页趋近于 `0`；OSLoader 空闲调用修复双重 WFI 功耗 Bug。
 
@@ -81,7 +81,7 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 
 - **内存空间大幅释放**：
   - `OSLoader` 移除死区 `VM_SYS_ROM` 页表、缩减 `VM_RAM` 映射至 1 MB（精准贴合 STMP3770 硬件 DFLPT 7 槽）、全模块启用 `-mthumb -ffunction-sections -fdata-sections`、消除软浮点、`TLSF` 改用 ARM `CLZ` 指令、合并 `GPMI/MTD` 页缓冲并压缩 `CachePageInfo_t`（`32→8 B`），将片上逻辑 RAM 从 `312 KB` 提升至 **`396 KB`**（`+84 KB`）。
-  - `System` 切换 `--specs=nano.specs`、`-mthumb`、`--gc-sections`、`-fno-exceptions -fno-rtti`，回收 `4 KB` `screen_1bpp`、16-bit/8-bit 帧缓冲减半并折叠任务栈，`sys.elf` `.text` 缩减 `794 KB`、`ExistOS.sys` 降至 **`~3.54 MiB` (`3,711,068 B`)**，**片上连续动态堆由 `154.1 KB` 跃升至 `302.8 KB`（近翻倍）**。
+  - `System` 切换 `--specs=nano.specs`、`-mthumb`、`--gc-sections`、`-fno-exceptions -fno-rtti`，回收 `4 KB` `screen_1bpp`、16-bit/8-bit 帧缓冲减半并折叠任务栈，`sys.elf` `.text` 缩减 `794 KB`、`ExistOS.sys` 降至 **`~3.54 MiB` (`3,709,940 B`)**，**片上连续动态堆由 `154.1 KB` 跃升至 `302.8 KB`（近翻倍）**。
 - **全链路存储与刷写保护**：
   - 修复 NAND/GPMI/ECC/Dhara 三层错误屏蔽与 DMA 同步问题；固件写入逐页回读比对，引导元数据先写备份再写主副本，并传播刷盘失败至 FatFs / USB MSC；
   - 默认 Bootloader 将 EDB 卷锁定为只读 `RO=1`，只有开机持续按住 `F3` 进入 `USB EDB Maintenance` 才解锁 `RO=0`；
@@ -328,7 +328,7 @@ cmake --build build
 
 ### 6.4 构建校验与遥测调试
 
-正常编译产物位于 `build/OSLoader/OSLoader.sb`（约 `92.4 KB`）与 `build/System/ExistOS.sys`（约 `3.54 MiB` / `3,711,068 B`），可用下列命令核验固件完整性：
+正常编译产物位于 `build/OSLoader/OSLoader.sb`（`91,184 B`）与 `build/System/ExistOS.sys`（约 `3.54 MiB` / `3,709,940 B`），可用下列命令核验固件完整性：
 
 ```bash
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb

@@ -1,4 +1,4 @@
-# ExistOS for HP 39gII (Community Hardened Edition)
+# ExistOS for HP 39gII (Gemini + GPT Refactored Edition)
 
 [中文文档 (`README.md`)](./README.md) | [Hardening & Audit Guide (`HARDENING_GUIDE.md`)](./HARDENING_GUIDE.md) | [Architecture Handoff (`HANDOFF.md`)](./HANDOFF.md) | [License (GPL-3.0)](./LICENSE)
 
@@ -73,7 +73,7 @@ Replaces legacy `System/applications/user/khicas/` and `Libs/libkcasgui.libcpp` 
 
 ### 2.3 Modern Grayscale Desktop & Low-Latency Pipeline
 
-- **Packed 4bpp UI Engine**: 16 shades of gray in `16,256 B` framebuffer with 2D dirty-rectangle flushing and a compact `4.5 KB .rodata` 12×12 UI Hanzi table ([ui_hanzi12.c](./System/graphics/ui_hanzi12.c)) — 0 B RAM overhead.
+- **Packed 4bpp UI Engine**: 16 shades of gray in `16,256 B` framebuffer with 2D dirty-rectangle flushing, compact `4.5 KB .rodata` 12×12 UI Hanzi table ([ui_hanzi12.c](./System/graphics/ui_hanzi12.c)) baseline-aligned with ASCII, unified top/softkey/card/popup vertical alignment, and crisp geometric vector emblems replacing legacy raster `Exist` bitmaps across boot, Info, and shutdown screens.
 - **Unified `F1`–`F6` Workbench**: `Apps` launcher, `Files` explorer with `4 KB` ASCII/GBK16 text previewer, `Term` interactive shell (13 commands + 4-entry history), `Sys` resource dashboard, `Set` scrollable settings with inline clock editor, and `Info` quick-reference screen.
 - **Power & VRAM Efficiency**: TopBar updates only on minute or `0.1V` battery changes; `Calc` cursor blinking updates only the 16-line editor box (~0 idle VRAM page faults); fixed double-WFI idle sleep bug in `OSLoader`.
 
@@ -81,7 +81,7 @@ Replaces legacy `System/applications/user/khicas/` and `Libs/libkcasgui.libcpp` 
 
 - **Massive Memory Reclamation**:
   - Removed dead `VM_SYS_ROM` page tables, aligned `VM_RAM` to 7 hardware DFLPT slots (1 MB), enabled `-mthumb` + `--gc-sections`, eliminated software FP from `OSLoader`, optimized `TLSF` with ARM `CLZ`, merged `GPMI/MTD` page buffers, and packed `CachePageInfo_t` (`32→8 B`) — boosting on-chip logical RAM from `312 KB` to **`396 KB`**.
-  - Switched `System` to `--specs=nano.specs`, `-mthumb`, `--gc-sections`, `-fno-exceptions -fno-rtti`, reclaiming `4 KB` `screen_1bpp`, shrinking `ExistOS.sys` `.text` by `794 KB` (binary `~3.54 MiB` / `3,711,068 B`), and nearly doubling contiguous on-chip dynamic heap from `154.1 KB` to **`302.8 KB`**.
+  - Switched `System` to `--specs=nano.specs`, `-mthumb`, `--gc-sections`, `-fno-exceptions -fno-rtti`, reclaiming `4 KB` `screen_1bpp`, shrinking `ExistOS.sys` `.text` by `794 KB` (binary `~3.54 MiB` / `3,709,940 B`), and nearly doubling contiguous on-chip dynamic heap from `154.1 KB` to **`302.8 KB`**.
 - **Storage, Flashing & Config Reliability**:
   - Fixed NAND/GPMI/ECC/Dhara error propagation; added per-page readback verification after flash writes, backup-first dual-copy boot metadata writes, and FTL/FatFs/USB MSC flush error propagation;
   - EDB MSC volume stays `RO=1` on normal boot unless **`F3`** is held at startup (`USB EDB Maintenance`);
@@ -275,7 +275,7 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-Expected outputs: `build/OSLoader/OSLoader.sb` (`~92.4 KB`) and `build/System/ExistOS.sys` (`~3.54 MiB` / `3,711,068 B`):
+Expected outputs: `build/OSLoader/OSLoader.sb` (`91,184 B`) and `build/System/ExistOS.sys` (`~3.54 MiB` / `3,709,940 B`):
 ```bash
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
 arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|ui_find_hanzi12|RunNativeCalc|IRQ_ISR|SWI_ISR)$"

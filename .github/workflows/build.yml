@@ -48,7 +48,7 @@ jobs:
         run: |
           STAMP="${GITHUB_REF_NAME}"
           if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            STAMP="Hardened v2.0 b${GITHUB_RUN_NUMBER}"
+            STAMP="Gemini+GPT v2.0 b${GITHUB_RUN_NUMBER}"
           fi
           {
             echo "#pragma once"
@@ -82,7 +82,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v2.0-build.{0}', github.run_number) }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ExistOS HP 39gII {0}', github.ref_name) || format('ExistOS HP 39gII v2.0 (build-{0})', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ExistOS HP 39gII (Gemini+GPT Refactored) {0}', github.ref_name) || format('ExistOS HP 39gII (Gemini+GPT Refactored) v2.0-b{0}', github.run_number) }}
           generate_release_notes: true
           files: |
             build/OSLoader/OSLoader.sb
