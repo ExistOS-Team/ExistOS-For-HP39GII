@@ -35,7 +35,6 @@
 #include "regspinctrl.h"
 #include "regspower.h"
 
-#include "logo.h"
 #include "boot/core/boot_manager.h"
 #include "boot/services/services.h"
 
@@ -202,6 +201,16 @@ bool usb_maintenance_enabled(void)
     return usb_maintenance;
 }
 
+static void osloaderDrawBootSplash(uint32_t bar_fill_x1)
+{
+    DisplayPutStr(100, 38, "ExistOS", 17, 255, 16);
+    DisplayFillBox(96, 54, 159, 55, 17);
+    DisplayBox(74, 70, 181, 78, 170);
+    if (bar_fill_x1 >= 76U) {
+        DisplayFillBox(76, 72, bar_fill_x1, 76, 34);
+    }
+}
+
 void System(void *par)
 {
     (void)par;
@@ -218,11 +227,7 @@ void System(void *par)
 
     INFO("Booting...\n");
 
-    DisplayFlushArea(103, 32, 152, 56, (uint8_t *)&logo, false);
-
-    for (int i = 90; i <= 120; ++i) {
-        DisplayFillBox((uint32_t)(i - 2), 84, (uint32_t)i, 92, 72);
-    }
+    osloaderDrawBootSplash(102U);
 
     vTaskDelay(pdMS_TO_TICKS(100));
     uint32_t k = 0U, kp = 0U;
@@ -231,9 +236,9 @@ void System(void *par)
         slowDownEnable(false);
         tud_disconnect();
 
-        DisplayFillBox(32, 32, 224, 64, 128);
-        DisplayPutStr(80, 42, "USB MSC Mode", 255, 128, 16);
-        DisplayPutStr(42, 8, "Press [Views] to exit", 128, 255, 16);
+        DisplayFillBox(32, 32, 224, 64, 17);
+        DisplayPutStr(80, 41, "USB MSC Mode", 255, 17, 16);
+        DisplayPutStr(44, 8, "Press [Views] to exit", 102, 255, 16);
 
         vTaskDelay(pdMS_TO_TICKS(200));
         g_MSC_Configuration = MSC_CONF_SYS_DATA;
@@ -247,17 +252,15 @@ void System(void *par)
                 msc_stop_data_io();
 
                 if (FTL_Sync() != 0) {
-                    DisplayPutStr(56, 96, "Sync err: [Views]", 128, 255, 16);
+                    DisplayPutStr(60, 96, "Sync err: [Views]", 17, 255, 16);
                     while (portIsKeyDown(KEY_VIEWS)) {
                         vTaskDelay(pdMS_TO_TICKS(20));
                     }
                     continue;
                 }
 
-                DisplayFillBox(42, 8, 210, 24, 255);
-                DisplayFillBox(32, 32, 224, 64, 255);
-                DisplayFillBox(48, 96, 208, 112, 255);
-                DisplayFlushArea(103, 32, 152, 56, (uint8_t *)&logo, false);
+                DisplayFillBox(28, 8, 227, 112, 255);
+                osloaderDrawBootSplash(102U);
 
                 g_MSC_Configuration = MSC_CONF_OSLOADER_EDB;
                 vTaskDelay(pdMS_TO_TICKS(10));
@@ -267,18 +270,16 @@ void System(void *par)
         }
     }
 
-    for (int i = 120; i <= 150; ++i) {
-        DisplayFillBox((uint32_t)(i - 2), 84, (uint32_t)i, 92, 72);
-    }
+    DisplayFillBox(102, 72, 128, 76, 34);
 
     if (usb_maintenance || *bootAddr != 0xEF5AE0EFU || *(bootAddr + 1) != 0xFECDAFDEU) {
         slowDownEnable(false);
 
-        DisplayFillBox(32, 32, 224, 64, 128);
-        DisplayFillBox(48, 80, 208, 96, 255);
-        DisplayPutStr(54, 42, usb_maintenance ? "USB EDB Maintenance" : "No System Installed", 255, 128, 16);
+        DisplayFillBox(32, 32, 224, 64, 17);
+        DisplayFillBox(48, 68, 208, 86, 255);
+        DisplayPutStr(52, 41, usb_maintenance ? "USB EDB Maintenance" : "No System Installed", 255, 17, 16);
         if (!usb_maintenance) {
-            DisplayPutStr(56, 8, "Hold [F3] for EDB", 128, 255, 16);
+            DisplayPutStr(60, 8, "Hold [F3] for EDB", 102, 255, 16);
         }
 
         for (int i = 16; i >= 0; --i) {
@@ -300,8 +301,8 @@ void System(void *par)
                 if (portIsKeyDown(KEY_F3) && !portIsKeyDown(KEY_ON)) {
                     usb_maintenance = true;
                     DisplayFillBox(48, 8, 208, 24, 255);
-                    DisplayFillBox(32, 32, 224, 64, 128);
-                    DisplayPutStr(54, 42, "USB EDB Maintenance", 255, 128, 16);
+                    DisplayFillBox(32, 32, 224, 64, 17);
+                    DisplayPutStr(52, 41, "USB EDB Maintenance", 255, 17, 16);
                     /* Re-enumerate USB so host re-reads MODE_SENSE_6 as writable */
                     tud_disconnect();
                     vTaskDelay(pdMS_TO_TICKS(200));
@@ -313,9 +314,7 @@ void System(void *par)
         vTaskSuspend(NULL);
     }
 
-    for (int i = 150; i <= 180; ++i) {
-        DisplayFillBox((uint32_t)(i - 2), 84, (uint32_t)i, 92, 72);
-    }
+    DisplayFillBox(128, 72, 154, 76, 34);
 
     setCPUDivider(CPU_DIVIDE_NORMAL);
     bootAddr += 4;
@@ -323,9 +322,7 @@ void System(void *par)
 
     g_vm_status = VM_STATUS_RUNNING;
 
-    for (int i = 180; i <= 202; ++i) {
-        DisplayFillBox((uint32_t)(i - 2), 84, (uint32_t)i, 92, 72);
-    }
+    DisplayFillBox(154, 72, 179, 76, 34);
 
     if (pDispTask != NULL) {
         vTaskPrioritySet(pDispTask, configMAX_PRIORITIES - 4);

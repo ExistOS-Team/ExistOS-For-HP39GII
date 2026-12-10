@@ -19,7 +19,6 @@
 #include "UI_build_stamp.h"
 #include "SystemConfig.h"
 #include "crush/CrashLog.h"
-#include "ExistOSlogo.h"
 #include "filesystem/fatfs/ff.h"
 #include "SystemFs.h"
 #include "timestamp.h"
@@ -613,10 +612,10 @@ static void drawTopBar(void) {
         uidisp->draw_text_raw(rx, UI_TOPBAR_Y + 3, 8, UI_COL_WHITE, -1, ps_s);
     }
 
-    /* Left title clipped cleanly before status cluster */
+    /* Left title clipped cleanly before status cluster (y=0 aligns 12px font with 8px status) */
     int max_title_w = rx - 10;
     if (max_title_w > 16) {
-        uidisp->draw_text_clipped(5, UI_TOPBAR_Y + 2, max_title_w, 12, UI_COL_WHITE, -1, activeTopTitle());
+        uidisp->draw_text_clipped(5, UI_TOPBAR_Y, max_title_w, 12, UI_COL_WHITE, -1, activeTopTitle());
     }
 
     uidisp->resetClip();
@@ -676,7 +675,7 @@ static void drawSoftkeyBar(void) {
 
         if (labels[i] != NULL && labels[i][0] != '\0') {
             uint8_t fg = is_active ? UI_COL_WHITE : UI_COL_TEXT;
-            uidisp->draw_text_centered(x0 + 1, UI_SOFTKEY_Y + 2, w - 2, 12, fg, -1, labels[i]);
+            uidisp->draw_text_centered(x0 + 1, UI_SOFTKEY_Y + 1, w - 2, 12, fg, -1, labels[i]);
         }
     }
 
@@ -762,8 +761,8 @@ static void drawPageApps(void) {
     uidisp->beginFrame();
     uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
 
-    /* Left Hero Card: Native Modern Calc — x=6..126 (w=121), y=20..104 (h=85) */
-    const int hx = 6, hy = 20, hw = 121, hh = 85;
+    /* Left Hero Card: Native Modern Calc — x=6..125 (w=120), y=20..104 (h=85) */
+    const int hx = 6, hy = 20, hw = 120, hh = 85;
     bool hero_focus = (home_sel == 0);
     if (hero_focus) {
         uidisp->draw_round_rect(hx, hy, hw, hh, UI_COL_INK, UI_COL_WHITE);
@@ -773,10 +772,10 @@ static void drawPageApps(void) {
     }
 
     /* Modern vector function-curve emblem */
-    drawCalcHeroGraphic(hx + 18, hy + 6, 85, 42);
+    drawCalcHeroGraphic(hx + 17, hy + 6, 86, 42);
 
     /* Title & Subtitle */
-    uidisp->draw_text_centered(hx + 4, hy + 50, hw - 8, 12, UI_COL_INK, -1, "Calc");
+    uidisp->draw_text_centered(hx + 4, hy + 48, hw - 8, 12, UI_COL_INK, -1, "Calc");
     uidisp->draw_text_centered(hx + 4, hy + 62, hw - 8, 8, UI_COL_MUTED, -1, UI_APPS_SUB_CAS);
 
     /* [ENTER] pill */
@@ -790,9 +789,9 @@ static void drawPageApps(void) {
         uidisp->draw_text_centered(px, py + 2, 56, 8, UI_COL_MUTED, -1, "[ENTER]");
     }
 
-    /* Right 2x2 Quick Tiles: Files, Term, Sys, Set */
+    /* Right 2x2 Quick Tiles (uniform 6px gutters): Files, Term, Sys, Set */
     const char *tile_labels[4] = { UI_TAB_FILES, UI_TAB_TERM, UI_TAB_SYS, UI_TAB_SET };
-    const int tx_col[2] = { 134, 195 };
+    const int tx_col[2] = { 132, 194 };
     const int ty_row[2] = { 20, 65 };
     const int tw = 56, th = 40;
 
@@ -808,9 +807,9 @@ static void drawPageApps(void) {
             uidisp->draw_round_rect(tx, ty, tw, th, UI_COL_BORDER, UI_COL_SURFACE);
         }
 
-        drawMicroIcon(tx + tw / 2, ty + 12, t + 1, fg);
+        drawMicroIcon(tx + tw / 2, ty + 13, t + 1, fg);
         uidisp->setClip(tx + 2, ty + 20, tx + tw - 3, ty + th - 2);
-        uidisp->draw_text_centered(tx + 2, ty + 23, tw - 4, 12, fg, -1, tile_labels[t]);
+        uidisp->draw_text_centered(tx + 2, ty + 21, tw - 4, 12, fg, -1, tile_labels[t]);
         uidisp->resetClip();
     }
 
@@ -1232,13 +1231,13 @@ static void drawPageFiles(void) {
     uidisp->resetClip();
 
     if (!SystemFSIsMounted()) {
-        uidisp->draw_text_centered(8, UI_CONTENT_Y + 46, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, UI_FILES_NO_FS);
+        uidisp->draw_text_centered(8, UI_CONTENT_Y + 50, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, UI_FILES_NO_FS);
         uidisp->endFrame();
         return;
     }
 
     if (fm_count == 0U || fm_entries == NULL) {
-        uidisp->draw_text_centered(8, UI_CONTENT_Y + 46, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, UI_FILES_EMPTY);
+        uidisp->draw_text_centered(8, UI_CONTENT_Y + 50, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, UI_FILES_EMPTY);
         uidisp->endFrame();
         return;
     }
@@ -1281,7 +1280,7 @@ static void drawPageFiles(void) {
         int max_nw = name_right - name_x;
         if (max_nw > 12 && e.name != NULL) {
             uidisp->setClip(name_x, ry, name_right, ry + 15);
-            uidisp->draw_text_clipped(name_x, ry + 2, max_nw, 12, fg, -1, e.name);
+            uidisp->draw_text_clipped(name_x, ry + 1, max_nw, 12, fg, -1, e.name);
             uidisp->resetClip();
         }
     }
@@ -1801,9 +1800,9 @@ static void drawPageSet(void) {
         uint8_t fg = focused ? UI_COL_WHITE : UI_COL_TEXT;
         uint8_t muted = focused ? UI_COL_PILL_BG : UI_COL_MUTED;
 
-        /* Left label */
+        /* Left label (ry+2 centers 12px glyph in 17px row on exact centerline ry+8) */
         uidisp->setClip(8, ry, 140, ry + 16);
-        uidisp->draw_text_clipped(10, ry + 3, 128, 12, fg, -1, row_labels[idx]);
+        uidisp->draw_text_clipped(10, ry + 2, 128, 12, fg, -1, row_labels[idx]);
         uidisp->resetClip();
 
         /* Right control/value */
@@ -1811,7 +1810,7 @@ static void drawPageSet(void) {
         switch (idx) {
         case 0: { /* Language */
             int vw = uidisp->measure_text_px(UI_SET_LANG_VAL, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, UI_SET_LANG_VAL);
+            uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, UI_SET_LANG_VAL);
             break;
         }
         case 1: { /* Power Save */
@@ -1819,14 +1818,14 @@ static void drawPageSet(void) {
             const char *ps_val = (ps == 'S') ? UI_SET_PWR_SAVE :
                                  ((ps == 'L') ? UI_SET_PWR_LOW : UI_SET_PWR_OFF);
             int vw = uidisp->measure_text_px(ps_val, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, ps_val);
+            uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, ps_val);
             break;
         }
         case 2: { /* LCD Contrast */
             char cbuf[12];
             snprintf(cbuf, sizeof(cbuf), "%u", (unsigned)config_get_contrast());
             int vw = uidisp->measure_text_px(cbuf, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, cbuf);
+            uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, cbuf);
             break;
         }
         case 3: { /* Auto Off */
@@ -1838,7 +1837,7 @@ static void drawPageSet(void) {
                 snprintf(abuf, sizeof(abuf), "%um", (unsigned)mins);
             }
             int vw = uidisp->measure_text_px(abuf, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, abuf);
+            uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, abuf);
             break;
         }
         case 4: { /* Memory Swap */
@@ -1852,7 +1851,7 @@ static void drawPageSet(void) {
             }
             if (show_reboot) {
                 int rw = uidisp->measure_text_px(UI_SET_SWAP_REBOOT, 12);
-                uidisp->draw_text_raw(rx_end - 26 - rw, ry + 3, 12, muted, -1, UI_SET_SWAP_REBOOT);
+                uidisp->draw_text_raw(rx_end - 26 - rw, ry + 2, 12, muted, -1, UI_SET_SWAP_REBOOT);
             }
             break;
         }
@@ -1860,7 +1859,7 @@ static void drawPageSet(void) {
             int am = config_get_auto_start();
             const char *am_val = (am == AUTO_START_CALC) ? "Calc" : UI_SET_PWR_OFF;
             int vw = uidisp->measure_text_px(am_val, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 3, 12, fg, -1, am_val);
+            uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, am_val);
             break;
         }
         case 6: { /* Clock (normal or inline edit mode) */
@@ -1877,13 +1876,13 @@ static void drawPageSet(void) {
                 bool ed = (clock_edit_mode && focused && clock_edit_field == f);
                 if (ed) {
                     uidisp->draw_round_rect(cx, ry + 2, 14, 13, UI_COL_WHITE, UI_COL_WHITE);
-                    uidisp->draw_text_raw(cx + 1, ry + 3, 12, UI_COL_INK, -1, parts[f]);
+                    uidisp->draw_text_raw(cx + 1, ry + 2, 12, UI_COL_INK, -1, parts[f]);
                 } else {
-                    uidisp->draw_text_raw(cx + 1, ry + 3, 12, fg, -1, parts[f]);
+                    uidisp->draw_text_raw(cx + 1, ry + 2, 12, fg, -1, parts[f]);
                 }
                 cx += 14;
                 if (f < 2) {
-                    uidisp->draw_text_raw(cx, ry + 3, 12, muted, -1, ":");
+                    uidisp->draw_text_raw(cx, ry + 2, 12, muted, -1, ":");
                     cx += 6;
                 }
             }
@@ -1896,7 +1895,7 @@ static void drawPageSet(void) {
         {
             if ((unsigned char)UI_SET_LOCKED_OFF[0] >= 0x80U) {
                 int lw = uidisp->measure_text_px(UI_SET_LOCKED_OFF, 12);
-                uidisp->draw_text_raw(rx_end - lw, ry + 3, 12, muted, -1, UI_SET_LOCKED_OFF);
+                uidisp->draw_text_raw(rx_end - lw, ry + 2, 12, muted, -1, UI_SET_LOCKED_OFF);
             } else {
                 int lw = uidisp->measure_text_px(UI_SET_LOCKED_OFF, 8);
                 int pw = lw + 8;
@@ -1926,21 +1925,54 @@ static void drawPageSet(void) {
  * Page 5: Info (About & Key Reference)
  * ============================================================================ */
 
+static void drawDeviceEmblem(int x, int y) {
+    /* Crisp 28x30 minimalist vector graphing-calculator mark */
+    uidisp->draw_round_rect(x, y, 28, 30, UI_COL_INK, UI_COL_INK);
+    uidisp->draw_round_rect(x + 3, y + 3, 22, 11, -1, UI_COL_WHITE);
+    /* Axes + clean stepped function curve inside inner LCD */
+    uidisp->draw_hline(x + 5, x + 22, y + 9, UI_COL_BORDER);
+    uidisp->draw_vline(x + 14, y + 4, y + 12, UI_COL_BORDER);
+    uidisp->draw_line((uint32_t)(x + 5), (uint32_t)(y + 11), (uint32_t)(x + 9), (uint32_t)(y + 6), UI_COL_INK);
+    uidisp->draw_line((uint32_t)(x + 9), (uint32_t)(y + 6), (uint32_t)(x + 14), (uint32_t)(y + 8), UI_COL_INK);
+    uidisp->draw_line((uint32_t)(x + 14), (uint32_t)(y + 8), (uint32_t)(x + 18), (uint32_t)(y + 10), UI_COL_INK);
+    uidisp->draw_line((uint32_t)(x + 18), (uint32_t)(y + 10), (uint32_t)(x + 22), (uint32_t)(y + 5), UI_COL_INK);
+    /* Crisp 3x3 key grid */
+    for (int kr = 0; kr < 3; kr++) {
+        for (int kc = 0; kc < 3; kc++) {
+            uint8_t kcol = (kr == 2 && kc == 2) ? UI_COL_WHITE : UI_COL_BORDER;
+            uidisp->draw_rect(x + 4 + kc * 7, y + 16 + kr * 4, 5, 2, -1, kcol);
+        }
+    }
+}
+
+static void drawPowerSymbol(int cx, int cy) {
+    /* Crisp 21x21 monochrome IEC power icon */
+    for (int dy = -9; dy <= 9; dy++) {
+        for (int dx = -9; dx <= 9; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 >= 56 && d2 <= 90 && !(dy < 0 && dx >= -3 && dx <= 3)) {
+                uidisp->draw_point((uint32_t)(cx + dx), (uint32_t)(cy + dy), UI_COL_INK);
+            }
+        }
+    }
+    uidisp->draw_rect(cx - 1, cy - 9, 2, 9, -1, UI_COL_INK);
+}
+
 static void drawPageInfo(void) {
     if (uidisp == NULL || !uidisp->hasBuffer()) return;
 
     uidisp->beginFrame();
     uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
 
-    /* Compact header: logo + version + build time */
-    uidisp->draw_bmp((const char *)logo, 10, 19, 50, 25);
-    uidisp->draw_vline(66, 19, 44, UI_COL_BORDER);
+    /* Compact header: crisp vector calculator mark + version + build time */
+    drawDeviceEmblem(12, 18);
+    uidisp->draw_vline(48, 19, 47, UI_COL_BORDER);
 
-    uidisp->draw_text_raw(73, 18, 12, UI_COL_INK, -1, "ExistOS");
-    uidisp->draw_text_clipped(121, 21, 129, 8, UI_COL_MUTED, -1, BUILD_STAMP);
-    uidisp->draw_text_clipped(73, 31, 177, 8, UI_COL_MUTED, -1, _TIMEZ_);
-    uidisp->setClip(73, 39, 250, 54);
-    uidisp->draw_text_clipped(73, 41, 177, 8, UI_COL_TEXT, -1, UI_INFO_PROJECT);
+    uidisp->draw_text_raw(56, 17, 12, UI_COL_INK, -1, "ExistOS");
+    uidisp->draw_text_clipped(104, 20, 146, 8, UI_COL_MUTED, -1, BUILD_STAMP);
+    uidisp->draw_text_clipped(56, 30, 194, 8, UI_COL_MUTED, -1, _TIMEZ_);
+    uidisp->setClip(56, 38, 250, 52);
+    uidisp->draw_text_clipped(56, 40, 194, 8, UI_COL_TEXT, -1, UI_INFO_PROJECT);
     uidisp->resetClip();
 
     /* 2-column quick-reference shortcut card: y = 55..107 (h = 53) */
@@ -2052,9 +2084,10 @@ static void performShutdown(void) {
         if (uidisp != NULL && uidisp->hasBuffer()) {
             uidisp->beginFrame();
             uidisp->clear(UI_COL_WHITE);
-            uidisp->draw_round_rect(36, 22, 184, 82, UI_COL_BORDER, UI_COL_SURFACE);
-            uidisp->draw_bmp((const char *)logo, 103, 32, 50, 25);
-            uidisp->draw_text_centered(40, 68, 176, 12, UI_COL_INK, -1, UI_SHUTDOWN_MSG);
+            uidisp->draw_round_rect(42, 26, 176, 78, -1, UI_COL_BORDER);
+            uidisp->draw_round_rect(40, 24, 176, 78, UI_COL_INK, UI_COL_WHITE);
+            drawPowerSymbol(128, 47);
+            uidisp->draw_text_centered(46, 68, 164, 12, UI_COL_INK, -1, UI_SHUTDOWN_MSG);
             uidisp->endFrame();
         }
 
@@ -2659,7 +2692,7 @@ static void checkFS(void) {
             uidisp->beginFrame();
             uidisp->clear(UI_COL_WHITE);
             uidisp->draw_box(0, 0, LCD_PIX_W - 1, UI_TOPBAR_H - 1, -1, UI_COL_INK);
-            uidisp->draw_text_raw(6, 2, 12, UI_COL_WHITE, -1, "ExistOS Storage");
+            uidisp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, "ExistOS Storage");
 
             uidisp->draw_round_rect(8, 22, LCD_PIX_W - 16, 94, UI_COL_BORDER, UI_COL_SURFACE);
             if (can_format) {
@@ -2688,7 +2721,7 @@ static void checkFS(void) {
         uidisp->beginFrame();
         uidisp->clear(UI_COL_WHITE);
         uidisp->draw_box(0, 0, LCD_PIX_W - 1, UI_TOPBAR_H - 1, -1, UI_COL_INK);
-        uidisp->draw_text_raw(6, 2, 12, UI_COL_WHITE, -1, "ExistOS Storage");
+        uidisp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, "ExistOS Storage");
         uidisp->draw_round_rect(20, 34, LCD_PIX_W - 40, 56, UI_COL_BORDER, UI_COL_SURFACE);
         uidisp->draw_text_centered(24, 44, LCD_PIX_W - 48, 12, UI_COL_INK, -1, "Formatting...");
         uidisp->draw_text_centered(24, 64, LCD_PIX_W - 48, 16, UI_COL_TEXT, -1, UI_FS_init3);

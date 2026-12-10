@@ -566,7 +566,12 @@ public:
     void draw_char_GBK12(int x0, int y0, const uint8_t *rows, uint8_t fg, int16_t bg) {
         if (disp_buf == NULL || rows == NULL) return;
         for (int r = 0; r < 12; r++) {
-            uint16_t bits = ((uint16_t)rows[r * 2] << 8) | (uint16_t)rows[r * 2 + 1];
+            /* ui_hanzi12 glyphs occupy rows 0..10 (row 11 is blank across all glyphs);
+             * shift down 1px to rows 1..11 (center 6.0) so they align with orp_Ascii_6x12. */
+            uint16_t bits = (r > 0)
+                                ? (((uint16_t)rows[(r - 1) * 2] << 8) |
+                                   (uint16_t)rows[(r - 1) * 2 + 1])
+                                : 0U;
             for (int c = 0; c < 12; c++) {
                 if ((bits << c) & 0x8000U) {
                     buf_set(x0 + c, y0 + r, fg);
@@ -729,7 +734,7 @@ public:
         disp->draw_rect(mx + 1, my + 1, mw - 2, 16, -1, UI_COL_INK);
         if (title != NULL) {
             disp->setClip(mx + 4, my + 1, mx + mw - 5, my + 16);
-            disp->draw_text_clipped(mx + 6, my + 3, mw - 12, 12, UI_COL_WHITE, -1, title);
+            disp->draw_text_clipped(mx + 6, my + 2, mw - 12, 12, UI_COL_WHITE, -1, title);
             disp->resetClip();
         }
         if (line1 != NULL) {

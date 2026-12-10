@@ -1308,7 +1308,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st) {
 
     if (st->mode == MODE_CALC) {
         /* Right cluster: HH:MM + battery/USB */
-        int rx = LCD_PIX_W - 4;
+        int rx = LCD_PIX_W - 5;
         uint32_t sec = ll_rtc_get_sec();
         char hm[8];
         snprintf(hm, sizeof(hm), "%02lu:%02lu",
@@ -1318,7 +1318,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st) {
         rx -= hm_w;
         disp->draw_text_raw(rx, 3, 8, UI_COL_WHITE, -1, hm);
 
-        rx -= 4;
+        rx -= 6;
         uint32_t mv = ll_get_bat_voltage();
         char bat[16];
         if (mv < 400U) {
@@ -1332,12 +1332,12 @@ static void drawTopBar(UI_Display *disp, CalcState *st) {
         rx -= bat_w;
         disp->draw_text_raw(rx, 3, 8, UI_COL_PILL_BG, -1, bat);
 
-        int max_left = rx - 3;
+        int max_left = rx - 4;
 
-        /* Left title + compact status pills */
+        /* Left title + compact status pills (y=0 aligns 12px title with 8px pills/clock) */
         const char *title = L("Calc", "\xBC\xC6\xCB\xE3\xC6\xF7");
-        disp->draw_text_raw(4, 2, 12, UI_COL_WHITE, -1, title);
-        int px = 4 + disp->measure_text_px(title, 12) + 4;
+        disp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, title);
+        int px = 5 + disp->measure_text_px(title, 12) + 4;
         px = drawTopPill(disp, px, max_left, st->deg_mode ? "DEG" : "RAD",
                          UI_COL_PILL_BG, UI_COL_INK);
         px = drawTopPill(disp, px, max_left, st->approx_mode ? "DEC" : "EXACT",
@@ -1360,21 +1360,21 @@ static void drawTopBar(UI_Display *disp, CalcState *st) {
         }
     } else if (st->mode == MODE_TABLE) {
         const char *title = L("Table", "\xB1\xED\xB8\xF1");
-        disp->draw_text_raw(4, 2, 12, UI_COL_WHITE, -1, title);
+        disp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, title);
         snprintf(st->scratch, sizeof(st->scratch), "dx=%s  %s",
                  kTableStepLabels[st->table_step_idx % TABLE_STEP_COUNT],
                  st->deg_mode ? "DEG" : "RAD");
         int sw = disp->measure_text_px(st->scratch, 8);
-        disp->draw_text_raw(LCD_PIX_W - 4 - sw, 3, 8, UI_COL_PILL_BG, -1, st->scratch);
+        disp->draw_text_raw(LCD_PIX_W - 5 - sw, 3, 8, UI_COL_PILL_BG, -1, st->scratch);
     } else {
         /* Plot mode top bar */
         const char *title = L("Plot", "\xBB\xE6\xCD\xBC");
-        disp->draw_text_raw(4, 2, 12, UI_COL_WHITE, -1, title);
+        disp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, title);
 
         /* Right angle pill */
         const char *ang = st->deg_mode ? "DEG" : "RAD";
         int ang_w = disp->measure_text_px(ang, 8) + 4;
-        int rx = LCD_PIX_W - 3 - ang_w;
+        int rx = LCD_PIX_W - 4 - ang_w;
         disp->draw_round_rect(rx, 2, ang_w, 10, -1, UI_COL_PILL_BG);
         disp->draw_text_raw(rx + 2, 3, 8, UI_COL_INK, -1, ang);
 
@@ -1391,7 +1391,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st) {
             disp->draw_text_raw(rx + 2, 3, 8, UI_COL_BLACK, -1, al);
         }
 
-        int info_x = 4 + disp->measure_text_px(title, 12) + 4;
+        int info_x = 5 + disp->measure_text_px(title, 12) + 4;
         int info_w = rx - info_x - 3;
         if (info_w > 12) {
             if (st->plot_editing_fx) {
@@ -1529,7 +1529,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st) {
 
         if (labels[i] != NULL && labels[i][0] != '\0') {
             uint8_t fg = is_active ? UI_COL_WHITE : (dim_others ? UI_COL_MUTED : UI_COL_TEXT);
-            disp->draw_text_centered(x0 + 1, UI_SOFTKEY_Y + 2, w - 2, 12, fg, -1, labels[i]);
+            disp->draw_text_centered(x0 + 1, UI_SOFTKEY_Y + 1, w - 2, 12, fg, -1, labels[i]);
         }
     }
 
@@ -1629,12 +1629,13 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st) {
 
     if (st->hist_count == 0) {
         disp->draw_round_rect(8, 22, 240, 62, UI_COL_BORDER, UI_COL_SURFACE);
-        disp->draw_text_centered(12, 27, 232, 12, UI_COL_INK, -1, "ExistOS CAS");
-        disp->draw_text_centered(12, 44, 232, 8, UI_COL_MUTED, -1,
+        disp->draw_text_centered(12, 24, 232, 12, UI_COL_INK, -1, "ExistOS CAS");
+        disp->draw_hline(24, 231, 38, UI_COL_PILL_BG);
+        disp->draw_text_centered(12, 43, 232, 8, UI_COL_MUTED, -1,
                                  "diff(sin(x),x)   int(x^2,x)");
-        disp->draw_text_centered(12, 55, 232, 8, UI_COL_MUTED, -1,
+        disp->draw_text_centered(12, 54, 232, 8, UI_COL_MUTED, -1,
                                  "solve(x^2-2=0,x)   factor(x^4-1)");
-        disp->draw_text_centered(12, 69, 232, 8, UI_COL_TEXT, -1,
+        disp->draw_text_centered(12, 68, 232, 8, UI_COL_TEXT, -1,
                                  "[F1] CAS  [F2] Func  [F6] Plot");
     } else if (!st->pretty_mode) {
         bool has_sb = (st->hist_count > CALC_HIST_VISIBLE);
@@ -1673,7 +1674,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st) {
 
             int full_len = (int)strlen(st->scratch);
             int full_px = disp->measure_text_px(st->scratch, 12);
-            int res_y = card_y + 11;
+            int res_y = card_y + 10;
 
             if (full_px <= inner_w) {
                 int rx = card_x + card_w - 5 - full_px;
@@ -1945,9 +1946,9 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st) {
         }
     } else if (st->popup == POPUP_MENU) {
         const int mx = 28;
-        const int my = 16;
+        const int my = 15;
         const int mw = 200;
-        const int mh = 94;
+        const int mh = 96;
         const int vis = 6;
 
         disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
@@ -1965,12 +1966,12 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st) {
         for (int r = 0; r < vis; r++) {
             int i = scroll + r;
             if (i >= MENU_ITEM_COUNT) break;
-            int ry = my + 16 + r * 12;
+            int ry = my + 16 + r * 13;
             bool sel = (i == st->popup_sel);
             if (sel) {
-                disp->draw_round_rect(mx + 4, ry, mw - 12, 12, UI_COL_INK, UI_COL_FOCUS_BG);
+                disp->draw_round_rect(mx + 4, ry, mw - 12, 13, UI_COL_INK, UI_COL_FOCUS_BG);
             } else if ((r & 1) != 0) {
-                disp->draw_rect(mx + 4, ry, mw - 12, 12, -1, UI_COL_ALT_ROW);
+                disp->draw_rect(mx + 4, ry, mw - 12, 13, -1, UI_COL_ALT_ROW);
             }
             const char *lbl = items[i];
             if (i == 3) {
@@ -1982,7 +1983,7 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st) {
             disp->draw_text_clipped(mx + 8, ry, mw - 20, 12,
                                     sel ? UI_COL_WHITE : UI_COL_TEXT, -1, st->scratch);
         }
-        disp->draw_scrollbar(mx + mw - 6, my + 16, vis * 12, MENU_ITEM_COUNT, vis, (uint32_t)scroll);
+        disp->draw_scrollbar(mx + mw - 6, my + 16, vis * 13, MENU_ITEM_COUNT, vis, (uint32_t)scroll);
     } else if (st->popup == POPUP_CATALOG) {
         const int mx = 6;
         const int my = 15;
@@ -2132,9 +2133,9 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st) {
         }
     } else if (st->popup == POPUP_PLOT_CALC) {
         const int mx = 34;
-        const int my = 20;
+        const int my = 19;
         const int mw = 188;
-        const int mh = 81;
+        const int mh = 84;
 
         disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
         disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
@@ -2144,12 +2145,12 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st) {
 
         const char *const *items = isCn() ? kPlotCalcCn : kPlotCalcEn;
         for (int i = 0; i < PLOT_CALC_COUNT; i++) {
-            int ry = my + 16 + i * 12;
+            int ry = my + 16 + i * 13;
             bool sel = (i == st->popup_sel);
             if (sel) {
-                disp->draw_round_rect(mx + 4, ry, mw - 8, 12, UI_COL_INK, UI_COL_FOCUS_BG);
+                disp->draw_round_rect(mx + 4, ry, mw - 8, 13, UI_COL_INK, UI_COL_FOCUS_BG);
             } else if ((i & 1) != 0) {
-                disp->draw_rect(mx + 4, ry, mw - 8, 12, -1, UI_COL_ALT_ROW);
+                disp->draw_rect(mx + 4, ry, mw - 8, 13, -1, UI_COL_ALT_ROW);
             }
             snprintf(st->scratch, sizeof(st->scratch), "%d. %s", i + 1, items[i]);
             disp->draw_text_clipped(mx + 8, ry, mw - 16, 12,
