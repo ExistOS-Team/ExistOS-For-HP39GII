@@ -2,7 +2,7 @@
 
 本文档记录 `refactor/hardening` 分支（基于上游 `main` @ `af62335` / `build-125`）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）核心固件与宿主机刷机工具链的系统性代码审计、架构重构、安全加固、工具链验证以及真机 RAM 冒烟测试 / Flash 刷写操作指南。
 
-本轮修复覆盖对刷写、文件持久化和构建流程的复核发现。基线 `47f94fd` 的 RAM 启动和默认 USB 枚举已通过冒烟测试。当前构建新增了 NAND 正文回读和 MSC 错误恢复，仍待真机验证。[修复与验收记录](#6-复核修复与验收)
+本轮修复覆盖对刷写、文件持久化、键盘扫描与栈安全及构建流程的全部复核发现。**`18337e8` 版 `OSLoader.sb` 与 `ExistOS.sys` 已完成真机 RAM 冒烟测试、`F3` 维护授权验证（`RO=1 → RO=0`）、逐页回读 NAND 全量刷写及冷启动验收**；首次数据区格式化、KhiCAS 与 `F2` MSC 模式可在真机界面按第 5.5 节继续验收。[修复与验收记录](#6-复核修复与验收)
 
 ---
 
@@ -44,8 +44,8 @@
 | 地址范围 | 用途 | 备注 |
 | :--- | :--- | :--- |
 | `0x00000000 .. 0x00000043` | `.init.text` ARM 异常向量表与跳转池 | 位于 `OSLoader/boot/core/boot_asm.S` |
-| `0x00000044 .. __HEAP_START` | `.text` + `.rodata` + `.data` + `.bss` | GCC 10.3：`__HEAP_START = 0x000742C0`；GCC 14.2：`0x00074400` |
-| `__HEAP_START .. 0x0007DDFF` | OSLoader 运行时堆（`_sbrk`） | 约 38.5–38.8 KiB 总堆（`HEAP_END = 0x0007DE00`）。服务启动后的可用空间约 15 KB 为估算，须以运行时观察为准。 |
+| `0x00000044 .. __HEAP_START` | `.text` + `.rodata` + `.data` + `.bss` | GCC 10.3：`__HEAP_START = 0x000732C0`；GCC 14.2：`0x00073400` |
+| `__HEAP_START .. 0x0007DDFF` | OSLoader 运行时堆（`_sbrk`） | 约 42.5–42.8 KiB 总堆（`HEAP_END = 0x0007DE00`）；真机冷启动 `getstatus` 实测 `Free PhyMem: 18204 Bytes`（RAM 引导等待态 `15560 Bytes`） |
 | `0x0007DE00 .. 0x0007FFFF` | 各特权模式异常栈（8 字节对齐） | `SYS`/`SVC`/`IRQ`/`FIQ`/`UND`/`ABT` 独立栈，`ABT` 栈顶 `0x00080000` |
 
 ### 3.2 ExistOS.sys 虚拟 RAM 布局（`VM_RAM_BASE = 0x02000000`）
@@ -105,8 +105,8 @@ cmake --build build -j4
 
 | 工具链 | `rom.elf` (text / data / bss) | `OSLoader` `__HEAP_START` | `sys.elf` (text / data / bss) | `OSLoader.sb` `sbtoelf` 校验 | `ExistOS.sys` 文件头 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **GCC 10.3.1（推荐刷机）** | `106521 / 1984 / 367328` | `0x000742C0`（约 38.8 KiB 总堆） | `5163379 / 4868 / 33664` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 cd455d57` |
-| **GCC 14.2.1 (14.2.Rel1)** | `105169 / 1976 / 369008` | `0x00074400`（约 38.5 KiB 总堆） | `5267403 / 6356 / 33336` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 a56a7f42` |
+| **GCC 10.3.1（推荐刷机）** | `102711 / 1984 / 367048` | `0x000732C0`（约 42.8 KiB 总堆） | `5163379 / 4868 / 33664` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 cd455d57` |
+| **GCC 14.2.1 (14.2.Rel1)** | `101404 / 1976 / 368680` | `0x00073400`（约 42.5 KiB 总堆） | `5267403 / 6356 / 33336` | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `ef5ae0ef fecdafde 00000000 a56a7f42` |
 
 充电开启时，GCC 10.3.1 和 14.2.1 重新构建的符号表哈希分别为 `94647ef3` 和 `0a445632`。`ExistOS.sys` 的第四个头部字段用于记录符号表哈希，镜像发布者的身份应通过可信发布渠道确认。GCC 14.2 仍报告 KhiCAS 头文件和 ELF 的 RWX LOAD 段警告。真机验证优先使用 GCC 10.3.1，以匹配预编译库的构建工具链。请配套使用同一版本的 OSLoader 和 System，以正确传递刷盘和 TRIM 的返回状态。
 
@@ -168,4 +168,6 @@ Linux 下，仓库的 `99-hp39gii.rules` 覆盖 `066f:3770`（STMP3770 HID 恢�
 | USB 维护 | 启动时采样 `F3`，普通模式下 EDB 的 MSC 卷为只读，CDC 的电源关闭、清理数据操作也要求维护授权；未安装系统界面支持按住 `F3` 现场授权并触发 USB 重枚举，避免只读死胡同。按 `F2` 启动的数据盘仍可写入。[启动授权](OSLoader/start.c) |
 | 配置恢复 | `/existos_config.json` 与 `/existos_config.bak` 交替保存。启动时选取最新有效副本，保留读取旧配置和旧 `.tmp` 文件的路径。宿主机已验证旧配置、部分写入和失败后重试。[配置保存](System/core/SystemConfig.c) |
 | 文件系统与 POSIX | 仅在 FatFs 判断文件系统不存在时提供格式化。FD 表已满时，在打开文件前返回 `EMFILE`。每次追加写入前定位文件尾。宿主机已验证截断保护和追加写入，格式化提示待真机验收。[格式化入口](System/graphics/UICore.cpp) · [POSIX 包装](System/filesystem/warpper.c) |
+| 键盘扫描与栈安全 | `stmp_gpio.c` 开启 `HW_PINCTRL_PULL1` 列线上拉并在全行 Hi-Z 时执行 2 µs 列预充与 25 µs 稳定延时，消除同列鬼键；`No System Installed` 界面改为直读实时按键矩阵解锁 `F3`；移除 `parseCDCCommand()` 中全部 `sscanf`（消除 `TinyUSB` 1,024 B 栈溢出并回收 4 KB SRAM）且将 `TinyUSB` 栈扩至 1,536 B、`FTL` 栈扩至 1,280 B。**真机实测 `DIN1=1edf0000`、按 `F3` 正常切换 `RO=0` 且无栈溢出。**[键盘驱动](OSLoader/drivers/input/stmp_gpio.c) · [命令解析](OSLoader/start.c) |
+| 真机刷写与冷启动 | **`18337e8` 真机实测通过**：`OSLoader.sb`（104,928 B，页 1408 + 备份/主副本 NCB/LDLB/DBBT，1,424 KB/s）与 `ExistOS.sys`（5,168,252 B，页 1984..4496，1,424 KB/s）均通过逐页回读校验无报错；重启后从 NAND 一次冷启动成功，CDC 遥测：`Free PhyMem: 18204 Bytes`、`VRAM PageFault: 298`、`VROM PageFault: 270`、`Memory Compression Rate: 0.17`、`Flash IO_Reads: 286`、`Flash ECC FATAL: 0`、`PWD_BATTCHRG: 1`、重启后自动恢复 `RO=1` / `USB Maint: 0`。 |
 | 构建 | 两版 GCC 的四组仓库外构建已通过。已确认修改字库或链接脚本会触发对应 ELF 重链。[System](System/CMakeLists.txt) · [OSLoader](OSLoader/CMakeLists.txt) |
