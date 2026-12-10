@@ -21,6 +21,44 @@ void key_register_notify(TaskHandle_t task) {
     (void)xQueueSend(KeyCheckList, &task, 0);
 }
 
+#define VM_KEY_FIFO_SIZE (32U)
+#define VM_KEY_FIFO_MASK (VM_KEY_FIFO_SIZE - 1U)
+
+static volatile uint32_t vm_key_fifo[VM_KEY_FIFO_SIZE];
+static volatile uint32_t vm_key_fifo_head = 0U;
+static volatile uint32_t vm_key_fifo_tail = 0U;
+static volatile bool g_on_combo_active = false;
+
+static void vm_key_fifo_push(uint32_t kval) {
+    taskENTER_CRITICAL();
+    uint32_t head = vm_key_fifo_head;
+    uint32_t next_head = (head + 1U) & VM_KEY_FIFO_MASK;
+    if (next_head == vm_key_fifo_tail) {
+        /* FIFO full: drop oldest entry and keep newest */
+        vm_key_fifo_tail = (vm_key_fifo_tail + 1U) & VM_KEY_FIFO_MASK;
+    }
+    vm_key_fifo[head] = kval;
+    vm_key_fifo_head = next_head;
+    taskEXIT_CRITICAL();
+}
+
+uint32_t key_vm_fifo_pop(void) {
+    uint32_t tail = vm_key_fifo_tail;
+    if (tail == vm_key_fifo_head) {
+        return 0xFFFFFFFFU;
+    }
+    uint32_t kval = vm_key_fifo[tail];
+    vm_key_fifo_tail = (tail + 1U) & VM_KEY_FIFO_MASK;
+    return kval;
+}
+
+bool key_vm_is_down(uint32_t key) {
+    if (g_on_combo_active || (key > (uint32_t)KEY_ON)) {
+        return false;
+    }
+    return portIsKeyDown((Keys_t)key);
+}
+
 QueueHandle_t keyQueue = NULL;
 
 uint32_t ck = 0, cp = 0;
@@ -49,14 +87,18 @@ void key_task_capt(void) {
                 state = 1;
             }
             g_latest_key_status = kval;
+            vm_key_fifo_push(kval);
             break;
 
         case 1:
             if ((ck == KEY_ON) && !cp) {
+                uint32_t on_up = (0U << 16) | (uint32_t)KEY_ON;
                 state = 0;
                 capt_ck = 0;
-                g_latest_key_status = (0U << 16) | (uint32_t)KEY_ON;
+                g_latest_key_status = on_up;
+                vm_key_fifo_push(on_up);
             } else if (ck != KEY_ON && cp) {
+                g_on_combo_active = true;
                 state = 2;
                 capt_ck = (int)ck;
                 capt_ON_Key(capt_ck, 1);
@@ -67,6 +109,7 @@ void key_task_capt(void) {
             if (cp == 0U) {
                 capt_ON_Key(capt_ck, 0);
                 capt_ck = 0;
+                g_on_combo_active = false;
                 state = 0;
             }
             break;
@@ -74,6 +117,7 @@ void key_task_capt(void) {
         default:
             state = 0;
             capt_ck = 0;
+            g_on_combo_active = false;
             break;
         }
     }
@@ -98,22 +142,22 @@ void key_task(void) {
     }
 
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(20));
+        vTaskDelay(pdMS_TO_TICKS(10));
         portKeyScan();
-        k = portGetChangedKey();
-        if ((uint32_t)k == 255U) {
-            continue;
-        }
 
-        press = portIsKeyDown(k) ? 1U : 0U;
-        key_notify = ((uint32_t)press << 16) | ((uint32_t)k & 0xFFFFU);
+        while ((uint32_t)(k = portGetChangedKey()) != 255U) {
+            press = portIsKeyDown(k) ? 1U : 0U;
+            key_notify = ((uint32_t)press << 16) | ((uint32_t)k & 0xFFFFU);
 
-        if (keyQueue != NULL && capt_created == pdPASS) {
-            if (xQueueSend(keyQueue, &key_notify, pdMS_TO_TICKS(50)) != pdTRUE) {
+            if (keyQueue != NULL && capt_created == pdPASS) {
+                if (xQueueSend(keyQueue, &key_notify, pdMS_TO_TICKS(50)) != pdTRUE) {
+                    g_latest_key_status = key_notify;
+                    vm_key_fifo_push(key_notify);
+                }
+            } else {
                 g_latest_key_status = key_notify;
+                vm_key_fifo_push(key_notify);
             }
-        } else {
-            g_latest_key_status = key_notify;
         }
     }
 }

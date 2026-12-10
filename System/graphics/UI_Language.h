@@ -1,4 +1,5 @@
 #pragma once
+
 #include "UI_Chinese.h"
 #include "UI_English.h"
 
@@ -6,39 +7,62 @@
 extern "C" {
 #endif
 
-extern const char *MAIN_WIN_TITLE;
-extern const char *MAIN_WIN_FKEY_BAR;
-extern const char *MAIN_WIN_FKEY_BAR2;
-extern const char *MAIN_WIN_FKEY_BARFILE;
+extern const char *UI_APP_TITLE;
+
+extern const char *UI_TAB_APPS;
+extern const char *UI_TAB_FILES;
+extern const char *UI_TAB_TERM;
+extern const char *UI_TAB_SYS;
+extern const char *UI_TAB_SET;
+extern const char *UI_TAB_INFO;
+
+extern const char *UI_SK_TOP;
+extern const char *UI_SK_PGUP;
+extern const char *UI_SK_PGDN;
+extern const char *UI_SK_BACK;
+extern const char *UI_SK_DONE;
 
 extern const char *UI_Yes;
 extern const char *UI_No;
 
-extern const char *UI_TEMPERRATURE;
-extern const char *UI_MEMUSE;
-extern const char *UI_BATTERY;
-extern const char *UI_CHARGING;
-extern const char *UI_TIME;
+extern const char *UI_APPS_SUB_CAS;
 
-extern const char *UI_Power_Save_Mode;
-extern const char *UI_Enable_Charge;
+extern const char *UI_FILES_ITEMS;
+extern const char *UI_FILES_EMPTY;
+extern const char *UI_FILES_NO_FS;
+extern const char *UI_DEL_FILE_TITLE;
+extern const char *UI_DEL_DIR_TITLE;
+extern const char *UI_DEL_CONFIRM_HINT;
+extern const char *UI_WAIT_TEXT;
+extern const char *UI_VIEWER_EMPTY;
+extern const char *UI_VIEWER_ERR;
 
-extern const char *UI_LANGUAGE;
+extern const char *UI_SYS_RAM;
+extern const char *UI_SYS_ZRAM;
+extern const char *UI_SYS_DISK;
+extern const char *UI_SYS_CPU;
+extern const char *UI_SYS_TEMP;
+extern const char *UI_SYS_BATT;
+extern const char *UI_SYS_HEAP;
 
-extern const char *UI_Hours;
-extern const char *UI_Minutes;
-extern const char *UI_Seconds;
+extern const char *UI_SET_LANG;
+extern const char *UI_SET_LANG_VAL;
+extern const char *UI_SET_PWR;
+extern const char *UI_SET_PWR_OFF;
+extern const char *UI_SET_PWR_SAVE;
+extern const char *UI_SET_PWR_LOW;
+extern const char *UI_SET_SWAP;
+extern const char *UI_SET_SWAP_REBOOT;
+extern const char *UI_SET_AUTO_CAS;
+extern const char *UI_SET_CLOCK;
+extern const char *UI_SET_CHARGE;
+extern const char *UI_SET_LOCKED_OFF;
 
-extern const char *UI_Storage_Space;
-extern const char *UI_ONF5Format;
+extern const char *UI_SHUTDOWN_MSG;
+extern const char *UI_SYNC_FAIL_MSG;
+extern const char *UI_RETRY_CANCEL;
 
-extern const char *UI_PhyMem;
-extern const char *UI_Allocate_Mem;
-extern const char *UI_Compression_rate;
-
-extern const char *UI_SRAM_Heap_Pre_Allocated;
-extern const char *UI_Swap_Heap_Pre_Allocated;
-extern const char *UI_Enable_Mem_Swap;
+extern const char *UI_INFO_PROJECT;
 
 #ifdef __cplusplus
 }

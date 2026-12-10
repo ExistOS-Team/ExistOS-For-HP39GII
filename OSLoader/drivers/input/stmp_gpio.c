@@ -21,8 +21,6 @@
 volatile uint8_t key_matrix[5][11] = {0};
 uint8_t key_matrix_last[5][11] = {0};
 
-volatile Keys_t ChangedKey = (Keys_t)255;
-
 static void release_all_row_lines(void) {
     /* Keep all unselected keypad row lines Hi-Z (input) to prevent push-pull shorts */
     HW_PINCTRL_DOE0_CLR(KBD_ROW_BANK0_MASK);
@@ -165,23 +163,23 @@ static unsigned int read_col_from_din1(uint32_t din1, int col_line) {
 }
 
 Keys_t portGetChangedKey(void) {
-    Keys_t ret;
-    uint32_t k = (uint32_t)ChangedKey;
-    if (k == 255U) {
-        return (Keys_t)255;
+    for (uint32_t y = 0U; y < 10U; y++) {
+        for (uint32_t x = 0U; x < KBD_COLS; x++) {
+            uint8_t cur = key_matrix[x][y];
+            if (cur != key_matrix_last[x][y]) {
+                key_matrix_last[x][y] = cur;
+                return (Keys_t)((y << 3) + x);
+            }
+        }
     }
 
-    uint32_t col = k % 8U;
-    uint32_t row = k >> 3;
-    if (col < KBD_COLS && row < KBD_ROWS) {
-        key_matrix_last[col][row] = key_matrix[col][row];
-        ret = (Keys_t)k;
-    } else {
-        ret = (Keys_t)255;
+    uint8_t on_cur = key_matrix[0][10];
+    if (on_cur != key_matrix_last[0][10]) {
+        key_matrix_last[0][10] = on_cur;
+        return (Keys_t)((10U << 3) + 0U);
     }
 
-    ChangedKey = (Keys_t)255;
-    return ret;
+    return (Keys_t)255;
 }
 
 bool portIsKeyDown(Keys_t key) {
@@ -202,11 +200,6 @@ void portKeyScan(void) {
         for (int x = 0; x < 5; x++) {
             uint8_t pressed = (uint8_t)(!read_col_from_din1(din1, x));
             key_matrix[x][y] = pressed;
-            if (key_matrix_last[x][y] != pressed) {
-                if ((uint32_t)ChangedKey == 255U) {
-                    ChangedKey = (Keys_t)((y << 3) + x);
-                }
-            }
         }
     }
 
@@ -215,10 +208,4 @@ void portKeyScan(void) {
 
     uint8_t on_pressed = (uint8_t)((BF_RD(PINCTRL_DIN0, DIN) >> 14) & 1U);
     key_matrix[0][10] = on_pressed;
-
-    if (key_matrix_last[0][10] != on_pressed) {
-        if ((uint32_t)ChangedKey == 255U) {
-            ChangedKey = (Keys_t)((10 << 3) + 0);
-        }
-    }
 }

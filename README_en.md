@@ -2,6 +2,8 @@
 
 # [ExistOS-For-HP39GII](https://github.com/Repeerc/LibreCalc-For-HP39GII)
 
+> **`refactor/hardening` branch** covers OSLoader, System, modern grayscale UI & low-latency keypad/display pipeline, KhiCAS static-stack anti-fragmentation hardening, and host tools. Verified on GCC 10.3.1 & 14.2.1 and real HP 39gII hardware. USB charging is disabled at compile time by default (`-DEXISTOS_ENABLE_USB_CHARGING=OFF`). Hold `F3` at boot to enter EDB maintenance mode before flashing. See [HARDENING_GUIDE.md](./HARDENING_GUIDE.md).
+
 An open source HP39GII firmware project
 
 ## Project Overview

@@ -115,6 +115,7 @@ void config_reset_to_default(void) {
     g_config.charging = false;
     g_config.enable_mem_swap = DEFAULT_ENABLE_MEM_SWAP;
     g_config.mem_swap = false;
+    g_config.auto_khicas = DEFAULT_AUTO_KHICAS;
     g_config.dirty = false;
     config_unlock();
 }
@@ -174,6 +175,7 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
     }
 
     unsigned fields = 0;
+    unsigned core_fields = 0;
     if (find_json_value(json, "language", value, sizeof(value)) == 0) {
         char *end = NULL;
         long language = strtol(value, &end, 10);
@@ -183,6 +185,7 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
         config->language = (language == UI_LANG_EN || language == UI_LANG_CN)
                                ? (int)language : DEFAULT_LANGUAGE;
         ++fields;
+        ++core_fields;
     }
     if (find_json_value(json, "power_save", value, sizeof(value)) == 0) {
         if (value[0] == '\0' || value[1] != '\0') {
@@ -191,6 +194,7 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
         char mode = value[0];
         config->power_save = (mode == ' ' || mode == 'S' || mode == 'L') ? mode : DEFAULT_POWER_SAVE;
         ++fields;
+        ++core_fields;
     }
     if (find_json_value(json, "enable_charge", value, sizeof(value)) == 0) {
         if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
@@ -198,6 +202,7 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
         }
         config->enable_charge = CONFIG_ENABLE_USB_CHARGING && strcmp(value, "true") == 0;
         ++fields;
+        ++core_fields;
     }
     if (find_json_value(json, "enable_mem_swap", value, sizeof(value)) == 0) {
         if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
@@ -205,10 +210,21 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
         }
         config->enable_mem_swap = strcmp(value, "true") == 0;
         ++fields;
+        ++core_fields;
+    }
+    if (find_json_value(json, "auto_khicas", value, sizeof(value)) == 0) {
+        if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
+            return FR_INVALID_OBJECT;
+        }
+        config->auto_khicas = strcmp(value, "true") == 0;
+        ++fields;
+    } else if (strstr(json, "\"auto_khicas\"") != NULL) {
+        return FR_INVALID_OBJECT;
     }
 
-    /* Legacy files may omit settings. A versioned file must be complete. */
-    return fields != 0 && (!versioned || fields == 4) ? FR_OK : FR_INVALID_OBJECT;
+    /* Legacy files may omit settings. Versioned files must contain the 4 core fields
+     * (auto_khicas is optional for full backward compatibility with 4-field configs). */
+    return fields != 0 && (!versioned || (core_fields == 4 && fields >= 4)) ? FR_OK : FR_INVALID_OBJECT;
 }
 
 static const char *const config_slots[] = {CONFIG_FILE_PATH, CONFIG_BACKUP_FILE_PATH};
@@ -295,13 +311,15 @@ void config_save(void) {
         "  \"language\": %d,\n"
         "  \"power_save\": \"%c\",\n"
         "  \"enable_charge\": %s,\n"
-        "  \"enable_mem_swap\": %s\n"
+        "  \"enable_mem_swap\": %s,\n"
+        "  \"auto_khicas\": %s\n"
         "}\n",
         generation + 1U,
         g_config.language,
         g_config.power_save,
         persist_charge ? "true" : "false",
-        g_config.enable_mem_swap ? "true" : "false"
+        g_config.enable_mem_swap ? "true" : "false",
+        g_config.auto_khicas ? "true" : "false"
     );
 
     if (json_len <= 0 || (size_t)json_len >= sizeof(g_config_io_buf)) {
@@ -453,6 +471,27 @@ void config_set_enable_mem_swap(bool enable) {
     config_lock();
     if (g_config.enable_mem_swap != enable) {
         g_config.enable_mem_swap = enable;
+        g_config.dirty = true;
+        changed = true;
+    }
+    config_unlock();
+    if (changed) {
+        config_save();
+    }
+}
+
+bool config_get_auto_khicas(void) {
+    config_lock();
+    bool v = g_config.auto_khicas;
+    config_unlock();
+    return v;
+}
+
+void config_set_auto_khicas(bool enable) {
+    bool changed = false;
+    config_lock();
+    if (g_config.auto_khicas != enable) {
+        g_config.auto_khicas = enable;
         g_config.dirty = true;
         changed = true;
     }

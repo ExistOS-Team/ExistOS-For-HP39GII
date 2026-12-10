@@ -164,6 +164,13 @@ uint32_t getHeapAllocateSize(void) {
     return (uint32_t)info.uordblks;
 }
 
+size_t getTotalHeapCapacity(void) {
+    uintptr_t heap_base = (uintptr_t)&__HEAP_START;
+    uintptr_t onchip_limit = (uintptr_t)RAM_BASE + (uintptr_t)OnChipMemorySize;
+    size_t onchip_cap = (onchip_limit > heap_base) ? (size_t)(onchip_limit - heap_base) : 0U;
+    return onchip_cap + (size_t)SwapMemorySize;
+}
+
 uint32_t getHeapAddr(void) {
     return (uint32_t)(uintptr_t)heap;
 }

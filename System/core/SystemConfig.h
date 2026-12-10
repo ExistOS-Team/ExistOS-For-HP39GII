@@ -15,29 +15,31 @@ extern "C" {
 
 // 配置项默认值
 #define DEFAULT_LANGUAGE        UI_LANG_EN
-#define DEFAULT_POWER_SAVE      ' '  // ' ' = 关闭, 'S' = 低功耗, 'L' = 超低功耗
+#define DEFAULT_POWER_SAVE      ' '  // ' ' = off, 'S' = save, 'L' = low power
 #define DEFAULT_ENABLE_CHARGE   false
 #define DEFAULT_ENABLE_MEM_SWAP false
+#define DEFAULT_AUTO_KHICAS     false
 
-// 系统配置结构体
+// System configuration structure
 typedef struct {
-    int language;           // 语言设置 (0=英文, 1=中文)
-    char power_save;        // 电源节省模式 (' ' = 关闭, 'S' = 低功耗, 'L' = 超低功耗)
-    bool enable_charge;     // 是否启用充电
-    bool charging;          // 充电状态 (运行期状态，不落盘)
-    bool enable_mem_swap;   // 是否启用内存交换
-    bool mem_swap;          // 内存交换状态
-    bool dirty;             // 配置是否已修改但未保存
+    int language;           // Language (0=EN, 1=CN)
+    char power_save;        // Power save mode (' ' = off, 'S' = save, 'L' = low)
+    bool enable_charge;     // USB charging enable (locked false when CONFIG_ENABLE_USB_CHARGING==0)
+    bool charging;          // Runtime charging state (not persisted)
+    bool enable_mem_swap;   // Enable memory swap
+    bool mem_swap;          // Runtime memory swap status
+    bool auto_khicas;       // Auto-launch KhiCAS on boot
+    bool dirty;             // Modified since last save
 } SystemConfig;
 
-// 配置管理函数
+// Config management
 void config_init(void);
 void config_load(void);
 void config_save(void);
 void config_reset_to_default(void);
 SystemConfig *config_get(void);
 
-// 获取和设置特定配置项的函数
+// Config accessors
 int config_get_language(void);
 void config_set_language(int lang);
 char config_get_power_save(void);
@@ -48,6 +50,8 @@ bool config_get_charging(void);
 void config_set_charging(bool charging);
 bool config_get_enable_mem_swap(void);
 void config_set_enable_mem_swap(bool enable);
+bool config_get_auto_khicas(void);
+void config_set_auto_khicas(bool enable);
 
 #ifdef __cplusplus
 }

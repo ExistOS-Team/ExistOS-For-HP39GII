@@ -32,7 +32,7 @@ typedef enum {
 typedef struct DisplayOpaQueue_t {
     DispOpa opa;
     uint32_t parNum;
-    uint32_t *pars;
+    uint32_t pars[6];
 } DisplayOpaQueue_t;
 
 QueueHandle_t DisplayOpaQueue;
@@ -52,10 +52,9 @@ void DisplayClean(void) {
     if (DisplayOpaQueue == NULL) {
         return;
     }
-    DisplayOpaQueue_t opa;
+    DisplayOpaQueue_t opa = {0};
     opa.opa = DISPOPA_CLEAN;
     opa.parNum = 0;
-    opa.pars = NULL;
     (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
 }
 
@@ -81,25 +80,15 @@ void DisplayReadArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32_
     }
 
     DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(6U * sizeof(uint32_t));
-    if (pars == NULL) {
-        if (fin != NULL) {
-            *(volatile bool *)fin = true;
-        }
-        return;
-    }
-
-    pars[0] = x_start;
-    pars[1] = y_start;
-    pars[2] = x_end;
-    pars[3] = y_end;
-    pars[4] = (uint32_t)buf;
-    pars[5] = (uint32_t)fin;
     opa.opa = DISPOPA_READ_VRAM;
     opa.parNum = 6;
-    opa.pars = pars;
+    opa.pars[0] = x_start;
+    opa.pars[1] = y_start;
+    opa.pars[2] = x_end;
+    opa.pars[3] = y_end;
+    opa.pars[4] = (uint32_t)buf;
+    opa.pars[5] = (uint32_t)fin;
     if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        vPortFree(pars);
         if (fin != NULL) {
             *(volatile bool *)fin = true;
         }
@@ -112,28 +101,21 @@ void DisplayFlushArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32
     }
 
     DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(6U * sizeof(uint32_t));
-    if (pars == NULL) {
-        return;
-    }
-
-    pars[0] = x_start;
-    pars[1] = y_start;
-    pars[2] = x_end;
-    pars[3] = y_end;
-    pars[4] = (uint32_t)buf;
-    if (block) {
-        (void)ulTaskNotifyTake(pdTRUE, 0);
-        pars[5] = (uint32_t)xTaskGetCurrentTaskHandle();
-    } else {
-        pars[5] = 0U;
-    }
-
     opa.opa = DISPOPA_FLUSH_AREA;
     opa.parNum = 6;
-    opa.pars = pars;
+    opa.pars[0] = x_start;
+    opa.pars[1] = y_start;
+    opa.pars[2] = x_end;
+    opa.pars[3] = y_end;
+    opa.pars[4] = (uint32_t)buf;
+    if (block) {
+        (void)ulTaskNotifyTake(pdTRUE, 0);
+        opa.pars[5] = (uint32_t)xTaskGetCurrentTaskHandle();
+    } else {
+        opa.pars[5] = 0U;
+    }
+
     if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        vPortFree(pars);
         return;
     }
 
@@ -148,22 +130,15 @@ void DisplayPutChar(uint32_t x, uint32_t y, char c, uint8_t fg, uint8_t bg, uint
     }
 
     DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(6U * sizeof(uint32_t));
-    if (pars == NULL) {
-        return;
-    }
-    pars[0] = x;
-    pars[1] = y;
-    pars[2] = (uint32_t)(unsigned char)c;
-    pars[3] = fg;
-    pars[4] = bg;
-    pars[5] = fontSize;
     opa.opa = DISPOPA_PUT_CHAR;
     opa.parNum = 6;
-    opa.pars = pars;
-    if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        vPortFree(pars);
-    }
+    opa.pars[0] = x;
+    opa.pars[1] = y;
+    opa.pars[2] = (uint32_t)(unsigned char)c;
+    opa.pars[3] = fg;
+    opa.pars[4] = bg;
+    opa.pars[5] = fontSize;
+    (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
 }
 
 bool DisplayPutStr(uint32_t x, uint32_t y, char *s, uint8_t fg, uint8_t bg, uint8_t fontSize) {
@@ -176,32 +151,23 @@ bool DisplayPutStr(uint32_t x, uint32_t y, char *s, uint8_t fg, uint8_t bg, uint
         return true;
     }
 
-    DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(6U * sizeof(uint32_t));
-    if (pars == NULL) {
-        return false;
-    }
-
     char *str = pvPortMalloc(str_len + 1U);
     if (str == NULL) {
-        vPortFree(pars);
         return false;
     }
     memcpy(str, s, str_len + 1U);
 
-    pars[0] = x;
-    pars[1] = y;
-    pars[2] = (uint32_t)str;
-    pars[3] = fg;
-    pars[4] = bg;
-    pars[5] = fontSize;
-
+    DisplayOpaQueue_t opa;
     opa.opa = DISPOPA_PUT_STR;
     opa.parNum = 6;
-    opa.pars = pars;
+    opa.pars[0] = x;
+    opa.pars[1] = y;
+    opa.pars[2] = (uint32_t)str;
+    opa.pars[3] = fg;
+    opa.pars[4] = bg;
+    opa.pars[5] = fontSize;
     if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
         vPortFree(str);
-        vPortFree(pars);
         return false;
     }
 
@@ -213,21 +179,14 @@ void DisplayHLine(uint32_t x0, uint32_t x1, uint32_t y, uint8_t c) {
         return;
     }
 
-    DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(4U * sizeof(uint32_t));
-    if (pars == NULL) {
-        return;
-    }
-    pars[0] = x0;
-    pars[1] = x1;
-    pars[2] = y;
-    pars[3] = c;
+    DisplayOpaQueue_t opa = {0};
     opa.opa = DISPOPA_HLINE;
     opa.parNum = 4;
-    opa.pars = pars;
-    if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        vPortFree(pars);
-    }
+    opa.pars[0] = x0;
+    opa.pars[1] = x1;
+    opa.pars[2] = y;
+    opa.pars[3] = c;
+    (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
 }
 
 void DisplayVLine(uint32_t y0, uint32_t y1, uint32_t x, uint8_t c) {
@@ -235,21 +194,14 @@ void DisplayVLine(uint32_t y0, uint32_t y1, uint32_t x, uint8_t c) {
         return;
     }
 
-    DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(4U * sizeof(uint32_t));
-    if (pars == NULL) {
-        return;
-    }
-    pars[0] = y0;
-    pars[1] = y1;
-    pars[2] = x;
-    pars[3] = c;
+    DisplayOpaQueue_t opa = {0};
     opa.opa = DISPOPA_VLINE;
     opa.parNum = 4;
-    opa.pars = pars;
-    if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        vPortFree(pars);
-    }
+    opa.pars[0] = y0;
+    opa.pars[1] = y1;
+    opa.pars[2] = x;
+    opa.pars[3] = c;
+    (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
 }
 
 void DisplayBoxBlock(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t c) {
@@ -258,23 +210,16 @@ void DisplayBoxBlock(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t
     }
 
     DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(6U * sizeof(uint32_t));
-    if (pars == NULL) {
-        return;
-    }
-
     (void)ulTaskNotifyTake(pdTRUE, 0);
-    pars[0] = x0;
-    pars[1] = y0;
-    pars[2] = x1;
-    pars[3] = y1;
-    pars[4] = c;
-    pars[5] = (uint32_t)xTaskGetCurrentTaskHandle();
     opa.opa = DISPOPA_BOX;
     opa.parNum = 6;
-    opa.pars = pars;
+    opa.pars[0] = x0;
+    opa.pars[1] = y0;
+    opa.pars[2] = x1;
+    opa.pars[3] = y1;
+    opa.pars[4] = c;
+    opa.pars[5] = (uint32_t)xTaskGetCurrentTaskHandle();
     if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        vPortFree(pars);
         return;
     }
 
@@ -287,22 +232,15 @@ void DisplayBox(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t c) {
     }
 
     DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(6U * sizeof(uint32_t));
-    if (pars == NULL) {
-        return;
-    }
-    pars[0] = x0;
-    pars[1] = y0;
-    pars[2] = x1;
-    pars[3] = y1;
-    pars[4] = c;
-    pars[5] = 0U;
     opa.opa = DISPOPA_BOX;
     opa.parNum = 6;
-    opa.pars = pars;
-    if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        vPortFree(pars);
-    }
+    opa.pars[0] = x0;
+    opa.pars[1] = y0;
+    opa.pars[2] = x1;
+    opa.pars[3] = y1;
+    opa.pars[4] = c;
+    opa.pars[5] = 0U;
+    (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
 }
 
 void DisplayFillBoxBlock(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t c) {
@@ -311,23 +249,16 @@ void DisplayFillBoxBlock(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uin
     }
 
     DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(6U * sizeof(uint32_t));
-    if (pars == NULL) {
-        return;
-    }
-
     (void)ulTaskNotifyTake(pdTRUE, 0);
-    pars[0] = x0;
-    pars[1] = y0;
-    pars[2] = x1;
-    pars[3] = y1;
-    pars[4] = c;
-    pars[5] = (uint32_t)xTaskGetCurrentTaskHandle();
     opa.opa = DISPOPA_FILL_BOX;
     opa.parNum = 6;
-    opa.pars = pars;
+    opa.pars[0] = x0;
+    opa.pars[1] = y0;
+    opa.pars[2] = x1;
+    opa.pars[3] = y1;
+    opa.pars[4] = c;
+    opa.pars[5] = (uint32_t)xTaskGetCurrentTaskHandle();
     if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        vPortFree(pars);
         return;
     }
 
@@ -340,22 +271,15 @@ void DisplayFillBox(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t 
     }
 
     DisplayOpaQueue_t opa;
-    uint32_t *pars = pvPortMalloc(6U * sizeof(uint32_t));
-    if (pars == NULL) {
-        return;
-    }
-    pars[0] = x0;
-    pars[1] = y0;
-    pars[2] = x1;
-    pars[3] = y1;
-    pars[4] = c;
-    pars[5] = 0U;
     opa.opa = DISPOPA_FILL_BOX;
     opa.parNum = 6;
-    opa.pars = pars;
-    if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        vPortFree(pars);
-    }
+    opa.pars[0] = x0;
+    opa.pars[1] = y0;
+    opa.pars[2] = x1;
+    opa.pars[3] = y1;
+    opa.pars[4] = c;
+    opa.pars[5] = 0U;
+    (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
 }
 
 void DisplaySetIndicate(int Indicate, int batInd) {
@@ -414,9 +338,6 @@ void DisplayTask(void) {
                 break;
 
             case DISPOPA_FLUSH_AREA: {
-                if (curOpa.pars == NULL) {
-                    break;
-                }
                 uint32_t x_start = curOpa.pars[0];
                 uint32_t y_start = curOpa.pars[1];
                 uint32_t x_end = curOpa.pars[2];
@@ -428,16 +349,12 @@ void DisplayTask(void) {
                     portDispFlushAreaBuf(x_start, y_start, x_end, y_end, buf);
                 }
 
-                vPortFree(curOpa.pars);
                 if (waiter != NULL) {
                     xTaskNotifyGive(waiter);
                 }
             } break;
 
             case DISPOPA_PUT_CHAR: {
-                if (curOpa.pars == NULL) {
-                    break;
-                }
                 if (curOpa.parNum == 6U) {
                     uint32_t x = curOpa.pars[0];
                     uint32_t y = curOpa.pars[1];
@@ -463,13 +380,9 @@ void DisplayTask(void) {
                         }
                     }
                 }
-                vPortFree(curOpa.pars);
             } break;
 
             case DISPOPA_PUT_STR: {
-                if (curOpa.pars == NULL) {
-                    break;
-                }
                 char *s = (char *)curOpa.pars[2];
                 if (curOpa.parNum == 6U && s != NULL) {
                     uint32_t x = curOpa.pars[0];
@@ -513,37 +426,25 @@ void DisplayTask(void) {
                 if (s != NULL) {
                     vPortFree(s);
                 }
-                vPortFree(curOpa.pars);
             } break;
 
             case DISPOPA_HLINE: {
-                if (curOpa.pars == NULL) {
-                    break;
-                }
                 uint32_t x0 = curOpa.pars[0];
                 uint32_t x1 = curOpa.pars[1];
                 uint32_t y = curOpa.pars[2];
                 uint8_t c = (uint8_t)curOpa.pars[3];
                 innerDispHLine(x0, x1, y, c);
-                vPortFree(curOpa.pars);
             } break;
 
             case DISPOPA_VLINE: {
-                if (curOpa.pars == NULL) {
-                    break;
-                }
                 uint32_t y0 = curOpa.pars[0];
                 uint32_t y1 = curOpa.pars[1];
                 uint32_t x = curOpa.pars[2];
                 uint8_t c = (uint8_t)curOpa.pars[3];
                 innerDispVLine(y0, y1, x, c);
-                vPortFree(curOpa.pars);
             } break;
 
             case DISPOPA_BOX: {
-                if (curOpa.pars == NULL) {
-                    break;
-                }
                 uint32_t x0 = curOpa.pars[0];
                 uint32_t y0 = curOpa.pars[1];
                 uint32_t x1 = curOpa.pars[2];
@@ -558,16 +459,12 @@ void DisplayTask(void) {
                     innerDispVLine(y0, y1, x1, c);
                 }
 
-                vPortFree(curOpa.pars);
                 if (waiter != NULL) {
                     xTaskNotifyGive(waiter);
                 }
             } break;
 
             case DISPOPA_FILL_BOX: {
-                if (curOpa.pars == NULL) {
-                    break;
-                }
                 uint32_t x0 = curOpa.pars[0];
                 uint32_t y0 = curOpa.pars[1];
                 uint32_t x1 = curOpa.pars[2];
@@ -582,22 +479,15 @@ void DisplayTask(void) {
                     }
                 }
 
-                vPortFree(curOpa.pars);
                 if (waiter != NULL) {
                     xTaskNotifyGive(waiter);
                 }
             } break;
 
-            case DISPOPA_SET_INDICATE: {
-                if (curOpa.pars != NULL) {
-                    vPortFree(curOpa.pars);
-                }
-            } break;
+            case DISPOPA_SET_INDICATE:
+                break;
 
             case DISPOPA_READ_VRAM: {
-                if (curOpa.pars == NULL) {
-                    break;
-                }
                 uint32_t x_start = curOpa.pars[0];
                 uint32_t y_start = curOpa.pars[1];
                 uint32_t x_end = curOpa.pars[2];
@@ -609,16 +499,12 @@ void DisplayTask(void) {
                     portDispReadBackVRAM(x_start, y_start, x_end, y_end, buf);
                 }
 
-                vPortFree(curOpa.pars);
                 if (fin != NULL) {
                     *fin = true;
                 }
             } break;
 
             default:
-                if (curOpa.pars != NULL) {
-                    vPortFree(curOpa.pars);
-                }
                 break;
             }
         }

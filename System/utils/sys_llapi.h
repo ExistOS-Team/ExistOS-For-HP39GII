@@ -26,6 +26,8 @@ DECDEF_LLSWI(uint32_t,     ll_get_time_us,        (void)                        
 DECDEF_LLSWI(uint32_t,     ll_get_time_ms,        (void)                                  ,LL_FAST_SWI_GET_TIME_MS        );
 DECDEF_LLSWI(void,         ll_vm_sleep_ms,        (uint32_t ms)                           ,LL_FAST_SWI_VM_SLEEP_MS        );
 DECDEF_LLSWI(uint32_t,     ll_vm_check_key,       (void)                                  ,LL_FAST_SWI_CHECK_KEY          );
+DECDEF_LLSWI(uint32_t,     ll_vm_pop_key,         (void)                                  ,LL_FAST_SWI_POP_KEY            );
+DECDEF_LLSWI(uint32_t,     ll_vm_is_key_down,     (uint32_t key)                          ,LL_FAST_SWI_IS_KEY_DOWN        );
 DECDEF_LLSWI(void,         ll_set_keyboard,       (bool enable_report)                    ,LL_SWI_SET_KEY_REPORT          );
 DECDEF_LLSWI(void,         ll_set_serial,         (bool enable)                           ,LL_SWI_SET_SERIALPORT          );
 DECDEF_LLSWI(void,         ll_set_timer,          (bool enbale, uint32_t period_ms)       ,LL_SWI_ENABLE_TIMER            );

@@ -1,7 +1,9 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +30,30 @@ char *scale_vir_screen = NULL;
  * in Script/sys_ld.script where vmRAM starts at 0x02008000). Never pass to vPortFree(). */
 char *screen_1bpp = (char *)0x02000000;
 
+#define VGL_STRIP_ROWS 16
+static unsigned char g_strip_buf[VIR_LCD_PIX_W * VGL_STRIP_ROWS] __attribute__((aligned(4)));
+
+/* Little-endian 4-bit to 4-pixel (8bpp grayscale 0x00/0xFF) lookup table */
+static const uint32_t g_nibble_to_px4[16] = {
+    0x00000000U, 0x000000FFU, 0x0000FF00U, 0x0000FFFFU,
+    0x00FF0000U, 0x00FF00FFU, 0x00FFFF00U, 0x00FFFFFFU,
+    0xFF000000U, 0xFF0000FFU, 0xFF00FF00U, 0xFF00FFFFU,
+    0xFFFF0000U, 0xFFFF00FFU, 0xFFFFFF00U, 0xFFFFFFFFU
+};
+
+static volatile bool g_dirty = false;
+static unsigned int g_dirty_y0 = VIR_LCD_PIX_H;
+static unsigned int g_dirty_y1 = 0U;
+
+static StaticSemaphore_t g_flush_mutex_buf;
+static SemaphoreHandle_t g_flush_mutex = NULL;
+
+#define VGL_KEY_REPEAT_DELAY_MS     260U
+#define VGL_KEY_REPEAT_INTERVAL_MS  45U
+
+static int g_held_key = -1;
+static uint32_t g_next_repeat_ms = 0U;
+
 #define X_OFFSET    (0)
 #define Y_OFFSET    (-10)
 #define X_SCALE     (0.68)
@@ -46,79 +72,164 @@ static int cursor_y = 0;
 
 static volatile bool cursor_enable = false;
 static volatile bool concur_reverse = false;
-static volatile bool ImmediateRefrush = false;
 
 static TaskHandle_t g_flush_task_handle = NULL;
 static TaskHandle_t g_console_task_handle = NULL;
 static volatile bool g_flush_task_running = false;
 static volatile bool g_console_task_running = false;
 
+static StaticTask_t g_flush_task_tcb;
+static StackType_t g_flush_task_stack[512] __attribute__((aligned(8)));
+static StaticTask_t g_console_task_tcb;
+static StackType_t g_console_task_stack[512] __attribute__((aligned(8)));
+
 extern volatile bool khicasRunning;
 int khicas_1bpp = 1; // assumes W is a multiple of 8
 
-void vGL_FlushVScreen(void)
+static void vGL_mark_dirty(unsigned int y0, unsigned int y1)
 {
-  if (khicas_1bpp) {
-    const unsigned char *src = (const unsigned char *)screen_1bpp;
-    for (int r = 0; r < VIR_LCD_PIX_H; ++r) {
-      unsigned char tab[VIR_LCD_PIX_W] __attribute__((aligned(4)));
-      unsigned char *dest = tab;
-      unsigned char *end = dest + VIR_LCD_PIX_W;
-      for (; dest < end; dest += 8, ++src) {
-        unsigned char cur = *src;
-        if (cur) {
-          dest[0] = (cur & 1U) ? 0xffU : 0U;
-          dest[1] = (cur & 2U) ? 0xffU : 0U;
-          dest[2] = (cur & 4U) ? 0xffU : 0U;
-          dest[3] = (cur & 8U) ? 0xffU : 0U;
-          dest[4] = (cur & 16U) ? 0xffU : 0U;
-          dest[5] = (cur & 32U) ? 0xffU : 0U;
-          dest[6] = (cur & 64U) ? 0xffU : 0U;
-          dest[7] = (cur & 128U) ? 0xffU : 0U;
-        } else {
-          memset(dest, 0, 8);
-        }
-      }
-      ll_disp_put_area((char *)tab, 0, r, VIR_LCD_PIX_W - 1, r);
+  if (y0 >= VIR_LCD_PIX_H) {
+    return;
+  }
+  if (y1 >= VIR_LCD_PIX_H) {
+    y1 = VIR_LCD_PIX_H - 1U;
+  }
+  if (y0 > y1) {
+    return;
+  }
+
+  taskENTER_CRITICAL();
+  if (!g_dirty) {
+    g_dirty = true;
+    g_dirty_y0 = y0;
+    g_dirty_y1 = y1;
+  } else {
+    if (y0 < g_dirty_y0) {
+      g_dirty_y0 = y0;
     }
-    return;
-  }
-
-  if (virtual_screen == NULL) {
-    return;
-  }
-
-#if SCALE_ENABLE
-  if (scale_vir_screen == NULL) {
-    return;
-  }
-  float xsrc = 0, ysrc = 0;
-  int xdst = 0, ydst = 0;
-
-  while (ydst < VIR_LCD_PIX_H) {
-    while (xdst < VIR_LCD_PIX_W) {
-      int sx = (int)xsrc + X_OFFSET;
-      int sy = (int)ysrc + Y_OFFSET;
-      if (sx >= 0 && sx < VIR_LCD_PIX_W && sy >= 0 && sy < VIR_LCD_PIX_H) {
-        scale_vir_screen[xdst + ydst * VIR_LCD_PIX_W] = virtual_screen[sx + sy * VIR_LCD_PIX_W];
-      } else {
-        scale_vir_screen[xdst + ydst * VIR_LCD_PIX_W] = (char)COLOR_WHITE;
-      }
-      xsrc += X_SCALE;
-      xdst++;
+    if (y1 > g_dirty_y1) {
+      g_dirty_y1 = y1;
     }
-    xdst = 0;
-    xsrc = 0;
-    ydst++;
-    ysrc += Y_SCALE;
   }
-  ll_disp_put_area(scale_vir_screen, 0, 0, VIR_LCD_PIX_W - 1, VIR_LCD_PIX_H - 1);
-#else
-  ll_disp_put_area(virtual_screen, 0, 0, VIR_LCD_PIX_W - 1, VIR_LCD_PIX_H - 1);
-#endif
+  taskEXIT_CRITICAL();
 }
 
-void vGL_set_pixel(unsigned x, unsigned y, int c) {
+void vGL_FlushDirty(bool force_full)
+{
+  /* Fast path when nothing is dirty: zero mutex / zero SWI calls */
+  if (!force_full && !g_dirty) {
+    return;
+  }
+
+  if (g_flush_mutex == NULL) {
+    g_flush_mutex = xSemaphoreCreateMutexStatic(&g_flush_mutex_buf);
+  }
+  if (g_flush_mutex != NULL) {
+    if (xSemaphoreTake(g_flush_mutex, portMAX_DELAY) != pdTRUE) {
+      return;
+    }
+  }
+
+  unsigned int y0 = 0U;
+  unsigned int y1 = 0U;
+  bool do_flush = false;
+
+  taskENTER_CRITICAL();
+  if (force_full) {
+    y0 = 0U;
+    y1 = VIR_LCD_PIX_H - 1U;
+    g_dirty = false;
+    g_dirty_y0 = VIR_LCD_PIX_H;
+    g_dirty_y1 = 0U;
+    do_flush = true;
+  } else if (g_dirty) {
+    y0 = g_dirty_y0;
+    y1 = g_dirty_y1;
+    g_dirty = false;
+    g_dirty_y0 = VIR_LCD_PIX_H;
+    g_dirty_y1 = 0U;
+    do_flush = true;
+  }
+  taskEXIT_CRITICAL();
+
+  if (do_flush) {
+    if (y1 >= VIR_LCD_PIX_H) {
+      y1 = VIR_LCD_PIX_H - 1U;
+    }
+
+    if (y0 <= y1) {
+      if (khicas_1bpp) {
+        const unsigned int row_bytes = VIR_LCD_PIX_W / 8U;
+        for (unsigned int sy = y0; sy <= y1; ) {
+          unsigned int rows = y1 - sy + 1U;
+          if (rows > VGL_STRIP_ROWS) {
+            rows = VGL_STRIP_ROWS;
+          }
+
+          const unsigned char *src = (const unsigned char *)screen_1bpp + sy * row_bytes;
+          unsigned char *dest = g_strip_buf;
+          unsigned int total_bytes = rows * row_bytes;
+
+          for (unsigned int i = 0U; i < total_bytes; ++i) {
+            unsigned char cur = src[i];
+            uint32_t lo = g_nibble_to_px4[cur & 0x0FU];
+            uint32_t hi = g_nibble_to_px4[cur >> 4];
+            memcpy(dest, &lo, sizeof(lo));
+            memcpy(dest + 4, &hi, sizeof(hi));
+            dest += 8;
+          }
+
+          ll_disp_put_area((uint8_t *)g_strip_buf, 0U, (uint32_t)sy,
+                           (uint32_t)(VIR_LCD_PIX_W - 1U), (uint32_t)(sy + rows - 1U));
+          sy += rows;
+        }
+      } else if (virtual_screen != NULL) {
+#if SCALE_ENABLE
+        if (scale_vir_screen != NULL) {
+          float xsrc = 0, ysrc = 0;
+          int xdst = 0, ydst = 0;
+
+          while (ydst < VIR_LCD_PIX_H) {
+            while (xdst < VIR_LCD_PIX_W) {
+              int sx = (int)xsrc + X_OFFSET;
+              int sy = (int)ysrc + Y_OFFSET;
+              if (sx >= 0 && sx < VIR_LCD_PIX_W && sy >= 0 && sy < VIR_LCD_PIX_H) {
+                scale_vir_screen[xdst + ydst * VIR_LCD_PIX_W] = virtual_screen[sx + sy * VIR_LCD_PIX_W];
+              } else {
+                scale_vir_screen[xdst + ydst * VIR_LCD_PIX_W] = (char)COLOR_WHITE;
+              }
+              xsrc += X_SCALE;
+              xdst++;
+            }
+            xdst = 0;
+            xsrc = 0;
+            ydst++;
+            ysrc += Y_SCALE;
+          }
+          ll_disp_put_area((uint8_t *)scale_vir_screen, 0U, 0U,
+                           (uint32_t)(VIR_LCD_PIX_W - 1U), (uint32_t)(VIR_LCD_PIX_H - 1U));
+        }
+#else
+        ll_disp_put_area((uint8_t *)(virtual_screen + y0 * VIR_LCD_PIX_W),
+                         0U, (uint32_t)y0,
+                         (uint32_t)(VIR_LCD_PIX_W - 1U), (uint32_t)y1);
+#endif
+      }
+    }
+  }
+
+  if (g_flush_mutex != NULL) {
+    xSemaphoreGive(g_flush_mutex);
+  }
+}
+
+void vGL_FlushVScreen(void)
+{
+  vGL_FlushDirty(true);
+}
+
+static inline void vGL_set_pixel_nodirty(unsigned int x, unsigned int y, int c)
+{
   if (x >= VIR_LCD_PIX_W || y >= VIR_LCD_PIX_H) {
     return;
   }
@@ -133,6 +244,14 @@ void vGL_set_pixel(unsigned x, unsigned y, int c) {
   } else if (virtual_screen != NULL) {
     virtual_screen[x + y * VIR_LCD_PIX_W] = (char)c;
   }
+}
+
+void vGL_set_pixel(unsigned x, unsigned y, int c) {
+  if (x >= VIR_LCD_PIX_W || y >= VIR_LCD_PIX_H) {
+    return;
+  }
+  vGL_set_pixel_nodirty(x, y, c);
+  vGL_mark_dirty(y, y);
 }
 
 void vGL_SetPoint(unsigned int x, unsigned int y, int c)
@@ -165,7 +284,9 @@ int vGL_GetPoint(unsigned int x, unsigned int y)
   return (unsigned char)virtual_screen[x + y * VIR_LCD_PIX_W];
 }
 
-void vGL_putChar(int x0, int y0, char ch, int fg, int bg, int fontSize) {
+static bool vGL_putChar_nodirty(int x0, int y0, char ch, int fg, int bg, int fontSize,
+                                unsigned int *out_font_h)
+{
   unsigned int font_w;
   unsigned int font_h;
   const unsigned char *pCh;
@@ -173,7 +294,7 @@ void vGL_putChar(int x0, int y0, char ch, int fg, int bg, int fontSize) {
 
   /* Ascii font tables cover 0x20 (' ') .. 0x7E ('~') (95 glyphs) */
   if (uch < (unsigned char)' ' || uch > (unsigned char)'~') {
-    return;
+    return false;
   }
 
   switch (fontSize) {
@@ -202,7 +323,16 @@ void vGL_putChar(int x0, int y0, char ch, int fg, int bg, int fontSize) {
     break;
 
   default:
-    return;
+    return false;
+  }
+
+  if (out_font_h != NULL) {
+    *out_font_h = font_h;
+  }
+
+  if (x0 >= VIR_LCD_PIX_W || y0 >= VIR_LCD_PIX_H ||
+      x0 + (int)font_w <= 0 || y0 + (int)font_h <= 0) {
+    return false;
   }
 
   for (unsigned int y = 0; y < font_h; y++) {
@@ -212,18 +342,36 @@ void vGL_putChar(int x0, int y0, char ch, int fg, int bg, int fontSize) {
       for (unsigned int x = 0; x < font_w; x++) {
         int px = x0 + (int)x;
         if (px >= 0 && px < VIR_LCD_PIX_W) {
-          vGL_set_pixel((unsigned int)px, (unsigned int)py,
-                        ((row << x) & 0x80U) ? fg : bg);
+          vGL_set_pixel_nodirty((unsigned int)px, (unsigned int)py,
+                                ((row << x) & 0x80U) ? fg : bg);
         }
       }
     }
     pCh++;
+  }
+  return true;
+}
+
+void vGL_putChar(int x0, int y0, char ch, int fg, int bg, int fontSize) {
+  unsigned int font_h = 0U;
+  if (!vGL_putChar_nodirty(x0, y0, ch, fg, bg, fontSize, &font_h)) {
+    return;
+  }
+  int vis_y0 = (y0 < 0) ? 0 : y0;
+  int vis_y1 = y0 + (int)font_h - 1;
+  if (vis_y1 >= VIR_LCD_PIX_H) {
+    vis_y1 = VIR_LCD_PIX_H - 1;
+  }
+  if (vis_y0 <= vis_y1) {
+    vGL_mark_dirty((unsigned int)vis_y0, (unsigned int)vis_y1);
   }
 }
 
 void vGL_putString(int x0, int y0, const char *s, int fg, int bg, int fontSize) {
   int font_w;
   int x = 0;
+  unsigned int font_h = 0U;
+  bool drew_any = false;
 
   if (s == NULL) {
     return;
@@ -252,13 +400,24 @@ void vGL_putString(int x0, int y0, const char *s, int fg, int bg, int fontSize) 
       if (x0 + x >= VIR_LCD_PIX_W) {
         break;
       }
-      vGL_putChar(x0 + x, y0, *s, fg, bg, fontSize);
+      if (vGL_putChar_nodirty(x0 + x, y0, *s, fg, bg, fontSize, &font_h)) {
+        drew_any = true;
+      }
       s++;
       x += font_w;
     }
   }
 
-  ImmediateRefrush = true;
+  if (drew_any && font_h > 0U) {
+    int vis_y0 = (y0 < 0) ? 0 : y0;
+    int vis_y1 = y0 + (int)font_h - 1;
+    if (vis_y1 >= VIR_LCD_PIX_H) {
+      vis_y1 = VIR_LCD_PIX_H - 1;
+    }
+    if (vis_y0 <= vis_y1) {
+      vGL_mark_dirty((unsigned int)vis_y0, (unsigned int)vis_y1);
+    }
+  }
 }
 
 void vGL_clearArea(unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1) {
@@ -275,13 +434,17 @@ void vGL_clearArea(unsigned int x0, unsigned int y0, unsigned int x1, unsigned i
     return;
   }
 
-  for (unsigned int y = y0; y < y1; y++) {
-    for (unsigned int x = x0; x < x1; x++) {
-      vGL_set_pixel(x, y, COLOR_WHITE);
+  if (khicas_1bpp && x0 == 0U && x1 == VIR_LCD_PIX_W) {
+    memset(screen_1bpp + y0 * (VIR_LCD_PIX_W / 8U), 0xFF, (y1 - y0) * (VIR_LCD_PIX_W / 8U));
+  } else {
+    for (unsigned int y = y0; y < y1; y++) {
+      for (unsigned int x = x0; x < x1; x++) {
+        vGL_set_pixel_nodirty(x, y, COLOR_WHITE);
+      }
     }
   }
 
-  ImmediateRefrush = true;
+  vGL_mark_dirty(y0, y1 - 1U);
 }
 
 void vGL_setArea(unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1, unsigned int color)
@@ -299,13 +462,18 @@ void vGL_setArea(unsigned int x0, unsigned int y0, unsigned int x1, unsigned int
     return;
   }
 
-  for (unsigned int y = y0; y < y1; y++) {
-    for (unsigned int x = x0; x < x1; x++) {
-      vGL_set_pixel(x, y, (int)color);
+  if (khicas_1bpp && x0 == 0U && x1 == VIR_LCD_PIX_W) {
+    memset(screen_1bpp + y0 * (VIR_LCD_PIX_W / 8U), (color != 0U) ? 0xFF : 0x00,
+           (y1 - y0) * (VIR_LCD_PIX_W / 8U));
+  } else {
+    for (unsigned int y = y0; y < y1; y++) {
+      for (unsigned int x = x0; x < x1; x++) {
+        vGL_set_pixel_nodirty(x, y, (int)color);
+      }
     }
   }
 
-  ImmediateRefrush = true;
+  vGL_mark_dirty(y0, y1 - 1U);
 }
 
 void vGL_ConsLocate(int x, int y)
@@ -355,30 +523,20 @@ void vGL_reverseArea(unsigned int x0, unsigned int y0, unsigned int x1, unsigned
       }
     }
   }
-  ImmediateRefrush = true;
+
+  vGL_mark_dirty(y0, y1 - 1U);
 }
 
 static void vGL_flushTask(void *arg)
 {
   (void)arg;
-  unsigned int _delay = 0;
 
   while (khicasRunning) {
-    vTaskDelay(pdMS_TO_TICKS(50));
+    vTaskDelay(pdMS_TO_TICKS(16));
     if (!khicasRunning) {
       break;
     }
-    if (ImmediateRefrush) {
-      ImmediateRefrush = false;
-      vGL_FlushVScreen();
-      _delay = 0;
-    } else {
-      _delay++;
-      if (_delay > 5U) {
-        _delay = 0;
-        vGL_FlushVScreen();
-      }
-    }
+    vGL_FlushDirty(false);
   }
 
   taskENTER_CRITICAL();
@@ -438,12 +596,30 @@ static void vGL_consoleTask(void *arg)
   vTaskDelete(NULL);
 }
 
+void vGL_reset_key_state(void)
+{
+  g_held_key = -1;
+  g_next_repeat_ms = 0U;
+  for (int i = 0; i < 32; i++) {
+    if (ll_vm_pop_key() == 0xFFFFFFFFU) {
+      break;
+    }
+  }
+}
+
 void vGL_DeInitialize(void)
 {
   khicasRunning = false;
   cursor_enable = false;
   concur_reverse = false;
-  ImmediateRefrush = false;
+  g_held_key = -1;
+  g_next_repeat_ms = 0U;
+
+  taskENTER_CRITICAL();
+  g_dirty = false;
+  g_dirty_y0 = VIR_LCD_PIX_H;
+  g_dirty_y1 = 0U;
+  taskEXIT_CRITICAL();
 
   /* Wait cleanly for background tasks to self-exit (max 300 ms) */
   for (int i = 0; i < 30 && (g_flush_task_running || g_console_task_running); i++) {
@@ -473,6 +649,9 @@ void vGL_DeInitialize(void)
     vTaskDelete(h_console);
   }
 
+  /* Yield briefly so IDLE task reaps the static helper TCBs cleanly before any re-entry */
+  vTaskDelay(pdMS_TO_TICKS(20));
+
   if (virtual_screen != NULL) {
     vPortFree(virtual_screen);
     virtual_screen = NULL;
@@ -492,10 +671,12 @@ int vGL_Initialize(void) {
     vGL_DeInitialize();
   }
 
+  g_flush_mutex = xSemaphoreCreateMutexStatic(&g_flush_mutex_buf);
+  vGL_reset_key_state();
+
   khicasRunning = true;
   cursor_enable = false;
   concur_reverse = false;
-  ImmediateRefrush = false;
 
   memset(screen_1bpp, COLOR_WHITE, (VIR_LCD_PIX_H * VIR_LCD_PIX_W) / 8);
 
@@ -525,18 +706,26 @@ int vGL_Initialize(void) {
 #endif
   }
 
+  taskENTER_CRITICAL();
+  g_dirty = true;
+  g_dirty_y0 = 0U;
+  g_dirty_y1 = VIR_LCD_PIX_H - 1U;
+  taskEXIT_CRITICAL();
+
   g_flush_task_running = true;
-  if (xTaskCreate(vGL_flushTask, "vGLRefTsk", 512, NULL, configMAX_PRIORITIES - 3, &g_flush_task_handle) != pdPASS) {
+  g_flush_task_handle = xTaskCreateStatic(vGL_flushTask, "vGLRefTsk", 512, NULL,
+                                          configMAX_PRIORITIES - 3, g_flush_task_stack, &g_flush_task_tcb);
+  if (g_flush_task_handle == NULL) {
     g_flush_task_running = false;
-    g_flush_task_handle = NULL;
     vGL_DeInitialize();
     return -1;
   }
 
   g_console_task_running = true;
-  if (xTaskCreate(vGL_consoleTask, "vGLConsoleTsk", 512, NULL, configMAX_PRIORITIES - 3, &g_console_task_handle) != pdPASS) {
+  g_console_task_handle = xTaskCreateStatic(vGL_consoleTask, "vGLConsoleTsk", 512, NULL,
+                                            configMAX_PRIORITIES - 3, g_console_task_stack, &g_console_task_tcb);
+  if (g_console_task_handle == NULL) {
     g_console_task_running = false;
-    g_console_task_handle = NULL;
     vGL_DeInitialize();
     return -1;
   }
@@ -549,15 +738,40 @@ extern volatile bool ctrl_c;
 
 bool vGL_chkEsc(void)
 {
-  uint32_t keys = ll_vm_check_key();
-  uint32_t key = keys & 0xFFFFU;
-  uint32_t kpress = keys >> 16;
-  if ((key == KEY_ON) && kpress) {
+  if (ll_vm_is_key_down(KEY_ON) != 0U) {
     ctrl_c = true;
     interrupted = true;
     return true;
   }
   return false;
+}
+
+static bool vGL_is_repeatable_key(int k)
+{
+  switch (k) {
+  case KEY_UP:
+  case KEY_DOWN:
+  case KEY_LEFT:
+  case KEY_RIGHT:
+  case KEY_BACKSPACE:
+  case KEY_PLUS:
+  case KEY_SUBTRACTION:
+  case KEY_MULTIPLICATION:
+  case KEY_DIVISION:
+  case KEY_0:
+  case KEY_1:
+  case KEY_2:
+  case KEY_3:
+  case KEY_4:
+  case KEY_5:
+  case KEY_6:
+  case KEY_7:
+  case KEY_8:
+  case KEY_9:
+    return true;
+  default:
+    return false;
+  }
 }
 
 bool vGL_getkey(int *keyid)
@@ -566,31 +780,48 @@ bool vGL_getkey(int *keyid)
     return false;
   }
 
-  static uint32_t last_key = 0;
-  static uint32_t last_press = 0;
+  /* Flush any pending console redraw immediately before waiting for input */
+  vGL_FlushDirty(false);
 
-  uint32_t keys = ll_vm_check_key();
-  uint32_t key = keys & 0xFFFFU;
-  uint32_t kpress = keys >> 16;
-  last_key = key;
-  last_press = kpress;
-
-  do {
-    if (!khicasRunning) {
-      *keyid = -1;
-      return false;
+  while (khicasRunning) {
+    uint32_t ev;
+    while ((ev = ll_vm_pop_key()) != 0xFFFFFFFFU) {
+      uint32_t k = ev & 0xFFFFU;
+      uint32_t press = (ev >> 16) & 1U;
+      if (press != 0U) {
+        if (vGL_is_repeatable_key((int)k)) {
+          g_held_key = (int)k;
+          g_next_repeat_ms = ll_get_time_ms() + VGL_KEY_REPEAT_DELAY_MS;
+        } else {
+          g_held_key = -1;
+        }
+        *keyid = (int)k;
+        return true;
+      } else {
+        if ((int)k == g_held_key) {
+          g_held_key = -1;
+        }
+      }
     }
-    vTaskDelay(pdMS_TO_TICKS(15));
-    keys = ll_vm_check_key();
-    key = keys & 0xFFFFU;
-    kpress = keys >> 16;
-  } while ((last_key == key) && (last_press == kpress));
 
-  last_key = key;
-  last_press = kpress;
+    if (g_held_key >= 0) {
+      if (ll_vm_is_key_down((uint32_t)g_held_key) == 0U) {
+        g_held_key = -1;
+      } else {
+        uint32_t now = ll_get_time_ms();
+        if ((int32_t)(now - g_next_repeat_ms) >= 0) {
+          g_next_repeat_ms = now + VGL_KEY_REPEAT_INTERVAL_MS;
+          *keyid = g_held_key;
+          return true;
+        }
+      }
+    }
 
-  *keyid = (int)key;
-  return (kpress != 0U);
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+
+  *keyid = -1;
+  return false;
 }
 
 

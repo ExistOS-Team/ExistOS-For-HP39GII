@@ -19,6 +19,7 @@ void vGL_reverseArea(unsigned int x0, unsigned int y0, unsigned int x1, unsigned
 void vGL_clearArea(unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1);
 void vGL_setArea(unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1, unsigned int color);
 void vGL_FlushVScreen(void);
+void vGL_FlushDirty(bool force_full);
 int vGL_GetPoint(unsigned int x, unsigned int y);
 void vGL_SetPoint(unsigned int x, unsigned int y, int c);
 
@@ -27,8 +28,10 @@ void vGL_ConsOut(char *s, bool rev);
 void vGL_concurEnable(bool enable);
 void vGL_locateConcur(int x, int y);
 
+void vGL_reset_key_state(void);
 bool vGL_getkey(int *keyid);
 bool vGL_chkEsc(void);
+void khicas_set_busy(bool busy);
 
 #ifdef __cplusplus
 }

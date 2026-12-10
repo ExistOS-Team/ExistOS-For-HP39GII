@@ -16,6 +16,7 @@
 #include "vmMgr.h"
 
 #include "board_up.h"
+#include "keyboard_up.h"
 #include "llapi.h"
 #include "llapi_code.h"
 #include "rtc_up.h"
@@ -136,6 +137,14 @@ void arm_do_swi(uint32_t *pRegFram)
 
         case LL_FAST_SWI_CHECK_KEY:
             pRegFram[0 + 2] = g_latest_key_status;
+            break;
+
+        case LL_FAST_SWI_POP_KEY:
+            pRegFram[0 + 2] = key_vm_fifo_pop();
+            break;
+
+        case LL_FAST_SWI_IS_KEY_DOWN:
+            pRegFram[0 + 2] = key_vm_is_down(pRegFram[0 + 2]) ? 1U : 0U;
             break;
 
         case LL_FAST_SWI_PWR_VOLTAGE:

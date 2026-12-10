@@ -108,6 +108,8 @@ bool kb_isKeyPress(Keys_t key);
 void key_task(void);
 void key_svcInit(void);
 void key_register_notify(TaskHandle_t task);
+uint32_t key_vm_fifo_pop(void);
+bool key_vm_is_down(uint32_t key);
 
 //uint8_t key_getChanged();
 //void kb_isAnyKeyPress(Keys_t *key, bool *press);

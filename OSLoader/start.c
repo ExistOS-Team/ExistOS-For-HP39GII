@@ -312,7 +312,7 @@ void System(void *par)
     }
 
     if (pDispTask != NULL) {
-        vTaskPrioritySet(pDispTask, configMAX_PRIORITIES - 5);
+        vTaskPrioritySet(pDispTask, configMAX_PRIORITIES - 4);
     }
 
     register uint32_t r2_atags __asm("r2") = (uint32_t)atagsAddr;

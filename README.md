@@ -2,7 +2,7 @@
 
 [English readme](./README_en.md) | [安全加固与刷机指南 (`refactor/hardening`)](./HARDENING_GUIDE.md)
 
-> **`refactor/hardening` 分支**覆盖 OSLoader、System、KhiCAS 移植层和宿主机工具。GCC 10.3.1 和 14.2.1 的固件构建及镜像校验均已通过，真机验证待完成。USB 充电默认编译关闭（`-DEXISTOS_ENABLE_USB_CHARGING=OFF`）。使用本分支构建的固件时，刷写前须按住 `F3` 启动 OSLoader 维护模式。[操作步骤](./HARDENING_GUIDE.md#5-真机安全验证与刷写流程hp-39gii) · [修复与验收记录](./HARDENING_GUIDE.md#6-复核修复与验收)
+> **`refactor/hardening` 分支**覆盖 OSLoader、System、现代灰阶 UI/输入响应重构、KhiCAS 稳定性与防堆碎片优化及宿主机工具。GCC 10.3.1 和 14.2.1 的四组固件构建、镜像校验及 HP 39gII 真机刷写冷启动均已验证通过。USB 充电默认编译关闭（`-DEXISTOS_ENABLE_USB_CHARGING=OFF`）。刷写前须按住 `F3` 启动 OSLoader 维护模式。[操作步骤](./HARDENING_GUIDE.md#5-真机安全验证与刷写流程hp-39gii) · [修复与验收记录](./HARDENING_GUIDE.md#6-复核修复与验收)
 
 一个开源的 HP39GII 固件项目
 

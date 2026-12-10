@@ -27,12 +27,14 @@ extern "C" {
 
 extern void NotifyKhiCASExit(void);
 void kcas_timer_deinit(void);
+void Bfile_CloseAll(void);
 
 volatile bool khicasRunning = false;
 
 char keyStatus = 0;
 int intBit = 0;
 int rshift = 0;
+static volatile bool g_busy_ind = false;
 
 void (*XcasExitCb)(void) = NULL;
 
@@ -49,7 +51,12 @@ void flush_indBit(void) {
     intBit |= (keyStatus & 4) ? INDICATE_A__Z : 0;
     intBit |= (keyStatus & 8) ? INDICATE_a__z : 0;
     intBit |= rshift ? INDICATE_RIGHT : 0;
-    ll_disp_set_indicator(intBit, -1);
+    ll_disp_set_indicator(intBit | (g_busy_ind ? INDICATE_BUSY : 0), -1);
+}
+
+void khicas_set_busy(bool busy) {
+    g_busy_ind = busy;
+    flush_indBit();
 }
 
 char *Setup_SetEntry(unsigned int index, char setting) {
@@ -147,12 +154,28 @@ static bool translate_key_code(uint32_t raw_key, bool consume_modifiers, int *ou
 }
 
 bool IsKeyDown(int test_key) {
+    if (test_key == KEY_CTRL_AC) {
+        return (ll_vm_is_key_down(KEY_ON) != 0U);
+    }
+    if (keyStatus == 0 && rshift == 0) {
+        switch (test_key) {
+            case KEY_CTRL_UP:    return (ll_vm_is_key_down(KEY_UP) != 0U);
+            case KEY_CTRL_DOWN:  return (ll_vm_is_key_down(KEY_DOWN) != 0U);
+            case KEY_CTRL_LEFT:  return (ll_vm_is_key_down(KEY_LEFT) != 0U);
+            case KEY_CTRL_RIGHT: return (ll_vm_is_key_down(KEY_RIGHT) != 0U);
+            case KEY_CTRL_EXIT:  return (ll_vm_is_key_down(KEY_VIEWS) != 0U);
+            case KEY_CTRL_OK:    return (ll_vm_is_key_down(KEY_PLOT) != 0U);
+            case KEY_CTRL_EXE:   return (ll_vm_is_key_down(KEY_ENTER) != 0U);
+            default:             break;
+        }
+    }
+
     int tr_key = 0;
     uint32_t keys = ll_vm_check_key();
     uint32_t key_get = keys & 0xFFFFU;
     uint32_t kpress = keys >> 16;
 
-    if (!kpress) {
+    if (!kpress || (ll_vm_is_key_down(key_get) == 0U)) {
         return false;
     }
 
@@ -167,10 +190,12 @@ int GetKey(int *key) {
         return KEYREP_NOEVENT;
     }
 
-    int pkey = -1;
-    bool press = vGL_getkey(&pkey);
+    while (khicasRunning) {
+        int pkey = -1;
+        if (!vGL_getkey(&pkey) || pkey < 0) {
+            break;
+        }
 
-    if (pkey != -1 && press) {
         switch (pkey) {
         case KEY_SHIFT:
             *key = -1;
@@ -213,11 +238,13 @@ int GetKey(int *key) {
 
                 keyStatus = 0;
                 rshift = 0;
+                g_busy_ind = false;
                 flush_indBit();
                 khicasRunning = false;
 
                 kcas_timer_deinit();
                 vGL_DeInitialize();
+                Bfile_CloseAll();
                 NotifyKhiCASExit();
                 SystemUIResume();
 
@@ -231,8 +258,7 @@ int GetKey(int *key) {
             if (translate_key_code((uint32_t)pkey, true, key)) {
                 return KEYREP_KEYEVENT;
             }
-            *key = -1;
-            return KEYREP_NOEVENT;
+            break;
         }
     }
 
@@ -430,6 +456,50 @@ bool file_exists(const char *filename) {
 #endif
 }
 
+#if FS_TYPE == FS_FATFS
+#define BFILE_MAX_TRACKED 8
+static FIL *g_bfile_tracked[BFILE_MAX_TRACKED] = {0};
+
+static void bfile_track_add(FIL *h) {
+    taskENTER_CRITICAL();
+    for (int i = 0; i < BFILE_MAX_TRACKED; i++) {
+        if (g_bfile_tracked[i] == NULL) {
+            g_bfile_tracked[i] = h;
+            break;
+        }
+    }
+    taskEXIT_CRITICAL();
+}
+
+static void bfile_track_remove(FIL *h) {
+    taskENTER_CRITICAL();
+    for (int i = 0; i < BFILE_MAX_TRACKED; i++) {
+        if (g_bfile_tracked[i] == h) {
+            g_bfile_tracked[i] = NULL;
+            break;
+        }
+    }
+    taskEXIT_CRITICAL();
+}
+
+extern "C" void Bfile_CloseAll(void) {
+    for (int i = 0; i < BFILE_MAX_TRACKED; i++) {
+        FIL *h = NULL;
+        taskENTER_CRITICAL();
+        h = g_bfile_tracked[i];
+        g_bfile_tracked[i] = NULL;
+        taskEXIT_CRITICAL();
+        if (h != NULL) {
+            (void)f_close(h);
+            vPortFree(h);
+        }
+    }
+}
+#else
+extern "C" void Bfile_CloseAll(void) {
+}
+#endif
+
 int Bfile_OpenFile_OS(unsigned short *pFile, int mode) {
     if (pFile == NULL) {
         return -1;
@@ -449,6 +519,7 @@ int Bfile_OpenFile_OS(unsigned short *pFile, int mode) {
         vPortFree(handle);
         return -1;
     }
+    bfile_track_add(handle);
     return (int)handle;
 #else
     lfs_t *fs = (lfs_t *)GetFsObj();
@@ -521,6 +592,7 @@ void Bfile_CloseFile_OS(int hFile) {
     }
 #if FS_TYPE == FS_FATFS
     FIL *handle = (FIL *)hFile;
+    bfile_track_remove(handle);
     f_sync(handle);
     f_close(handle);
     vPortFree(handle);
@@ -827,6 +899,8 @@ typedef struct ktimer_t {
 
 static volatile bool ktimer_start = false;
 static TaskHandle_t g_ktimer_task_handle = NULL;
+static StaticTask_t g_ktimer_task_tcb;
+static StackType_t g_ktimer_task_stack[1000] __attribute__((aligned(8)));
 static ktimer_t ktimer[KTIMER_COUNT];
 
 void KillTimer(int TimerID) {
@@ -892,6 +966,7 @@ extern "C" void kcas_timer_deinit(void) {
     if (h != NULL) {
         vTaskDelete(h);
     }
+    vTaskDelay(pdMS_TO_TICKS(20));
 }
 
 int SetTimer(int TimerID, int period, void (*callback)(void)) {
@@ -909,11 +984,12 @@ int SetTimer(int TimerID, int period, void (*callback)(void)) {
     taskEXIT_CRITICAL();
 
     if (need_create) {
-        if (xTaskCreate(kcas_timer, "khicas ChkTask", 1000, NULL,
-                        configMAX_PRIORITIES - 2, &g_ktimer_task_handle) != pdPASS) {
+        g_ktimer_task_handle = xTaskCreateStatic(kcas_timer, "khicas ChkTask", 1000, NULL,
+                                                 configMAX_PRIORITIES - 2,
+                                                 g_ktimer_task_stack, &g_ktimer_task_tcb);
+        if (g_ktimer_task_handle == NULL) {
             taskENTER_CRITICAL();
             ktimer_start = false;
-            g_ktimer_task_handle = NULL;
             taskEXIT_CRITICAL();
             return -1;
         }

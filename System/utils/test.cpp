@@ -362,7 +362,9 @@ static int existos_kcas_main(void) {
             (void)ll_flash_sync();
             xcas::Console_Output("Session saved");
         } else {
+            khicas_set_busy(true);
             xcas::run(expr, 7, contextptr);
+            khicas_set_busy(false);
         }
         xcas::Console_NewLine(1 /* LINE_TYPE_OUTPUT */, 1);
         xcas::Console_Disp(1, contextptr);
@@ -376,6 +378,7 @@ static int existos_kcas_main(void) {
 extern "C"{
 extern volatile bool khicasRunning;
 extern void kcas_timer_deinit(void);
+extern void Bfile_CloseAll(void);
 extern uint32_t getCurStackAdr(void);
 #include "SystemFs.h"
 //#include "filesystem/littlefs/lfs.h"
@@ -425,10 +428,11 @@ extern uint32_t getCurStackAdr(void);
 
 		keyStatus = 0;
 		rshift = 0;
-		flush_indBit();
+		khicas_set_busy(false);
 		khicasRunning = false;
 		kcas_timer_deinit();
 		vGL_DeInitialize();
+		Bfile_CloseAll();
 
         /*
         context ct;

@@ -135,6 +135,16 @@ void vApplicationIdleHook(void) {
 
 static volatile bool g_khicas_task_active = false;
 
+/* Dedicated static stack + TCB for KhiCAS (96 KB), also shared mutually exclusively
+ * with UI_Display's 32.5 KB framebuffer while KhiCAS is not running. Eliminates large
+ * contiguous 96 KB / 32.5 KB heap allocations and prevents fragmentation OOM on re-entry. */
+static StaticTask_t g_khicas_tcb;
+static StackType_t g_khicas_stack[KhiCAS_STACK_SIZE] __attribute__((aligned(8)));
+
+uint8_t *SystemGetSharedUiBuffer(void) {
+    return (uint8_t *)g_khicas_stack;
+}
+
 void NotifyKhiCASExit(void) {
     taskENTER_CRITICAL();
     g_khicas_task_active = false;
@@ -161,9 +171,9 @@ bool StartKhiCAS(void) {
     g_khicas_task_active = true;
     taskEXIT_CRITICAL();
 
-    BaseType_t res = xTaskCreate(khicasTask, "KhiCAS", KhiCAS_STACK_SIZE, NULL,
-                                 configMAX_PRIORITIES - 3, NULL);
-    if (res != pdPASS) {
+    TaskHandle_t h = xTaskCreateStatic(khicasTask, "KhiCAS", KhiCAS_STACK_SIZE, NULL,
+                                       configMAX_PRIORITIES - 3, g_khicas_stack, &g_khicas_tcb);
+    if (h == NULL) {
         taskENTER_CRITICAL();
         g_khicas_task_active = false;
         taskEXIT_CRITICAL();
