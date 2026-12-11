@@ -30,12 +30,16 @@
 #define UI_FILES_ITEMS_EN           "items"
 #define UI_FILES_EMPTY_EN           "Empty folder"
 #define UI_FILES_NO_FS_EN           "Storage not mounted"
+#define UI_FILES_READ_ERR_EN        "Unable to read folder"
+#define UI_FILES_PATH_LONG_EN       "Path is too long"
+#define UI_FILES_DELETE_ERR_EN      "Delete failed"
+#define UI_FILES_OOM_EN             "Not enough memory"
 #define UI_DEL_FILE_TITLE_EN        "Delete File"
 #define UI_DEL_DIR_TITLE_EN         "Delete Folder"
 #define UI_DEL_CONFIRM_HINT_EN      "[ENTER] Delete  [VIEWS] Cancel"
 #define UI_WAIT_TEXT_EN             "Please wait..."
 #define UI_VIEWER_EMPTY_EN          "(Empty file)"
-#define UI_VIEWER_ERR_EN            "Failed to open file"
+#define UI_VIEWER_ERR_EN            "Unable to preview file"
 
 /* System dashboard */
 #define UI_SYS_RAM_EN               "RAM"

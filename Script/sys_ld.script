@@ -7,7 +7,7 @@
 MEMORY
 {
   vmRAM    (rwx) : ORIGIN = 0x02007000, LENGTH = 368K
-  vmROM    (rx ) : ORIGIN = 0x00100000, LENGTH = 6M
+  vmROM    (rx ) : ORIGIN = 0x00100000, LENGTH = 4M
 }
 
 OUTPUT_ARCH(arm)
@@ -50,13 +50,51 @@ SECTIONS
 	. = ALIGN(4);
 	.text :
 	{
-		*UICore.cpp.obj(.text .text.*)
-		*CalcApp.cpp.obj(.text .text.*)
-		*CalcEngine.cpp.obj(.text .text.*)
-		*CasStubs.cpp.obj(.text .text.*)
-		*(.text .text.* .gnu.linkonce.t.*)
+		/* Tier 1 (pinned first 16 KB of VROM): IRQ/SWI, FreeRTOS, LLAPI, malloc lock, libgcc soft-float */
+		*sys_startup.S.obj(.text .text.*)
+		*SysIRQ.c.obj(.text .text.*)
+		*port.c.obj(.text .text.*)
+		*portISR.c.obj(.text .text.*)
+		*sys_llapi.c.obj(.text .text.*)
+		*tasks.c.obj(.text .text.*)
+		*queue.c.obj(.text .text.*)
+		*list.c.obj(.text .text.*)
+		*memMang.c.obj(.text .text.*)
+		*newlib_stub.c.obj(.text .text.*)
+		*libgcc.a:*(.text .text.*)
+		/* Keep ARM/Thumb interwork veneers inside Tier 1 (pinned first 16 KB VROM) */
 		*(.glue_7 .glue_7t)
 		*(.vfp11_veneer .v4_bx)
+
+		/* Tier 2 (hot UI, Calc, 2D typesetter, ARM -O2 tommath, C/math/C++ runtime) */
+		*UICore.cpp.obj(.text .text.*)
+		*CalcApp.cpp.obj(.text .text.*)
+		*CalcPretty.cpp.obj(.text .text.*)
+		*CalcEngine.cpp.obj(.text .text.*)
+		*CasStubs.cpp.obj(.text .text.*)
+		*ui_hanzi12.c.obj(.text .text.*)
+		*libtommath_hp39.a:*(.text .text.*)
+		*libm.a:*(.text .text.*)
+		*libc_nano.a:*(.text .text.*)
+		*libstdc++_nano.a:*(.text .text.*)
+
+		/* Tier 3 (compact Thumb -Os core Giac parser/evaluator/printer before cold Giac modules) */
+		*input_parser.cc.obj(.text .text.*)
+		*gen.cc.obj(.text .text.*)
+		*input_lexer.cc.obj(.text .text.*)
+		*global.cc.obj(.text .text.*)
+		*identificateur.cc.obj(.text .text.*)
+		*symbolic.cc.obj(.text .text.*)
+		*unary.cc.obj(.text .text.*)
+		*vecteur.cc.obj(.text .text.*)
+		*sym2poly.cc.obj(.text .text.*)
+		*gausspol.cc.obj(.text .text.*)
+		*modpoly.cc.obj(.text .text.*)
+		*subst.cc.obj(.text .text.*)
+		*index.cc.obj(.text .text.*)
+		*usual.cc.obj(.text .text.*)
+
+		*(.text .text.* .gnu.linkonce.t.*)
 	} >vmROM
 
 	. = ALIGN(8);
@@ -64,6 +102,9 @@ SECTIONS
 	{
 		. = ALIGN(4);
 		*vgafont.c.obj(.rodata .rodata.*)
+		*ui_hanzi12.c.obj(.rodata .rodata.*)
+		*CalcPretty.cpp.obj(.rodata .rodata.*)
+		*CalcCatalog.cpp.obj(.rodata .rodata.*)
 		*(.rodata .rodata.* .gnu.linkonce.r.*)
 		. = ALIGN(4);
 		fonts_hzk_start = .;

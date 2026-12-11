@@ -56,6 +56,10 @@ const char *UI_APPS_SUB_CAS     = UI_APPS_SUB_CAS_EN;
 const char *UI_FILES_ITEMS      = UI_FILES_ITEMS_EN;
 const char *UI_FILES_EMPTY      = UI_FILES_EMPTY_EN;
 const char *UI_FILES_NO_FS      = UI_FILES_NO_FS_EN;
+const char *UI_FILES_READ_ERR    = UI_FILES_READ_ERR_EN;
+const char *UI_FILES_PATH_LONG   = UI_FILES_PATH_LONG_EN;
+const char *UI_FILES_DELETE_ERR  = UI_FILES_DELETE_ERR_EN;
+const char *UI_FILES_OOM         = UI_FILES_OOM_EN;
 const char *UI_DEL_FILE_TITLE   = UI_DEL_FILE_TITLE_EN;
 const char *UI_DEL_DIR_TITLE    = UI_DEL_DIR_TITLE_EN;
 const char *UI_DEL_CONFIRM_HINT = UI_DEL_CONFIRM_HINT_EN;
@@ -180,12 +184,6 @@ static uint32_t sys_disk_used_kb = 0U;
 static bool sys_disk_valid = false;
 
 /* File Manager state (heap-allocated while on PAGE_FILES, freed on exit) */
-struct PathNode {
-    char *seg;
-    struct PathNode *prev;
-    struct PathNode *next;
-};
-
 struct FmEntry {
     char *name;
     uint32_t size;
@@ -193,8 +191,7 @@ struct FmEntry {
 };
 
 static char *fm_path_buf = NULL;
-static struct PathNode *fm_path_head = NULL;
-static struct PathNode *fm_path_tail = NULL;
+static const char *fm_notice = NULL;
 static FmEntry *fm_entries = NULL;
 static char *fm_name_arena = NULL;
 static uint32_t fm_count = 0U;
@@ -210,7 +207,7 @@ static uint16_t *viewer_line_ofs = NULL;
 static uint32_t viewer_line_count = 0U;
 static uint32_t viewer_top = 0U;
 static char viewer_name[64];
-static bool viewer_open_err = false;
+static const char *viewer_error = NULL;
 static bool viewer_has_gbk = false;
 
 /* Forward declarations */
@@ -230,7 +227,7 @@ static void drawPageInfo(void);
 static void initConsole(void);
 static void freeFileManager(void);
 static void closeFileViewer(void);
-static bool openFileManager(void);
+static void openFileManager(void);
 static void switchPage(int newPage);
 static void performShutdown(void);
 static void UI_keyScanner(void *arg);
@@ -258,6 +255,10 @@ static void UI_keyScanner(void *arg);
     UI_FILES_ITEMS      = UI_FILES_ITEMS_##lang;             \
     UI_FILES_EMPTY      = UI_FILES_EMPTY_##lang;             \
     UI_FILES_NO_FS      = UI_FILES_NO_FS_##lang;             \
+    UI_FILES_READ_ERR   = UI_FILES_READ_ERR_##lang;        \
+    UI_FILES_PATH_LONG  = UI_FILES_PATH_LONG_##lang;       \
+    UI_FILES_DELETE_ERR = UI_FILES_DELETE_ERR_##lang;      \
+    UI_FILES_OOM        = UI_FILES_OOM_##lang;             \
     UI_DEL_FILE_TITLE   = UI_DEL_FILE_TITLE_##lang;          \
     UI_DEL_DIR_TITLE    = UI_DEL_DIR_TITLE_##lang;           \
     UI_DEL_CONFIRM_HINT = UI_DEL_CONFIRM_HINT_##lang;        \
@@ -836,59 +837,25 @@ static void freeDirEntries(void) {
 
 static void closeFileViewer(void) {
     viewer_active = false;
-    viewer_open_err = false;
-    if (viewer_buf != NULL) {
-        vPortFree(viewer_buf);
-        viewer_buf = NULL;
-    }
-    if (viewer_line_ofs != NULL) {
-        vPortFree(viewer_line_ofs);
-        viewer_line_ofs = NULL;
-    }
+    viewer_error = NULL;
+    free(viewer_buf);
+    viewer_buf = NULL;
+    free(viewer_line_ofs);
+    viewer_line_ofs = NULL;
     viewer_len = 0U;
     viewer_file_size = 0U;
     viewer_line_count = 0U;
     viewer_top = 0U;
     viewer_name[0] = '\0';
+    viewer_has_gbk = false;
 }
 
 static void freeFileManager(void) {
     closeFileViewer();
     freeDirEntries();
-    if (fm_path_buf != NULL) {
-        vPortFree(fm_path_buf);
-        fm_path_buf = NULL;
-    }
-    struct PathNode *cur = fm_path_head;
-    while (cur != NULL) {
-        struct PathNode *nxt = cur->next;
-        vPortFree(cur->seg);
-        vPortFree(cur);
-        cur = nxt;
-    }
-    fm_path_head = NULL;
-    fm_path_tail = NULL;
-}
-
-static void buildCurrentPath(char *out, size_t max_len) {
-    if (out == NULL || max_len == 0U) return;
-    out[0] = '\0';
-    size_t pos = 0U;
-    struct PathNode *cur = fm_path_head;
-    while (cur != NULL && cur->seg != NULL) {
-        size_t slen = strlen(cur->seg);
-        if (pos + slen >= max_len) {
-            slen = (max_len - 1U) - pos;
-        }
-        memcpy(out + pos, cur->seg, slen);
-        pos += slen;
-        out[pos] = '\0';
-        cur = cur->next;
-    }
-    if (pos == 0U && max_len >= 2U) {
-        out[0] = '/';
-        out[1] = '\0';
-    }
+    free(fm_path_buf);
+    fm_path_buf = NULL;
+    fm_notice = NULL;
 }
 
 static void sortDirEntries(void) {
@@ -912,10 +879,11 @@ static void sortDirEntries(void) {
     }
 }
 
-static bool refreshDir(void) {
+static void refreshDir(void) {
     freeDirEntries();
+    fm_notice = NULL;
     if (fm_path_buf == NULL || !SystemFSIsMounted()) {
-        return false;
+        return;
     }
 
     DIR *dir = (DIR *)malloc(sizeof(DIR));
@@ -926,70 +894,57 @@ static bool refreshDir(void) {
         free(fno);
         free(dir);
         freeDirEntries();
-        return false;
+        fm_notice = UI_FILES_OOM;
+        return;
     }
 
-    /* Single-pass directory scan with contiguous name arena (zero fragmentation, non-fatal OOM) */
-    uint32_t filled = 0U;
+    /* Single-pass directory scan with a bounded contiguous name arena. */
     size_t arena_pos = 0U;
-    if (f_opendir(dir, fm_path_buf) != FR_OK) {
-        free(fno);
-        free(dir);
-        freeDirEntries();
-        return false;
-    }
-    while (filled < FM_MAX_ENTRIES) {
-        if (f_readdir(dir, fno) != FR_OK || fno->fname[0] == '\0') {
-            break;
+    FRESULT res = f_opendir(dir, fm_path_buf);
+    if (res == FR_OK) {
+        while (fm_count < FM_MAX_ENTRIES) {
+            res = f_readdir(dir, fno);
+            if (res != FR_OK || fno->fname[0] == '\0') {
+                break;
+            }
+            size_t nlen = strlen(fno->fname);
+            if (arena_pos + nlen + 1U > FM_NAME_ARENA_BYTES) {
+                break;
+            }
+            char *name = fm_name_arena + arena_pos;
+            memcpy(name, fno->fname, nlen + 1U);
+            arena_pos += nlen + 1U;
+            fm_entries[fm_count++] = {name, (uint32_t)fno->fsize, (fno->fattrib & AM_DIR) != 0U};
         }
-        size_t nlen = strlen(fno->fname);
-        if (arena_pos + nlen + 1U > FM_NAME_ARENA_BYTES) {
-            break;
+        FRESULT close_res = f_closedir(dir);
+        if (res == FR_OK) {
+            res = close_res;
         }
-        char *nm = fm_name_arena + arena_pos;
-        memcpy(nm, fno->fname, nlen + 1U);
-        arena_pos += nlen + 1U;
-        fm_entries[filled].name = nm;
-        fm_entries[filled].size = (uint32_t)fno->fsize;
-        fm_entries[filled].is_dir = ((fno->fattrib & AM_DIR) != 0U);
-        filled++;
     }
-    (void)f_closedir(dir);
+    if (res != FR_OK) {
+        fm_notice = (res == FR_NOT_ENOUGH_CORE) ? UI_FILES_OOM : UI_FILES_READ_ERR;
+    }
 
     free(fno);
     free(dir);
-
-    fm_count = filled;
-    sortDirEntries();
-    return true;
+    if (fm_count == 0U) {
+        freeDirEntries();
+    } else {
+        sortDirEntries();
+    }
 }
 
-static bool openFileManager(void) {
+static void openFileManager(void) {
     freeFileManager();
-
-    fm_path_buf = (char *)pvPortMalloc(FM_PATH_MAX);
-    struct PathNode *root = (struct PathNode *)pvPortMalloc(sizeof(struct PathNode));
-    char *rseg = (char *)pvPortMalloc(2U);
-    if (fm_path_buf == NULL || root == NULL || rseg == NULL) {
-        vPortFree(rseg);
-        vPortFree(root);
-        freeFileManager();
-        return false;
+    fm_path_buf = (char *)malloc(FM_PATH_MAX);
+    if (fm_path_buf == NULL) {
+        fm_notice = UI_FILES_OOM;
+        return;
     }
 
-    rseg[0] = '/';
-    rseg[1] = '\0';
-    root->seg = rseg;
-    root->prev = NULL;
-    root->next = NULL;
-    fm_path_head = root;
-    fm_path_tail = root;
-    buildCurrentPath(fm_path_buf, FM_PATH_MAX);
-
-    if (SystemFSIsMounted()) {
-        (void)refreshDir();
-    }
-    return true;
+    fm_path_buf[0] = '/';
+    fm_path_buf[1] = '\0';
+    refreshDir();
 }
 
 static uint32_t viewerVisibleLines(void) {
@@ -1036,16 +991,7 @@ static uint32_t viewerAdvanceLine(uint32_t pos) {
     return pos;
 }
 
-static void viewerBuildLineIndex(void) {
-    if (viewer_line_ofs != NULL) {
-        vPortFree(viewer_line_ofs);
-        viewer_line_ofs = NULL;
-    }
-    viewer_line_count = 0U;
-    if (viewer_buf == NULL || viewer_len == 0U) {
-        return;
-    }
-
+static bool viewerBuildLineIndex(void) {
     /* Pass 1: count wrapped lines */
     uint32_t lines = 0U;
     uint32_t pos = 0U;
@@ -1054,9 +1000,9 @@ static void viewerBuildLineIndex(void) {
         pos = viewerAdvanceLine(pos);
     }
 
-    viewer_line_ofs = (uint16_t *)pvPortMalloc((lines + 1U) * sizeof(uint16_t));
+    viewer_line_ofs = (uint16_t *)malloc((lines + 1U) * sizeof(uint16_t));
     if (viewer_line_ofs == NULL) {
-        return;
+        return false;
     }
 
     /* Pass 2: record exact line start offsets */
@@ -1068,70 +1014,68 @@ static void viewerBuildLineIndex(void) {
     }
     viewer_line_ofs[idx] = (uint16_t)viewer_len;
     viewer_line_count = idx;
+    return true;
 }
 
 static void openFileViewer(const char *full_path, const char *display_name) {
     closeFileViewer();
     viewer_active = true;
-    viewer_top = 0U;
 
     if (display_name != NULL) {
         strncpy(viewer_name, display_name, sizeof(viewer_name) - 1U);
         viewer_name[sizeof(viewer_name) - 1U] = '\0';
     }
 
-    FIL *fp = (FIL *)pvPortMalloc(sizeof(FIL));
-    if (fp == NULL || full_path == NULL) {
-        vPortFree(fp);
-        viewer_open_err = true;
+    FIL *fp = (FIL *)malloc(sizeof(FIL));
+    if (fp == NULL) {
+        viewer_error = UI_FILES_OOM;
         return;
     }
 
-    if (f_open(fp, full_path, FA_READ) != FR_OK) {
-        vPortFree(fp);
-        viewer_open_err = true;
+    UINT bytes_read = 0U;
+    FRESULT res = f_open(fp, full_path, FA_READ);
+    if (res == FR_OK) {
+        viewer_file_size = (uint32_t)f_size(fp);
+        uint32_t to_read = (viewer_file_size > VIEWER_MAX_BYTES) ? VIEWER_MAX_BYTES : viewer_file_size;
+        if (to_read > 0U) {
+            viewer_buf = (char *)malloc(to_read + 1U);
+            res = (viewer_buf != NULL) ? f_read(fp, viewer_buf, to_read, &bytes_read)
+                                       : FR_NOT_ENOUGH_CORE;
+        }
+        FRESULT close_res = f_close(fp);
+        if (res == FR_OK) {
+            res = close_res;
+        }
+    }
+    free(fp);
+
+    if (res != FR_OK) {
+        free(viewer_buf);
+        viewer_buf = NULL;
+        viewer_error = (res == FR_NOT_ENOUGH_CORE) ? UI_FILES_OOM : UI_VIEWER_ERR;
+        return;
+    }
+    if (bytes_read == 0U) {
+        free(viewer_buf);
+        viewer_buf = NULL;
         return;
     }
 
-    viewer_file_size = (uint32_t)f_size(fp);
-    uint32_t to_read = (viewer_file_size > VIEWER_MAX_BYTES) ? VIEWER_MAX_BYTES : viewer_file_size;
-
-    if (to_read > 0U) {
-        viewer_buf = (char *)pvPortMalloc(to_read + 1U);
-        if (viewer_buf == NULL) {
-            (void)f_close(fp);
-            vPortFree(fp);
-            viewer_open_err = true;
-            return;
+    viewer_len = (uint32_t)bytes_read;
+    viewer_buf[viewer_len] = '\0';
+    for (uint32_t i = 0U; i + 1U < viewer_len; i++) {
+        unsigned char b0 = (unsigned char)viewer_buf[i];
+        unsigned char b1 = (unsigned char)viewer_buf[i + 1U];
+        if (b0 >= 0xA1U && b0 <= 0xFEU && b1 >= 0xA1U && b1 <= 0xFEU) {
+            viewer_has_gbk = true;
+            break;
         }
-        UINT br = 0U;
-        FRESULT fr = f_read(fp, viewer_buf, to_read, &br);
-        (void)f_close(fp);
-        vPortFree(fp);
-        if (fr != FR_OK) {
-            vPortFree(viewer_buf);
-            viewer_buf = NULL;
-            viewer_open_err = true;
-            return;
-        }
-        viewer_len = (uint32_t)br;
-        viewer_buf[viewer_len] = '\0';
-        viewer_has_gbk = false;
-        for (uint32_t i = 0U; i + 1U < viewer_len; i++) {
-            unsigned char b0 = (unsigned char)viewer_buf[i];
-            unsigned char b1 = (unsigned char)viewer_buf[i + 1U];
-            if (b0 >= 0xA1U && b0 <= 0xFEU && b1 >= 0xA1U && b1 <= 0xFEU) {
-                viewer_has_gbk = true;
-                break;
-            }
-        }
-        viewerBuildLineIndex();
-    } else {
-        (void)f_close(fp);
-        vPortFree(fp);
+    }
+    if (!viewerBuildLineIndex()) {
+        free(viewer_buf);
+        viewer_buf = NULL;
         viewer_len = 0U;
-        viewer_has_gbk = false;
-        viewer_line_count = 0U;
+        viewer_error = UI_FILES_OOM;
     }
 }
 
@@ -1139,8 +1083,8 @@ static void drawPageViewer(void) {
     uidisp->beginFrame();
     uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
 
-    if (viewer_open_err) {
-        uidisp->draw_text_centered(8, UI_CONTENT_Y + 40, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, UI_VIEWER_ERR);
+    if (viewer_error != NULL) {
+        uidisp->draw_text_centered(8, UI_CONTENT_Y + 40, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, viewer_error);
         uidisp->endFrame();
         return;
     }
@@ -1223,10 +1167,14 @@ static void drawPageFiles(void) {
     int cw = uidisp->measure_text_px(count_buf, 8);
     uidisp->setClip(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + 13);
     uidisp->draw_text_raw(LCD_PIX_W - 5 - cw, UI_CONTENT_Y + 3, 8, UI_COL_MUTED, -1, count_buf);
-    const char *path_disp = (fm_path_buf != NULL) ? fm_path_buf : "/";
     int max_path_w = LCD_PIX_W - 14 - cw;
     if (max_path_w > 24) {
-        uidisp->draw_text_clipped(5, UI_CONTENT_Y + 3, max_path_w, 8, UI_COL_TEXT, -1, path_disp);
+        if (fm_count > 0U && fm_notice != NULL) {
+            uidisp->draw_text_clipped(5, UI_CONTENT_Y + 1, max_path_w, 12, UI_COL_TEXT, -1, fm_notice);
+        } else {
+            const char *path_disp = (fm_path_buf != NULL) ? fm_path_buf : "/";
+            uidisp->draw_text_clipped(5, UI_CONTENT_Y + 3, max_path_w, 8, UI_COL_TEXT, -1, path_disp);
+        }
     }
     uidisp->resetClip();
 
@@ -1237,7 +1185,8 @@ static void drawPageFiles(void) {
     }
 
     if (fm_count == 0U || fm_entries == NULL) {
-        uidisp->draw_text_centered(8, UI_CONTENT_Y + 50, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, UI_FILES_EMPTY);
+        const char *message = (fm_notice != NULL) ? fm_notice : UI_FILES_EMPTY;
+        uidisp->draw_text_centered(8, UI_CONTENT_Y + 50, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, message);
         uidisp->endFrame();
         return;
     }
@@ -1315,92 +1264,99 @@ static void fmEnsureVisible(void) {
 }
 
 static bool fmGoParent(void) {
-    if (fm_path_tail == NULL || fm_path_tail->prev == NULL || fm_path_buf == NULL) {
+    if (fm_path_buf == NULL || fm_path_buf[1] == '\0') {
         return false;
     }
-    struct PathNode *old_tail = fm_path_tail;
-    fm_path_tail = old_tail->prev;
-    fm_path_tail->next = NULL;
-    vPortFree(old_tail->seg);
-    vPortFree(old_tail);
 
-    buildCurrentPath(fm_path_buf, FM_PATH_MAX);
-    (void)refreshDir();
+    /* Browsing paths start and end with a slash. */
+    fm_path_buf[strlen(fm_path_buf) - 1U] = '\0';
+    strrchr(fm_path_buf, '/')[1] = '\0';
+    refreshDir();
+    return true;
+}
+
+static bool fmAppendPath(const char *name, size_t path_len, bool directory) {
+    size_t name_len = strlen(name);
+    if (name_len + (directory ? 2U : 1U) > FM_PATH_MAX - path_len) {
+        fm_notice = UI_FILES_PATH_LONG;
+        drawPageFiles();
+        return false;
+    }
+    memcpy(fm_path_buf + path_len, name, name_len);
+    path_len += name_len;
+    if (directory) {
+        fm_path_buf[path_len++] = '/';
+    }
+    fm_path_buf[path_len] = '\0';
     return true;
 }
 
 static void fmActivateSelected(void) {
+    if (fm_count == 0U && fm_notice != NULL) {
+        if (fm_path_buf == NULL) {
+            openFileManager();
+        } else {
+            refreshDir();
+        }
+        renderFullUI();
+        return;
+    }
     if (fm_count == 0U || fm_entries == NULL || fm_sel >= fm_count || fm_path_buf == NULL) {
         return;
     }
-    const FmEntry &e = fm_entries[fm_sel];
-    if (e.name == NULL) return;
-
-    if (e.is_dir) {
-        struct PathNode *node = (struct PathNode *)pvPortMalloc(sizeof(struct PathNode));
-        size_t nlen = strlen(e.name);
-        char *seg = (node != NULL) ? (char *)pvPortMalloc(nlen + 2U) : NULL;
-        if (node != NULL && seg != NULL) {
-            memcpy(seg, e.name, nlen);
-            seg[nlen] = '/';
-            seg[nlen + 1U] = '\0';
-            node->seg = seg;
-            node->prev = fm_path_tail;
-            node->next = NULL;
-            if (fm_path_tail != NULL) {
-                fm_path_tail->next = node;
-            }
-            fm_path_tail = node;
-            buildCurrentPath(fm_path_buf, FM_PATH_MAX);
-            (void)refreshDir();
-            renderFullUI();
-        } else {
-            vPortFree(seg);
-            vPortFree(node);
-        }
-    } else {
-        size_t plen = strlen(fm_path_buf);
-        size_t nlen = strlen(e.name);
-        if (plen + nlen < FM_PATH_MAX) {
-            memcpy(fm_path_buf + plen, e.name, nlen + 1U);
-            openFileViewer(fm_path_buf, e.name);
-            buildCurrentPath(fm_path_buf, FM_PATH_MAX);
-            renderFullUI();
-        }
+    const FmEntry &entry = fm_entries[fm_sel];
+    if (entry.name == NULL || entry.name[0] == '\0') {
+        return;
     }
+
+    size_t path_len = strlen(fm_path_buf);
+    if (!fmAppendPath(entry.name, path_len, entry.is_dir)) {
+        return;
+    }
+    if (entry.is_dir) {
+        refreshDir();
+    } else {
+        fm_notice = NULL;
+        openFileViewer(fm_path_buf, entry.name);
+        fm_path_buf[path_len] = '\0';
+    }
+    renderFullUI();
 }
 
 static void fmDeleteSelected(void) {
     if (fm_count == 0U || fm_entries == NULL || fm_sel >= fm_count || fm_path_buf == NULL) {
         return;
     }
-    const FmEntry &e = fm_entries[fm_sel];
-    if (e.name == NULL || e.name[0] == '\0' || strcmp(e.name, ".") == 0 || strcmp(e.name, "..") == 0) {
+    const FmEntry &entry = fm_entries[fm_sel];
+    if (entry.name == NULL || entry.name[0] == '\0' ||
+        strcmp(entry.name, ".") == 0 || strcmp(entry.name, "..") == 0) {
         return;
     }
 
-    const char *title = e.is_dir ? UI_DEL_DIR_TITLE : UI_DEL_FILE_TITLE;
-    UI_Modal::drawCard(uidisp, title, e.name, UI_DEL_CONFIRM_HINT);
-    uint32_t k = waitModalKey();
-    if (k == KEY_ENTER) {
-        UI_Modal::drawCard(uidisp, title, UI_WAIT_TEXT, NULL);
-        size_t plen = strlen(fm_path_buf);
-        size_t nlen = strlen(e.name);
-        if (plen + nlen < FM_PATH_MAX) {
-            memcpy(fm_path_buf + plen, e.name, nlen + 1U);
-            /* Ensure we never pass bare "/" to FS_DeleteFolderOrFile */
-            if (strcmp(fm_path_buf, "/") != 0) {
-                (void)FS_DeleteFolderOrFile(fm_path_buf);
-                sys_disk_valid = false;
-            }
-        }
-        buildCurrentPath(fm_path_buf, FM_PATH_MAX);
-        uint32_t old_sel = fm_sel;
-        (void)refreshDir();
-        if (fm_count > 0U) {
-            fm_sel = (old_sel < fm_count) ? old_sel : (fm_count - 1U);
-            fmEnsureVisible();
-        }
+    size_t path_len = strlen(fm_path_buf);
+    if (!fmAppendPath(entry.name, path_len, false)) {
+        return;
+    }
+
+    const char *title = entry.is_dir ? UI_DEL_DIR_TITLE : UI_DEL_FILE_TITLE;
+    UI_Modal::drawCard(uidisp, title, entry.name, UI_DEL_CONFIRM_HINT);
+    if (waitModalKey() != KEY_ENTER) {
+        fm_path_buf[path_len] = '\0';
+        renderFullUI();
+        return;
+    }
+
+    UI_Modal::drawCard(uidisp, title, UI_WAIT_TEXT, NULL);
+    FRESULT res = entry.is_dir ? FS_DeleteFolderOrFile(fm_path_buf) : f_unlink(fm_path_buf);
+    fm_path_buf[path_len] = '\0';
+    sys_disk_valid = false;
+
+    uint32_t old_sel = fm_sel;
+    refreshDir();
+    fm_sel = old_sel;
+    fmEnsureVisible();
+    if (res != FR_OK && fm_notice == NULL) {
+        fm_notice = (res == FR_NOT_ENOUGH_CORE) ? UI_FILES_OOM : UI_FILES_DELETE_ERR;
     }
     renderFullUI();
 }
@@ -2063,7 +2019,7 @@ static void switchPage(int newPage) {
     curPage = newPage;
 
     if (curPage == PAGE_FILES) {
-        (void)openFileManager();
+        openFileManager();
     } else if (curPage == PAGE_TERM) {
         initConsole();
     } else if (curPage == PAGE_SYS) {

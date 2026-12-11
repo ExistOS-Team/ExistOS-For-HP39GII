@@ -897,7 +897,7 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
     }
 
     setHCLKDivider(2);
-    setCPUDivider(2);
+    setCPUDivider(CPU_DIVIDE_NORMAL);
     update_cpu_freq();
 
     printf("FTL Code:%ld\n", (long)(int32_t)g_FTL_status);
@@ -1100,7 +1100,6 @@ void __attribute__((target("arm"), noinline)) waitIRQ(int r)
 {
     (void)r;
 
-    enterSlowDown();
     HW_CLKCTRL_CPU.B.INTERRUPT_WAIT = 1;
     __asm volatile(
         "mov    r0, #0                  \n\t"
@@ -1111,7 +1110,6 @@ void __attribute__((target("arm"), noinline)) waitIRQ(int r)
         : "r0", "memory"
     );
     HW_CLKCTRL_CPU.B.INTERRUPT_WAIT = 0;
-    exitSlowDown();
 }
 
 void vApplicationIdleHook(void)

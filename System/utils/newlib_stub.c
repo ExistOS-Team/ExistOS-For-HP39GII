@@ -50,7 +50,7 @@ void __malloc_unlock(struct _reent *r) {
     (void)r;
     if (g_malloc_lock_depth > 0U) {
         g_malloc_lock_depth--;
-        (void)xTaskResumeAll();
+        vTaskResumeAllFast();
     }
 }
 

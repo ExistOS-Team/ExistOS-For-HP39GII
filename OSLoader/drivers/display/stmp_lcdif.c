@@ -3,6 +3,7 @@
 
 #include "regsapbh.h"
 #include "regsclkctrl.h"
+#include "regsdigctl.h"
 #include "regslcdif.h"
 #include "regspinctrl.h"
 
@@ -81,8 +82,9 @@ static LCDIF_DMADesc chains_emitIRQ __attribute__((aligned(32)));
 static volatile bool opaFinish;
 static volatile uint32_t lcdif_err_cnt;
 
-/* 288 bytes (9 x 32-byte cache lines): holds max 258-byte readback + canary */
-static uint8_t lineBuffer[288] __attribute__((aligned(32)));
+/* Double-buffered 288-byte lines (9 x 32-byte cache lines each) for ping-pong DMA streaming */
+static uint8_t lineBuffers[2][288] __attribute__((aligned(32)));
+#define lineBuffer (lineBuffers[0])
 static uint32_t lcdif_dma_buf[8] __attribute__((aligned(32)));
 
 void portDispInterfaceInit(void) {
@@ -111,7 +113,7 @@ void portDispInterfaceInit(void) {
 }
 
 static bool LCDIF_checkSendFinish(void) {
-    return BF_RD(LCDIF_STAT, TXFIFO_EMPTY);
+    return BF_RD(LCDIF_STAT, TXFIFO_EMPTY) && (HW_LCDIF_CTRL.B.RUN == 0U);
 }
 
 static bool LCDIF_checkReceiveFinish(void) {
@@ -180,6 +182,43 @@ static void LCDIF_DMAChainsInit(void) {
     chains_emitIRQ.DMA_PIOWords = 0;
     chains_emitIRQ.pDMABuffer = 0;
     chains_emitIRQ.DMA_XferBytes = 0;
+}
+
+static void LCDIF_RecoverStall(void) {
+    lcdif_err_cnt++;
+    LCDIF_ResetDMAChannel();
+    HW_LCDIF_CTRL_CLR(BM_LCDIF_CTRL_RUN);
+    BF_SET(LCDIF_CTRL1, FIFO_CLEAR);
+    portDelayus(1);
+    BF_CLR(LCDIF_CTRL1, FIFO_CLEAR);
+    BF_CLR(APBH_CTRL1, CH0_AHB_ERROR_IRQ);
+    BF_CLR(APBH_CTRL1, CH0_CMDCMPLT_IRQ);
+    BF_CLR(LCDIF_CTRL1, OVERFLOW_IRQ);
+    BF_CLR(LCDIF_CTRL1, UNDERFLOW_IRQ);
+}
+
+static bool LCDIF_WaitIdleFast(void) {
+    uint32_t start = HW_DIGCTL_MICROSECONDS_RD();
+    while (!LCDIF_checkDMAFin() || !LCDIF_checkSendFinish()) {
+        if ((uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= (LCDIF_DMA_TIMEOUT_MS * 1000U)) {
+            LCDIF_RecoverStall();
+            return false;
+        }
+    }
+    return true;
+}
+
+static void LCDIF_StartDAT_Async(uint8_t *dat, uint32_t len) {
+    chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);
+    chains_wr.PioWord.B.DATA_SELECT = 1; // data mode
+    chains_wr.PioWord.B.READ_WRITEB = 0; // write mode
+    chains_wr.pDMABuffer = (uint32_t)dat;
+    chains_wr.DMA_XferBytes = (uint16_t)len;
+    chains_wr.PioWord.B.COUNT = (uint16_t)len;
+
+    __asm volatile("" ::: "memory");
+    BF_WRn(APBH_CHn_NXTCMDAR, 0, CMD_ADDR, (reg32_t)&chains_wr);
+    BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
 }
 
 static void LCDIF_WriteCMD(uint8_t *dat, uint32_t len) {
@@ -469,47 +508,89 @@ void portDispFillArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32
     }
 }
 
-void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32_t y_end, const uint8_t *fb4bpp) {
+static const uint8_t kNibTo8[16] = {
+    0x00U, 0x11U, 0x22U, 0x33U, 0x44U, 0x55U, 0x66U, 0x77U,
+    0x88U, 0x99U, 0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU
+};
+
+void __attribute__((target("arm"), optimize("O2")))
+portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32_t y_end, const uint8_t *fb4bpp) {
     if (fb4bpp == NULL ||
         x_start > x_end || x_end >= SCREEN_WIDTH ||
         y_start > y_end || y_end >= SCREEN_HEIGHT) {
         return;
     }
 
+    /* ST7586S addresses 3 pixels per column and auto-wraps across rows inside a single 0x2A/0x2B/0x2C window.
+     * Aligning to full 3-pixel column groups from the complete 4bpp framebuffer eliminates all 0x2E readbacks
+     * and replaces per-row 0x2B/0x2C command overhead with ping-pong async APBH DMA streaming. */
+    uint32_t col_start = x_start / 3U;
+    uint32_t col_end = x_end / 3U;
+    uint32_t ax0 = col_start * 3U;
+    uint32_t row_bytes = (col_end - col_start + 1U) * 3U;
     uint32_t ystart = y_start + SCREEN_START_Y;
     uint32_t yend = y_end + SCREEN_START_Y;
-    uint32_t x_off = x_start % 3U;
-    uint32_t width = x_end - x_start + 1U;
-    uint32_t tx_len = x_off + width;
-    if (tx_len > (sizeof(lineBuffer) - 1U)) {
+    if (row_bytes > (sizeof(lineBuffers[0]) - 1U)) {
         return;
     }
 
-    LCDIF_CMD8(0x2A);
-    LCDIF_DAT32(BigEnd16(x_start / 3U) | (BigEnd16(x_end / 3U) << 16));
-
-    lineBuffer[sizeof(lineBuffer) - 1U] = 0x5A;
-    for (uint32_t row = y_start, line_i = ystart; line_i <= yend; row++, line_i++) {
-        LCDIF_CMD8(0x2B);
-        LCDIF_DAT32(BigEnd16(line_i) | (BigEnd16(line_i) << 16));
-
-        if (x_off != 0U) {
-            LCDIF_CMD8(0x2E);
-            LCDIF_ReadDAT(lineBuffer, 3);
-        }
-
-        const uint8_t *src_row = fb4bpp + (row * 128U);
-        uint8_t *dst = &lineBuffer[x_off];
-        for (uint32_t x = x_start; x <= x_end; x++) {
-            uint8_t packed = src_row[x >> 1];
-            uint8_t nib = (x & 1U) ? (packed & 0x0FU) : (packed >> 4);
-            *dst++ = (uint8_t)((nib << 4) | nib);
-        }
-
-        LCDIF_CMD8(0x2C);
-        LCDIF_WriteDAT(lineBuffer, tx_len);
+    uint32_t x_limit = ax0 + row_bytes;
+    uint32_t pad_bytes = 0U;
+    if (x_limit > SCREEN_WIDTH) {
+        pad_bytes = x_limit - SCREEN_WIDTH;
+        x_limit = SCREEN_WIDTH;
     }
-    if (lineBuffer[sizeof(lineBuffer) - 1U] != 0x5A) {
+
+    LCDIF_CMD8(0x2A);
+    LCDIF_DAT32(BigEnd16(col_start) | (BigEnd16(col_end) << 16));
+    LCDIF_CMD8(0x2B);
+    LCDIF_DAT32(BigEnd16(ystart) | (BigEnd16(yend) << 16));
+    LCDIF_CMD8(0x2C);
+
+    uint32_t cur = 0U;
+    bool dma_inflight = false;
+    lineBuffers[0][sizeof(lineBuffers[0]) - 1U] = 0x5AU;
+    lineBuffers[1][sizeof(lineBuffers[1]) - 1U] = 0x5AU;
+
+    for (uint32_t row = y_start; row <= y_end; row++) {
+        const uint8_t *src_row = fb4bpp + (row * 128U);
+        uint8_t *dst = lineBuffers[cur];
+        uint32_t x = ax0;
+
+        if ((x < x_limit) && ((x & 1U) != 0U)) {
+            *dst++ = kNibTo8[src_row[x >> 1] & 0x0FU];
+            x++;
+        }
+        while ((x + 1U) < x_limit) {
+            uint8_t packed = src_row[x >> 1];
+            *dst++ = kNibTo8[packed >> 4];
+            *dst++ = kNibTo8[packed & 0x0FU];
+            x += 2U;
+        }
+        if (x < x_limit) {
+            *dst++ = kNibTo8[src_row[x >> 1] >> 4];
+        }
+        for (uint32_t p = 0U; p < pad_bytes; p++) {
+            *dst++ = 0xFFU;
+        }
+
+        if (dma_inflight) {
+            if (!LCDIF_WaitIdleFast()) {
+                dma_inflight = false;
+                break;
+            }
+        }
+        LCDIF_StartDAT_Async(lineBuffers[cur], row_bytes);
+        dma_inflight = true;
+        cur ^= 1U;
+    }
+
+    if (dma_inflight) {
+        (void)LCDIF_WaitIdleFast();
+    }
+
+    if (lineBuffers[0][sizeof(lineBuffers[0]) - 1U] != 0x5AU ||
+        lineBuffers[1][sizeof(lineBuffers[1]) - 1U] != 0x5AU) {
         INFO("LineBuffer Error.\n");
     }
 }

@@ -2354,7 +2354,7 @@ extern "C" void Sleep(unsigned int miliSecond);
   bool os_shell=true;
 #endif
 
-#ifdef KHICAS
+#if defined KHICAS && !defined HP39
   static int _python_compat_=true;
 #else
   static int _python_compat_=false;
@@ -5913,7 +5913,7 @@ NULL,NULL,SW_SHOWNORMAL);
 #endif
 #ifdef WITH_MYOSTREAM
 		     _lexer_close_parenthesis_(true),_rpn_mode_(false),_try_parse_i_(true),_specialtexprint_double_(false),_atan_tan_no_floor_(false),_keep_acosh_asinh_(false),_keep_algext_(false),_auto_assume_(false),_parse_e_(false),_convert_rootof_(true),
-#ifdef KHICAS
+#if defined KHICAS && !defined HP39
 		     _python_compat_(true),
 #else
 		     _python_compat_(false),
@@ -5927,7 +5927,7 @@ NULL,NULL,SW_SHOWNORMAL);
 		     _total_time_(0),_evaled_table_(0),_extra_ptr_(0),_series_variable_name_('h'),_series_default_order_(5),
 #else
 		     _lexer_close_parenthesis_(true),_rpn_mode_(false),_try_parse_i_(true),_specialtexprint_double_(false),_atan_tan_no_floor_(false),_keep_acosh_asinh_(false),_keep_algext_(false),_auto_assume_(false),_parse_e_(false),_convert_rootof_(true),
-#ifdef KHICAS
+#if defined KHICAS && !defined HP39
 		     _python_compat_(true),
 #else
 		     _python_compat_(false),

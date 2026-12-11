@@ -7,7 +7,9 @@
 namespace {
 
 static const int PRETTY_MAX_NODES = 192;
-static const int PRETTY_MAX_DEPTH = 24;
+static const int PRETTY_MAX_PARSE_DEPTH = 16;
+static const int PRETTY_MAX_LAYOUT_DEPTH = 16;
+static const int PRETTY_MATRIX_COLUMNS = 8;
 
 enum NodeKind : uint8_t {
     NK_TEXT = 0,
@@ -24,6 +26,7 @@ enum NodeKind : uint8_t {
     NK_PAREN,
     NK_FUNC,    /* text_off/text_len = name, a = arg list */
     NK_CALL,    /* a = callee node, b = arg list (e.g. f'(x), log_10(x)) */
+    NK_INDEX,   /* a = base node, b = bracketed index/container node */
     NK_LIST,    /* [a, b, ...] */
     NK_SET,     /* {a, b, ...} */
     NK_MATRIX,  /* [[...], [...]] */
@@ -54,6 +57,7 @@ enum SymId : uint8_t {
     SYM_DOT,
     SYM_ARROW,
     SYM_TIMES,
+    SYM_ANGLE,
     SYM_COUNT
 };
 
@@ -66,7 +70,8 @@ enum BinOpTag : uint8_t {
     OP_RANGE    = 3, /* .. */
     OP_AND      = 4, /* and */
     OP_OR       = 5, /* or */
-    OP_SEMI     = 6  /* ; */
+    OP_SEMI     = 6, /* ; */
+    OP_COMMA    = 7  /* , */
 };
 
 enum LitId : uint8_t {
@@ -104,7 +109,8 @@ static const uint8_t kSymGlyphs[SYM_COUNT][10] = {
     /* +- */     { 0x00, 0x20, 0x20, 0xF8, 0x20, 0x20, 0x00, 0xF8, 0x00, 0x00 },
     /* dot */    { 0x00, 0x00, 0x00, 0x00, 0x30, 0x30, 0x00, 0x00, 0x00, 0x00 },
     /* -> */     { 0x00, 0x00, 0x10, 0x08, 0xFC, 0x08, 0x10, 0x00, 0x00, 0x00 },
-    /* times */  { 0x00, 0x00, 0x88, 0x50, 0x20, 0x50, 0x88, 0x00, 0x00, 0x00 }
+    /* times */  { 0x00, 0x00, 0x88, 0x50, 0x20, 0x50, 0x88, 0x00, 0x00, 0x00 },
+    /* angle */  { 0x00, 0x00, 0x08, 0x10, 0x20, 0x40, 0x80, 0xFC, 0x00, 0x00 }
 };
 
 struct PrettyNode {
@@ -185,7 +191,18 @@ struct PrettyCtx {
         uint8_t k = nodes[id].kind;
         return (k == NK_TEXT || k == NK_LIT || k == NK_SYM || k == NK_PAREN ||
                 k == NK_ABS || k == NK_SQRT || k == NK_POW || k == NK_SUB ||
-                k == NK_FUNC || k == NK_CALL);
+                k == NK_FUNC || k == NK_CALL || k == NK_INDEX);
+    }
+
+    bool canIndexNode(int id) const {
+        if (id < 0) return false;
+        uint8_t k = nodes[id].kind;
+        if (k == NK_TEXT && nodes[id].text_len > 0) {
+            unsigned char c = (unsigned char)src[nodes[id].text_off];
+            return isalpha(c) || c == '_';
+        }
+        return (k == NK_FUNC || k == NK_CALL || k == NK_LIST ||
+                k == NK_PAREN || k == NK_INDEX || k == NK_SUB || k == NK_SYM);
     }
 
     bool isOneNode(int id) const {
@@ -244,18 +261,51 @@ struct PrettyCtx {
         int r = parseStmt();
         skipWs();
         if (*p != '\0') err = true;
-        return err ? -1 : r;
+        return !err && r >= 0 && layoutFitsStack(r) ? r : -1;
+    }
+
+    bool layoutFitsStack(int root) const {
+        /* Children precede their parent in the arena. Compute their depth
+         * without recursing, including the siblings of argument/list nodes. */
+        uint8_t levels[PRETTY_MAX_NODES];
+        for (int i = 0; i <= root; i++) {
+            const PrettyNode &nd = nodes[i];
+            const int children[] = { nd.a, nd.b, nd.c, nd.d };
+            int max_level = 0;
+            for (int child : children) {
+                if (child >= i) return false;
+                if (child >= 0 && levels[child] > max_level) max_level = levels[child];
+            }
+
+            int list = -1;
+            switch (nd.kind) {
+            case NK_FUNC: case NK_LIST: case NK_SET: case NK_MATRIX:
+                list = nd.a;
+                break;
+            case NK_CALL:
+                list = nd.b;
+                break;
+            default:
+                break;
+            }
+            for (int child = list; child >= 0; child = nodes[child].next) {
+                if (child >= i) return false;
+                if (levels[child] > max_level) max_level = levels[child];
+            }
+            levels[i] = (uint8_t)(1 + max_level);
+        }
+        return levels[root] <= PRETTY_MAX_LAYOUT_DEPTH;
     }
 
     int parseStmt() {
-        int left = parseRelation();
+        int left = parseSeq();
         while (!err && left >= 0) {
             skipWs();
             if (*p == ';') {
                 p++;
                 skipWs();
                 if (*p == '\0' || *p == ')' || *p == ']' || *p == '}') break;
-                int right = parseRelation();
+                int right = parseSeq();
                 int n = alloc(NK_BINOP);
                 if (n < 0) break;
                 nodes[n].a = (int16_t)left;
@@ -269,8 +319,30 @@ struct PrettyCtx {
         return left;
     }
 
+    int parseSeq() {
+        int left = parseRelation();
+        while (!err && left >= 0) {
+            skipWs();
+            if (*p == ',') {
+                p++;
+                skipWs();
+                if (*p == '\0' || *p == ';' || *p == ')' || *p == ']' || *p == '}') break;
+                int right = parseRelation();
+                int n = alloc(NK_BINOP);
+                if (n < 0) break;
+                nodes[n].a = (int16_t)left;
+                nodes[n].b = (int16_t)right;
+                nodes[n].sym_or_op = OP_COMMA;
+                left = n;
+            } else {
+                break;
+            }
+        }
+        return left;
+    }
+
     int parseRelation() {
-        if (++depth > PRETTY_MAX_DEPTH) { err = true; return -1; }
+        if (++depth > PRETTY_MAX_PARSE_DEPTH) { err = true; return -1; }
         int left = parseRange();
         while (!err && left >= 0) {
             skipWs();
@@ -329,7 +401,7 @@ struct PrettyCtx {
     }
 
     int parseAdd() {
-        int left = parseMul();
+        int left = parsePolar();
         while (!err && left >= 0) {
             skipWs();
             if (p[0] == '+' && p[1] == '-') break; /* let parseRelation handle +- */
@@ -339,7 +411,7 @@ struct PrettyCtx {
                 if (*p == '+') { p++; op = '+'; }
                 else if (*p == '-') { p++; op = '-'; }
                 else { p += 3; op = '-'; }
-                int right = parseMul();
+                int right = parsePolar();
                 int n = alloc(NK_BINOP);
                 if (n < 0) break;
                 nodes[n].a = (int16_t)left;
@@ -349,6 +421,29 @@ struct PrettyCtx {
             } else {
                 break;
             }
+        }
+        return left;
+    }
+
+    int parsePolar() {
+        int left = parseMul();
+        while (!err && left >= 0) {
+            skipWs();
+            const unsigned char *u = (const unsigned char *)p;
+            if (p[0] == '|' && p[1] == '_') {
+                p += 2;
+            } else if (u[0] == 0xE2U && u[1] == 0x88U && (u[2] == 0xA1U || u[2] == 0xA2U)) {
+                p += 3;
+            } else {
+                break;
+            }
+            int right = parseMul();
+            int n = alloc(NK_BINOP);
+            if (n < 0) break;
+            nodes[n].a = (int16_t)left;
+            nodes[n].b = (int16_t)right;
+            nodes[n].sym_or_op = (uint8_t)(0x80U | SYM_ANGLE);
+            left = n;
         }
         return left;
     }
@@ -405,7 +500,7 @@ struct PrettyCtx {
     }
 
     int parseUnary() {
-        if (++depth > PRETTY_MAX_DEPTH) { err = true; return -1; }
+        if (++depth > PRETTY_MAX_PARSE_DEPTH) { err = true; return -1; }
         skipWs();
         if (*p == '-' || *p == '+' || isUtf8Minus()) {
             char op = '+';
@@ -522,6 +617,14 @@ struct PrettyCtx {
                     nodes[c].b = (int16_t)args;
                     node = c;
                 }
+            } else if (*p == '[' && canIndexNode(node)) {
+                int idx_node = parseBracketCollection('[', ']', NK_LIST, false);
+                if (err || idx_node < 0) break;
+                int idx_wrap = alloc(NK_INDEX);
+                if (idx_wrap < 0) break;
+                nodes[idx_wrap].a = (int16_t)node;
+                nodes[idx_wrap].b = (int16_t)idx_node;
+                node = idx_wrap;
             } else {
                 break;
             }
@@ -529,17 +632,29 @@ struct PrettyCtx {
         return node;
     }
 
-    int parseListOrMatrix() {
-        p++; /* consume '[' */
+    int parseBracketCollection(char open_ch, char close_ch, NodeKind base_kind, bool allow_matrix) {
+        if (*p != open_ch) { err = true; return -1; }
+        p++;
         int first = -1, last = -1;
         int elem_count = 0;
-        bool all_lists = true;
+        int matrix_columns = 0;
+        bool compact_matrix = allow_matrix;
         skipWs();
-        if (*p != ']') {
+        if (*p != close_ch) {
             for (;;) {
                 int elem = parseRelation();
                 if (err || elem < 0) { err = true; return -1; }
-                if (nodes[elem].kind != NK_LIST) all_lists = false;
+                if (compact_matrix) {
+                    int columns = 0;
+                    if (nodes[elem].kind == NK_LIST) {
+                        for (int col = nodes[elem].a; col >= 0; col = nodes[col].next) {
+                            columns++;
+                        }
+                    }
+                    compact_matrix = columns > 0 && columns <= PRETTY_MATRIX_COLUMNS &&
+                                     (matrix_columns == 0 || columns == matrix_columns);
+                    matrix_columns = columns;
+                }
                 if (first < 0) first = elem;
                 else nodes[last].next = (int16_t)elem;
                 last = elem;
@@ -550,39 +665,24 @@ struct PrettyCtx {
             }
         }
         skipWs();
-        if (*p != ']') { err = true; return -1; }
+        if (*p != close_ch) { err = true; return -1; }
         p++;
 
-        int n = alloc((all_lists && elem_count >= 2) ? NK_MATRIX : NK_LIST);
+        /* Wide and ragged rows use list layout so every cell remains scrollable. */
+        NodeKind kind = (compact_matrix && elem_count >= 2) ? NK_MATRIX : base_kind;
+        int n = alloc(kind);
         if (n >= 0) {
             nodes[n].a = (int16_t)first;
         }
         return n;
     }
 
-    int parseSet() {
-        p++; /* consume '{' */
-        int first = -1, last = -1;
-        skipWs();
-        if (*p != '}') {
-            for (;;) {
-                int elem = parseRelation();
-                if (err || elem < 0) { err = true; return -1; }
-                if (first < 0) first = elem;
-                else nodes[last].next = (int16_t)elem;
-                last = elem;
-                skipWs();
-                if (*p == ',') { p++; continue; }
-                break;
-            }
-        }
-        skipWs();
-        if (*p != '}') { err = true; return -1; }
-        p++;
+    int parseListOrMatrix() {
+        return parseBracketCollection('[', ']', NK_LIST, true);
+    }
 
-        int n = alloc(NK_SET);
-        if (n >= 0) nodes[n].a = (int16_t)first;
-        return n;
+    int parseSet() {
+        return parseBracketCollection('{', '}', NK_SET, false);
     }
 
     /* Unpack optional Giac `x=a..b` syntax into var, lo, hi */
@@ -629,8 +729,21 @@ struct PrettyCtx {
             if (n >= 0) { nodes[n].a = (int16_t)e_nd; nodes[n].b = (int16_t)unwrapParen(a[0]); }
             return n;
         }
-        if ((argc >= 1 && argc <= 4) &&
-            (matchWord(start, len, "int") || matchWord(start, len, "integrate"))) {
+        if (argc == 2 && matchWord(start, len, "polar_complex")) {
+            int n = alloc(NK_BINOP);
+            if (n >= 0) {
+                nodes[n].a = (int16_t)a[0];
+                nodes[n].b = (int16_t)a[1];
+                nodes[n].sym_or_op = (uint8_t)(0x80U | SYM_ANGLE);
+            }
+            return n;
+        }
+        const bool is_int = matchWord(start, len, "int");
+        const bool base_conversion = is_int && argc == 2 && nodes[a[0]].kind == NK_TEXT &&
+                                     src[nodes[a[0]].text_off] == '"';
+        /* Preserve overloads whose arguments do not match the integral layout. */
+        if ((argc == 1 || argc == 2 || argc == 4) && !base_conversion &&
+            (is_int || matchWord(start, len, "integrate"))) {
             int n = alloc(NK_INT);
             if (n >= 0) {
                 nodes[n].a = (int16_t)a[0];
@@ -647,8 +760,6 @@ struct PrettyCtx {
                     nodes[n].b = (int16_t)a[1];
                     nodes[n].c = (int16_t)a[2];
                     nodes[n].d = (int16_t)a[3];
-                } else if (argc == 3) {
-                    nodes[n].b = (int16_t)a[1];
                 }
             }
             return n;
@@ -821,6 +932,7 @@ struct PrettyCtx {
             const char *start = p;
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t len = (size_t)(p - start);
+            const char *ident_end = p;
             skipWs();
 
             if (*p == '(') {
@@ -840,10 +952,23 @@ struct PrettyCtx {
                 return n;
             }
 
+            if (p == ident_end && *p == '[') {
+                if (matchWord(start, len, "list")) {
+                    return parseBracketCollection('[', ']', NK_LIST, false);
+                }
+                if (matchWord(start, len, "matrix")) {
+                    return parseBracketCollection('[', ']', NK_LIST, true);
+                }
+                if (matchWord(start, len, "set")) {
+                    return parseBracketCollection('[', ']', NK_SET, false);
+                }
+            }
+
             /* Special math/Greek symbols */
             int sym = -1;
             if (matchWord(start, len, "pi")) sym = SYM_PI;
-            else if (matchWord(start, len, "infinity") || matchWord(start, len, "inf")) sym = SYM_INF;
+            else if (matchWord(start, len, "infinity") || matchWord(start, len, "inf") ||
+                     matchWord(start, len, "oo")) sym = SYM_INF;
             else if (matchWord(start, len, "theta")) sym = SYM_THETA;
             else if (matchWord(start, len, "alpha")) sym = SYM_ALPHA;
             else if (matchWord(start, len, "beta")) sym = SYM_BETA;
@@ -897,6 +1022,7 @@ struct PrettyCtx {
 
     static int binOpWidth(uint8_t op) {
         if (op == OP_IMPLICIT) return 2;
+        if (op == OP_COMMA) return 6;
         if (op == (uint8_t)(0x80U | SYM_DOT)) return 4;
         if (op == OP_ASSIGN || op == OP_EQEQ || op == OP_RANGE) return 14;
         if (op == OP_AND) return 22;
@@ -1061,9 +1187,22 @@ struct PrettyCtx {
             break;
         }
 
+        case NK_INDEX: {
+            measure(nd.a, small);
+            measure(nd.b, small);
+            int above = (nodes[nd.a].base > nodes[nd.b].base) ? nodes[nd.a].base : nodes[nd.b].base;
+            int ba = nodes[nd.a].h - nodes[nd.a].base;
+            int bb = nodes[nd.b].h - nodes[nd.b].base;
+            int below = (ba > bb) ? ba : bb;
+            nd.w = (int16_t)(nodes[nd.a].w + nodes[nd.b].w);
+            nd.base = (int16_t)above;
+            nd.h = (int16_t)(above + below);
+            break;
+        }
+
         case NK_LIST:
         case NK_SET: {
-            int pad = (nd.kind == NK_SET) ? 10 : 8;
+            int pad = (nd.kind == NK_SET) ? ((nd.a < 0) ? 12 : 10) : 8;
             int tot_w = pad, above = ch_base, below = ch_h - ch_base;
             for (int c = nd.a; c >= 0; c = nodes[c].next) {
                 measure(c, small);
@@ -1080,11 +1219,11 @@ struct PrettyCtx {
         }
 
         case NK_MATRIX: {
-            int col_w[8] = {0};
+            int col_w[PRETTY_MATRIX_COLUMNS] = {0};
             int ncols = 0, tot_h = 0, nrows = 0;
             for (int r = nd.a; r >= 0; r = nodes[r].next) {
                 int rh = 0, ci = 0;
-                for (int e = nodes[r].a; e >= 0 && ci < 8; e = nodes[e].next, ci++) {
+                for (int e = nodes[r].a; e >= 0; e = nodes[e].next, ci++) {
                     measure(e, true);
                     if (nodes[e].w > col_w[ci]) col_w[ci] = nodes[e].w;
                     if (nodes[e].h > rh) rh = nodes[e].h;
@@ -1434,6 +1573,8 @@ struct PrettyCtx {
                 drawLitStr(disp, ox + 2, baseline_y - ch_base, "or", fsz, col);
             } else if (nd.sym_or_op == OP_SEMI) {
                 disp->draw_char_ascii(ox + 1, baseline_y - ch_base, ';', fsz, col, -1);
+            } else if (nd.sym_or_op == OP_COMMA) {
+                disp->draw_char_ascii(ox, baseline_y - ch_base, ',', fsz, col, -1);
             } else {
                 disp->draw_char_ascii(ox + 2, baseline_y - ch_base, (char)nd.sym_or_op, fsz, col, -1);
             }
@@ -1537,6 +1678,11 @@ struct PrettyCtx {
             break;
         }
 
+        case NK_INDEX:
+            draw(disp, nd.a, x, baseline_y, small, col);
+            draw(disp, nd.b, x + nodes[nd.a].w, baseline_y, small, col);
+            break;
+
         case NK_LIST: {
             drawBracket(disp, x, top_y, nd.h, false, col);
             int cx = x + 4;
@@ -1555,6 +1701,7 @@ struct PrettyCtx {
         case NK_SET: {
             drawBrace(disp, x, top_y, nd.h, false, col);
             int cx = x + 5;
+            if (nd.a < 0) cx += 2;
             for (int c = nd.a; c >= 0; c = nodes[c].next) {
                 if (c != nd.a) {
                     disp->draw_char_ascii(cx, baseline_y - ch_base, ',', fsz, col, -1);
@@ -1568,10 +1715,10 @@ struct PrettyCtx {
         }
 
         case NK_MATRIX: {
-            int col_w[8] = {0};
+            int col_w[PRETTY_MATRIX_COLUMNS] = {0};
             for (int r = nd.a; r >= 0; r = nodes[r].next) {
                 int ci = 0;
-                for (int e = nodes[r].a; e >= 0 && ci < 8; e = nodes[e].next, ci++) {
+                for (int e = nodes[r].a; e >= 0; e = nodes[e].next, ci++) {
                     if (nodes[e].w > col_w[ci]) col_w[ci] = nodes[e].w;
                 }
             }
@@ -1585,7 +1732,7 @@ struct PrettyCtx {
                 }
                 int cx = x + 5;
                 int ci = 0;
-                for (int e = nodes[r].a; e >= 0 && ci < 8; e = nodes[e].next, ci++) {
+                for (int e = nodes[r].a; e >= 0; e = nodes[e].next, ci++) {
                     int ex = cx + (col_w[ci] - nodes[e].w) / 2;
                     draw(disp, e, ex, ry + rbase, true, col);
                     cx += col_w[ci] + 6;
@@ -1743,6 +1890,49 @@ struct PrettyCtx {
     }
 };
 
+static PrettyCtx *s_scratch_ctx = NULL;
+static bool s_scratch_in_use = false;
+
+static PrettyCtx *acquirePrettyCtx(bool *out_owned) {
+    *out_owned = false;
+    if (!s_scratch_in_use) {
+        if (s_scratch_ctx == NULL) {
+            s_scratch_ctx = (PrettyCtx *)malloc(sizeof(PrettyCtx));
+        }
+        if (s_scratch_ctx != NULL) {
+            s_scratch_in_use = true;
+            return s_scratch_ctx;
+        }
+    }
+    PrettyCtx *ctx = (PrettyCtx *)malloc(sizeof(PrettyCtx));
+    if (ctx != NULL) {
+        *out_owned = true;
+    }
+    return ctx;
+}
+
+static void releasePrettyCtx(PrettyCtx *ctx, bool owned) {
+    if (ctx == NULL) return;
+    if (owned) {
+        free(ctx);
+    } else if (ctx == s_scratch_ctx) {
+        s_scratch_in_use = false;
+    }
+}
+
+static bool hasTokenWithBoundary(const char *expr, const char *tok, bool check_end_boundary) {
+    const size_t tlen = strlen(tok);
+    if (tlen == 0U) return false;
+    for (const char *p = expr; (p = strstr(p, tok)) != NULL; p += tlen) {
+        bool start_ok = (p == expr) || !(isalnum((unsigned char)p[-1]) || p[-1] == '_');
+        if (!start_ok) continue;
+        if (!check_end_boundary) return true;
+        char after = p[tlen];
+        if (!(isalnum((unsigned char)after) || after == '_')) return true;
+    }
+    return false;
+}
+
 } /* namespace */
 
 bool calcPrettyHasRichMath(const char *expr) {
@@ -1757,6 +1947,14 @@ bool calcPrettyHasRichMath(const char *expr) {
         if ((c == '<' || c == '>' || c == '!') && p[1] == '=') return true;
         if (c == '+' && p[1] == '-') return true;
         if (c == '-' && p[1] == '>') return true;
+        if (c == '|' && p[1] == '_') return true;
+    }
+    if (hasTokenWithBoundary(expr, "oo", true) ||
+        hasTokenWithBoundary(expr, "list[", false) ||
+        hasTokenWithBoundary(expr, "matrix[", false) ||
+        hasTokenWithBoundary(expr, "set[", false) ||
+        hasTokenWithBoundary(expr, "polar_complex(", false)) {
+        return true;
     }
     static const char *const kRichTokens[] = {
         "sqrt(", "surd(", "root(", "NTHROOT(", "abs(", "exp(",
@@ -1780,7 +1978,8 @@ bool calcPrettyMeasure(const char *expr, bool small_root, CalcPrettyBounds *out_
     }
     if (expr == NULL || expr[0] == '\0') return false;
 
-    PrettyCtx *ctx = (PrettyCtx *)malloc(sizeof(PrettyCtx));
+    bool owned = false;
+    PrettyCtx *ctx = acquirePrettyCtx(&owned);
     if (ctx == NULL) return false;
 
     ctx->src = expr;
@@ -1800,7 +1999,7 @@ bool calcPrettyMeasure(const char *expr, bool small_root, CalcPrettyBounds *out_
             out_bounds->ok = true;
         }
     }
-    free(ctx);
+    releasePrettyCtx(ctx, owned);
     return ok;
 }
 
@@ -1820,10 +2019,13 @@ void calcPrettyRenderEx(UI_Display *disp, const char *expr,
     }
 
     uint8_t fsz = small_root ? 8 : 12;
-    PrettyCtx *ctx = (PrettyCtx *)malloc(sizeof(PrettyCtx));
+    bool owned = false;
+    PrettyCtx *ctx = acquirePrettyCtx(&owned);
     if (ctx == NULL) {
+        char plain[256];
+        calcFormatPlainDisplay(expr, plain, sizeof(plain));
         disp->setClip(vx, vy, vx + vw - 1, vy + vh - 1);
-        disp->draw_text_clipped(vx + 2, vy + (vh - (int)fsz) / 2, vw - 4, fsz, fg, -1, expr);
+        disp->draw_text_clipped(vx + 2, vy + (vh - (int)fsz) / 2, vw - 4, fsz, fg, -1, plain);
         disp->resetClip();
         return;
     }
@@ -1859,7 +2061,9 @@ void calcPrettyRenderEx(UI_Display *disp, const char *expr,
         int draw_top = (rh <= vh) ? (vy + (vh - rh) / 2) : (vy + 2 - pan_y);
         ctx->draw(disp, root, draw_x, draw_top + rb, small_root, fg);
     } else {
-        int tw = disp->measure_text_px(expr, fsz);
+        char plain[256];
+        calcFormatPlainDisplay(expr, plain, sizeof(plain));
+        int tw = disp->measure_text_px(plain, fsz);
         if (out_bounds != NULL) {
             out_bounds->width = tw;
             out_bounds->height = (int)fsz;
@@ -1874,11 +2078,11 @@ void calcPrettyRenderEx(UI_Display *disp, const char *expr,
         } else if (align == PRETTY_ALIGN_CENTER) {
             draw_x = vx + 4 - pan_x;
         }
-        disp->draw_text_raw(draw_x, vy + (vh - (int)fsz) / 2, fsz, fg, -1, expr);
+        disp->draw_text_raw(draw_x, vy + (vh - (int)fsz) / 2, fsz, fg, -1, plain);
     }
 
     disp->resetClip();
-    free(ctx);
+    releasePrettyCtx(ctx, owned);
 }
 
 void calcPrettyRender(UI_Display *disp, const char *expr,
@@ -1887,4 +2091,142 @@ void calcPrettyRender(UI_Display *disp, const char *expr,
                       CalcPrettyBounds *out_bounds) {
     calcPrettyRenderEx(disp, expr, vx, vy, vw, vh, pan_x, pan_y,
                        PRETTY_ALIGN_CENTER, false, UI_COL_INK, out_bounds);
+}
+
+void calcPrettyReleaseCache(void) {
+    if (!s_scratch_in_use && s_scratch_ctx != NULL) {
+        free(s_scratch_ctx);
+        s_scratch_ctx = NULL;
+    }
+}
+
+static bool isIdentCharPlain(char c) {
+    unsigned char uc = (unsigned char)c;
+    return isalnum(uc) || uc == '_';
+}
+
+static bool findBalancedPolarArgs(const char *arg_start, const char **out_comma, const char **out_end) {
+    int depth = 0;
+    const char *comma = NULL;
+    for (const char *q = arg_start; *q != '\0'; q++) {
+        if (*q == '"') {
+            q++;
+            while (*q != '\0' && *q != '"') {
+                if (*q == '\\' && q[1] != '\0') q++;
+                q++;
+            }
+            if (*q == '\0') return false;
+            continue;
+        }
+        if (*q == '(' || *q == '[' || *q == '{') {
+            depth++;
+        } else if (*q == ')' || *q == ']' || *q == '}') {
+            if (depth == 0) {
+                if (*q == ')' && comma != NULL) {
+                    *out_comma = comma;
+                    *out_end = q;
+                    return true;
+                }
+                return false;
+            }
+            depth--;
+        } else if (*q == ',' && depth == 0) {
+            if (comma != NULL) return false; /* more than 2 args */
+            comma = q;
+        }
+    }
+    return false;
+}
+
+void calcFormatPlainDisplay(const char *src, char *dst, size_t cap) {
+    if (dst == NULL || cap == 0U) return;
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+
+    size_t out = 0U;
+    auto emitChar = [&](char ch) {
+        if (out + 1U < cap) {
+            dst[out++] = ch;
+        }
+    };
+
+    char br_stack[16];
+    int br_sp = 0;
+    bool in_str = false;
+
+    const char *p = src;
+    while (*p != '\0') {
+        if (in_str) {
+            char ch = *p++;
+            emitChar(ch);
+            if (ch == '\\' && *p != '\0') {
+                emitChar(*p++);
+            } else if (ch == '"') {
+                in_str = false;
+            }
+            continue;
+        }
+
+        if (*p == '"') {
+            in_str = true;
+            emitChar(*p++);
+            continue;
+        }
+
+        bool word_start = (p == src) || !isIdentCharPlain(p[-1]);
+        if (word_start) {
+            if (strncmp(p, "list[", 5U) == 0) {
+                p += 5;
+                if (br_sp < 16) br_stack[br_sp++] = ']';
+                emitChar('[');
+                continue;
+            }
+            if (strncmp(p, "matrix[", 7U) == 0) {
+                p += 7;
+                if (br_sp < 16) br_stack[br_sp++] = ']';
+                emitChar('[');
+                continue;
+            }
+            if (strncmp(p, "set[", 4U) == 0) {
+                p += 4;
+                if (br_sp < 16) br_stack[br_sp++] = '}';
+                emitChar('{');
+                continue;
+            }
+            if (strncmp(p, "polar_complex(", 14U) == 0) {
+                const char *comma = NULL;
+                const char *endp = NULL;
+                if (findBalancedPolarArgs(p + 14, &comma, &endp)) {
+                    for (const char *q = p + 14; q < comma; q++) {
+                        emitChar(*q);
+                    }
+                    emitChar('|');
+                    emitChar('_');
+                    for (const char *q = comma + 1; q < endp; q++) {
+                        emitChar(*q);
+                    }
+                    p = endp + 1;
+                    continue;
+                }
+            }
+        }
+
+        if (*p == '[') {
+            if (br_sp < 16) br_stack[br_sp++] = ']';
+            emitChar(*p++);
+            continue;
+        }
+        if (*p == ']') {
+            char close_ch = (br_sp > 0) ? br_stack[--br_sp] : ']';
+            emitChar(close_ch);
+            p++;
+            continue;
+        }
+
+        emitChar(*p++);
+    }
+
+    dst[out] = '\0';
 }

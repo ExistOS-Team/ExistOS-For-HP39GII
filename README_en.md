@@ -44,10 +44,10 @@ ExistOS is an open-source custom firmware (microkernel OSLoader + FreeRTOS-based
 
 | Subsystem | Hardware Spec | Configuration in This Release |
 | :--- | :--- | :--- |
-| **SoC / CPU** | STMP3770 (ARM926EJ-S @ 404 MHz) | Seg-0 Coarse L2 partial I/D-Cache in OSLoader; Thumb/ARM interworking |
-| **On-Chip SRAM** | 512 KB | 324 KB VM pool (`128 KB VROM + 64 KB VRAM + 132 KB ZRAM`) → **`396 KB` on-chip logical RAM** |
-| **NAND Flash** | 128 MB SLC NAND | Dhara FTL + per-page write readback verify + dual-copy boot metadata |
-| **Display** | 256 × 127 grayscale LCD | Packed 4bpp 16-level grayscale framebuffer (`16,256 B`) + 2D dirty-rect DMA flush |
+| **SoC / CPU** | STMP3770 (ARM926EJ-S @ 432 MHz mild OC) | `VDDD 1475 mV` / `HCLK 216 MHz`; Seg-0 L2 I/D-Cache in OSLoader; ARM `-O2` hot micro-kernels (`tommath`/RTOS/`CalcPretty`/`evalRpnAt`) + compact Thumb `-Os` `giac_cas` |
+| **On-Chip SRAM** | 512 KB | 308 KB VM pool + 10 KB L2 VROM cache (`128 KB L1 + 10 KB L2 1 KB Fine VROM + 68 KB VRAM + 112 KB ZRAM`) → **`336 KB` on-chip logical RAM** |
+| **NAND Flash** | 128 MB SLC NAND | Dhara FTL + per-page write readback verify + dual-copy boot metadata + single 2 KB direct GPMI DMA with sibling read-ahead |
+| **Display** | 256 × 127 grayscale LCD | Packed 4bpp 16-level grayscale framebuffer (`16,256 B`) + ST7586S single-window ping-pong async DMA |
 | **Keypad** | 49-key hardware matrix | 100 Hz (10 ms) scan + column pre-charge anti-ghosting + 32-slot FIFO + key repeat (`260/55 ms` UI, `260/45 ms` Calc) |
 | **USB** | High-Speed OTG | TinyUSB CDC telemetry + MSC volume (read-only `RO=1` by default; hold `F3` at boot for writable `RO=0` EDB mode) |
 
@@ -59,11 +59,11 @@ ExistOS is an open-source custom firmware (microkernel OSLoader + FreeRTOS-based
 
 Replaces legacy `System/applications/user/khicas/` and `Libs/libkcasgui.libcpp` with native [CalcEngine](./System/applications/user/calc/CalcEngine.cpp), [CalcApp](./System/applications/user/calc/CalcApp.cpp), [CalcPretty](./System/applications/user/calc/CalcPretty.cpp), [CalcCatalog](./System/applications/user/calc/CalcCatalog.cpp), and [CasStubs](./System/applications/user/calc/CasStubs.cpp) directly driving Giac:
 
-- **Async Instant-On & Anti-Fragmentation**: Pressing `ENTER` on `Calc` (or auto-booting into `Calc`) renders the UI in `<30 ms` while `CalcEval` initializes Giac on a dedicated `28 KB` static stack (`g_cas_stack`). A CMake `OBJECT` override (`giac_parser_hp39`) compiles `input_parser.cc` with `YYINITDEPTH=200`, cutting `giac_yyparse()`'s stack frame from `40.5 KB` down to `~2.4 KB`.
-- **Clean CAS Semantics**: Initializes with `python_compat(0)` (caret `^` power output and `int()` acting as integration) and `autosimplify("regroup")`. Pre-eval `wrapAutoSimplify()` simplifies algebraic expressions (including `:=` assignments) while preserving explicit transforms (`factor`, `expand`, `partfrac`, `diff`, etc.), alongside post-simplification for `int`/`integrate`/`sum`/`limit` and UTF-8 math symbol normalization (`calcNormalizeMathUtf8()`).
-- **Inline & Full-Screen 2D Natural Math Display**: History cards default to adaptive inline 2D rendering (toggleable via `F5:Menu` and persisted in config), supporting integrals `∫` (bounds + `dx`), sums `∑`, products `∏`, limits `lim`, derivatives `d/dx`, n-th roots, fractions, matrices, absolute values, `e^u`, binomials, Greek symbols, implicit multiplication, and adaptive parentheses. Any long formula opens in a pan-capable full-screen 2D viewer (`Both` / `Res` / `In`, `<Prev` / `Next>`).
+- **Async Instant-On & Anti-Fragmentation**: Pressing `ENTER` on `Calc` (or auto-booting into `Calc`) renders the UI in `<30 ms` while `CalcEval` initializes Giac on a dedicated `28 KB` static stack (`g_cas_stack`). `System/CMakeLists.txt` compiles pruned `giac_cas` and ARM `-O2` `tommath_hp39` directly from source (`HP39` builds `input_parser.cc` with `YYINITDEPTH=200`, cutting `giac_yyparse()`'s stack frame from `40.5 KB` down to `~2.4 KB`).
+- **Root-Cause Source Output Fixes & Semantics**: Fixed directly in `Libs/src/khicas`: `identificateur.cc` emits `"pi"` instead of UTF-8 `"π"`, `global.cc` defaults `python_compat` to `0` (`false`) for caret `^` power output and calculus `int()`, and `gen.cc`/`rpn.cc` serialize polar complex values natively as `polar_complex(r,theta)`. Together with `autosimplify("regroup")`, `wrapAutoSimplify()`, post-eval integral simplification, `formatGiacSafe()`, and `calcNormalizeMathUtf8()`, stored expressions preserve lossless `list[...]`/`set[...]`/`poly1[...]`/`oo` round-trip semantics on `CopyR` and `/calc_vars.txt` reload.
+- **Inline & Full-Screen 2D Natural Math Display**: History cards default to adaptive inline 2D rendering with per-card layout caching (`layout_inner_w`) and scratch `PrettyCtx` reuse (toggleable via `F5:Menu` and persisted in config), supporting integrals `∫` (bounds + `dx`), sums `∑`, products `∏`, limits `lim`, derivatives `d/dx`, n-th roots, fractions, matrices (unwrapped `matrix[...]`), lists/solve tuples (unwrapped `list[...]`), sets (`set[...]`/`set[ ]` → `{}`), polar `∠`, `oo`/`-oo` (`∞`), subscripts/indexing (`poly1[...]`/`a[0]`), absolute values, `e^u`, binomials, Greek symbols, top-level comma sequences, implicit multiplication, and adaptive parentheses. Any long formula opens in a pan-capable full-screen 2D viewer (`Both` / `Res` / `In`, `<Prev` / `Next>`).
 - **125-Command Searchable CAS Catalog (`MATH`)**: Organized into 8 categories (`All`, `Calc`, `Alg`, `Solve`, `Mat`, `Trig`, `Num`, `Stat`) with instant prefix-first letter filtering (no `ALPHA` toggle needed) and cursor-positioned template insertion.
-- **Persistent Variables & History (`VARS`)**: History persists atomically in `/calc_history.txt` and user variables persist in `/calc_vars.txt`. Press `ON/C` anytime during evaluation to interrupt Giac immediately. Editor supports stack-based bracket auto-completion (`([{}])`) and auto `ans` chaining.
+- **Persistent Variables & History (`VARS`)**: When you exit Calc, it alternates history saves between `/calc_history.txt` and `/calc_history.bak` and variable saves between `/calc_vars.txt` and `/calc_vars.bak`. Calc loads the latest valid snapshot. Press `ON/C` during evaluation to interrupt Giac. The editor supports bracket completion and automatic `ans` chaining within the current CAS session.
 
 ### 2.2 Dual-Function 2D Plotter (`Plot f1/f2`) & Value Table (`NUM`)
 
@@ -80,8 +80,8 @@ Replaces legacy `System/applications/user/khicas/` and `Libs/libkcasgui.libcpp` 
 ### 2.4 OSLoader Kernel Optimization & Security Hardening
 
 - **Massive Memory Reclamation**:
-  - Removed dead `VM_SYS_ROM` page tables, aligned `VM_RAM` to 7 hardware DFLPT slots (1 MB), enabled `-mthumb` + `--gc-sections`, eliminated software FP from `OSLoader`, optimized `TLSF` with ARM `CLZ`, merged `GPMI/MTD` page buffers, and packed `CachePageInfo_t` (`32→8 B`) — boosting on-chip logical RAM from `312 KB` to **`396 KB`**.
-  - Switched `System` to `--specs=nano.specs`, `-mthumb`, `--gc-sections`, `-fno-exceptions -fno-rtti`, reclaiming `4 KB` `screen_1bpp`, shrinking `ExistOS.sys` `.text` by `794 KB` (binary `~3.54 MiB` / `3,709,940 B`), and nearly doubling contiguous on-chip dynamic heap from `154.1 KB` to **`302.8 KB`**.
+  - Adopted **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` exclusive LRU L2 victim & sibling read-ahead cache** (128 × 1 KB L1 slots with first 16 KB pinned + 10 × 1 KB L2 slots = **138 independent 1 KB code pages in RAM**, single 2 KB direct GPMI DMA pre-populating the sibling half `page_va ^ 1024`), paired with **`68 KB` physical VRAM (Clock second-chance eviction) + `112 KB` ZRAM = `336 KB` on-chip logical RAM**; added O(1) direct page lookup tables, `.cached_bss` 1 KB staging buffer for `-marm -O3` MiniLZO, in-place SVC fast paths for `LL_SWI_ENABLE_IRQ`/`GET_CONTEXT`/`SET_CONTEXT`/`RESTORE_CONTEXT`/`SWI 0`, removed the 10× slowdown trap in `MTD_Task`/`waitIRQ`, fixed the boot `setCPUDivider` clock race, and upgraded 4bpp LCD flushing to single-window ping-pong async DMA.
+  - Added lock-free zero-SWI heap unlock `vTaskResumeAllFast()` (skipping SVC critical sections in ~99.9%+ of `malloc`/`free` calls); compiled pruned `giac_cas` (40 `.cc` modules, excluding 9 unused desktop modules and dead `libgmp.libcpp`) in compact Thumb `-Os` alongside ARM `-O2` `tommath_hp39` (119 `.c` files promoted to Tier 2) and ARM `-O2` hot micro-kernels (`SysIRQ`, FreeRTOS, `newlib_stub`, `CalcPretty`, `CalcEngine::evalRpnAt`), with `--stub-group-size=65536` local veneers and first-16 KB pinned VROM clustering (`ExistOS.sys` `~3.47 MiB` / `3,640,276 B`, `-515 KB` smaller than Phase 6), preserving **`~241.7 KB`** contiguous on-chip dynamic heap.
 - **Storage, Flashing & Config Reliability**:
   - Fixed NAND/GPMI/ECC/Dhara error propagation; added per-page readback verification after flash writes, backup-first dual-copy boot metadata writes, and FTL/FatFs/USB MSC flush error propagation;
   - EDB MSC volume stays `RO=1` on normal boot unless **`F3`** is held at startup (`USB EDB Maintenance`);
@@ -211,7 +211,7 @@ ExistOS-For-HP39GII/
 ### 5.2 Desktop Pages (`F1`–`F6`)
 
 1. **`F1: Apps`**: Hero **`Calc`** card (`ENTER` to launch) + 2×2 quick tiles (`Files`, `Term`, `Sys`, `Set`).
-2. **`F2: Files`**: FatFs browser with `BACKSPACE` parent directory, `F4` delete, and built-in **`4 KB` text previewer** (ASCII & GBK16 Chinese with truncation indicator).
+2. **`F2: Files`**: FatFs browser with `BACKSPACE` parent directory, `F4` delete, and built-in **`4 KB` text previewer** (ASCII & GBK16 Chinese with a truncation indicator). Recursive directory deletion accepts paths up to 255 bytes. The browser reports preview and allocation failures.
 3. **`F3: Term`**: Interactive shell with 4-command `UP/DOWN` history and 13 commands: `help`, `clear`, `ver`, `free`, `sys`, `ps`, `df`, `ls [dir]`, `cat <file>`, `rm <path>`, `sync`, `reboot`, `off`.
 4. **`F4: Sys`**: Live gauges for dynamic `RAM`, physical `ZRAM` (+ compression ratio), `Disk`, CPU MHz, SoC temperature, and battery voltage.
 5. **`F5: Set`**: Scrollable settings (`Language`, `Power Save`, `LCD Contrast 20..110`, `Auto Off`, `Memory Swap`, `Auto Start`, inline `Clock HH:MM:SS` editor, and compile-locked `USB Charge`).
@@ -227,11 +227,11 @@ ExistOS-For-HP39GII/
   - **`SHIFT + F4`**: Open full-screen 2D natural math viewer on the latest entry.
 - **Direct Physical Keys**:
   - **`MATH`**: Searchable **125-command CAS Catalog** (8 categories via `LEFT`/`RIGHT`, direct letter typing filters immediately, `ENTER`/`F5` inserts).
-  - **`VARS`**: **Variable Manager** (`ENTER`/`F1` inserts variable, `BACKSPACE`/`F4` purges variable; persisted in `/calc_vars.txt`).
+  - **`VARS`**: **Variable Manager** (`ENTER`/`F1` inserts variable, `BACKSPACE`/`F4` purges variable; saved to the variable snapshots on exit).
 - **History (`UP` from editor)**:
-  - `LEFT`/`RIGHT` pan long expressions/results; `F1` CopyE; `F2` CopyR; `F3` S<>D; **`F4` 2D Full-Screen Viewer** (`arrows` pan, `F2` `Both`/`Res`/`In`, `F3` `S<>D`, `F4`/`F5` `<Prev`/`Next>`); `F5`/`BACKSPACE` Del; `F6`/`ON` Edit.
+  - `LEFT`/`RIGHT` pan long expressions/results; `F1` CopyE; `F2` CopyR; `F3` switches saved exact and decimal forms without changing `ans`; **`F4` 2D Full-Screen Viewer** (`arrows` pan, `F2` `Both`/`Res`/`In`, `F3` `S<>D`, `F4`/`F5` `<Prev`/`Next>`); `F5`/`BACKSPACE` Del; `F6`/`ON` Edit.
 - **2D Plotter & `NUM` Table**:
-  - `F1` Trace/Pan (`UP/DOWN` switches `f1`/`f2` in Trace); `F2`/`+` Zoom In; `F3`/`-` Zoom Out; `F4` Auto Y (press again to reset default view); `F5`/`SYMB` edit `f1(x)`/`f2(x)` (`F1`/`UP`/`DOWN` switches slots); `SHIFT+F4`/`MATH` **Plot Analysis** (`Root`, `Min`, `Max`, `Intersect`, `Value Table`); `NUM` opens **`NUM` Value Table** (`UP/DOWN` scroll, `F1/F2` page, `F3` `x=0`, `LEFT/RIGHT/F4` step).
+  - `F1` Trace/Pan (`UP/DOWN` switches `f1`/`f2` in Trace); `F2`/`+` Zoom In; `F3`/`-` Zoom Out; `F4` Auto Y (press again to reset default view); `F5`/`SYMB` edit `f1(x)`/`f2(x)` (`F1`/`UP`/`DOWN` switches drafts, `ENTER` or `F5` applies both); `SHIFT+F4`/`MATH` **Plot Analysis** (`Root`, `Min`, `Max`, `Intersect`, `Value Table`); `NUM` opens **`NUM` Value Table** (`UP/DOWN` scroll, `F1/F2` page, `F3` `x=0`, `LEFT/RIGHT/F4` step). The table marks interpolated Giac values with `~` and shows `--` outside the sampled range.
 
 ---
 
@@ -275,13 +275,13 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-Expected outputs: `build/OSLoader/OSLoader.sb` (`91,184 B`) and `build/System/ExistOS.sys` (`~3.54 MiB` / `3,709,940 B`):
+Expected outputs: `build/OSLoader/OSLoader.sb` (`98,304 B`) and `build/System/ExistOS.sys` (`~3.47 MiB` / `3,640,276 B`):
 ```bash
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
-arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|ui_find_hanzi12|RunNativeCalc|IRQ_ISR|SWI_ISR)$"
+arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|ui_find_hanzi12|RunNativeCalc|IRQ_ISR|SWI_ISR|vTaskResumeAllFast)$"
 arm-none-eabi-objdump -d build/System/sys.elf | grep -A 12 "<_ZN4giac12giac_yyparseEPv>:"
 ```
-Expected: `sbtoelf` passes all CRC/SHA-1/CBC-MAC checks, `__HEAP_START = 0x020174B0`, even ARM addresses for `IRQ_ISR`/`SWI_ISR`, and `movs r3, #200` in `giac_yyparse`. CDC telemetry outputs at `14400 bps` on `/dev/ttyACM0` (Linux requires `TCSETS2`/`BOTHER` with `DTR=1, RTS=0`).
+Expected: `sbtoelf` passes all CRC/SHA-1/CBC-MAC checks, `__HEAP_START = 0x02017910`, even ARM addresses for `IRQ_ISR`/`SWI_ISR`/`vTaskResumeAllFast`, and `movs r3, #200` in `giac_yyparse`. CDC telemetry outputs at `14400 bps` on `/dev/ttyACM0` (Linux requires `TCSETS2`/`BOTHER` with `DTR=1, RTS=0`).
 
 ---
 

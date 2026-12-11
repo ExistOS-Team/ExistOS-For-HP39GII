@@ -2,7 +2,7 @@
 
 本文档记录 `refactor/hardening` 分支（基于上游 `main` @ `af62335` / `build-125`，由 **Gemini + GPT** 协同完成代码审计、重构与复核）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）核心固件与宿主机刷机工具链的系统性代码审计、架构重构、安全加固、工具链验证以及真机 RAM 冒烟测试 / Flash 刷写操作指南。
 
-本轮修复覆盖对刷写、文件持久化、键盘扫描与栈安全及构建流程的全部复核发现。**`18337e8` 版 `OSLoader.sb` 与 `ExistOS.sys` 已完成真机 RAM 冒烟测试、`F3` 维护授权验证（`RO=1 → RO=0`）、逐页回读 NAND 全量刷写及冷启动验收**；首次数据区格式化、KhiCAS 与 `F2` MSC 模式可在真机界面按第 5.5 节继续验收。[修复与验收记录](#6-复核修复与验收)
+**`18337e8` 版 `OSLoader.sb` 与 `ExistOS.sys` 已完成真机 RAM 冒烟测试、`F3` 维护授权验证（`RO=1 → RO=0`）、逐页回读 NAND 全量刷写及冷启动验收。** 基于 `d4d8c36` 的 Calc、绘图与 Files 复核修复已通过交叉构建、镜像校验、宿主机测试和 ARM926 模拟测试。2026-12-11 已将当前两件镜像刷入 HP 39gII，并通过复位和 USB/CDC 冒烟检查。[当前真机记录](#61-2026-12-11-真机刷写与复位冒烟) · [CAS 复核修复与验证](HANDOFF.md#24-calc-复核修复与验证)
 
 ---
 
@@ -12,7 +12,7 @@
 本分支聚焦**默认启用的核心固件与宿主机工具链**：
 - 宿主机工具：`tools/edb-unix`（`tools/edb`）、`tools/sys_signer`（`tools/sysigner`）、`tools/sbtools`（`sbloader`、`elftosb`、`sbtoelf`）
 - 引导与微内核：`OSLoader/`（链接脚本、纯汇编启动/异常向量、HAL 驱动、NAND/GPMI/ECC/Dhara FTL、电源/时钟/LRADC、USB DCD/MSC/CDC、MMU/VIVT Cache/VM/ZRAM、FreeRTOS 移植、LLAPI 隔离、启动服务同步）
-- 主系统与核心应用：`System/`（启动与中断纯汇编、FreeRTOS 8 字节栈对齐移植、VROMLoader、动态内存分配器锁与 `_sbrk_r` 边界、CrashLog、SystemConfig、FatFs 挂载与 POSIX 包装、图形 UI、KhiCAS 移植层与链接脚本内存布局）
+- 主系统与核心应用：`System/`（启动与中断纯汇编、FreeRTOS 8 字节栈对齐移植、VROMLoader、动态内存分配器锁与 `_sbrk_r` 边界、CrashLog、SystemConfig、FatFs 挂载与 POSIX 包装、图形 UI、原生 `Calc` 与链接脚本内存布局）
 
 > 未启用/已注释的可选模块（`System/emu48`、`System/gb`、`OSLoader/drivers/clockman.c`）保持原样关闭，不纳入本次重构范围。
 
@@ -20,7 +20,7 @@
 - `OSLoader/drivers/stmp_power.c` 配置了 5 V VBUS 检测、`HW_POWER_CHARGE.STOP_ILIMIT` 截止电流和 `ENABLE_FAULT_DETECT` 故障检测，并在关机、重启、进入 EDB 刷写或拔出 VBUS 时关闭充电器。充电行为仍需真机测量。
 - **默认编译期禁用**：根 `CMakeLists.txt` 提供开关 `EXISTOS_ENABLE_USB_CHARGING`（默认 `OFF`，编译宏 `CONFIG_ENABLE_USB_CHARGING=0`）：
   - `OSLoader` 的 `portChargeEnable()`、`LL_SWI_CHARGE_ENABLE`、`vBatteryMon()` 均在 `CONFIG_ENABLE_USB_CHARGING == 0` 时拒绝开启并保持硬件充电模块掉电；
-  - `System` 入口初始化及 `SystemConfig` 加载时强制关闭充电，UI 的 `Status` 页面隐藏/禁用充电复选框，防止装有不可充碱性电池时误操作引发漏液或过热风险。
+  - `System` 入口初始化及 `SystemConfig` 加载时强制关闭充电，`F5 Set` 的 `USB Charge` 显示为锁定关闭，防止装有不可充碱性电池时误操作引发漏液或过热风险。
   - 若确认仅使用 1.2 V NiMH 充电电池且需启用，请在配置 CMake 时显式传入 `-DEXISTOS_ENABLE_USB_CHARGING=ON`。
 
 ---
@@ -44,21 +44,20 @@
 | 地址范围 | 用途 | 备注 |
 | :--- | :--- | :--- |
 | `0x00000000 .. 0x00000043` | `.init.text` ARM 异常向量表与跳转池 | 位于 `OSLoader/boot/core/boot_asm.S` |
-| `0x00000044 .. __HEAP_START` | `.text` + `.rodata` + `.data` + `.bss` | GCC 10.3：`__HEAP_START = 0x000732C0`；GCC 14.2：`0x00073400` |
-| `__HEAP_START .. 0x0007DDFF` | OSLoader 运行时堆（`_sbrk`） | 约 42.5–42.8 KiB 总堆（`HEAP_END = 0x0007DE00`）；真机冷启动 `getstatus` 实测 `Free PhyMem: 18204 Bytes`（RAM 引导等待态 `15560 Bytes`） |
-| `0x0007DE00 .. 0x0007FFFF` | 各特权模式异常栈（8 字节对齐） | `SYS`/`SVC`/`IRQ`/`FIQ`/`UND`/`ABT` 独立栈，`ABT` 栈顶 `0x00080000` |
+| `0x00000044 .. __HEAP_START` | `.text` + `.rodata` + `.data` + `.bss` | GCC 10.3.1 `__HEAP_START = 0x00076000`（GCC 14.2.1 为 `0x00077000`） |
+| `__HEAP_START .. 0x0007F13F` | OSLoader 运行时堆（`_sbrk`） | 总容量约 36.31 KiB（GCC 14.2.1 为 32.31 KiB，`HEAP_END = 0x0007F140`） |
+| `0x0007F140 .. 0x0007FFFF` | 各特权模式异常栈（8 字节对齐） | `SYS`/`SVC`/`IRQ`/`FIQ`/`UND`/`ABT` 独立栈，`ABT` 栈顶 `0x00080000` |
 
 ### 3.2 ExistOS.sys 虚拟 RAM 布局（`VM_RAM_BASE = 0x02000000`）
 | 虚拟地址范围 | 大小 | 用途 |
 | :--- | :--- | :--- |
-| `0x02000000 .. 0x02000FFF` | 4 KB | KhiCAS `screen_1bpp` 帧缓冲（`kcasporing_gl.c`，禁止 `vPortFree`） |
-| `0x02001000 .. 0x02001FFF` | 4 KB | KhiCAS `giac::tab16`（预编译 `libkcasgui.libcpp` 固定地址） |
-| `0x02002000 .. 0x02004FFF` | 12 KB | KhiCAS `giac::tab24`（预编译 `libkcasgui.libcpp` 固定地址） |
-| `0x02005000 .. 0x02007FFF` | 12 KB | KhiCAS `giac::tab48`（预编译 `libkcasgui.libcpp` 固定地址） |
-| `0x02008000 .. __data_end` | ~4.8 KB | `ExistOS.sys` `.data` 段（`Script/sys_ld.script` `vmRAM ORIGIN`） |
-| `_sbss .. _ebss` | ~33 KB | `ExistOS.sys` `.bss` 段 |
-| `_ebss .. SYSTEM_STACK` | 6 KB (`0x1800`) | `ExistOS.sys` 启动/IRQ/SVC 系统栈（8 字节对齐） |
-| `__HEAP_START ..` | 片上余量 + 可选 Swap | FreeRTOS / Newlib 堆，受 `OnChipMemorySize` 与 OSLoader 3 MB `VM_RAM` 上限保护 |
+| `0x02000000 .. 0x02000FFF` | 4 KiB | Giac `tab16` 分配区 |
+| `0x02001000 .. 0x02003FFF` | 12 KiB | Giac `tab24` 分配区 |
+| `0x02004000 .. 0x02006FFF` | 12 KiB | Giac `tab48` 分配区 |
+| `0x02007000 .. __data_end` | 1,676 B（GCC 10.3.1，`size` 计 2,016 B） | `ExistOS.sys` 的 `.data` 段 |
+| `_sbss .. _ebss` | 62,080 B（GCC 10.3.1） | `.bss`，含 28 KiB 的 `CalcEval` 栈与 16,256 B 的 UI 帧缓冲 |
+| `_ebss .. SYSTEM_STACK` | 4 KiB | 启动、IRQ 与 SVC 系统栈 |
+| `__HEAP_START ..` | 片上余量及可选 Flash 交换 | FreeRTOS 与 Newlib 堆，由 `OnChipMemorySize` 与 1 MiB VM RAM 上限约束（GCC 10.3.1 起始 `0x02017910`） |
 
 ### 3.3 OSLoader ↔ System 中断/软中断向量 ABI
 - `OSLoader/boot/core/boot_asm.S` 返回用户向量采用 `SUBS PC, LR, #4`：
@@ -101,14 +100,19 @@ cmake --build build -j4
 切换 GCC 版本时使用独立构建目录。支持仓库外构建，修改链接脚本或字库后，CMake 会重新链接受影响的固件。
 
 ### 4.3 工具链实测对照（GCC 10.3.1 vs GCC 14.2.1）
-复核使用 **GCC 10.3.1** 和 **Arm GNU Toolchain 14.2.Rel1（14.2.1）**，每版分别以 `EXISTOS_ENABLE_USB_CHARGING=OFF` 和 `ON` 全量构建。四组 `OSLoader.sb` 均通过 `sbtoelf -n -z -d` 的容器校验，四组 `ExistOS.sys` 的头部魔数、符号表哈希与 `giac_yyparse` 栈深（`YYINITDEPTH=200`）均通过检查。四组 ELF 的 `_sys_entry` 都位于 `0x00100010`，`__data_start` 都位于 `0x02008000`。下表为当前最新里程碑在充电关闭时的产物。
+`d4d8c36` 基线曾全量验证 `EXISTOS_ENABLE_USB_CHARGING=OFF/ON` 四组构建；在 Phase 5/6 与 **Phase 7（1 KB Fine L2 VROM + 10 KB 独占 L2 Victim/预取缓存 + `vTaskResumeAllFast()` 零 SWI 堆解锁 + 紧凑 Thumb `-Os` `giac_cas` / ARM `-O2` 热微核 + `setCPUDivider` 时钟竞态修复）** 完成后，以 GCC 10.3.1 与 Arm GNU Toolchain 14.2.Rel1（14.2.1）洁净重编默认安全的 `EXISTOS_ENABLE_USB_CHARGING=OFF` 两组镜像并校验 `OSLoader.sb`、`sys.elf`（`__HEAP_START`、`vTaskResumeAllFast`/`__malloc_unlock`/`mp_mul`/`evalRpnAt` ARM 指令、`gen::print` Thumb `-Os`、`giac_yyparse` `movs r3, #200`、64 KB 本地跳板与 `vrom_dma_buf` 位于非缓存 `.bss`）：
 
-| 工具链 | `rom.elf` (text / data / bss) | `OSLoader` `__HEAP_START` | `sys.elf` (text / data / bss) | `System` `__HEAP_START` | `OSLoader.sb` `sbtoelf` 校验 | `ExistOS.sys` 产物大小 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **GCC 10.3.1（推荐刷机）** | `102535 / 1984 / 371320` | `0x000742C0`（满足 `-44K` 断言） | `5207175 / 4972 / 124368` | `0x02027790`（`154.1 KB` 纯动态堆） | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `5,212,152 B`（头魔数 `ef5ae0ef fecdafde 00000000 19bb05aa`） |
-| **GCC 14.2.1 (14.2.Rel1)** | `101192 / 1968 / 373000` | `0x00074400` | `5310727 / 6444 / 121064` | `0x02027070`（`155.9 KB` 纯动态堆） | Header SHA-1 / CBC-MAC / CRC / File SHA-1 **Ok** | `5,317,324 B` |
+| 工具链与充电选项 | `rom.elf`（text / data / bss，字节） | `OSLoader.sb`（字节） | `sys.elf`（text / data / bss，字节） | `System __HEAP_START` | `ExistOS.sys`（字节） | 系统签名头第 4 字 |
+| :--- | :--- | ---: | :--- | :--- | ---: | :--- |
+| GCC 10.3.1，OFF（当前工作区含 `tasks.c` 竞态修补） | `96075 / 2000 / 385248` | 98,304 | `3638253 / 2016 / 66176` | `0x02017910` | 3,640,276 | `14b14514` |
+| GCC 10.3.1，OFF（历史 Phase 7 实机基线） | `96075 / 2000 / 385248` | 98,304 | `3638085 / 2016 / 66176` | `0x02017910` | 3,640,108 | `3d5dc870` |
+| GCC 14.2.1，OFF（当前 Phase 7） | `94424 / 1984 / 391016` | 96,640 | `3678165 / 1728 / 66376` | `0x020179B0` | 3,679,896 | `50d57cdc` |
+| GCC 10.3.1，OFF（历史 Phase 6） | `95107 / 2000 / 390312` | 97,344 | `4153093 / 2016 / 66176` | `0x02017910` | 4,155,116 | `f1204654` |
+| GCC 14.2.1，OFF（历史 Phase 6） | `93464 / 1984 / 387880` | 95,648 | `4194701 / 1728 / 66376` | `0x020179B0` | 4,196,429 | `6981b3f4` |
+| GCC 10.3.1，OFF（历史 `d4d8c36` 复核） | `88955 / 2000 / 392368` | 91,184 | `3715077 / 2112 / 65040` | `0x020174C0` | 3,717,196 | `a59bdb6e` |
+| GCC 14.2.1，OFF（历史 `d4d8c36` 复核） | `87276 / 1984 / 394064` | 89,488 | `3731333 / 2088 / 65312` | `0x020175C0` | 3,733,424 | `28f5f4f4` |
 
-新增的 `CalcEngine.cpp` 与 `CalcApp.cpp` 在 GCC 10.3.1 和 14.2.1 下 `-Wall -Wextra -Werror` 均零警告。GCC 14.2 仍报告第三方 KhiCAS 头文件和 ELF 的 RWX LOAD 段警告。真机刷写优先使用 GCC 10.3.1，以匹配预编译 `Libs/*.libcpp` 的构建工具链。请配套使用同一版本的 OSLoader 和 System，以正确传递刷盘、TRIM 与快速按键 SWI。
+ELF 的 text / data / bss 按 `arm-none-eabi-size` 统计。GCC 14.2.1 链接时仍提示 `rom.elf` 与 `sys.elf` 的 ELF LOAD 段具有 RWX 权限。真机验收使用 GCC 10.3.1 基线并配套使用同一次构建的 OSLoader 和 System。
 
 ---
 
@@ -146,15 +150,18 @@ Linux 下，仓库的 `99-hp39gii.rules` 覆盖 `066f:3770`（STMP3770 HID 恢�
 # 2. 刷入 ExistOS.sys 主系统（页地址 1984）并自动重启
 ./tools/edb -r -s -f build/System/ExistOS.sys 1984
 ```
-也可从仓库根目录执行 `cmake --build build --target edb_flash_loader` 与 `cmake --build build --target edb_flash_sys`。如 EDB 报告编程或引导元数据确认超时，先查看设备日志并检查 NAND。OSLoader 在回读失败时返回错误，现有 EDB 在未收到成功确认时会中止刷写并跳过自动重启。
+设备已进入支持逐页回读的 EDB 维护模式时，可在同一次会话按顺序写入两件镜像。松开 `F3` 后运行以下命令，EDB 确认两件镜像均已写入后才重启。
+
+```bash
+./tools/edb -r -s -f build/OSLoader/OSLoader.sb 1408 b -f build/System/ExistOS.sys 1984
+```
+
+也可从仓库根目录分别执行 `cmake --build build --target edb_flash_loader` 与 `cmake --build build --target edb_flash_sys`。如 EDB 报告编程或引导元数据确认超时，先查看设备日志并检查 NAND。OSLoader 在回读失败时返回错误，现有 EDB 在未收到成功确认时会中止刷写并跳过自动重启。
 
 ### 5.5 步骤 4：首次开机与核心功能验收清单
 1. **首次格式化**。仅在确认数据区为空或已备份、确实需要初始化时，按提示使用 `F2` 格式化。出现挂载 I/O 错误时，可按 `Enter` 重试或按 `F6` 继续启动。
-2. **USB 充电保护确认**：切换到 `Status` 页，确认默认配置下 USB 充电选项已隐藏/禁用；
-3. **KhiCAS 启动与多次重入测试**：
-   - 在 `Application` 页选择 `KhiCAS` 按 `ENTER` 启动；
-   - 执行简单符号计算（如 `diff(sin(x),x)`、`int(x^2,x)`）验证无内存踩踏；
-   - 按 `SHIFT` + `ON/C` 保存会话并退出回主界面，再重新启动一次 `KhiCAS`，验证任务清理与二次重入正常；
+2. **USB 充电保护确认**。打开 `F5 Set`，确认默认配置下 `USB Charge` 显示为锁定关闭。
+3. **Calc 启动、求值与多次重入**。在应用页选中 `Calc`，按 `ENTER` 启动。核对 `x+x → 2*x`、`int(sqrt(1-x^2),x,0,1) → 1/4*pi` 和全屏分式显示。输入 `1/3` 再输入 `ans+1/6`，应得到 `1/2`。在历史中对 `1/3` 连按两次 `S<>D`，核对小数和分数之间的切换。按 `HOME` 返回桌面，再打开 `Calc` 核对历史与变量。
 4. **USB MSC 模式测试**。按住 `F2` 开机进入 USB MSC 模式，挂载后拷贝测试文件，在主机上安全弹出后再按设备的 `Views` 键。重新进入数据模式后核对测试文件，验证写入和刷盘结果。
 5. **刷回原生系统**：在任何界面按 `ON + F5` 进入恢复菜单选择全盘格式化，完成后重启即可在 Windows 环境下用官方工具刷回原厂 HP 39gII 固件。
 
@@ -169,8 +176,23 @@ Linux 下，仓库的 `99-hp39gii.rules` 覆盖 `066f:3770`（STMP3770 HID 恢�
 | 配置恢复 | `/existos_config.json` 与 `/existos_config.bak` 交替保存。启动时选取最新有效副本，保留读取旧配置和旧 `.tmp` 文件的路径。宿主机已验证旧配置、部分写入和失败后重试。[配置保存](System/core/SystemConfig.c) |
 | 文件系统与 POSIX | 仅在 FatFs 判断文件系统不存在时提供格式化。FD 表已满时，在打开文件前返回 `EMFILE`。每次追加写入前定位文件尾。宿主机已验证截断保护和追加写入，格式化提示待真机验收。[格式化入口](System/graphics/UICore.cpp) · [POSIX 包装](System/filesystem/warpper.c) |
 | 键盘扫描与栈安全 | `stmp_gpio.c` 开启 `HW_PINCTRL_PULL1` 列线上拉并在全行 Hi-Z 时执行 2 µs 列预充与 25 µs 稳定延时，消除同列鬼键；`No System Installed` 界面改为直读实时按键矩阵解锁 `F3`；移除 `parseCDCCommand()` 中全部 `sscanf`（消除 `TinyUSB` 1,024 B 栈溢出并回收 4 KB SRAM）且将 `TinyUSB` 栈扩至 1,536 B、`FTL` 栈扩至 1,280 B。**真机实测 `DIN1=1edf0000`、按 `F3` 正常切换 `RO=0` 且无栈溢出。**[键盘驱动](OSLoader/drivers/input/stmp_gpio.c) · [命令解析](OSLoader/start.c) |
-| 真机刷写与冷启动 | **真机持续实测通过**：`OSLoader.sb`（104,752 B，页 1408 + 备份/主副本 NCB/LDLB/DBBT，1,489 KB/s）与含原生 `Calc` 的 `ExistOS.sys`（5,211,992 B / 5,212,152 B，页 1984..4528，1,424 KB/s）均通过逐页回读校验无报错；实机持续运行 16 分钟 CDC 遥测：`Allocate MEM: 19 KB`（桌面）/ `33 KB`（运行 `Calc`，长期稳态不增长）、`SRAM Heap Pre-allocated: 38 KB`、`ZRAM: 27/104 KB`、`UICore` 栈余量 `747/1024 words`、`CalcEval` 栈余量 `10,150/10,240 words`、`Flash ECC FATAL: 0`、`PWD_BATTCHRG: 1`、`RO=1`。 |
-| Giac 解析栈瘦身、防碎片与长期内存稳定性 | 通过 `OBJECT` 库 `giac_parser_hp39` 在 `System/CMakeLists.txt` 中优先链接 `HP39` 模式 `input_parser.cc`（`YYINITDEPTH=200` / `YYMAXDEPTH=201`，反汇编实证 `movs r3, #200`），将 `giac::giac_yyparse()` 单栈帧从 **40.5 KB 降至 ~2.4 KB**。据此将共享静态 CAS 栈 `g_cas_stack` 从 96 KB 下调至 **40 KB**（`KhiCAS_STACK_SIZE = 10 * 1024`，由原生 `Calc` 与经典 `KhiCAS` 经 `SystemAcquireCasStack` / `SystemReleaseCasStack` 互斥复用），同时独立出永久静态 31.75 KB `g_ui_framebuffer`，净回收 **+24.1 KB** 连续动态堆（总动态堆 `154.1 KB`）且彻底消除显存/栈重叠。`KhiCAS` 辅助任务（`vGLRefTsk` / `vGLConsoleTsk` / `khicas ChkTask`）均已静态化；`Bfile_CloseAll()` 回收预编译 `read_file()` 遗留的 2.1 KB `FIL` 句柄；`chkEsc()` 同步写入 `giac::ctrl_c` / `interrupted` / `kbd_interrupted`；`CalcApp` 使用非致命 `malloc`/`new (std::nothrow)` 防止极端碎片触发死锁 OOM，且 500 ms 光标闪烁仅局部重绘 16 行编辑框（消除空闲 VRAM 缺页与多余 LCD DMA 耗电）。[input_parser.cc](Libs/src/khicas/input_parser.cc) · [main.c](System/core/main.c) · [khicas_stub.cpp](System/applications/user/khicas/khicas_stub.cpp) · [test.cpp](System/utils/test.cpp) |
-| 原生现代灰阶 `Calc` 计算器与 2D 绘图器 | 基于 Giac C++ CAS 引擎与 ExistOS 256 级灰阶 `UI_Display` 原生构建，零常驻静态 BSS（仅 `CalcEngine` 信号量 161 B）：`CalcEngine` 在 40 KB 共享静态栈上运行异步求值工作线程（支持 `ON/C` 实时中断、自动 `ans`、上下文重启），2D 绘图先由 Giac 符号化简再编译为纯 C 双精度 RPN 实现 `<2ms` 256 点重绘（特殊函数自动回退 Giac 采样并具抗渐近线自适应 Y 轴）；`CalcApp` 提供顶栏状态胶囊、可横滚历史卡片、CAS/Func/Menu 浮窗、`S<>D` 即时转换、`/calc_history.txt` 持久化及 Trace/Pan/Zoom/Auto 2D 绘图器。主屏 Hero 卡默认聚焦 `Calc`（一键 `ENTER`），右侧 2×2 磁贴保留 `KhiCAS` / `Files` / `Term` / `Set`，设置项支持 `Off` / `Calc` / `KhiCAS` 三档开机自启。[CalcEngine.cpp](System/applications/user/calc/CalcEngine.cpp) · [CalcApp.cpp](System/applications/user/calc/CalcApp.cpp) · [SystemConfig.c](System/core/SystemConfig.c) · [UICore.cpp](System/graphics/UICore.cpp) |
-| 输入响应、脏区刷屏与现代灰阶桌面 | OSLoader 键盘扫描提速至 10 ms（100 Hz）并提取全矩阵变化至 32 槽环形 FIFO，新增 Fast SWI `LL_FAST_SWI_POP_KEY` / `LL_FAST_SWI_IS_KEY_DOWN`；显示队列内联参数消除每帧动态分配并将 `Display Svc` 优先级提至 `LLAPI Svc` 之上。KhiCAS 移植层实现行级脏区 + 16 行查表条带批量刷屏（光标移动从 127 次 SWI 降至 1 次、空闲零刷屏）、FIFO 防吞键 + 260 ms / 45 ms 长按连发、计算期自动点亮硬件 `BUSY` 指示灯。ExistOS 主界面采用帧级单次 DMA 批量提交与统一 `F1`–`F6` 导航（应用 / 文件+4 KB 文本预览器 / 可执行命令交互终端 / RAM-ZRAM-磁盘仪表盘 / 统一滚动设置含内联时钟编辑 / 关于与快捷键速查）。[keyboard_up.c](OSLoader/drivers/input/keyboard_up.c) · [display_up.c](OSLoader/drivers/display/display_up.c) · [kcasporing_gl.c](System/applications/user/khicas/kcasporing_gl.c) · [UICore.cpp](System/graphics/UICore.cpp) |
-| 构建 | GCC 10.3.1 与 14.2.1 双工具链构建、`sbtoelf` 镜像校验、宿主机 39 项 2D 公式 / 7 项富文本检测 / 5 项 UTF-8 规范化单测及 `giac_yyparse` 反汇编（`YYINITDEPTH=200`）均已通过。Phase 1–4 全量优化后：`OSLoader` 移除旧版 `logo.h` 改为极简居中排版与边框进度条，`OSLoader.sb = 91,184 B`（`__HEAP_START=0x00076000`，零软浮点，`TOTAL_MEM_PAGE=324` / `396 KB` 片上逻辑 RAM，Seg-0 Coarse L2 局部 I/D-Cache）；`System` 彻底移除老式 `KhiCAS` UI、`tjpgd` 与旧 `ExistOSlogo.h` 栅格图，切换 `--specs=nano.specs` + `-mthumb` + `--gc-sections` + 4bpp 帧缓冲与 2D 脏矩形，新增 `python_compat(0)` + `autosimplify("regroup")` 自动代数合并（含 `at_sto` 右值，豁免 `factor`/`expand`/`diff` 等）、`at_int`/`at_integrate`/`at_sum`/`at_limit` 精确后化简、UTF-8 数学符号规范化、`CalcPretty`/`RpnCompiler` 双支持 `^` 与 `**`、全场景 2D 自然数学排版与默认行内 2D 历史卡片、125 条可搜索 CAS 目录、`VARS` 持久化、`f1/f2` 绘图/分析/`NUM` 表格、12×12 中英同轴对齐汉字、全局顶栏/底栏/瓷砖/列表/弹窗 UI 精校与纯矢量图标，`__HEAP_START=0x020174B0`（片上连续动态堆 **`302.8 KB`**，`ExistOS.sys = 3,709,940 B` / `~3.54 MiB`）。详见交接文档 [HANDOFF.md](HANDOFF.md)。[System](System/CMakeLists.txt) · [OSLoader](OSLoader/CMakeLists.txt) |
+| 真机刷写与冷启动 | **旧版真机记录**：`OSLoader.sb`（104,752 B，页 1408 + 备份/主副本 NCB/LDLB/DBBT，1,489 KB/s）与含原生 `Calc` 的 `ExistOS.sys`（5,211,992 B / 5,212,152 B，页 1984..4528，1,424 KB/s）均通过逐页回读校验无报错。原生 Calc 早期版本另有持续运行 16 分钟 CDC 遥测：`Allocate MEM: 19 KB`（桌面）/ `33 KB`（运行 `Calc`，长期稳态不增长）、`SRAM Heap Pre-allocated: 38 KB`、`ZRAM: 27/104 KB`、`UICore` 栈余量 `747/1024 words`、`CalcEval` 栈余量 `10,150/10,240 words`、`Flash ECC FATAL: 0`、`PWD_BATTCHRG: 1`、`RO=1`。 |
+| Giac 解析栈与源码重编 | `giac_cas` 直接从源码裁剪重编（移除 `plot3d`/`tex`/`help`/`mathml`/`cocoa`/`pari`/`isom`/`quater`/`k_cppsdk` 9 个模块），`HP39` 模式生效 `YYINITDEPTH=200` / `YYMAXDEPTH=201`。当前 `CalcEval` 静态栈为 28 KiB，UI 自然排版在 4 KiB 的 `UICore` 任务栈上执行。[解析器](Libs/src/khicas/input_parser.cc) · [构建脚本](System/CMakeLists.txt) · [任务栈](System/core/main.c) · [UI 任务](System/graphics/SystemUI.c) |
+| 原生 `Calc` 与 2D 绘图器 | `CalcEngine` 负责异步求值，绘图支持双精度 RPN 和 Giac 采样。历史与变量分别交替写入各自的 `.txt` 和 `.bak`，读取时按代次和 CRC32 选择有效记录。求根和求交点直接采样并核对残差。[CalcEngine.cpp](System/applications/user/calc/CalcEngine.cpp) · [CalcApp.cpp](System/applications/user/calc/CalcApp.cpp) · [CAS 复核修复与验证](HANDOFF.md#24-calc-复核修复与验证) |
+| Calc 与 Files 交互复核 | 历史数字切换复用已保存的表示。双曲线分槽排队，`NUM` 标记 Giac 插值。Files 路径、预览和 FatFs 低内存场景返回错误提示。[宿主机与 ARM926 验证](HANDOFF.md#25-calc-交互绘图与文件浏览复核) |
+| 输入响应、脏区刷屏与现代灰阶桌面 | OSLoader 按 10 ms 周期轮询按键，提供 FIFO 与 Fast SWI。System 采用 4bpp 帧缓冲与脏矩形提交。[键盘](OSLoader/drivers/input/keyboard_up.c) · [显示](OSLoader/drivers/display/display_up.c) · [UI](System/graphics/UICore.cpp) |
+| 当前版本复核 | Phase 7（消除 VROM 抖动与零 SWI 堆解锁）在 Phase 5/6 基础上完成四项根治优化：① VROM 切回 4 MB **1 KB Fine L2**（128 × 1 KB L1 槽位，首 16 KB 钉住 + 112 可驱逐槽）并新增 `.cached_bss` **`10 KB` 独占 LRU L2 Victim + 2 KB 同页另一半预取缓存**（片上驻留 138 个独立 1 KB 代码页，单次 2 KB 直接 GPMI DMA 读入非缓存 `vrom_dma_buf[2048]`），搭配 `68 KB` 物理 VRAM + `112 KB` ZRAM（`336 KB` 逻辑 RAM）；② 修复 `OSLoader/start.c` `vMainThread_thumb_entry()` 中 `setCPUDivider(2)` 覆盖 432 MHz 时钟竞态；③ 新增 `vTaskResumeAllFast()`（Tier 1 ARM `-O2`）接入 `__malloc_unlock()`，消除 ~99.9%+ `malloc`/`free` 的 SVC 临界区；④ 40 个裁剪后 `giac_cas` 模块与 `calc_engine`（保留 `evalRpnAt` ARM `-O2`）切回紧凑 Thumb `-Os`（`.text` 立减 **-515 KB**），保留 `tommath_hp39`/RTOS/`SysIRQ`/`newlib_stub`/`CalcPretty` 为 ARM `-O2` 并将 `libtommath_hp39` 提升至 Tier 2。已通过宿主机 ASan/UBSan 全部单测（`test_phase7` `5/5`+`4/4`、`test_phase5` `14/14`+`22/22`、`test_pretty` `31/31`）、反汇编/符号审计及 GCC 10.3.1/14.2.1 双工具链洁净构建（GCC 10.3.1 `OSLoader.sb = 98,304 B`、`ExistOS.sys = 3,640,108 B`、`rom.elf` `__HEAP_START = 0x00076000`、`sys.elf` `__HEAP_START = 0x02017910`），并于 2026-12-11 完成 HP 39gII 真机单会话双刷与复位 CDC 遥测验收（`432 MHz / 216 MHz`、`Core Temp 28 C`、`Free PhyMem 18,696 B`、`Flash ECC: 0`、`PWD_BATTCHRG: 1`、`RO=1`，详见 §6.1 与 [交接文档](HANDOFF.md)）。 |
+
+### 6.1 2026-12-11 真机刷写与复位冒烟（Phase 7）
+
+设备通过 USB 连接，刷写前 `lsblk` 确认 128 KiB `ExistOS Mass Storage`（`/dev/sdb`）为 `RO=0`（可写 EDB 维护模式）。使用 GCC 10.3.1、`EXISTOS_ENABLE_USB_CHARGING=OFF` 的 Phase 7 产物执行单会话双刷（`./tools/edb -r -s -f build/OSLoader/OSLoader.sb 1408 b -f build/System/ExistOS.sys 1984`）：
+
+| 镜像 | 写入位置 | 字节数 | 速率与校验 | SHA-256 |
+| :--- | :--- | ---: | :--- | :--- |
+| `OSLoader.sb`（Phase 7） | 页 1408..1440，引导镜像 + NCB | 98,304 | `2,184 KB/s`，`chksum: 43==43` | `bd96e3324bacbf47ce92a3b97e9ea152764098111c0e7c19ac8af780bb60c5fc` |
+| `ExistOS.sys`（Phase 7） | 页 1984..3760，签名头第 4 字 `3d5dc870` | 3,640,108 | `2,184 KB/s`，`chksum: 2a==2a` | `029caf41c86023253d819a090897a1e986376621cd1e7963d56ad4f1fde3bb9a` |
+
+- 复位后设备重枚举为 `Bus 001 Device 025: ID cafe:4003`，128 KiB `ExistOS Mass Storage` 卷恢复 `RO=1`；`/dev/ttyACM0`（14400 bps `BOTHER`，`DTR=1, RTS=0`）`getstatus` 稳定回报：`CPU Freq: 432 MHz`、`HCLK Freq: 216 MHz`、`Core Temp: 28 C`、`VDDIO: 3357 mV`、`VDD5V: 4966 mV`、`Free PhyMem: 18696 Bytes`（较 Phase 6 增加 `+2,040 B`）、`Flash ECC Count: 0`、`Flash ECC FATAL: 0`、`Batt Charge: 0`、`PWD_BATTCHRG: 1`、`USB Maint:0 MSC:0`、`Keys: F2=0 F3=0 ON=0 DIN1=1edf0000`；两次采样期间 `VROM PageFault: 14219 -> 21412`、`Flash IO_Reads: 10502 -> 15843`（约 **26%** VROM 缺页直接命中 10 KB L2 缓存零 NAND 读取）、`VRAM PageFault: 406 -> 554`、`Memory Compression Rate: 0.11 -> 0.21`。
+- LCD 显示观感、实体按键与 `Calc` 符号运算速度请直接在实体计算器上点验。
+
+> **历史记录（Phase 5 + Phase 6，2026-12-11）**：`OSLoader.sb`（97,360 B，含 LCDIF `RUN==0`/`TXFIFO_EMPTY`/`LCDIF_RecoverStall()` 死锁修复，`SHA-256: 38ce4f41dccdc1ce55168c048b29227748f316e13033e6e128f408f0b090ad81`）与 `ExistOS.sys`（4,155,116 B，签名头 `f1204654`，`SHA-256: 5b918cd19371385ddc3cad361cc535ffcb30932d164437cceca4cf2af9298f83`）真机刷写并复位后回报 `432 MHz / 216 MHz`、`Core Temp 27 C`、`Free PhyMem 16656 Bytes`、`VRAM/VROM PageFault = 77 / 169`、`Flash ECC 0`、`PWD_BATTCHRG 1`、`RO=1`；更早的 `d4d8c36` 复核版（`OSLoader.sb = 91,184 B`、`ExistOS.sys = 3,715,108 B`）开机 `VRAM/VROM PageFault` 为 `82 / 223`。

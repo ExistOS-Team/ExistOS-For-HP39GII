@@ -14328,6 +14328,9 @@ void sprint_double(char * s,double d){
 	return _CPLXptr->print(contextptr);
 #ifndef GIAC_GGB
       if (*complex_display_ptr(*this) &1){
+#ifdef HP39
+	return "polar_complex("+abs(*this,contextptr).print(contextptr)+","+arg(*this,contextptr).print(contextptr)+")";
+#else
 #ifdef BCD
 	if (_CPLXptr->type==_FLOAT_ && (_CPLXptr+1)->type==_FLOAT_)
 #ifdef GIAC_HAS_STO_38	
@@ -14339,6 +14342,7 @@ void sprint_double(char * s,double d){
 #endif
 	// return abs(*this,contextptr).print(contextptr)+"\xe2\x88\xa1"+(angle_radian(contextptr)?arg(*this,contextptr):arg(*this,contextptr)*rad2deg_g).print(contextptr);
 	return abs(*this,contextptr).print(contextptr)+"\xe2\x88\xa1"+arg(*this,contextptr).print(contextptr);
+#endif
       }
 #endif // GIAC_GGB
       if (is_exactly_zero(*_CPLXptr)){

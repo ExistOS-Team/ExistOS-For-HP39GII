@@ -821,3 +821,79 @@ void LLAPI_Task(void)
 {
     LLAPI_Task_thumb_entry();
 }
+
+/*
+ * Fast in-place SVC handler for hot VM scheduling/IRQ primitives.
+ * Runs in SVC mode with hardware IRQs masked, so any user VM memory access
+ * is strictly guarded by mmu_is_user_range_mapped(); non-resident or RO pages
+ * return false and fall back cleanly to LLAPI_Task (SYS mode, page-fault safe).
+ */
+bool __attribute__((target("arm"))) llapi_try_fast_swi_in_svc(uint32_t SWINum, uint32_t *pRegFram)
+{
+    if (SWINum == LL_SWI_ENABLE_IRQ) {
+        vm_enable_irq = (pRegFram[2] != 0U);
+        return true;
+    }
+
+    if ((vm_sys == NULL) || (xTaskGetCurrentTaskHandle() != vm_sys)) {
+        return false;
+    }
+
+    if (SWINum == LL_SWI_GET_CONTEXT) {
+        uint32_t addr = pRegFram[2];
+        if (((addr & 3U) != 0U) ||
+            !vmMgr_checkUserRangeValid(addr, VM_CONTEXT_WORDS * sizeof(uint32_t), PERM_W) ||
+            !mmu_is_user_range_mapped(addr, VM_CONTEXT_WORDS * sizeof(uint32_t), true)) {
+            return false;
+        }
+        if (context_ptr < VM_CONTEXT_WORDS) {
+            pRegFram[2] = (uint32_t)-1;
+            return true;
+        }
+        context_ptr -= VM_CONTEXT_WORDS;
+        memcpy((void *)addr, (const void *)&vm_saved_context[context_ptr],
+               VM_CONTEXT_WORDS * sizeof(uint32_t));
+        pRegFram[2] = 0U;
+        return true;
+    }
+
+    if ((SWINum == LL_SWI_RESTORE_CONTEXT) || (SWINum == LL_SWI_SET_CONTEXT)) {
+        /* Copy arguments before overwriting pRegFram[1..17]. */
+        uint32_t addr = pRegFram[2];
+        uint32_t en_irq = pRegFram[3];
+        if (((addr & 3U) != 0U) ||
+            !vmMgr_checkUserRangeValid(addr, VM_CONTEXT_WORDS * sizeof(uint32_t), PERM_R) ||
+            !mmu_is_user_range_mapped(addr, VM_CONTEXT_WORDS * sizeof(uint32_t), false)) {
+            return false;
+        }
+        memcpy(&pRegFram[1], (const void *)addr, VM_CONTEXT_WORDS * sizeof(uint32_t));
+        /* Enforce User mode (0x10) and preserve only N,Z,C,V and T bits. */
+        pRegFram[1] = (pRegFram[1] & 0xF0000020U) | 0x10U;
+        isSaved = false;
+        vm_enable_irq = (en_irq != 0U);
+        if (SWINum == LL_SWI_RESTORE_CONTEXT) {
+            vm_in_exception = false;
+            curExp = 0U;
+        }
+        return true;
+    }
+
+    if ((SWINum == 0U) || ((SWINum >> 8) == 0xACU)) {
+        if ((vm_svc_vector_address == 0U) ||
+            ((context_ptr + VM_CONTEXT_WORDS) > VM_SAVED_CONTEXT_WORDS)) {
+            return false;
+        }
+        memcpy((uint32_t *)&vm_saved_context[context_ptr], &pRegFram[1],
+               VM_CONTEXT_WORDS * sizeof(uint32_t));
+        context_ptr += VM_CONTEXT_WORDS;
+        isSaved = true;
+        curExp = EXCEPTION_SWI;
+        vm_in_exception = true;
+        pRegFram[1] = 0x10U;
+        pRegFram[15] = vm_svc_stack_address;
+        pRegFram[17] = vm_svc_vector_address;
+        return true;
+    }
+
+    return false;
+}

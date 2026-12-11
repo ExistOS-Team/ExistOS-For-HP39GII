@@ -18,7 +18,7 @@
 #endif
 
 #define POWER_DCFUNCV_MAX               (0x3FFU)
-#define POWER_VDDD_TARGET_MV            (1425U) /* TRG=25: 800 + 25*25 mV */
+#define POWER_VDDD_TARGET_MV            (1475U) /* TRG=27: 800 + 27*25 mV (432 MHz / 216 MHz HCLK margin) */
 #define POWER_VDDA_TARGET_MV            (1800U) /* TRG=12: 1500 + 12*25 mV */
 #define POWER_VDDIO_TARGET_MV           (3300U) /* TRG=20: 2800 + 20*25 mV */
 

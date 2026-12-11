@@ -21,6 +21,14 @@
 #include "giac.h"
 #include "gen.h"
 #include "plot.h"
+#include "plot3d.h"
+#include "tex.h"
+#include "help.h"
+#include "mathml.h"
+#include "cocoa.h"
+#include "pari.h"
+#include "isom.h"
+#include "quater.h"
 #include "prog.h"
 #include "k_csdk.h"
 
@@ -292,7 +300,174 @@ DEFINE_CAS_STUB_AT(efface, "efface");
 DEFINE_CAS_STUB_AT(recule, "recule");
 DEFINE_CAS_STUB_AT(repete, "repete");
 
+/* Pruned non-HP39GII Giac modules (plot3d, tex, help, mathml, isom, quater, pari):
+ * Keep lexer & symbol resolution ABI-safe while dropping ~125 KB of unused code/rodata. */
+DEFINE_CAS_STUB_AT(volume, "volume");
+DEFINE_CAS_STUB_AT(sphere, "sphere");
+DEFINE_CAS_STUB_AT(cylindre, "cylindre");
+DEFINE_CAS_STUB_AT(plan, "plan");
+DEFINE_CAS_STUB_AT(tetraedre, "tetraedre");
+DEFINE_CAS_STUB_AT(octaedre, "octaedre");
+DEFINE_CAS_STUB_AT(dodecaedre, "dodecaedre");
+DEFINE_CAS_STUB_AT(icosaedre, "icosaedre");
+DEFINE_CAS_STUB_AT(cone, "cone");
+DEFINE_CAS_STUB_AT(demi_cone, "demi_cone");
+DEFINE_CAS_STUB_AT(perpendiculaire_commune, "perpendiculaire_commune");
+DEFINE_CAS_STUB_AT(polyedre, "polyedre");
+DEFINE_CAS_STUB_AT(prisme, "prisme");
+DEFINE_CAS_STUB_AT(parallelepipede, "parallelepipede");
+DEFINE_CAS_STUB_AT(pyramide, "pyramide");
+DEFINE_CAS_STUB_AT(tetraedre_centre, "tetraedre_centre");
+DEFINE_CAS_STUB_AT(cube, "cube");
+DEFINE_CAS_STUB_AT(cube_centre, "cube_centre");
+DEFINE_CAS_STUB_AT(aretes, "aretes");
+DEFINE_CAS_STUB_AT(quadrique, "quadrique");
+DEFINE_CAS_STUB_AT(est_cospherique, "est_cospherique");
+DEFINE_CAS_STUB_AT(convert3d, "convert3d");
+DEFINE_CAS_STUB_AT(graph2tex, "graph2tex");
+DEFINE_CAS_STUB_AT(graph3d2tex, "graph3d2tex");
+DEFINE_CAS_STUB_AT(latex, "latex");
+DEFINE_CAS_STUB_AT(TeX, "TeX");
+DEFINE_CAS_STUB_AT(mathml, "mathml");
+DEFINE_CAS_STUB_AT(spread2mathml, "spread2mathml");
+DEFINE_CAS_STUB_AT(isom, "isom");
+DEFINE_CAS_STUB_AT(mkisom, "mkisom");
+DEFINE_CAS_STUB_AT(quaternion, "quaternion");
+DEFINE_CAS_STUB_AT(pari, "pari");
+DEFINE_CAS_STUB_AT(pari_unlock, "pari_unlock");
+
 #undef DEFINE_CAS_STUB_AT
+
+gen do_point3d(const gen &g) { (void)g; return undef; }
+bool is3d(const gen &g) { (void)g; return false; }
+bool perpendiculaire_commune(const gen &d1, const gen &d2, gen &M, gen &N, vecteur &n, GIAC_CONTEXT) {
+    (void)d1; (void)d2; (void)M; (void)N; (void)n; (void)contextptr;
+    return false;
+}
+gen similitude3d(const vecteur &centrev, const gen &angle, const gen &rapport, const gen &b, int symrot, GIAC_CONTEXT) {
+    (void)centrev; (void)angle; (void)rapport; (void)b; (void)symrot; (void)contextptr;
+    return undef;
+}
+gen hypersphere_equation(const gen &g, const vecteur &xyz) { (void)g; (void)xyz; return undef; }
+vecteur interpolyedre(const vecteur &p, const gen &bb, GIAC_CONTEXT) {
+    (void)p; (void)bb; (void)contextptr;
+    return vecteur();
+}
+vecteur interdroitehyperplan(const gen &a, const gen &b, GIAC_CONTEXT) {
+    (void)a; (void)b; (void)contextptr;
+    return vecteur();
+}
+vecteur interhyperplan(const gen &p1, const gen &p2, GIAC_CONTEXT) {
+    (void)p1; (void)p2; (void)contextptr;
+    return vecteur();
+}
+vecteur interhypersurfacecurve(const gen &a, const gen &b, GIAC_CONTEXT) {
+    (void)a; (void)b; (void)contextptr;
+    return vecteur();
+}
+vecteur inter2hypersurface(const gen &a, const gen &b, GIAC_CONTEXT) {
+    (void)a; (void)b; (void)contextptr;
+    return vecteur();
+}
+vecteur interplansphere(const gen &a, const gen &b, GIAC_CONTEXT) {
+    (void)a; (void)b; (void)contextptr;
+    return vecteur();
+}
+gen hyperplan2hypersurface(const gen &g) { (void)g; return undef; }
+gen hypersphere2hypersurface(const gen &g) { (void)g; return undef; }
+gen hypersurface_equation(const gen &g, const vecteur &xyz, GIAC_CONTEXT) {
+    (void)g; (void)xyz; (void)contextptr;
+    return undef;
+}
+bool hyperplan_normal_point(const gen &g, vecteur &n, vecteur &P) {
+    (void)g; (void)n; (void)P;
+    return false;
+}
+vecteur rand_3d() { return vecteur(); }
+bool normal3d(const gen &n, vecteur &v1, vecteur &v2) {
+    (void)n; (void)v1; (void)v2;
+    return false;
+}
+gen plotparam3d(const gen &f, const vecteur &vars, double x0, double x1, double y0, double y1,
+                double z0, double z1, double u0, double u1, double v0, double v1,
+                bool densityplot, bool autoscale, const vecteur &attributs, double ustep,
+                double vstep, const gen &eq, const vecteur &eqvars, GIAC_CONTEXT) {
+    (void)f; (void)vars; (void)x0; (void)x1; (void)y0; (void)y1; (void)z0; (void)z1;
+    (void)u0; (void)u1; (void)v0; (void)v1; (void)densityplot; (void)autoscale;
+    (void)attributs; (void)ustep; (void)vstep; (void)eq; (void)eqvars; (void)contextptr;
+    return undef;
+}
+gen plotimplicit(const gen &f_orig, const gen &x, const gen &y, const gen &z,
+                 double xmin, double xmax, double ymin, double ymax, double zmin, double zmax,
+                 int nxstep, int nystep, int nzstep, double eps, const vecteur &attributs,
+                 bool unfactored, bool cklinear, const context *ctx) {
+    (void)f_orig; (void)x; (void)y; (void)z;
+    (void)xmin; (void)xmax; (void)ymin; (void)ymax; (void)zmin; (void)zmax;
+    (void)nxstep; (void)nystep; (void)nzstep; (void)eps; (void)attributs;
+    (void)unfactored; (void)cklinear; (void)ctx;
+    return undef;
+}
+vecteur hyperplan_normal(const gen &g) { (void)g; return vecteur(); }
+gen _plan(const gen &args, GIAC_CONTEXT) { return stub_unavail(args, contextptr); }
+gen _sphere(const gen &args, GIAC_CONTEXT) { return stub_unavail(args, contextptr); }
+
+std::string gen2tex(const gen &e, GIAC_CONTEXT) {
+    (void)e; (void)contextptr;
+    return std::string();
+}
+std::string remove_path(const std::string &st) {
+    size_t pos = st.find_last_of("/\\");
+    return (pos == std::string::npos) ? st : st.substr(pos + 1);
+}
+std::string translate_underscore(const std::string &s) { return s; }
+
+const char default_helpfile[] = "aide_cas";
+bool isalphan(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
+           (ch >= 'a' && ch <= 'z') || ch == '_';
+}
+std::string printint(int i) {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", i);
+    return std::string(buf);
+}
+bool has_static_help(const char *&cmd_name, int lang, const char *&howto,
+                     const char *&syntax, const char *&examples, const char *&related) {
+    (void)cmd_name; (void)lang;
+    howto = nullptr; syntax = nullptr; examples = nullptr; related = nullptr;
+    return false;
+}
+std::vector<aide> readhelp(const char *f_name, int &count, bool warn) {
+    (void)f_name; (void)warn;
+    count = 0;
+    return std::vector<aide>();
+}
+aide helpon(const std::string &demande, const std::vector<aide> &v, int language, int count, bool with_op) {
+    (void)demande; (void)v; (void)language; (void)count; (void)with_op;
+    return aide();
+}
+std::string writehelp(const aide &cur_aide, int language) {
+    (void)cur_aide; (void)language;
+    return std::string();
+}
+std::string localize(const std::string &s, int language) {
+    (void)language;
+    return s;
+}
+std::string unlocalize(const std::string &s) { return s; }
+
+bool f5(vectpoly &, const gen &order) { (void)order; return false; }
+bool cocoa_gbasis(vectpoly &, const gen &order) { (void)order; return false; }
+bool cocoa_greduce(const vectpoly &r, const vectpoly &v, const gen &order, vectpoly &res) {
+    (void)r; (void)v; (void)order; (void)res;
+    return false;
+}
+longlong memory_usage() { return 0; }
+
+bool pari_galoisconj(const gen &g, vecteur &w, GIAC_CONTEXT) {
+    (void)g; (void)w; (void)contextptr;
+    return false;
+}
 
 } /* namespace giac */
 

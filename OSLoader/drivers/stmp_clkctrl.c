@@ -303,7 +303,7 @@ void portCLKCtrlInit(void)
     setCPU_HFreqDomain(true);
 
     setHCLKDivider(2);
-    setCPUFracDivider(22);
+    setCPUFracDivider(20); /* 480 * 18 / 20 = 432 MHz CPU, 216 MHz HCLK */
 
     enableUSBClock(true);
 }

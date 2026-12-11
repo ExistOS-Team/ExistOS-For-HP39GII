@@ -29,13 +29,21 @@
         uint32_t val;
     };
 
-    static struct {
-        uint32_t l2[TOTAL_VM_SEG * (USE_TINY_PAGE ? 1024U : 256U)];
-        uint32_t seg0_l2[256U];
-        struct MPTE_Table_t mpte[MAX_SEG_SUPPORTED];
-    } mmu_tables __attribute__((section(".vm_nocache_bss"), aligned(USE_TINY_PAGE ? 4096 : 1024)));
+    #if (VROM_PAGE_SIZE == 1024U)
+        #define VROM_L2_WORDS_PER_SEG (1024U) /* Fine L2 (4 KB each, 4 KB aligned) */
+    #else
+        #define VROM_L2_WORDS_PER_SEG (256U)  /* Coarse L2 (1 KB each, 1 KB aligned) */
+    #endif
 
-    #define L2PTE_BLOCK         (mmu_tables.l2)
+    static struct {
+        uint32_t vram_l2[VM_RAM_NUM_SEG * 1024U];                 /* Fine L2 (4 KB each, 4 KB aligned) */
+        uint32_t vrom_l2[VM_ROM_NUM_SEG * VROM_L2_WORDS_PER_SEG]; /* Fine or Coarse L2 (4 KB aligned) */
+        uint32_t seg0_l2[256U];                                   /* Seg-0 Coarse L2 (1 KB, 1 KB aligned) */
+        struct MPTE_Table_t mpte[MAX_SEG_SUPPORTED];
+    } mmu_tables __attribute__((section(".vm_nocache_bss"), aligned(4096)));
+
+    #define VRAM_L2_TABLE(i)    ((uint32_t)(&mmu_tables.vram_l2[(i) * 1024U]))
+    #define VROM_L2_TABLE(i)    ((uint32_t)(&mmu_tables.vrom_l2[(i) * VROM_L2_WORDS_PER_SEG]))
     #define SEG0_L2_TABLE       (mmu_tables.seg0_l2)
     #define MPTE_Table          (mmu_tables.mpte)
 #else
@@ -45,10 +53,12 @@
     static uint32_t SEG0_L2_TABLE[256U] __attribute__((section(".vm_nocache_bss"), aligned(1024)));
 #endif
 
+#if !USE_HARDWARE_DFLPT
 #if USE_TINY_PAGE
     #define SEGn_L2TAB_BASE(x)  ((uint32_t)(&L2PTE_BLOCK[(x) * 1024U]))
 #else
     #define SEGn_L2TAB_BASE(x)  ((uint32_t)(&L2PTE_BLOCK[(x) * 256U]))
+#endif
 #endif
 
 #define VADDR_TO_L1SEGn(addr)   ((uint32_t)(addr) >> 20)
@@ -348,7 +358,7 @@ static void SetL1PTE(uint32_t pte, uint32_t interpret, uint32_t targetAddr, uint
     VM_INFO("WR PTE: seg:%lu, %08lx\n", (unsigned long)pte, (unsigned long)desc);
 }
 
-static volatile uint32_t *mmu_get_l2_table(uint32_t seg)
+static volatile uint32_t *mmu_get_l2_table(uint32_t seg, uint32_t *out_l1_type)
 {
     if ((seg == 0U) || (seg >= L1PTE_MAX_SEG)) {
         return NULL;
@@ -388,22 +398,21 @@ static volatile uint32_t *mmu_get_l2_table(uint32_t seg)
     uint32_t l1_type = GetPTEMapType(l1_val);
     uint32_t l2_base = 0U;
 
-#if USE_TINY_PAGE
-    if (l1_type != L1PTE_INTERPRET_FINE) {
+    if (l1_type == L1PTE_INTERPRET_FINE) {
+        l2_base = l1_val & ~0xFFFU;
+    } else if (l1_type == L1PTE_INTERPRET_COARSE) {
+        l2_base = l1_val & ~0x3FFU;
+    } else {
         return NULL;
     }
-    l2_base = l1_val & ~0xFFFU;
-#else
-    if (l1_type != L1PTE_INTERPRET_COARSE) {
-        return NULL;
-    }
-    l2_base = l1_val & ~0x3FFU;
-#endif
 
     if (l2_base == 0U) {
         return NULL;
     }
 
+    if (out_l1_type != NULL) {
+        *out_l1_type = l1_type;
+    }
     return (volatile uint32_t *)l2_base;
 }
 
@@ -488,18 +497,19 @@ void mmu_unmap_page(uint32_t vaddr)
         return;
     }
 
-    volatile uint32_t *l2 = mmu_get_l2_table(seg);
+    uint32_t l1_type = 0U;
+    volatile uint32_t *l2 = mmu_get_l2_table(seg, &l1_type);
     if (l2 == NULL) {
         VM_ERR("mmu_unmap_page: invalid L1/L2 entry for vaddr %08lx (seg %lu)\n",
                (unsigned long)vaddr, (unsigned long)seg);
         return;
     }
 
-#if USE_TINY_PAGE
-    l2[(vaddr >> 10) & 0x3FFU] = 0U;
-#else
-    l2[(vaddr >> 12) & 0xFFU] = 0U;
-#endif
+    if (l1_type == L1PTE_INTERPRET_FINE) {
+        l2[(vaddr >> 10) & 0x3FFU] = 0U;
+    } else {
+        l2[(vaddr >> 12) & 0xFFU] = 0U;
+    }
 
     mmu_drain_buffer();
     mmu_invalidate_tlb_mva(vaddr);
@@ -507,7 +517,12 @@ void mmu_unmap_page(uint32_t vaddr)
 
 void mmu_unmap_all_vm(void)
 {
+#if USE_HARDWARE_DFLPT
+    memset(mmu_tables.vram_l2, 0, sizeof(mmu_tables.vram_l2));
+    memset(mmu_tables.vrom_l2, 0, sizeof(mmu_tables.vrom_l2));
+#else
     memset(L2PTE_BLOCK, 0, sizeof(L2PTE_BLOCK));
+#endif
     mmu_drain_buffer();
     mmu_invalidate_tlb();
 }
@@ -521,7 +536,8 @@ void mmu_map_page(uint32_t vaddr, uint32_t paddr,
         return;
     }
 
-    volatile uint32_t *l2 = mmu_get_l2_table(seg);
+    uint32_t l1_type = 0U;
+    volatile uint32_t *l2 = mmu_get_l2_table(seg, &l1_type);
     if (l2 == NULL) {
         VM_ERR("mmu_map_page: invalid L1/L2 entry for vaddr %08lx (seg %lu)\n",
                (unsigned long)vaddr, (unsigned long)seg);
@@ -530,24 +546,24 @@ void mmu_map_page(uint32_t vaddr, uint32_t paddr,
 
     uint32_t val = 0U;
 
-#if USE_TINY_PAGE
-    val  = (paddr & ~0x3FFU);
-    val |= (AP & 0x3U) << 4;
-    val |= ((cache ? 1U : 0U) << 3);
-    val |= ((buffer ? 1U : 0U) << 2);
-    val |= 3U; /* ARMv5 Fine L2 Tiny Page (1 KB) */
-    l2[(vaddr >> 10) & 0x3FFU] = val;
-#else
-    val  = (paddr & ~0xFFFU);
-    val |= (AP & 0x3U) << 4;
-    val |= (AP & 0x3U) << 6;
-    val |= (AP & 0x3U) << 8;
-    val |= (AP & 0x3U) << 10;
-    val |= ((cache ? 1U : 0U) << 3);
-    val |= ((buffer ? 1U : 0U) << 2);
-    val |= 2U; /* ARMv5 Coarse L2 Small Page (4 KB) */
-    l2[(vaddr >> 12) & 0xFFU] = val;
-#endif
+    if (l1_type == L1PTE_INTERPRET_FINE) {
+        val  = (paddr & ~0x3FFU);
+        val |= (AP & 0x3U) << 4;
+        val |= ((cache ? 1U : 0U) << 3);
+        val |= ((buffer ? 1U : 0U) << 2);
+        val |= 3U; /* ARMv5 Fine L2 Tiny Page (1 KB) */
+        l2[(vaddr >> 10) & 0x3FFU] = val;
+    } else {
+        val  = (paddr & ~0xFFFU);
+        val |= (AP & 0x3U) << 4;
+        val |= (AP & 0x3U) << 6;
+        val |= (AP & 0x3U) << 8;
+        val |= (AP & 0x3U) << 10;
+        val |= ((cache ? 1U : 0U) << 3);
+        val |= ((buffer ? 1U : 0U) << 2);
+        val |= 2U; /* ARMv5 Coarse L2 Small Page (4 KB) */
+        l2[(vaddr >> 12) & 0xFFU] = val;
+    }
 
     VM_INFO("map page L2PTE:VAL:%08lx\n", (unsigned long)val);
 
@@ -604,13 +620,96 @@ int reload_DFLPT_seg(uint32_t vseg)
 }
 #endif
 
+bool mmu_is_user_range_mapped(uint32_t addr, uint32_t len, bool need_write)
+{
+    if ((len == 0U) || (addr < (uint32_t)MEMORY_SIZE)) {
+        return false;
+    }
+
+    uint32_t end = addr + (len - 1U);
+    if (end < addr) {
+        return false;
+    }
+
+    uint32_t cur = addr;
+    for (;;) {
+        uint32_t seg = VADDR_TO_L1SEGn(cur);
+        if ((seg == 0U) || (seg >= L1PTE_MAX_SEG)) {
+            return false;
+        }
+
+#if USE_HARDWARE_DFLPT
+        bool loaded = false;
+        for (uint32_t slot = HW_MPTE_SLOT_MIN; slot <= HW_MPTE_SLOT_MAX; slot++) {
+            if (GetMPTELoc(slot) == seg) {
+                loaded = true;
+                break;
+            }
+        }
+        if (!loaded) {
+            return false;
+        }
+#else
+        if (seg >= L1PTE_NUM) {
+            return false;
+        }
+#endif
+
+        uint32_t l1_val = L1PTE[seg];
+        uint32_t l1_type = GetPTEMapType(l1_val);
+        uint32_t next;
+
+        if (l1_type == L1PTE_INTERPRET_FINE) {
+            const volatile uint32_t *l2 = (const volatile uint32_t *)(l1_val & ~0xFFFU);
+            if (l2 == NULL) {
+                return false;
+            }
+            uint32_t pte = l2[(cur >> 10) & 0x3FFU];
+            if ((pte & 3U) != 3U) {
+                return false;
+            }
+            if (need_write && (((pte >> 4) & 3U) != AP_SYSRW_USRRW)) {
+                return false;
+            }
+            next = (cur & ~0x3FFU) + 1024U;
+        } else if (l1_type == L1PTE_INTERPRET_COARSE) {
+            const volatile uint32_t *l2 = (const volatile uint32_t *)(l1_val & ~0x3FFU);
+            if (l2 == NULL) {
+                return false;
+            }
+            uint32_t pte = l2[(cur >> 12) & 0xFFU];
+            if ((pte & 3U) != 2U) {
+                return false;
+            }
+            if (need_write && (((pte >> 4) & 3U) != AP_SYSRW_USRRW)) {
+                return false;
+            }
+            next = (cur & ~0xFFFU) + 4096U;
+        } else {
+            return false;
+        }
+
+        if ((next <= cur) || (next > end)) {
+            break;
+        }
+        cur = next;
+    }
+
+    return true;
+}
+
 void mmu_init(void)
 {
     extern uint8_t __text_end__[];
     extern uint8_t __cached_bss_start__[];
     extern uint8_t __cached_bss_end__[];
 
+#if USE_HARDWARE_DFLPT
+    memset(mmu_tables.vram_l2, 0, sizeof(mmu_tables.vram_l2));
+    memset(mmu_tables.vrom_l2, 0, sizeof(mmu_tables.vrom_l2));
+#else
     memset(L2PTE_BLOCK, 0, sizeof(L2PTE_BLOCK));
+#endif
     memset(SEG0_L2_TABLE, 0, sizeof(SEG0_L2_TABLE));
 
 #if USE_HARDWARE_DFLPT
@@ -649,6 +748,21 @@ void mmu_init(void)
     SetL1PTE(0U,      L1PTE_INTERPRET_COARSE,  (uint32_t)SEG0_L2_TABLE, OSLOADER_MEMORY_DOMAIN, AP_SYSRW_USROR,   false, false);
     SetL1PTE(0x800U,  L1PTE_INTERPRET_SECTION, 0x80000000U,             HARDWARE_MEMORY_DOMAIN, AP_SYSRW_USRNONE, false, false);
 
+#if USE_HARDWARE_DFLPT
+    for (uint32_t i = 0U; i < VM_ROM_NUM_SEG; i++) {
+        SetL1PTE(VADDR_TO_L1SEGn(VM_ROM_BASE + i * SEG_SIZE),
+                 (VROM_PAGE_SIZE == 1024U) ? L1PTE_INTERPRET_FINE : L1PTE_INTERPRET_COARSE,
+                 VROM_L2_TABLE(i),
+                 VM_ROM_DOMAIN, AP_SYSRW_USROR, true, true);
+    }
+
+    for (uint32_t i = 0U; i < VM_RAM_NUM_SEG; i++) {
+        SetL1PTE(VADDR_TO_L1SEGn(VM_RAM_BASE + i * SEG_SIZE),
+                 L1PTE_INTERPRET_FINE,
+                 VRAM_L2_TABLE(i),
+                 VM_RAM_DOMAIN, AP_SYSRW_USROR, true, true);
+    }
+#else
     uint32_t j = 0U;
     for (uint32_t i = 0U; i < VM_ROM_NUM_SEG; i++) {
         if (j >= TOTAL_VM_SEG) {
@@ -683,6 +797,7 @@ void mmu_init(void)
                  VM_RAM_DOMAIN, AP_SYSRW_USROR, true, true);
 #endif
     }
+#endif
 
 #if VM_SYS_ROM_NUM_SEG > 0
     for (uint32_t i = 0U; i < VM_SYS_ROM_NUM_SEG; i++) {
@@ -712,7 +827,11 @@ void mmu_init(void)
 
     mmu_enable(DFLPT_BASE);
 
+#if USE_HARDWARE_DFLPT
+    VM_INFO("L2 PTE Size:%lu\n", (unsigned long)(sizeof(mmu_tables.vram_l2) + sizeof(mmu_tables.vrom_l2)));
+#else
     VM_INFO("L2 PTE Size:%lu\n", (unsigned long)sizeof(L2PTE_BLOCK));
+#endif
 
 #if USE_HARDWARE_DFLPT
     dump_DFLPT_rec();

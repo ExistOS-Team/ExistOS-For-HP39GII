@@ -226,7 +226,9 @@ void arm_do_swi(uint32_t *pRegFram)
     case 0xACU:
     case 0x00U:
     case 0xEEU:
-        enqueue_llapi_from_swi(SWINum, pRegFram);
+        if (!llapi_try_fast_swi_in_svc(SWINum, pRegFram)) {
+            enqueue_llapi_from_swi(SWINum, pRegFram);
+        }
         break;
 
     default:

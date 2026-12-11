@@ -48,3 +48,11 @@ void calcPrettyRender(UI_Display *disp, const char *expr,
                       int vx, int vy, int vw, int vh,
                       int pan_x, int pan_y,
                       CalcPrettyBounds *out_bounds);
+
+/* Releases the cached scratch parser/layout arena when exiting Calc. */
+void calcPrettyReleaseCache(void);
+
+/* Formats a Giac result string for clean 1D/fallback/VARS display (strips
+ * list[/matrix[ prefixes, converts set[...] -> {...} and simple polar_complex(r,t)
+ * -> r|_t) without altering the stored round-trip-safe CAS expression. */
+void calcFormatPlainDisplay(const char *src, char *dst, size_t cap);

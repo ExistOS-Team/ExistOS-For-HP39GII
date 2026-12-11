@@ -3656,6 +3656,14 @@ FRESULT FS_DeleteIntFile(TCHAR *path) {
         return FR_INVALID_PARAMETER;
     }
 
+    UINT root_len = 0;
+    while (root_len < FS_DEL_PATH_MAX && path[root_len] != '\0') {
+        root_len++;
+    }
+    if (root_len == FS_DEL_PATH_MAX) {
+        return FR_INVALID_NAME;
+    }
+
     FsDelFrame *frames = (FsDelFrame *)ff_memalloc(sizeof(FsDelFrame) * FS_DEL_MAX_DEPTH);
     FILINFO *fno = (FILINFO *)ff_memalloc(sizeof(FILINFO));
     if (frames == NULL || fno == NULL) {
@@ -3672,10 +3680,6 @@ FRESULT FS_DeleteIntFile(TCHAR *path) {
         return res;
     }
 
-    UINT root_len = 0;
-    while (path[root_len] != '\0' && root_len < (FS_DEL_PATH_MAX - 2U)) {
-        root_len++;
-    }
     frames[0].base_len = root_len;
 
     while (depth >= 0) {

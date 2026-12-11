@@ -1409,6 +1409,7 @@ void vTaskSuspendAll( void ) PRIVILEGED_FUNCTION;
  * \ingroup SchedulerControl
  */
 BaseType_t xTaskResumeAll( void ) PRIVILEGED_FUNCTION;
+void vTaskResumeAllFast( void ) PRIVILEGED_FUNCTION;
 
 /*-----------------------------------------------------------
 * TASK UTILITIES

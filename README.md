@@ -44,10 +44,10 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 
 | 硬件子系统 | 规格 | 本版固件关键配置 |
 | :--- | :--- | :--- |
-| **SoC / CPU** | STMP3770 (ARM926EJ-S @ 404 MHz) | OSLoader 启用 Seg-0 Coarse L2 局部 I/D-Cache；Thumb 混编 |
-| **片上 SRAM** | 512 KB | 324 KB VM 池 (`128 KB VROM + 64 KB VRAM + 132 KB ZRAM`) → **`396 KB` 片上逻辑 RAM** |
-| **NAND 闪存** | 128 MB SLC NAND | Dhara FTL + 逐页写后回读校验 + 主/备引导元数据双写 |
-| **显示屏** | 256 × 127 灰度 LCD | 4bpp 打包 16 级灰阶帧缓冲 (`16,256 B`) + 2D 脏矩形局部 DMA 刷新 |
+| **SoC / CPU** | STMP3770 (ARM926EJ-S @ 432 MHz 适度超频) | `VDDD 1475 mV` / `HCLK 216 MHz`；OSLoader Seg-0 L2 缓存 + 热微核（`tommath`/RTOS/`CalcPretty`/`evalRpnAt`）ARM `-O2` 与紧凑 `giac_cas` Thumb `-Os` 混编 |
+| **片上 SRAM** | 512 KB | 308 KB VM 池 + 10 KB L2 VROM 缓存 (`128 KB L1 + 10 KB L2 1 KB Fine VROM + 68 KB VRAM + 112 KB ZRAM`) → **`336 KB` 片上逻辑 RAM** |
+| **NAND 闪存** | 128 MB SLC NAND | Dhara FTL + 逐页写后回读校验 + 主/备引导元数据双写 + 单次 2 KB 直接 GPMI DMA 读入与同页预取 |
+| **显示屏** | 256 × 127 灰度 LCD | 4bpp 打包 16 级灰阶帧缓冲 (`16,256 B`) + ST7586S 单窗口双缓冲乒乓异步 DMA 刷新 |
 | **键盘** | 49 键物理矩阵 | 100 Hz (10 ms) 轮询 + 列线预充防鬼键 + 32 槽 FIFO + `260/55 ms` 桌面 / `260/45 ms` Calc 连发 |
 | **USB** | High-Speed OTG | TinyUSB CDC 遥测 + MSC 盘符（默认 `RO=1`，仅开机按住 `F3` 进入可写 `RO=0` EDB 模式） |
 
@@ -59,11 +59,11 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 
 彻底移除旧版 `System/applications/user/khicas/` 与 `Libs/libkcasgui.libcpp`，以原生 [CalcEngine](./System/applications/user/calc/CalcEngine.cpp) + [CalcApp](./System/applications/user/calc/CalcApp.cpp) + [CalcPretty](./System/applications/user/calc/CalcPretty.cpp) + [CalcCatalog](./System/applications/user/calc/CalcCatalog.cpp) + [CasStubs](./System/applications/user/calc/CasStubs.cpp) 替代，直连 Giac 符号引擎：
 
-- **异步秒开与防碎片架构**：主界面按下 `ENTER`（或开机自启）`<30 ms` 即显示编辑界面，后台 `CalcEval` 线程在专用 `28 KB` 静态栈 `g_cas_stack` 上完成 Giac 初始化；链接阶段通过 `OBJECT` 库 `giac_parser_hp39` 覆盖 `input_parser.cc`（`YYINITDEPTH=200`），将 `giac_yyparse` 栈帧由 `40.5 KB` 降至 `~2.4 KB`。
-- **代数计算与标准语法**：默认启用 `python_compat(0)`（输出标准幂 `^` 而非 `**`，单参 `int()` 走积分）与 `autosimplify("regroup")`；`eval` 前经过 `wrapAutoSimplify()`（含 `:=` 赋值右值），自动合并代数项（如 `x+x -> 2*x`）同时豁免 `factor`/`expand`/`partfrac`/`diff` 等显式转换指令，并完善定积分/求和/极限的精确后化简与 UTF-8 数学符号规范化。
-- **默认行内 2D 自然数学排版 + 全屏 2D 查看器**：历史卡片默认以自适应 2D 数学公式呈现（可在 `F5:Menu` 切换 2D/1D 并写入配置），支持积分 `∫`（含上下限与 `dx`）、求和 `∑`、连乘 `∏`、极限 `lim`、微分 `d/dx`、n 次根号、分式、矩阵、绝对值、`e^u`、二项式、希腊符号、隐式乘法与自适应括号；长公式可开全屏 2D 查看器上下左右平移，并在 `Both`/`Res`/`In` 与上一条/下一条历史间切换。
+- **异步秒开与防碎片架构**：主界面按下 `ENTER`（或开机自启）`<30 ms` 即显示编辑界面，后台 `CalcEval` 线程在专用 `28 KB` 静态栈 `g_cas_stack` 上完成 Giac 初始化；`CMakeLists.txt` 直接从源码编译裁剪后的 `giac_cas` 与 ARM `-O2` `tommath_hp39`（生效 `input_parser.cc` `YYINITDEPTH=200`，将 `giac_yyparse` 栈帧由 `40.5 KB` 降至 `~2.4 KB`）。
+- **源码级输出修正与语义安全**：直接从 `Libs/src/khicas` 源码层修复 `identificateur.cc`（`HP39` 下输出 `"pi"` 而非 UTF-8 `"π"`）、`global.cc`（默认 `python_compat(0)`，输出标准幂 `^` 与积分语法）、`gen.cc`/`rpn.cc`（极坐标复数输出原生 `polar_complex(r,theta)`）；上层再配合 `autosimplify("regroup")`、`wrapAutoSimplify()`、`at_int` 定积分精确后化简及 `formatGiacSafe()`/`calcNormalizeMathUtf8()` 保持 `list[...]`/`set[...]`/`poly1[...]`/`oo` 回传 `CopyR` 与变量重载语义完整。
+- **默认行内 2D 自然数学排版 + 全屏 2D 查看器**：历史卡片默认以自适应 2D 数学公式呈现并按条目缓存卡片布局与复用解析 arena（可在 `F5:Menu` 切换 2D/1D 并写入配置），支持积分 `∫`（含上下限与 `dx`）、求和 `∑`、连乘 `∏`、极限 `lim`、微分 `d/dx`、n 次根号、分式、矩阵（含无前缀 `matrix[...]`）、列表/求解元组（无前缀 `list[...]`）、集合（`set[...]`/`set[ ]` → `{}`）、极坐标复数 `∠`、`oo`/`-oo`（`∞`）、下标/索引（`poly1[...]`/`a[0]`）、绝对值、`e^u`、二项式、希腊符号、顶层逗号序列 `,`、隐式乘法与自适应括号；长公式可开全屏 2D 查看器上下左右平移，并在 `Both`/`Res`/`In` 与上一条/下一条历史间切换。
 - **125 条可搜索 CAS 目录 (`MATH`)**：按 8 大分类（`All` / `Calc` / `Alg` / `Solve` / `Mat` / `Trig` / `Num` / `Stat`）组织，支持直接键入字母实时前缀过滤与光标自动落位插入。
-- **变量与历史跨会话持久化 (`VARS`)**：历史自动保存于 `/calc_history.txt`，用户变量通过 `VARS` 管理并原子持久化于 `/calc_vars.txt`；计算中按 `ON/C` 可实时中断 Giac；输入支持 `([{}])` 栈式自动补全括号与自动 `ans` 续算。
+- **变量与历史跨会话持久化 (`VARS`)**：退出 Calc 时，历史交替保存至 `/calc_history.txt` 和 `/calc_history.bak`，变量交替保存至 `/calc_vars.txt` 和 `/calc_vars.bak`。启动时自动选择最新的有效记录。计算中按 `ON/C` 可中断 Giac。输入支持 `([{}])` 栈式括号补全与当前 CAS 会话内的 `ans` 续算。
 
 ### 2.2 双函数 2D 绘图器 (`Plot f1/f2`) 与数值表格 (`NUM`)
 
@@ -80,8 +80,8 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 ### 2.4 OSLoader 内核内存压榨与安全加固
 
 - **内存空间大幅释放**：
-  - `OSLoader` 移除死区 `VM_SYS_ROM` 页表、缩减 `VM_RAM` 映射至 1 MB（精准贴合 STMP3770 硬件 DFLPT 7 槽）、全模块启用 `-mthumb -ffunction-sections -fdata-sections`、消除软浮点、`TLSF` 改用 ARM `CLZ` 指令、合并 `GPMI/MTD` 页缓冲并压缩 `CachePageInfo_t`（`32→8 B`），将片上逻辑 RAM 从 `312 KB` 提升至 **`396 KB`**（`+84 KB`）。
-  - `System` 切换 `--specs=nano.specs`、`-mthumb`、`--gc-sections`、`-fno-exceptions -fno-rtti`，回收 `4 KB` `screen_1bpp`、16-bit/8-bit 帧缓冲减半并折叠任务栈，`sys.elf` `.text` 缩减 `794 KB`、`ExistOS.sys` 降至 **`~3.54 MiB` (`3,709,940 B`)**，**片上连续动态堆由 `154.1 KB` 跃升至 `302.8 KB`（近翻倍）**。
+  - `OSLoader` 采用 **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` 独占 LRU L2 Victim/预取缓存**（128 × 1 KB L1 槽位含首 16 KB 固定钉住 + 10 × 1 KB L2 缓存，单次 2 KB 直接 GPMI DMA 预取同页另一半，共 **138 个独立 1 KB 代码页**驻留片上，杜绝分散 CAS 调用图抖动），搭配 **`68 KB` 物理 VRAM（Clock 二手机会置换）+ `112 KB` ZRAM = `336 KB` 片上逻辑 RAM**；配备 O(1) 页映射查找表、`.cached_bss` 1 KB 缓存中转 MiniLZO（`-marm -O3`）、SVC 原位快路径（`LL_SWI_ENABLE_IRQ`/`GET_CONTEXT`/`SET_CONTEXT`/`RESTORE_CONTEXT`/`SWI 0`）、无 10× 降频陷阱的 `MTD_Task`/`waitIRQ`、启动时钟竞态修复与 ST7586S 单窗口双缓冲乒乓异步 DMA。
+  - `System` 新增零 SWI 堆解锁快路径 `vTaskResumeAllFast()`（~99.9%+ `malloc`/`free` 零 SVC 开销）；直接从源码裁剪重编紧凑 Thumb `-Os` `giac_cas`（裁除 9 个非计算器模块并断链 `libgmp.libcpp`）与全 ARM `-O2` `tommath_hp39`（119 `.c` 提升至 Tier 2），对 `SysIRQ`/FreeRTOS/`newlib_stub`/`CalcPretty`/`CalcEngine::evalRpnAt` 启用 ARM `-O2`，启用 `--stub-group-size=65536` 本地跳板与首 16 KB 钉住聚类（`ExistOS.sys` 约 **`3.47 MiB` (`3,640,276 B`)**，较 Phase 6 缩减 **-515 KB**，保留 **`~241.7 KB` 片上连续动态堆**）。
 - **全链路存储与刷写保护**：
   - 修复 NAND/GPMI/ECC/Dhara 三层错误屏蔽与 DMA 同步问题；固件写入逐页回读比对，引导元数据先写备份再写主副本，并传播刷盘失败至 FatFs / USB MSC；
   - 默认 Bootloader 将 EDB 卷锁定为只读 `RO=1`，只有开机持续按住 `F3` 进入 `USB EDB Maintenance` 才解锁 `RO=0`；
@@ -190,7 +190,7 @@ ExistOS-For-HP39GII/
 
    ![USB MSC Mode](Image/38.png)
 
-2. 连接电脑后会挂载出约 80 MB 的 FAT32 U 盘，可直接管理 `/calc_history.txt`、`/calc_vars.txt`、`/existos_config.json` 或拷入文本文件供 `Files` / `Term` 查看。
+2. 连接电脑后会挂载出约 80 MB 的 FAT32 U 盘，可备份历史和变量各自的 `.txt`、`.bak` 快照，管理 `/existos_config.json`，或拷入文本文件供 `Files` / `Term` 查看。
 3. **安全退出**：请务必先在电脑系统里点击**“安全弹出/卸载磁盘”**，等待主机卸载完成后再按计算器 **`VIEWS`** 键；固件会等待在途读写结束并将 FTL 元数据完整刷盘后退出。
 
 ![MSC Drive](Image/39.png)
@@ -230,7 +230,7 @@ ExistOS-For-HP39GII/
 ### 5.2 桌面模块功能说明 (`F1`–`F6`)
 
 1. **`F1: Apps`**：左侧大图卡片聚焦原生 **`Calc`**（按 `ENTER` 启动），右侧 2×2 磁贴快捷进入 `Files` / `Term` / `Sys` / `Set`。
-2. **`F2: Files`**：FatFs 目录浏览器，支持进入子目录、`BACKSPACE` 返回上级、`F4` 删除文件/空目录、内置 **`4 KB` 文本预览器**（自动识别 ASCII 与 GBK16 中文，超长显示截断提示）。
+2. **`F2: Files`**：FatFs 目录浏览器，支持进入子目录、`BACKSPACE` 返回上级、`F4` 确认后删除文件或目录。目录递归删除支持最长 255 字节的路径。内置 **`4 KB` 文本预览器**（识别 ASCII 与 GBK16，超长显示截断提示），遇到内存不足或读取失败时显示原因。
 3. **`F3: Term`**：轻量级交互命令行终端，支持 4 条历史命令上下翻查（`UP/DOWN`），内置命令：
    - `help` · `clear` · `ver` · `free`（RAM / ZRAM / 堆 / Swap） · `sys`（CPU 频率 / 温度 / 电池电压 / 时间）
    - `ps`（打印 FreeRTOS 任务表） · `df`（磁盘空间） · `ls [dir]` · `cat <file>` · `rm <path>` · `sync`（刷盘） · `reboot` · `off`
@@ -256,24 +256,24 @@ ExistOS-For-HP39GII/
 - **底部软键（编辑焦点）**：
   - `F1: CAS`（10 个常用微积分/代数模板，数字键 `1`–`0` 或方向键直选）
   - `F2: Func`（10 个常用函数/常数/矩阵模板；在弹窗内按 `F2` 可直跳完整 CAS 目录）
-  - `F3: S<>D`（也可直接按物理 **`APPS`** 或 **`NUM`** 键，精确符号与小数即时互转）
+  - `F3: S<>D`（也可直接按物理 **`APPS`** 或 **`NUM`** 键，切换精确与近似求值模式）
   - `F4: Rad/Deg`（弧度/角度切换，状态持久化）
   - `F5: Menu`（9 项功能菜单：`CAS 目录`、`变量 (VARS)`、`2D 公式`、切换行内 `2D 公式: 开/关`、`绘图 f1/f2...`、`插入 ans`、`清除历史`、`重启 CAS`、`返回桌面`）
   - `F6: Plot`（也可直接按物理 **`PLOT`** 键，自动载入编辑栏或最近含 `x` 的结果绘图）
   - **`SHIFT + F4`**：直接全屏 2D 自然排版查看最近一条结果
 - **目录与变量直达物理键**：
   - **`MATH`**：打开 **125 条可搜索 CAS 目录**（`LEFT`/`RIGHT` 或 `F1`/`F2` 切 8 个分类，直打字母实时筛选，`ENTER`/`F5` 插入模板）
-  - **`VARS`**：打开 **变量管理弹窗**（`ENTER`/`F1` 插入变量名，`BACKSPACE`/`F4` 删除变量，自动保存至 `/calc_vars.txt`）
+  - **`VARS`**：打开 **变量管理弹窗**（`ENTER`/`F1` 插入变量名，`BACKSPACE`/`F4` 删除变量，退出时保存到变量双槽）
 - **历史浏览 (`UP` 从编辑栏进入)**：
-  - `LEFT`/`RIGHT` 横向滚动长算式或结果；`F1` 复制原算式；`F2` 复制结果；`F3` 转换 `S<>D`；**`F4` 打开全屏 2D 自然排版查看器**；`F5`/`BACKSPACE` 删除该条；`F6`/`ON` 返回编辑栏。
+  - `LEFT`/`RIGHT` 横向滚动长算式或结果；`F1` 复制原算式；`F2` 复制结果；`F3` 切换已缓存的精确值和小数，保留 `ans`；**`F4` 打开全屏 2D 自然排版查看器**；`F5`/`BACKSPACE` 删除该条；`F6`/`ON` 返回编辑栏。
   - **全屏 2D 查看器内**：方向键上下左右平移公式，`F1` 复制文本，`F2` 循环切换 `Both` / `Res` / `In`，`F3` (`S<>D`) 转换精确/近似值，`F4`/`F5` 切换上一条/下一条历史，`F6`/`VIEWS` 关闭。
 - **2D 绘图 (`Plot f1/f2`) 与函数表格 (`NUM`)**：
   - `F1` 切换 `Trace`（光标沿曲线追踪，`UP/DOWN` 切换 `f1`/`f2`）与 `Pan`（平移画布）
   - `F2` / `+` 放大，`F3` / `-` 缩小
   - `F4` 自适应 Y 轴（再次按 `F4` 重置默认视窗）
-  - `F5` / `SYMB` 编辑 `f1(x)` 与 `f2(x)`（编辑时按 `F1` 或 `UP/DOWN` 在 `f1`/`f2` 槽位间切换）
+  - `F5` / `SYMB` 编辑 `f1(x)` 与 `f2(x)`（编辑时按 `F1` 或 `UP/DOWN` 在 `f1`/`f2` 草稿间切换。`ENTER` 或 `F5` 一起应用，关闭编辑器会丢弃未应用的草稿）
   - `SHIFT + F4` / `MATH` 打开 **Plot Analysis**：`1. Root (f1=0)`、`2. Minimum (f1)`、`3. Maximum (f1)`、`4. Intersect (f1=f2)`、`5. Value Table (NUM)`
-  - `NUM` 直达 **`NUM` 函数值表格**（`UP/DOWN` 滚动、`F1/F2` 翻页、`F3` 重置 `x=0`、`LEFT/RIGHT/F4` 切换步长、`F5/F6/PLOT` 返回绘图）
+  - `NUM` 直达 **`NUM` 函数值表格**（`UP/DOWN` 滚动、`F1/F2` 翻页、`F3` 重置 `x=0`、`LEFT/RIGHT/F4` 切换步长、`F5/F6/PLOT` 返回绘图）。Giac 插值标为 `~`，采样范围之外显示 `--`。
 
 ---
 
@@ -328,14 +328,14 @@ cmake --build build
 
 ### 6.4 构建校验与遥测调试
 
-正常编译产物位于 `build/OSLoader/OSLoader.sb`（`91,184 B`）与 `build/System/ExistOS.sys`（约 `3.54 MiB` / `3,709,940 B`），可用下列命令核验固件完整性：
+正常编译产物位于 `build/OSLoader/OSLoader.sb`（`98,304 B`）与 `build/System/ExistOS.sys`（约 `3.47 MiB` / `3,640,276 B`），可用下列命令核验固件完整性：
 
 ```bash
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
-arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|ui_find_hanzi12|RunNativeCalc|IRQ_ISR|SWI_ISR)$"
+arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|ui_find_hanzi12|RunNativeCalc|IRQ_ISR|SWI_ISR|vTaskResumeAllFast)$"
 arm-none-eabi-objdump -d build/System/sys.elf | grep -A 12 "<_ZN4giac12giac_yyparseEPv>:"
 ```
-- 预期输出：`sbtoelf` 校验全部 `Ok`；`__HEAP_START = 0x020174B0`（片上连续动态堆 `302.8 KB`）；`IRQ_ISR`/`SWI_ISR` 为偶数 ARM 地址；`giac_yyparse` 含 `movs r3, #200`。
+- 预期输出：`sbtoelf` 校验全部 `Ok`；`__HEAP_START = 0x02017910`（`336 KB` 逻辑 RAM 内片上连续动态堆 `~241.7 KB`）；`IRQ_ISR`/`SWI_ISR`/`vTaskResumeAllFast` 为偶数 ARM 地址；`giac_yyparse` 含 `movs r3, #200`。
 - 若需实时查看 OSLoader 任务水位、ZRAM 压缩率与 NAND ECC 统计，可通过 USB CDC 串口（`14400 bps`，Linux 下用 `TCSETS2` 置 `BOTHER 14400` 并开启 `DTR=1, RTS=0`）连接 `/dev/ttyACM0`。
 
 ---

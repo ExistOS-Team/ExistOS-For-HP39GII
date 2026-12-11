@@ -73,8 +73,6 @@ void MTD_Task()
     while (1) {
 
         if (xQueueReceive(MTD_Operates_Queue, &curOpa, portMAX_DELAY) == pdTRUE) {
-            enterSlowDown();
-
             if ((curOpa.opa == MTD_PHY_READ) &&
                 curOpa.needToMoveData &&
                 (curOpa.buf != NULL) &&
@@ -90,7 +88,6 @@ void MTD_Task()
                     }
                 }
                 xTaskNotify(curOpa.task, (uint32_t)last_read_status, eSetValueWithOverwrite);
-                exitSlowDown();
                 continue;
             }
 
@@ -186,7 +183,6 @@ retry:
                 if (curOpa.task != NULL) {
                     xTaskNotify(curOpa.task, (uint32_t)-1, eSetValueWithOverwrite);
                 }
-                exitSlowDown();
                 continue;
             }
 
@@ -309,8 +305,6 @@ retry:
             default:
                 break;
             }
-
-            exitSlowDown();
         }
     }
 }

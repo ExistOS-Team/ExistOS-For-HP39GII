@@ -45,33 +45,39 @@
 #endif
 
 /*
- * 336 KB total VM backing pool in SRAM:
- *   128 KB VROM cache + 64 KB VRAM cache + 144 KB ZRAM pool (= 432 KB logical ZRAM).
- * Reclaimed from dead VM_SYS_ROM/oversized VM_RAM L2 tables, BSS alignment holes,
- * packed VM metadata, merged GPMI/MTD buffer, folded tasks, and tighter mode stacks.
+ * 308 KB total VM backing pool in SRAM (1 KB Fine L2 for both 4 MB VROM and 1 MB VRAM):
+ *   128 KB VROM L1 cache (128 x 1 KB Fine pages, first 16 KB pinned)
+ *   + 68 KB VRAM cache (68 x 1 KB Fine pages, Clock second-chance eviction)
+ *   + 112 KB ZRAM pool (= 336 KB logical on-chip RAM),
+ *   plus 10 KB .cached_bss exclusive L2 victim + 2 KB sibling read-ahead VROM cache.
  */
-#define TOTAL_MEM_PAGE      (324)
+#define TOTAL_MEM_PAGE      (308)
 
 #if VMRAM_USE_FTL
     #if USE_TINY_PAGE
         #if USE_HARDWARE_DFLPT
             #if SEPARATE_VMM_CACHE
+                #define VROM_PAGE_SIZE                 (1024U)
+                #define VRAM_PAGE_SIZE                 (1024U)
+                #define VROM_CACHE_KB                  (128U)
                 #if MEM_COMPRESSION_ALGORITHM
-                    #define NUM_CACHEPAGE_VROM             (128)
-                    #define NUM_CACHEPAGE_VRAM             (64)
-                    #define ZRAM_SIZE                      ((TOTAL_MEM_PAGE - NUM_CACHEPAGE_VROM - NUM_CACHEPAGE_VRAM) * 1024)
-                    #define ZRAM_COMPRESSED_SIZE           (ZRAM_SIZE * 3) /* Assume compression ratio ~0.33 */
+                    #define NUM_CACHEPAGE_VROM         (VROM_CACHE_KB)
+                    #define NUM_CACHEPAGE_VRAM         (68U)
+                    #define ZRAM_SIZE                  ((TOTAL_MEM_PAGE - VROM_CACHE_KB - NUM_CACHEPAGE_VRAM) * 1024U)
+                    #define ZRAM_COMPRESSED_SIZE       (ZRAM_SIZE * 3U) /* Assume compression ratio ~0.33 */
                 #else
-                    #define NUM_CACHEPAGE_VROM             (64)
-                    #define NUM_CACHEPAGE_VRAM             (64)
-                    #define ZRAM_SIZE                      ((TOTAL_MEM_PAGE - NUM_CACHEPAGE_VROM - NUM_CACHEPAGE_VRAM) * 1024)
-                    #define ZRAM_COMPRESSED_SIZE           (ZRAM_SIZE) /* 1:1 */
+                    #define NUM_CACHEPAGE_VROM         (64U)
+                    #define NUM_CACHEPAGE_VRAM         (64U)
+                    #define ZRAM_SIZE                  ((TOTAL_MEM_PAGE - 64U - NUM_CACHEPAGE_VRAM) * 1024U)
+                    #define ZRAM_COMPRESSED_SIZE       (ZRAM_SIZE) /* 1:1 */
                 #endif
             #else
                 #define NUM_CACHEPAGE             (280)
             #endif
         #else
             #if SEPARATE_VMM_CACHE
+                #define VROM_PAGE_SIZE                 (1024U)
+                #define VRAM_PAGE_SIZE                 (1024U)
                 #define NUM_CACHEPAGE_VROM             (64)
                 #define NUM_CACHEPAGE_VRAM             (32)
                 #define ZRAM_SIZE                      (128 * 1024)
@@ -102,9 +108,15 @@
 #else
     #define PAGE_SIZE           (4096)
 #endif
+#ifndef VROM_PAGE_SIZE
+    #define VROM_PAGE_SIZE      (PAGE_SIZE)
+#endif
+#ifndef VRAM_PAGE_SIZE
+    #define VRAM_PAGE_SIZE      (PAGE_SIZE)
+#endif
 
 #define VM_ROM_BASE             (0x00100000)
-#define VM_ROM_SIZE             (1048576 * 6)
+#define VM_ROM_SIZE             (1048576 * 4)
 #define VM_ROM_SEG              (VM_ROM_BASE >> 20)
 #define VM_ROM_NUM_SEG          (VM_ROM_SIZE / SEG_SIZE)
 

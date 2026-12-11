@@ -70,5 +70,6 @@ void LLIRQ_PostIRQ(uint32_t IRQNum, uint32_t par1, uint32_t par2, uint32_t par3)
 void vm_save_context(void);
 void vm_jump_irq(void);
 void vm_set_irq_num(uint32_t IRQNum, uint32_t r1, uint32_t r2, uint32_t r3);
+bool llapi_try_fast_swi_in_svc(uint32_t SWINum, uint32_t *pRegFram);
 
 #endif /* __LLAPI_H__ */
