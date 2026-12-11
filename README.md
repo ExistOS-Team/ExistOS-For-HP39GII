@@ -81,7 +81,7 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 
 - **内存空间大幅释放**：
   - `OSLoader` 采用 **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` 独占 LRU L2 Victim/预取缓存**（128 × 1 KB L1 槽位含首 16 KB 固定钉住 + 10 × 1 KB L2 缓存，单次 2 KB 直接 GPMI DMA 预取同页另一半，共 **138 个独立 1 KB 代码页**驻留片上，杜绝分散 CAS 调用图抖动），搭配 **`68 KB` 物理 VRAM（Clock 二手机会置换）+ `112 KB` ZRAM = `336 KB` 片上逻辑 RAM**；配备 O(1) 页映射查找表、`.cached_bss` 1 KB 缓存中转 MiniLZO（`-marm -O3`）、SVC 原位快路径（`LL_SWI_ENABLE_IRQ`/`GET_CONTEXT`/`SET_CONTEXT`/`RESTORE_CONTEXT`/`SWI 0`）、无 10× 降频陷阱的 `MTD_Task`/`waitIRQ`、启动时钟竞态修复与 ST7586S 单窗口双缓冲乒乓异步 DMA。
-  - `System` 新增零 SWI 堆解锁快路径 `vTaskResumeAllFast()`（~99.9%+ `malloc`/`free` 零 SVC 开销）；直接从源码裁剪重编紧凑 Thumb `-Os` `giac_cas`（裁除 9 个非计算器模块并断链 `libgmp.libcpp`）与全 ARM `-O2` `tommath_hp39`（119 `.c` 提升至 Tier 2），对 `SysIRQ`/FreeRTOS/`newlib_stub`/`CalcPretty`/`CalcEngine::evalRpnAt` 启用 ARM `-O2`，启用 `--stub-group-size=65536` 本地跳板与首 16 KB 钉住聚类（`ExistOS.sys` 约 **`3.47 MiB` (`3,640,276 B`)**，较 Phase 6 缩减 **-515 KB**，保留 **`~241.7 KB` 片上连续动态堆**）。
+  - `System` 新增零 SWI 堆解锁快路径 `vTaskResumeAllFast()`（~99.9%+ `malloc`/`free` 零 SVC 开销）；直接从源码裁剪重编紧凑 Thumb `-Os` `giac_cas`（裁除 9 个非计算器模块并断链 `libgmp.libcpp`）与全 ARM `-O2` `tommath_hp39`（119 `.c` 提升至 Tier 2），对 `SysIRQ`/FreeRTOS/`newlib_stub`/`CalcPretty`/`CalcEngine::evalRpnAt` 启用 ARM `-O2`，启用 `--stub-group-size=65536` 本地跳板与首 16 KB 钉住聚类（`ExistOS.sys` 约 **`3.49 MiB` (`3,658,332 B`)**，较 Phase 6 缩减 **-497 KB**，保留 **`~241.7 KB` 片上连续动态堆**）。
 - **全链路存储与刷写保护**：
   - 修复 NAND/GPMI/ECC/Dhara 三层错误屏蔽与 DMA 同步问题；固件写入逐页回读比对，引导元数据先写备份再写主副本，并传播刷盘失败至 FatFs / USB MSC；
   - 默认 Bootloader 将 EDB 卷锁定为只读 `RO=1`，只有开机持续按住 `F3` 进入 `USB EDB Maintenance` 才解锁 `RO=0`；
@@ -117,7 +117,7 @@ ExistOS-For-HP39GII/
 │   ├── crush/                    # 崩溃捕获与零堆蓝屏诊断 (CrashLog)
 │   └── emu48/, gb/, applications/system/clockman.c  # 上游未启用实验模块（保持禁用）
 ├── Script/                       # 链接脚本 (ldr_ld.script, sys_ld.script) 与 elftosb 引导描述
-├── Libs/                         # 预编译 Giac/GMP/LibTomMath 库及对应 GPL 源码 (Libs/src/)
+├── Libs/                         # Giac/LibTomMath 核心源码 (Libs/src/) 与历史参考归档
 ├── fonts/                        # 16×16 GBK 宋体点阵链接库 (fonts_hzk16s.ld)
 ├── tools/                        # 宿主机刷写与打包工具（均已内置源码，不再依赖外部子模块）
 │   ├── edb-unix/                 # 已加固版 Linux EDB 源码（GPL-3.0）
@@ -267,10 +267,10 @@ ExistOS-For-HP39GII/
 - **历史浏览 (`UP` 从编辑栏进入)**：
   - `LEFT`/`RIGHT` 横向滚动长算式或结果；`F1` 复制原算式；`F2` 复制结果；`F3` 切换已缓存的精确值和小数，保留 `ans`；**`F4` 打开全屏 2D 自然排版查看器**；`F5`/`BACKSPACE` 删除该条；`F6`/`ON` 返回编辑栏。
   - **全屏 2D 查看器内**：方向键上下左右平移公式，`F1` 复制文本，`F2` 循环切换 `Both` / `Res` / `In`，`F3` (`S<>D`) 转换精确/近似值，`F4`/`F5` 切换上一条/下一条历史，`F6`/`VIEWS` 关闭。
-- **2D 绘图 (`Plot f1/f2`) 与函数表格 (`NUM`)**：
+- **2D 绘图 (`Plot f1/f2`) 与函数表格 (`NUM`)**（默认 1:1 等比例坐标系 + ARM `-O2` 裁剪、定义域端点与渐近线分支绘制）：
   - `F1` 切换 `Trace`（光标沿曲线追踪，`UP/DOWN` 切换 `f1`/`f2`）与 `Pan`（平移画布）
   - `F2` / `+` 放大，`F3` / `-` 缩小
-  - `F4` 自适应 Y 轴（再次按 `F4` 重置默认视窗）
+  - `F4` 在 **1:1 等比例**（`y:[-2.473,2.473]`）与 **`Auto` 自适应 Y 轴**间切换；`BACKSPACE` 一键重置回默认 `x:[-6.5,6.5]` 1:1 视窗
   - `F5` / `SYMB` 编辑 `f1(x)` 与 `f2(x)`（编辑时按 `F1` 或 `UP/DOWN` 在 `f1`/`f2` 草稿间切换。`ENTER` 或 `F5` 一起应用，关闭编辑器会丢弃未应用的草稿）
   - `SHIFT + F4` / `MATH` 打开 **Plot Analysis**：`1. Root (f1=0)`、`2. Minimum (f1)`、`3. Maximum (f1)`、`4. Intersect (f1=f2)`、`5. Value Table (NUM)`
   - `NUM` 直达 **`NUM` 函数值表格**（`UP/DOWN` 滚动、`F1/F2` 翻页、`F3` 重置 `x=0`、`LEFT/RIGHT/F4` 切换步长、`F5/F6/PLOT` 返回绘图）。Giac 插值标为 `~`，采样范围之外显示 `--`。
@@ -328,7 +328,7 @@ cmake --build build
 
 ### 6.4 构建校验与遥测调试
 
-正常编译产物位于 `build/OSLoader/OSLoader.sb`（`98,304 B`）与 `build/System/ExistOS.sys`（约 `3.47 MiB` / `3,640,276 B`），可用下列命令核验固件完整性：
+正常编译产物位于 `build/OSLoader/OSLoader.sb`（`98,304 B`）与 `build/System/ExistOS.sys`（约 `3.49 MiB` / `3,658,332 B`），可用下列命令核验固件完整性：
 
 ```bash
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb

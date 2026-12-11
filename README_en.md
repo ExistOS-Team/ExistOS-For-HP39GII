@@ -81,7 +81,7 @@ Replaces legacy `System/applications/user/khicas/` and `Libs/libkcasgui.libcpp` 
 
 - **Massive Memory Reclamation**:
   - Adopted **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` exclusive LRU L2 victim & sibling read-ahead cache** (128 × 1 KB L1 slots with first 16 KB pinned + 10 × 1 KB L2 slots = **138 independent 1 KB code pages in RAM**, single 2 KB direct GPMI DMA pre-populating the sibling half `page_va ^ 1024`), paired with **`68 KB` physical VRAM (Clock second-chance eviction) + `112 KB` ZRAM = `336 KB` on-chip logical RAM**; added O(1) direct page lookup tables, `.cached_bss` 1 KB staging buffer for `-marm -O3` MiniLZO, in-place SVC fast paths for `LL_SWI_ENABLE_IRQ`/`GET_CONTEXT`/`SET_CONTEXT`/`RESTORE_CONTEXT`/`SWI 0`, removed the 10× slowdown trap in `MTD_Task`/`waitIRQ`, fixed the boot `setCPUDivider` clock race, and upgraded 4bpp LCD flushing to single-window ping-pong async DMA.
-  - Added lock-free zero-SWI heap unlock `vTaskResumeAllFast()` (skipping SVC critical sections in ~99.9%+ of `malloc`/`free` calls); compiled pruned `giac_cas` (40 `.cc` modules, excluding 9 unused desktop modules and dead `libgmp.libcpp`) in compact Thumb `-Os` alongside ARM `-O2` `tommath_hp39` (119 `.c` files promoted to Tier 2) and ARM `-O2` hot micro-kernels (`SysIRQ`, FreeRTOS, `newlib_stub`, `CalcPretty`, `CalcEngine::evalRpnAt`), with `--stub-group-size=65536` local veneers and first-16 KB pinned VROM clustering (`ExistOS.sys` `~3.47 MiB` / `3,640,276 B`, `-515 KB` smaller than Phase 6), preserving **`~241.7 KB`** contiguous on-chip dynamic heap.
+  - Added lock-free zero-SWI heap unlock `vTaskResumeAllFast()` (skipping SVC critical sections in ~99.9%+ of `malloc`/`free` calls); compiled pruned `giac_cas` (40 `.cc` modules, excluding 9 unused desktop modules and dead `libgmp.libcpp`) in compact Thumb `-Os` alongside ARM `-O2` `tommath_hp39` (119 `.c` files promoted to Tier 2) and ARM `-O2` hot micro-kernels (`SysIRQ`, FreeRTOS, `newlib_stub`, `CalcPretty`, `CalcEngine::evalRpnAt`), with `--stub-group-size=65536` local veneers and first-16 KB pinned VROM clustering (`ExistOS.sys` `~3.49 MiB` / `3,658,332 B`, `-497 KB` smaller than Phase 6), preserving **`~241.7 KB`** contiguous on-chip dynamic heap.
 - **Storage, Flashing & Config Reliability**:
   - Fixed NAND/GPMI/ECC/Dhara error propagation; added per-page readback verification after flash writes, backup-first dual-copy boot metadata writes, and FTL/FatFs/USB MSC flush error propagation;
   - EDB MSC volume stays `RO=1` on normal boot unless **`F3`** is held at startup (`USB EDB Maintenance`);
@@ -117,7 +117,7 @@ ExistOS-For-HP39GII/
 │   ├── crush/                    # Crash capture & zero-heap panic screen
 │   └── emu48/, gb/, applications/system/clockman.c  # Legacy unbuilt experimental modules
 ├── Script/                       # Linker scripts (ldr_ld.script, sys_ld.script) & build_fw.bd
-├── Libs/                         # Prebuilt Giac/GMP/LibTomMath libraries + GPL sources (Libs/src/)
+├── Libs/                         # Pruned Giac/LibTomMath sources (Libs/src/) & legacy archives
 ├── fonts/                        # 16x16 GBK Songti font linker library (fonts_hzk16s.ld)
 ├── tools/                        # Host flashing/signing tools (all sources vendored in-tree)
 │   ├── edb-unix/                 # Hardened Linux EDB flasher (GPL-3.0)
@@ -231,7 +231,7 @@ ExistOS-For-HP39GII/
 - **History (`UP` from editor)**:
   - `LEFT`/`RIGHT` pan long expressions/results; `F1` CopyE; `F2` CopyR; `F3` switches saved exact and decimal forms without changing `ans`; **`F4` 2D Full-Screen Viewer** (`arrows` pan, `F2` `Both`/`Res`/`In`, `F3` `S<>D`, `F4`/`F5` `<Prev`/`Next>`); `F5`/`BACKSPACE` Del; `F6`/`ON` Edit.
 - **2D Plotter & `NUM` Table**:
-  - `F1` Trace/Pan (`UP/DOWN` switches `f1`/`f2` in Trace); `F2`/`+` Zoom In; `F3`/`-` Zoom Out; `F4` Auto Y (press again to reset default view); `F5`/`SYMB` edit `f1(x)`/`f2(x)` (`F1`/`UP`/`DOWN` switches drafts, `ENTER` or `F5` applies both); `SHIFT+F4`/`MATH` **Plot Analysis** (`Root`, `Min`, `Max`, `Intersect`, `Value Table`); `NUM` opens **`NUM` Value Table** (`UP/DOWN` scroll, `F1/F2` page, `F3` `x=0`, `LEFT/RIGHT/F4` step). The table marks interpolated Giac values with `~` and shows `--` outside the sampled range.
+  - Default `1:1` square aspect (`x:[-6.5,6.5]`, `y:[-2.473,2.473]`) with ARM `-O2` RPN sampling, domain-boundary/asymptote endpoint refinement, and exact segment clipping: `F1` Trace/Pan (`UP/DOWN` switches `f1`/`f2` in Trace); `F2`/`+` Zoom In; `F3`/`-` Zoom Out; `F4` toggles `Auto` Y <-> `1:1` (`BACKSPACE` resets default `1:1` view); `F5`/`SYMB` edit `f1(x)`/`f2(x)` (`F1`/`UP`/`DOWN` switches drafts, `ENTER` or `F5` applies both); `SHIFT+F4`/`MATH` **Plot Analysis** (`Root`, `Min`, `Max`, `Intersect`, `Value Table`); `NUM` opens **`NUM` Value Table** (`UP/DOWN` scroll, `F1/F2` page, `F3` `x=0`, `LEFT/RIGHT/F4` step). The table marks interpolated Giac values with `~` and shows `--` outside the sampled range.
 
 ---
 
@@ -275,7 +275,7 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-Expected outputs: `build/OSLoader/OSLoader.sb` (`98,304 B`) and `build/System/ExistOS.sys` (`~3.47 MiB` / `3,640,276 B`):
+Expected outputs: `build/OSLoader/OSLoader.sb` (`98,304 B`) and `build/System/ExistOS.sys` (`~3.49 MiB` / `3,658,332 B`):
 ```bash
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
 arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|ui_find_hanzi12|RunNativeCalc|IRQ_ISR|SWI_ISR|vTaskResumeAllFast)$"

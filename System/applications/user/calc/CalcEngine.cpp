@@ -1247,17 +1247,9 @@ bool CalcEngine::compileRpn(int slot, const char *expr) {
     return true;
 }
 
-bool __attribute__((target("arm"), optimize("O2")))
-CalcEngine::evalRpnAt(int slot, double x, bool deg_mode, double *y_out) const {
-    if (slot < 0 || slot >= CALC_PLOT_SLOTS ||
-        !m_rpn_valid[slot] || m_rpn_len[slot] <= 0 || y_out == NULL) {
-        return false;
-    }
-
-    const int len = m_rpn_len[slot];
-    const uint8_t *ops = m_rpn_op[slot];
-    const double *vals = m_rpn_val[slot];
-
+static __attribute__((noinline, target("arm"), optimize("O2"))) bool
+evalRpnProgram(const uint8_t *ops, const double *vals, int len,
+               double x, bool deg_mode, double *y_out) {
     double stk[48];
     int sp = 0;
     const double d2r = M_PI / 180.0;
@@ -1428,11 +1420,88 @@ CalcEngine::evalRpnAt(int slot, double x, bool deg_mode, double *y_out) const {
     return true;
 }
 
-bool CalcEngine::evalPlotPointFast(double x, bool deg_mode, double *y_out, int slot) const {
-    return evalRpnAt(slot, x, deg_mode, y_out);
+bool __attribute__((target("arm"), optimize("O2")))
+CalcEngine::evalRpnAt(int slot, double x, bool deg_mode, double *y_out) const {
+    if (slot < 0 || slot >= CALC_PLOT_SLOTS ||
+        !m_rpn_valid[slot] || m_rpn_len[slot] <= 0 || y_out == NULL) {
+        return false;
+    }
+
+    return evalRpnProgram(m_rpn_op[slot], m_rpn_val[slot], m_rpn_len[slot],
+                          x, deg_mode, y_out);
 }
 
-bool CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
+bool __attribute__((target("arm"), optimize("O2")))
+CalcEngine::evalPlotPointFast(double x, bool deg_mode, double *y_out, int slot) const {
+    if (slot < 0 || slot >= CALC_PLOT_SLOTS ||
+        !m_rpn_valid[slot] || m_rpn_len[slot] <= 0 || y_out == NULL) {
+        return false;
+    }
+    return evalRpnProgram(m_rpn_op[slot], m_rpn_val[slot], m_rpn_len[slot],
+                          x, deg_mode, y_out);
+}
+
+static void __attribute__((target("arm"), optimize("O2")))
+refineRpnPlotEdges(const uint8_t *ops, const double *vals, int len,
+                   double x_min, double dx, int samples, bool deg_mode,
+                   CalcPlotData *out) {
+    out->edge_count = 0;
+    for (int i = 0; i < samples - 1; i++) {
+        bool ok_a = std::isfinite(out->y[i]);
+        bool ok_b = std::isfinite(out->y[i + 1]);
+        if (ok_a == ok_b) continue;
+        if (out->edge_count >= CALC_PLOT_MAX_EDGES) break;
+
+        double x_good = x_min + dx * (double)(ok_a ? i : (i + 1));
+        double x_bad  = x_min + dx * (double)(ok_a ? (i + 1) : i);
+        double y_start = (double)(ok_a ? out->y[i] : out->y[i + 1]);
+        (void)evalRpnProgram(ops, vals, len, x_good, deg_mode, &y_start);
+
+        double x_start = x_good;
+        double y_good  = y_start;
+        double step_dy = 0.0;
+
+        /* Stage 1: 14 bisections shrink domain boundary uncertainty by 1/16384 px */
+        for (int k = 0; k < 14; k++) {
+            double xm = 0.5 * (x_good + x_bad);
+            double ym = 0.0;
+            if (evalRpnProgram(ops, vals, len, xm, deg_mode, &ym) && fabs(ym) < 1e30) {
+                step_dy = ym - y_good;
+                x_good = xm;
+                y_good = ym;
+            } else {
+                x_bad = xm;
+            }
+        }
+
+        /* Stage 2: continue halving on diverging domain asymptotes (e.g. ln(x), 1/sqrt(x))
+         * while bounded curves like sqrt(1-x^2) have decaying step_dy and stop above. */
+        if (fabs(y_good - y_start) > 0.5 && fabs(step_dy) > 0.08 && fabs(y_good) < 1e4) {
+            for (int k = 0; k < 44; k++) {
+                double xm = 0.5 * (x_good + x_bad);
+                if (xm == x_good || xm == x_bad) break;
+                double ym = 0.0;
+                if (evalRpnProgram(ops, vals, len, xm, deg_mode, &ym) && fabs(ym) < 1e4) {
+                    step_dy = ym - y_good;
+                    x_good = xm;
+                    y_good = ym;
+                    if (fabs(step_dy) <= 0.05) break;
+                } else {
+                    x_bad = xm;
+                }
+            }
+        }
+
+        CalcPlotEdge &e = out->edges[out->edge_count++];
+        e.x0 = x_start;
+        e.y0 = y_start;
+        e.x1 = x_good;
+        e.y1 = y_good;
+    }
+}
+
+bool __attribute__((target("arm"), optimize("O2")))
+CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
                               CalcPlotData *out, int slot) const {
     if (slot < 0 || slot >= CALC_PLOT_SLOTS || !m_rpn_valid[slot] || out == NULL) {
         return false;
@@ -1450,19 +1519,35 @@ bool CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_
     out->count = samples;
     out->used_fast_rpn = true;
     out->aborted = false;
+    out->edge_count = 0;
     out->err_msg[0] = '\0';
 
+    const uint8_t *ops = m_rpn_op[slot];
+    const double *vals = m_rpn_val[slot];
+    const int len = m_rpn_len[slot];
     double dx = (samples > 1) ? ((x_max - x_min) / (double)(samples - 1)) : 0.0;
     int finite_cnt = 0;
+    bool prev_ok = false;
+    bool any_transition = false;
+
     for (int i = 0; i < samples; i++) {
         double xv = x_min + dx * (double)i;
         double yv = 0.0;
-        if (evalRpnAt(slot, xv, deg_mode, &yv) && fabs(yv) < 1e30) {
+        bool ok = evalRpnProgram(ops, vals, len, xv, deg_mode, &yv) && fabs(yv) < 1e30;
+        if (ok) {
             out->y[i] = (float)yv;
             finite_cnt++;
         } else {
             out->y[i] = NAN;
         }
+        if (i > 0 && ok != prev_ok) {
+            any_transition = true;
+        }
+        prev_ok = ok;
+    }
+
+    if (any_transition && finite_cnt > 0) {
+        refineRpnPlotEdges(ops, vals, len, x_min, dx, samples, deg_mode, out);
     }
 
     computeAutoYRange(out->y, samples, &out->y_min_auto, &out->y_max_auto);
@@ -1584,6 +1669,38 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
             } else {
                 m_plot_res.y[i] = NAN;
             }
+        }
+        for (int i = 0; i < coarse_n - 1; i++) {
+            bool ok_a = std::isfinite(coarse_y[i]);
+            bool ok_b = std::isfinite(coarse_y[i + 1]);
+            if (ok_a == ok_b || m_plot_res.edge_count >= CALC_PLOT_MAX_EDGES) continue;
+            if (m_aborted || giac::ctrl_c || giac::interrupted) break;
+
+            double x_good = m_req_xmin + dx_c * (double)(ok_a ? i : (i + 1));
+            double x_bad  = m_req_xmin + dx_c * (double)(ok_a ? (i + 1) : i);
+            double x_start = x_good;
+            double y_start = (double)(ok_a ? coarse_y[i] : coarse_y[i + 1]);
+            double y_good = y_start;
+
+            for (int k = 0; k < 8; k++) {
+                if (m_aborted || giac::ctrl_c || giac::interrupted) break;
+                double xm = 0.5 * (x_good + x_bad);
+                giac::gen sub = giac::subst(ge, x_id, giac::gen(xm), false, ctx);
+                giac::gen val = giac::evalf_double(sub, 1, ctx);
+                if (val.type == giac::_DOUBLE_ &&
+                    std::isfinite(val._DOUBLE_val) && fabs(val._DOUBLE_val) < 1e30) {
+                    x_good = xm;
+                    y_good = val._DOUBLE_val;
+                } else {
+                    x_bad = xm;
+                }
+            }
+
+            CalcPlotEdge &e = m_plot_res.edges[m_plot_res.edge_count++];
+            e.x0 = x_start;
+            e.y0 = y_start;
+            e.x1 = x_good;
+            e.y1 = y_good;
         }
         computeAutoYRange(m_plot_res.y, out_n, &m_plot_res.y_min_auto, &m_plot_res.y_max_auto);
         m_plot_res.valid = (finite_cnt > 0);

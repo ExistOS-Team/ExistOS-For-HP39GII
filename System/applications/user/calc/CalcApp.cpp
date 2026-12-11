@@ -78,8 +78,9 @@ static const int PLOT_H                   = UI_CONTENT_H;
 
 static const double PLOT_DEFAULT_XMIN     = -6.5;
 static const double PLOT_DEFAULT_XMAX     = 6.5;
-static const double PLOT_DEFAULT_YMIN     = -3.5;
-static const double PLOT_DEFAULT_YMAX     = 3.5;
+static const double PLOT_PIXEL_ASPECT     = (double)(PLOT_H - 1) / (double)(PLOT_W - 1);
+static const double PLOT_DEFAULT_YMIN     = -6.5 * PLOT_PIXEL_ASPECT;
+static const double PLOT_DEFAULT_YMAX     = 6.5 * PLOT_PIXEL_ASPECT;
 
 /* Key repeat & animation timings */
 static const uint32_t KEY_REPEAT_DELAY_MS = 260U;
@@ -299,6 +300,7 @@ struct CalcState {
     int plot_edit_slot; /* 0 = f1, 1 = f2 */
     char plot_other_draft[CALC_EXPR_MAX];
     bool plot_y_fitted;
+    bool plot_autocenter_pending;
     double plot_x_min;
     double plot_x_max;
     double plot_y_min;
@@ -372,6 +374,7 @@ struct CalcState {
           plot_editing_fx(false),
           plot_edit_slot(0),
           plot_y_fitted(false),
+          plot_autocenter_pending(false),
           plot_x_min(PLOT_DEFAULT_XMIN),
           plot_x_max(PLOT_DEFAULT_XMAX),
           plot_y_min(PLOT_DEFAULT_YMIN),
@@ -811,6 +814,48 @@ static void applyAutoYRange(CalcState *st, float ymin_f, float ymax_f) {
     }
 }
 
+static void applySquareYRange(CalcState *st, double center_y) {
+    if (st == NULL) return;
+    double x_span = st->plot_x_max - st->plot_x_min;
+    if (!(x_span > 0.0) || !isfinite(x_span)) {
+        st->plot_x_min = PLOT_DEFAULT_XMIN;
+        st->plot_x_max = PLOT_DEFAULT_XMAX;
+        x_span = PLOT_DEFAULT_XMAX - PLOT_DEFAULT_XMIN;
+    }
+    double half_y = 0.5 * x_span * PLOT_PIXEL_ASPECT;
+    st->plot_y_min = center_y - half_y;
+    st->plot_y_max = center_y + half_y;
+    st->plot_y_fitted = false;
+}
+
+static void ensureSquareCurveVisible(CalcState *st) {
+    if (st == NULL || !st->plot_data[0].valid || st->plot_data[0].count <= 0) return;
+    const CalcPlotData &d = st->plot_data[0];
+    double raw_min = 1e30, raw_max = -1e30;
+    bool any_visible = false;
+    bool any_finite = false;
+    for (int i = 0; i < d.count; i++) {
+        double y = (double)d.y[i];
+        if (!isfinite(y)) continue;
+        any_finite = true;
+        if (y >= st->plot_y_min && y <= st->plot_y_max) {
+            any_visible = true;
+            break;
+        }
+        if (y < raw_min) raw_min = y;
+        if (y > raw_max) raw_max = y;
+    }
+    if (!any_finite || any_visible) return;
+
+    double half_y = 0.5 * (st->plot_y_max - st->plot_y_min);
+    if (!(half_y > 0.0)) return;
+    double cy = 0.5 * (raw_min + raw_max);
+    if ((raw_max - raw_min) > 1.6 * half_y) {
+        cy = (raw_min > st->plot_y_max) ? (raw_min + 0.6 * half_y) : (raw_max - 0.6 * half_y);
+    }
+    applySquareYRange(st, cy);
+}
+
 static void queuePlotCompile(CalcState *st, int slot, bool autofit_y) {
     st->plot_compile_queue |= (uint8_t)(1U << slot);
     if (slot == 0) st->plot_autofit_queued = autofit_y;
@@ -879,8 +924,13 @@ static void resamplePlot(CalcState *st, bool autofit_y) {
             queuePlotCompile(st, s, autofit_y);
         }
     }
-    if (autofit_y && plotSamplesMatchView(st, 0)) {
-        applyAutoYRange(st, st->plot_data[0].y_min_auto, st->plot_data[0].y_max_auto);
+    if (plotSamplesMatchView(st, 0)) {
+        if (autofit_y) {
+            applyAutoYRange(st, st->plot_data[0].y_min_auto, st->plot_data[0].y_max_auto);
+        } else if (st->plot_autocenter_pending && !st->plot_y_fitted) {
+            ensureSquareCurveVisible(st);
+            st->plot_autocenter_pending = false;
+        }
     }
     startQueuedPlotCompile(st);
     st->dirty_mask = CALC_DIRTY_FULL;
@@ -1058,17 +1108,114 @@ static bool plotMapY(double y, double y_min, double y_max, int *py_out) {
     return true;
 }
 
-static void drawClippedPlotSegment(UI_Display *disp, int x0, int y0, int x1, int y1, uint8_t col) {
-    if ((y0 < PLOT_Y0 && y1 < PLOT_Y0) || (y0 > PLOT_Y1 && y1 > PLOT_Y1)) {
+static inline int fastPlotRound(double v) {
+    return (v >= 0.0) ? (int)(v + 0.5) : (int)(v - 0.5);
+}
+
+static __attribute__((noinline, target("arm"), optimize("O2"))) void
+drawClippedMathSegment(UI_Display *disp,
+                       double x0, double y0, double x1, double y1,
+                       double x_min, double x_max, double y_min, double y_max,
+                       double x_scale, double y_scale,
+                       uint8_t col, bool thick) {
+    if (!isfinite(x0) || !isfinite(y0) || !isfinite(x1) || !isfinite(y1)) return;
+    if ((y0 < y_min && y1 < y_min) || (y0 > y_max && y1 > y_max)) return;
+    if ((x0 < x_min && x1 < x_min) || (x0 > x_max && x1 > x_max)) return;
+
+    double dx = x1 - x0;
+    double dy = y1 - y0;
+    double t0 = 0.0;
+    double t1 = 1.0;
+
+    auto clipTest = [&](double p, double q) -> bool {
+        if (p == 0.0) return q >= 0.0;
+        double r = q / p;
+        if (p < 0.0) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
+        return true;
+    };
+
+    if (!clipTest(-dx, x0 - x_min) || !clipTest(dx, x_max - x0) ||
+        !clipTest(-dy, y0 - y_min) || !clipTest(dy, y_max - y0)) {
         return;
     }
-    int cy0 = y0;
-    int cy1 = y1;
-    if (cy0 < PLOT_Y0) cy0 = PLOT_Y0;
-    if (cy0 > PLOT_Y1) cy0 = PLOT_Y1;
-    if (cy1 < PLOT_Y0) cy1 = PLOT_Y0;
-    if (cy1 > PLOT_Y1) cy1 = PLOT_Y1;
-    disp->draw_line((uint32_t)x0, (uint32_t)cy0, (uint32_t)x1, (uint32_t)cy1, col);
+
+    double cx0 = x0 + t0 * dx;
+    double cy0 = y0 + t0 * dy;
+    double cx1 = x0 + t1 * dx;
+    double cy1 = y0 + t1 * dy;
+
+    int px0 = PLOT_X0 + fastPlotRound((cx0 - x_min) * x_scale);
+    int py0 = PLOT_Y0 + fastPlotRound((y_max - cy0) * y_scale);
+    int px1 = PLOT_X0 + fastPlotRound((cx1 - x_min) * x_scale);
+    int py1 = PLOT_Y0 + fastPlotRound((y_max - cy1) * y_scale);
+
+    if (px0 < PLOT_X0) px0 = PLOT_X0;
+    if (px0 > PLOT_X1) px0 = PLOT_X1;
+    if (px1 < PLOT_X0) px1 = PLOT_X0;
+    if (px1 > PLOT_X1) px1 = PLOT_X1;
+    if (py0 < PLOT_Y0) py0 = PLOT_Y0;
+    if (py0 > PLOT_Y1) py0 = PLOT_Y1;
+    if (py1 < PLOT_Y0) py1 = PLOT_Y0;
+    if (py1 > PLOT_Y1) py1 = PLOT_Y1;
+
+    if (px0 == px1 && py0 == py1) {
+        disp->draw_point((uint32_t)px0, (uint32_t)py0, col);
+        if (thick && py0 + 1 <= PLOT_Y1) {
+            disp->draw_point((uint32_t)px0, (uint32_t)(py0 + 1), col);
+        }
+        return;
+    }
+
+    disp->draw_line((uint32_t)px0, (uint32_t)py0, (uint32_t)px1, (uint32_t)py1, col);
+    if (thick) {
+        int adx = (px1 >= px0) ? (px1 - px0) : (px0 - px1);
+        int ady = (py1 >= py0) ? (py1 - py0) : (py0 - py1);
+        if (adx >= ady) {
+            int oy = (py0 + 1 <= PLOT_Y1 && py1 + 1 <= PLOT_Y1) ? 1 : -1;
+            disp->draw_line((uint32_t)px0, (uint32_t)(py0 + oy),
+                            (uint32_t)px1, (uint32_t)(py1 + oy), col);
+        } else {
+            int ox = (px0 + 1 <= PLOT_X1 && px1 + 1 <= PLOT_X1) ? 1 : -1;
+            disp->draw_line((uint32_t)(px0 + ox), (uint32_t)py0,
+                            (uint32_t)(px1 + ox), (uint32_t)py1, col);
+        }
+    }
+}
+
+static __attribute__((noinline, target("arm"), optimize("O2"))) void
+drawPoleBranch(UI_Display *disp, const CalcEngine &engine, int slot, bool deg_mode,
+               double x_in, double y_in, double x_other, double y_other,
+               double x_min, double x_max, double y_min, double y_max,
+               double x_scale, double y_scale, uint8_t col, bool thick) {
+    if (y_in < y_min || y_in > y_max) return;
+
+    double xg = x_in;
+    double yg = y_in;
+    double xb = x_other;
+    for (int k = 0; k < 10; k++) {
+        double xm = 0.5 * (xg + xb);
+        double ym = 0.0;
+        if (engine.evalPlotPointFast(xm, deg_mode, &ym, slot) &&
+            fabs(ym) < 1e30 &&
+            ((ym - yg) * (y_other - yg) <= 0.0)) {
+            xg = xm;
+            yg = ym;
+            if (yg < y_min || yg > y_max) break;
+        } else {
+            xb = xm;
+        }
+    }
+    if (xg != x_in || yg != y_in) {
+        drawClippedMathSegment(disp, x_in, y_in, xg, yg,
+                               x_min, x_max, y_min, y_max,
+                               x_scale, y_scale, col, thick);
+    }
 }
 
 static void enterPlotMode(CalcState *st) {
@@ -1105,16 +1252,17 @@ static void enterPlotMode(CalcState *st) {
         copyStrSafe(st->plot_expr[0], sizeof(st->plot_expr[0]), candidate);
         st->plot_active[0] = true;
         invalidatePlotSlot(st, 0);
-        queuePlotCompile(st, 0, true);
+        queuePlotCompile(st, 0, false);
         expr_changed = true;
     }
 
     if (expr_changed || !st->plot_data[0].valid || st->plot_deg_compiled[0] != st->deg_mode) {
         st->plot_x_min = PLOT_DEFAULT_XMIN;
         st->plot_x_max = PLOT_DEFAULT_XMAX;
+        applySquareYRange(st, 0.0);
         st->trace_px = PLOT_W / 2;
-        st->plot_y_fitted = true;
-        resamplePlot(st, true);
+        st->plot_autocenter_pending = true;
+        resamplePlot(st, false);
     } else if (st->plot_active[1] && !plotSamplesMatchView(st, 1)) {
         resamplePlot(st, false);
     }
@@ -1434,7 +1582,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st) {
             labels[0] = st->plot_trace_mode ? L("Trace", "\xD7\xB7\xD7\xD9") : L("Pan", "\xC6\xBD\xD2\xC6");
             labels[1] = "Z+";
             labels[2] = "Z-";
-            labels[3] = L("Auto", "\xCA\xCA\xD3\xA6");
+            labels[3] = st->plot_y_fitted ? "1:1" : L("Auto", "\xCA\xCA\xD3\xA6");
             labels[4] = "f1/f2";
             labels[5] = L("Back", "\xB7\xB5\xBB\xD8");
             active_idx = 0;
@@ -2133,7 +2281,8 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st) {
     }
 }
 
-static void drawPlotCanvas(UI_Display *disp, CalcState *st) {
+static void __attribute__((target("arm"), optimize("O2")))
+drawPlotCanvas(UI_Display *disp, CalcState *st) {
     disp->setClip(PLOT_X0, PLOT_Y0, PLOT_X1, PLOT_Y1);
     disp->draw_box(PLOT_X0, PLOT_Y0, PLOT_X1, PLOT_Y1, -1, UI_COL_WHITE);
 
@@ -2145,15 +2294,19 @@ static void drawPlotCanvas(UI_Display *disp, CalcState *st) {
     double y_span = y_max - y_min;
 
     if (x_span > 0.0 && y_span > 0.0 && isfinite(x_span) && isfinite(y_span)) {
+        double x_scale = (double)(PLOT_W - 1) / x_span;
+        double y_scale = (double)(PLOT_H - 1) / y_span;
         double x_step = niceGridStep(x_span, 6);
-        double y_step = niceGridStep(y_span, 5);
+        double y_step = st->plot_y_fitted ? niceGridStep(y_span, 5) : x_step;
+        double tick_step_x = (!st->plot_y_fitted) ? (0.5 * x_step) : x_step;
+        double tick_step_y = (!st->plot_y_fitted) ? (0.5 * y_step) : y_step;
 
-        /* Subtle dotted gridlines */
+        /* Subtle dotted gridlines (square cells in 1:1 mode) */
         double gx0 = ceil(x_min / x_step) * x_step;
         for (int n = 0; n < 24; n++) {
             double gx = gx0 + (double)n * x_step;
             if (gx > x_max + 1e-9 * x_step) break;
-            int px = (int)lround(((gx - x_min) / x_span) * (double)(PLOT_W - 1));
+            int px = fastPlotRound((gx - x_min) * x_scale);
             if (px >= PLOT_X0 && px <= PLOT_X1) {
                 for (int py = PLOT_Y0 + 1; py <= PLOT_Y1 - 1; py += 3) {
                     disp->draw_point((uint32_t)px, (uint32_t)py, UI_COL_PILL_BG);
@@ -2165,7 +2318,7 @@ static void drawPlotCanvas(UI_Display *disp, CalcState *st) {
         for (int n = 0; n < 24; n++) {
             double gy = gy0 + (double)n * y_step;
             if (gy > y_max + 1e-9 * y_step) break;
-            int py = PLOT_Y0 + (int)lround(((y_max - gy) / y_span) * (double)(PLOT_H - 1));
+            int py = PLOT_Y0 + fastPlotRound((y_max - gy) * y_scale);
             if (py >= PLOT_Y0 && py <= PLOT_Y1) {
                 for (int px = PLOT_X0 + 1; px <= PLOT_X1 - 1; px += 3) {
                     disp->draw_point((uint32_t)px, (uint32_t)py, UI_COL_PILL_BG);
@@ -2173,16 +2326,17 @@ static void drawPlotCanvas(UI_Display *disp, CalcState *st) {
             }
         }
 
-        /* Solid axes at x=0 and y=0 with 3px ticks */
+        /* Solid axes at x=0 and y=0 with crisp unit ticks */
         int ax_x = -1;
         if (x_min <= 0.0 && x_max >= 0.0) {
-            ax_x = (int)lround(((0.0 - x_min) / x_span) * (double)(PLOT_W - 1));
+            ax_x = fastPlotRound((0.0 - x_min) * x_scale);
             if (ax_x >= PLOT_X0 && ax_x <= PLOT_X1) {
                 disp->draw_vline(ax_x, PLOT_Y0, PLOT_Y1, UI_COL_BORDER);
-                for (int n = 0; n < 24; n++) {
-                    double gy = gy0 + (double)n * y_step;
-                    if (gy > y_max + 1e-9 * y_step) break;
-                    int py = PLOT_Y0 + (int)lround(((y_max - gy) / y_span) * (double)(PLOT_H - 1));
+                double ty0 = ceil(y_min / tick_step_y) * tick_step_y;
+                for (int n = 0; n < 32; n++) {
+                    double gy = ty0 + (double)n * tick_step_y;
+                    if (gy > y_max + 1e-9 * tick_step_y) break;
+                    int py = PLOT_Y0 + fastPlotRound((y_max - gy) * y_scale);
                     if (py >= PLOT_Y0 && py <= PLOT_Y1) {
                         disp->draw_hline(ax_x - 1, ax_x + 1, py, UI_COL_MUTED);
                     }
@@ -2192,13 +2346,14 @@ static void drawPlotCanvas(UI_Display *disp, CalcState *st) {
 
         int ax_y = -1;
         if (y_min <= 0.0 && y_max >= 0.0) {
-            ax_y = PLOT_Y0 + (int)lround(((y_max - 0.0) / y_span) * (double)(PLOT_H - 1));
+            ax_y = PLOT_Y0 + fastPlotRound((y_max - 0.0) * y_scale);
             if (ax_y >= PLOT_Y0 && ax_y <= PLOT_Y1) {
                 disp->draw_hline(PLOT_X0, PLOT_X1, ax_y, UI_COL_BORDER);
-                for (int n = 0; n < 24; n++) {
-                    double gx = gx0 + (double)n * x_step;
-                    if (gx > x_max + 1e-9 * x_step) break;
-                    int px = (int)lround(((gx - x_min) / x_span) * (double)(PLOT_W - 1));
+                double tx0 = ceil(x_min / tick_step_x) * tick_step_x;
+                for (int n = 0; n < 32; n++) {
+                    double gx = tx0 + (double)n * tick_step_x;
+                    if (gx > x_max + 1e-9 * tick_step_x) break;
+                    int px = fastPlotRound((gx - x_min) * x_scale);
                     if (px >= PLOT_X0 && px <= PLOT_X1) {
                         disp->draw_vline(px, ax_y - 1, ax_y + 1, UI_COL_MUTED);
                     }
@@ -2211,45 +2366,94 @@ static void drawPlotCanvas(UI_Display *disp, CalcState *st) {
             if (!plotSamplesMatchView(st, pass) || st->plot_data[pass].count <= 0) {
                 continue;
             }
-            int cnt = st->plot_data[pass].count;
+            const CalcPlotData &pdata = st->plot_data[pass];
+            int cnt = pdata.count;
             if (cnt > PLOT_W) cnt = PLOT_W;
             uint8_t col = (pass == 0) ? UI_COL_BLACK : UI_COL_MUTED;
+            bool thick = (pass == 0);
+            bool rpn_ok = plotRpnReady(st, pass);
+            double dx_col = (cnt > 1) ? ((pdata.x_max - pdata.x_min) / (double)(cnt - 1)) : 0.0;
 
             bool has_prev = false;
+            double prev_x = 0.0;
             double prev_y = 0.0;
-            int prev_py = 0;
 
             for (int px = 0; px < cnt; px++) {
-                double cur_y = (double)st->plot_data[pass].y[px];
-                int cur_py = 0;
-                bool cur_ok = plotMapY(cur_y, y_min, y_max, &cur_py);
+                double cur_x = pdata.x_min + dx_col * (double)px;
+                double cur_y = (double)pdata.y[px];
+                bool cur_ok = isfinite(cur_y);
 
                 if (cur_ok) {
-                    bool connect = false;
-                    if (has_prev) {
-                        bool jump_ok = (fabs(cur_y - prev_y) < 2.2 * y_span);
-                        bool opp_sides = ((prev_y > y_max && cur_y < y_min) ||
-                                          (prev_y < y_min && cur_y > y_max));
-                        connect = (jump_ok && !opp_sides);
-                    }
-
                     bool draw_px = (pass == 0) || ((px & 2) == 0);
-                    if (draw_px) {
-                        if (connect) {
-                            drawClippedPlotSegment(disp, px - 1, prev_py, px, cur_py, col);
-                            if (pass == 0 && abs(cur_py - prev_py) <= 2 &&
-                                cur_py >= PLOT_Y0 && cur_py + 1 <= PLOT_Y1) {
-                                disp->draw_point((uint32_t)px, (uint32_t)(cur_py + 1), col);
+                    if (has_prev) {
+                        if (!((prev_y < y_min && cur_y < y_min) ||
+                              (prev_y > y_max && cur_y > y_max))) {
+                            double ady = fabs(cur_y - prev_y);
+                            if (ady <= 0.30 * y_span) {
+                                if (draw_px) {
+                                    drawClippedMathSegment(disp, prev_x, prev_y, cur_x, cur_y,
+                                                           x_min, x_max, y_min, y_max,
+                                                           x_scale, y_scale, col, thick);
+                                }
+                            } else if (rpn_ok) {
+                                double x_mid = 0.5 * (prev_x + cur_x);
+                                double y_mid = 0.0;
+                                double lo = (prev_y < cur_y) ? prev_y : cur_y;
+                                double hi = (prev_y > cur_y) ? prev_y : cur_y;
+                                bool mid_ok = st->engine.evalPlotPointFast(x_mid, st->deg_mode, &y_mid, pass) &&
+                                              fabs(y_mid) < 1e30;
+                                if (mid_ok && y_mid > lo && y_mid < hi) {
+                                    /* Smooth monotonic steep curve (e.g. ln(x), exp(x), 1/x^2): connect via midpoint */
+                                    if (draw_px) {
+                                        drawClippedMathSegment(disp, prev_x, prev_y, x_mid, y_mid,
+                                                               x_min, x_max, y_min, y_max,
+                                                               x_scale, y_scale, col, thick);
+                                        drawClippedMathSegment(disp, x_mid, y_mid, cur_x, cur_y,
+                                                               x_min, x_max, y_min, y_max,
+                                                               x_scale, y_scale, col, thick);
+                                    }
+                                } else {
+                                    /* Pole or jump discontinuity: never bridge across pole; extend visible branches */
+                                    drawPoleBranch(disp, st->engine, pass, st->deg_mode,
+                                                   prev_x, prev_y, cur_x, cur_y,
+                                                   x_min, x_max, y_min, y_max,
+                                                   x_scale, y_scale, col, thick);
+                                    drawPoleBranch(disp, st->engine, pass, st->deg_mode,
+                                                   cur_x, cur_y, prev_x, prev_y,
+                                                   x_min, x_max, y_min, y_max,
+                                                   x_scale, y_scale, col, thick);
+                                }
+                            } else {
+                                bool opp_sides = ((prev_y > y_max && cur_y < y_min) ||
+                                                  (prev_y < y_min && cur_y > y_max));
+                                if (!opp_sides && ady < 3.0 * y_span && draw_px) {
+                                    drawClippedMathSegment(disp, prev_x, prev_y, cur_x, cur_y,
+                                                           x_min, x_max, y_min, y_max,
+                                                           x_scale, y_scale, col, thick);
+                                }
                             }
-                        } else if (cur_py >= PLOT_Y0 && cur_py <= PLOT_Y1) {
-                            disp->draw_point((uint32_t)px, (uint32_t)cur_py, col);
                         }
+                    } else if (draw_px) {
+                        drawClippedMathSegment(disp, cur_x, cur_y, cur_x, cur_y,
+                                               x_min, x_max, y_min, y_max,
+                                               x_scale, y_scale, col, thick);
                     }
                 }
 
                 has_prev = cur_ok;
+                prev_x = cur_x;
                 prev_y = cur_y;
-                prev_py = cur_py;
+            }
+
+            /* Domain boundary / domain-asymptote refined endpoints */
+            int ecnt = pdata.edge_count;
+            if (ecnt > CALC_PLOT_MAX_EDGES) ecnt = CALC_PLOT_MAX_EDGES;
+            for (int e = 0; e < ecnt; e++) {
+                drawClippedMathSegment(disp,
+                                       pdata.edges[e].x0, pdata.edges[e].y0,
+                                       pdata.edges[e].x1, pdata.edges[e].y1,
+                                       x_min, x_max, y_min, y_max,
+                                       x_scale, y_scale, col, thick);
             }
         }
 
@@ -3079,8 +3283,12 @@ static void handlePlotKey(CalcState *st, uint32_t key) {
                 st->plot_active[slot] = *s != '\0';
                 invalidatePlotSlot(st, slot);
                 if (st->plot_active[slot]) {
-                    queuePlotCompile(st, slot, slot == 0);
-                    if (slot == 0) st->plot_y_fitted = true;
+                    if (slot == 0) {
+                        st->plot_y_fitted = false;
+                        applySquareYRange(st, 0.0);
+                        st->plot_autocenter_pending = true;
+                    }
+                    queuePlotCompile(st, slot, false);
                 } else {
                     st->plot_compile_queue &= (uint8_t)~(1U << slot);
                     st->plot_trace_fn = 0;
@@ -3128,15 +3336,32 @@ static void handlePlotKey(CalcState *st, uint32_t key) {
             st->popup_sel = 0;
             st->dirty_mask = CALC_DIRTY_FULL;
         } else if (st->plot_y_fitted) {
-            st->plot_x_min = PLOT_DEFAULT_XMIN;
-            st->plot_x_max = PLOT_DEFAULT_XMAX;
-            st->trace_px = PLOT_W / 2;
-            st->plot_y_fitted = true;
-            resamplePlot(st, true);
+            double cy = (st->plot_y_min <= 0.0 && st->plot_y_max >= 0.0)
+                            ? 0.0
+                            : 0.5 * (st->plot_y_min + st->plot_y_max);
+            applySquareYRange(st, cy);
+            st->plot_autocenter_pending = false;
+            ensureSquareCurveVisible(st);
+            st->dirty_mask = CALC_DIRTY_FULL;
         } else {
             st->plot_y_fitted = true;
-            resamplePlot(st, true);
+            st->plot_autocenter_pending = false;
+            if (plotSamplesMatchView(st, 0)) {
+                applyAutoYRange(st, st->plot_data[0].y_min_auto, st->plot_data[0].y_max_auto);
+                st->dirty_mask = CALC_DIRTY_FULL;
+            } else {
+                resamplePlot(st, true);
+            }
         }
+        break;
+
+    case KEY_BACKSPACE:
+        st->plot_x_min = PLOT_DEFAULT_XMIN;
+        st->plot_x_max = PLOT_DEFAULT_XMAX;
+        applySquareYRange(st, 0.0);
+        st->trace_px = PLOT_W / 2;
+        st->plot_autocenter_pending = true;
+        resamplePlot(st, false);
         break;
 
     case KEY_MATH:
@@ -3680,8 +3905,13 @@ static void pollEngineResults(CalcState *st) {
                        st->tmp_plot.x_min == st->plot_x_min && st->tmp_plot.x_max == st->plot_x_max) {
                 st->plot_data[slot] = st->tmp_plot;
                 st->plot_deg_compiled[slot] = st->plot_pending_deg;
-                if (slot == 0 && st->plot_autofit_pending && st->plot_data[0].valid) {
-                    applyAutoYRange(st, st->plot_data[0].y_min_auto, st->plot_data[0].y_max_auto);
+                if (slot == 0 && st->plot_data[0].valid) {
+                    if (st->plot_autofit_pending) {
+                        applyAutoYRange(st, st->plot_data[0].y_min_auto, st->plot_data[0].y_max_auto);
+                    } else if (st->plot_autocenter_pending && !st->plot_y_fitted) {
+                        ensureSquareCurveVisible(st);
+                        st->plot_autocenter_pending = false;
+                    }
                 }
             }
         }

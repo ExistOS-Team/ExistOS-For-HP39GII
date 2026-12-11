@@ -8,8 +8,16 @@
 #define CALC_OUT_MAX           256U
 #define CALC_CONVERSION_MAX    64U
 #define CALC_PLOT_MAX_SAMPLES  256
+#define CALC_PLOT_MAX_EDGES    12
 #define CALC_VAR_MAX           24
 #define CALC_PLOT_SLOTS        2
+
+struct CalcPlotEdge {
+    double x0;
+    double y0;
+    double x1;
+    double y1;
+};
 
 enum CalcStatus {
     CALC_OK = 0,
@@ -39,6 +47,8 @@ struct CalcPlotData {
     double x_max;
     int count;
     float y[CALC_PLOT_MAX_SAMPLES];
+    int edge_count;
+    CalcPlotEdge edges[CALC_PLOT_MAX_EDGES];
     float y_min_auto;
     float y_max_auto;
 };
