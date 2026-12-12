@@ -23,18 +23,28 @@
  *
  */
 
+#include <string.h>
+
 #include "tusb.h"
 
 #include "FTL_up.h"
 #include "mtd_up.h"
+#include "boot/services/services.h"
 
 #if CFG_TUD_MSC
 
-//#define RAW_FLASH_ACCESS
+#ifndef CDC_BINMODE_BUFSIZE
+#define CDC_BINMODE_BUFSIZE (32768U)
+#endif
 
-// Some MCU doesn't have enough 8KB SRAM to store the whole disk
-// We will use Flash as read-only disk with board that has
-// CFG_EXAMPLE_MSC_READONLY defined
+#ifndef SCSI_CMD_SYNCHRONIZE_CACHE_10
+#define SCSI_CMD_SYNCHRONIZE_CACHE_10 (0x35U)
+#endif
+
+#define MSC_EDB_BLOCK_COUNT (256U)
+#define MSC_EDB_BLOCK_SIZE  (512U)
+#define MSC_EDB_TOTAL_BYTES (MSC_EDB_BLOCK_COUNT * MSC_EDB_BLOCK_SIZE)
+#define MSC_SYS_BLOCK_SIZE  (2048U)
 
 uint8_t msc_rec_disk_pbr[] =
     {
@@ -57,7 +67,6 @@ sector    item
 168-231   cluster 4
 ...
 */
-
 
 uint8_t msc_rec_disk_root[] =
     {
@@ -168,319 +177,453 @@ uint8_t msc_rec_disk_fat[] =
 
 uint8_t MscCmdBuf[32];
 
+static void msc_copy_slice(uint8_t *dst, uint32_t dst_off, uint32_t dst_len,
+                           const uint8_t *src, uint32_t src_start, uint32_t src_len) {
+    uint32_t dst_end = dst_off + dst_len;
+    uint32_t src_end = src_start + src_len;
+    uint32_t lo = (dst_off > src_start) ? dst_off : src_start;
+    uint32_t hi = (dst_end < src_end) ? dst_end : src_end;
+    if (lo < hi) {
+        memcpy(dst + (lo - dst_off), src + (lo - src_start), hi - lo);
+    }
+}
+
 // Invoked when received SCSI_CMD_INQUIRY
 // Application fill vendor id, product id and revision with string up to 8, 16, 4 characters respectively
 void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16], uint8_t product_rev[4]) {
     (void)lun;
 
-    const char vid[] = "ExistOS USB";
-    const char pid[] = "Mass Storage";
-    const char rev[] = "1.0";
+    const char vid[8] = "ExistOS ";
+    const char pid[16] = "Mass Storage    ";
+    const char rev[4] = "1.0 ";
 
-    memcpy(vendor_id, vid, strlen(vid));
-    memcpy(product_id, pid, strlen(pid));
-    memcpy(product_rev, rev, strlen(rev));
+    memcpy(vendor_id, vid, 8);
+    memcpy(product_id, pid, 16);
+    memcpy(product_rev, rev, 4);
+}
+
+extern uint32_t CurMount;
+extern volatile uint32_t g_MSC_Configuration;
+
+/* TinyUSB invokes backing-store callbacks synchronously from its USB task. */
+static volatile bool msc_data_accepting;
+static volatile bool msc_data_active;
+
+void msc_start_data_io(void) {
+    msc_data_accepting = true;
+}
+
+void msc_stop_data_io(void) {
+    taskENTER_CRITICAL();
+    msc_data_accepting = false;
+    taskEXIT_CRITICAL();
+
+    tud_disconnect();
+    while (msc_data_active) {
+        vTaskDelay(1);
+    }
+}
+
+static bool msc_begin_data_io(uint8_t lun) {
+    taskENTER_CRITICAL();
+    bool admitted = msc_data_accepting;
+    if (admitted) {
+        msc_data_active = true;
+    }
+    taskEXIT_CRITICAL();
+    if (!admitted) {
+        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+    }
+    return admitted;
+}
+
+bool tud_msc_is_writable_cb(uint8_t lun) {
+    (void)lun;
+    return (g_MSC_Configuration == MSC_CONF_SYS_DATA && msc_data_accepting) ||
+           (g_MSC_Configuration == MSC_CONF_OSLOADER_EDB && usb_maintenance_enabled());
 }
 
 // Invoked when received Test Unit Ready command.
 // return true allowing host to read/write this LUN e.g SD card inserted
-
-extern uint32_t CurMount;
-
 bool tud_msc_test_unit_ready_cb(uint8_t lun) {
+    if (g_MSC_Configuration == MSC_CONF_SYS_DATA) {
+        if (!msc_data_accepting) {
+            tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+            return false;
+        }
+#ifndef RAW_FLASH_ACCESS
+        if (!FTL_inited()) {
+            tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+            return false;
+        }
+#endif
+    }
+
     (void)lun;
-
     return true;
-
-    // return (CurMount > 0);
 }
 
 // Invoked when received SCSI_CMD_READ_CAPACITY_10 and SCSI_CMD_READ_FORMAT_CAPACITY to determine the disk size
 // Application update block count and block size
-
-extern uint32_t g_MSC_Configuration;
-
 void tud_msc_capacity_cb(uint8_t lun, uint32_t *block_count, uint16_t *block_size) {
     (void)lun;
-    /*
-        mtdInfo_t *info = MTD_getDeviceInfo();
-        *block_count = info->Blocks * info->PagesPerBlock;
-        *block_size  = info->PageSize_B;
-        return;
-    */
 
     switch (g_MSC_Configuration) {
     case MSC_CONF_OSLOADER_EDB:
-        *block_count = 256;
-        *block_size = 512;
+        *block_count = MSC_EDB_BLOCK_COUNT;
+        *block_size = MSC_EDB_BLOCK_SIZE;
         break;
     case MSC_CONF_SYS_DATA:
-    #ifndef RAW_FLASH_ACCESS
-        *block_count = FTL_GetSectorCount() - FLASH_FTL_DATA_SECTOR;
-        *block_size = FTL_GetSectorSize();
-        
-       #else
+#ifndef RAW_FLASH_ACCESS
+        if (!FTL_inited()) {
+            *block_count = 0;
+            *block_size = 0;
+        } else {
+            int total_sectors = FTL_GetSectorCount();
+            int sector_size = FTL_GetSectorSize();
+            if (total_sectors <= FLASH_FTL_DATA_SECTOR || sector_size <= 0 || sector_size > 65535) {
+                *block_count = 0;
+                *block_size = 0;
+            } else {
+                *block_count = (uint32_t)(total_sectors - FLASH_FTL_DATA_SECTOR);
+                *block_size = (uint16_t)sector_size;
+            }
+        }
+#else
         *block_count = 65536;
-        *block_size = 2048;
-    #endif
+        *block_size = MSC_SYS_BLOCK_SIZE;
+#endif
         break;
     default:
         *block_count = 0;
         *block_size = 0;
         break;
     }
-
-    // printf("MSC block_count %d,block_size %d\n",*block_count, *block_size);
-
-    /*
-      if(CurMount > 0){
-        *block_count = MSCpartSectors;
-        *block_size  = FTL_GetSectorSize();
-      }else{
-        *block_count = 0;
-        *block_size  = 0;
-      }
-    */
 }
 
-// Invoked when received Start Stop Unit command
-// - Start = 0 : stopped power mode, if load_eject = 1 : unload disk storage
-// - Start = 1 : active mode, if load_eject = 1 : load disk storage
-bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject) {
-    (void)lun;
-    (void)power_condition;
-
-    if (load_eject) {
-        if (start) {
-            // load disk storage
-        } else {
-            // unload disk storage
-            if (g_MSC_Configuration == MSC_CONF_SYS_DATA) {
-                FTL_Sync();
-                return false;
-            }
-        }
-    } else {
-        if (start) {
-
-        } else {
-            if (g_MSC_Configuration == MSC_CONF_SYS_DATA) {
-                FTL_Sync();
-                return false;
-                //tud_disconnect();
-            }
-        }
+static bool sync_msc_data(uint8_t lun) {
+    if (g_MSC_Configuration != MSC_CONF_SYS_DATA) {
+        return true;
     }
-
+    if (!FTL_inited()) {
+        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+        return false;
+    }
+    if (!msc_begin_data_io(lun)) {
+        return false;
+    }
+    int ret = FTL_Sync();
+    msc_data_active = false;
+    if (ret != 0) {
+        tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);
+        return false;
+    }
     return true;
 }
 
+// START STOP UNIT with start = 0 requests a flush before stop or eject.
+bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject) {
+    (void)power_condition;
+    (void)load_eject;
+    return start || sync_msc_data(lun);
+}
+
 extern char *binBuf;
+
 // Callback invoked when received READ10 command.
 // Copy disk's data to buffer (up to bufsize) and return number of copied bytes.
-int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buffer, uint32_t bufsize) {
-    (void)lun;
-
-    //
-    //printf("RD:lba%d, off:%d, len:%d\n",lba, offset, bufsize);
-    switch (g_MSC_Configuration) {
-    case MSC_CONF_OSLOADER_EDB:
-        memset(buffer, 0, bufsize);
-        switch (lba) {
-        case 0:
-            memcpy(buffer, msc_rec_disk_pbr, sizeof(msc_rec_disk_pbr));
-            ((char *)buffer)[511] = 0xAA;
-            ((char *)buffer)[510] = 0x55;
-            break;
-        case 4:
-            memcpy(buffer, msc_rec_disk_fat, sizeof(msc_rec_disk_fat));
-            memcpy(&(((char *)buffer)[512 * 2]), msc_rec_disk_fat, sizeof(msc_rec_disk_fat));
-            break;
-        case 6:
-            memcpy(buffer, msc_rec_disk_fat, sizeof(msc_rec_disk_fat));
-            break;
-        case 8:
-            memcpy(buffer, msc_rec_disk_root, sizeof(msc_rec_disk_root));
-            break;
-        case 40:
-            memcpy(buffer, MscCmdBuf, sizeof(MscCmdBuf));
-            break;
-        default:
-            //memset(buffer, 0, bufsize);
-            // 104 - 167
-            if ((lba >= 104) && (lba <= 167)) {
-                if (bufsize <= 2048) 
-                {
-                    memcpy(buffer, &binBuf[512 * (lba - 104)], bufsize);
-                }else{
-                    printf("MSC ERR READ\n");
-                }
-            }
-
-            break;
-        }
-
-        break;
-
-    case MSC_CONF_SYS_DATA:
-        //printf("RD:lba%d, off:%d, len:%d\n",lba, offset, bufsize);
-        {
-            //
-            if(bufsize <= 2048)
-            {/*
-            FTL_ReadSector(FLASH_FTL_DATA_SECTOR + lba, 1, MSCRBuffer);
-            uint8_t const *addr = MSCRBuffer + offset;
-            memcpy(buffer, addr, bufsize);*/
-            
-            #ifndef RAW_FLASH_ACCESS
-            FTL_ReadSector(FLASH_FTL_DATA_SECTOR + lba, 1, buffer);
-            #else
-            MTD_ReadPhyPage(lba, offset, bufsize, buffer);
-            #endif
-            }else{
-                printf("RD:lba=%ld, off:%ld, len:%ld\n",lba, offset, bufsize);
-            }
-
-        }
-
-        break;
-
-    default:
-        break;
+static int32_t msc_read_blocks(uint32_t mode, uint8_t lun, uint32_t lba, uint32_t offset,
+                               void *buffer, uint32_t bufsize) {
+    if (buffer == NULL) {
+        tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x24, 0x00);
+        return -1;
+    }
+    if (bufsize == 0U) {
+        return 0;
     }
 
-    // FTL_ReadSector(lba, MSCRBuffer);
-    // uint8_t const* addr = MSCRBuffer + offset;
-    // memcpy(buffer, addr, bufsize);
+    switch (mode) {
+    case MSC_CONF_OSLOADER_EDB: {
+        if (lba >= MSC_EDB_BLOCK_COUNT || offset > MSC_EDB_TOTAL_BYTES || bufsize > MSC_EDB_TOTAL_BYTES) {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+            return -1;
+        }
+        uint32_t start_pos = lba * MSC_EDB_BLOCK_SIZE + offset;
+        if (start_pos >= MSC_EDB_TOTAL_BYTES || bufsize > (MSC_EDB_TOTAL_BYTES - start_pos)) {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+            return -1;
+        }
 
-    // FTL_ReadSector(MSCpartStartSector + lba, 1, buffer);
+        uint8_t *dst_base = (uint8_t *)buffer;
+        memset(dst_base, 0, bufsize);
 
-    // MTD_ReadPhyPage(lba, offset, bufsize, buffer);
+        static const uint8_t boot_sig[2] = {0x55, 0xAA};
+        uint32_t done = 0;
+        while (done < bufsize) {
+            uint32_t cur_pos = start_pos + done;
+            uint32_t sec_lba = cur_pos / MSC_EDB_BLOCK_SIZE;
+            uint32_t sec_off = cur_pos % MSC_EDB_BLOCK_SIZE;
+            uint32_t chunk = MSC_EDB_BLOCK_SIZE - sec_off;
+            if (chunk > (bufsize - done)) {
+                chunk = bufsize - done;
+            }
+            uint8_t *dst = dst_base + done;
 
-    // memset(buffer, 0xFF, bufsize);
-    // MTD_ReadPhyPageMeta(lba, 19, buffer);
+            switch (sec_lba) {
+            case 0:
+                msc_copy_slice(dst, sec_off, chunk, msc_rec_disk_pbr, 0, sizeof(msc_rec_disk_pbr));
+                msc_copy_slice(dst, sec_off, chunk, boot_sig, 510, sizeof(boot_sig));
+                break;
+            case 4:
+            case 6:
+                msc_copy_slice(dst, sec_off, chunk, msc_rec_disk_fat, 0, sizeof(msc_rec_disk_fat));
+                break;
+            case 8:
+                msc_copy_slice(dst, sec_off, chunk, msc_rec_disk_root, 0, sizeof(msc_rec_disk_root));
+                break;
+            case 40:
+                msc_copy_slice(dst, sec_off, chunk, MscCmdBuf, 0, sizeof(MscCmdBuf));
+                break;
+            default:
+                if (sec_lba >= 104U && sec_lba <= 167U && binBuf != NULL) {
+                    uint32_t byte_off = MSC_EDB_BLOCK_SIZE * (sec_lba - 104U) + sec_off;
+                    if (byte_off < CDC_BINMODE_BUFSIZE && chunk <= (CDC_BINMODE_BUFSIZE - byte_off)) {
+                        memcpy(dst, &binBuf[byte_off], chunk);
+                    }
+                }
+                break;
+            }
 
-    return bufsize;
+            done += chunk;
+        }
+    } break;
+
+    case MSC_CONF_SYS_DATA: {
+#ifndef RAW_FLASH_ACCESS
+        if (!FTL_inited()) {
+            tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+            return -1;
+        }
+        int total_sectors = FTL_GetSectorCount();
+        if (total_sectors <= FLASH_FTL_DATA_SECTOR) {
+            tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+            return -1;
+        }
+        uint32_t max_lba = (uint32_t)(total_sectors - FLASH_FTL_DATA_SECTOR);
+        if (lba >= max_lba) {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+            return -1;
+        }
+
+        if (offset == 0U && bufsize == MSC_SYS_BLOCK_SIZE) {
+            if (FTL_ReadSector(FLASH_FTL_DATA_SECTOR + lba, 1, (uint8_t *)buffer) != 0) {
+                tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
+                return -1;
+            }
+        } else if (offset < MSC_SYS_BLOCK_SIZE && bufsize <= (MSC_SYS_BLOCK_SIZE - offset)) {
+            uint8_t *bounce = pvPortMalloc(MSC_SYS_BLOCK_SIZE);
+            if (bounce == NULL) {
+                tud_msc_set_sense(lun, SCSI_SENSE_HARDWARE_ERROR, 0x00, 0x00);
+                return -1;
+            }
+            int rc = FTL_ReadSector(FLASH_FTL_DATA_SECTOR + lba, 1, bounce);
+            if (rc != 0) {
+                vPortFree(bounce);
+                tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
+                return -1;
+            }
+            memcpy(buffer, &bounce[offset], bufsize);
+            vPortFree(bounce);
+        } else {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x24, 0x00);
+            return -1;
+        }
+#else
+        if (lba >= 65536U || offset >= MSC_SYS_BLOCK_SIZE || bufsize > (MSC_SYS_BLOCK_SIZE - offset)) {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+            return -1;
+        }
+        if (MTD_ReadPhyPage(lba, offset, bufsize, buffer) < 0) {
+            tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
+            return -1;
+        }
+#endif
+    } break;
+
+    default:
+        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+        return -1;
+    }
+
+    return (int32_t)bufsize;
+}
+
+int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buffer, uint32_t bufsize) {
+    uint32_t mode = g_MSC_Configuration;
+    if (mode != MSC_CONF_SYS_DATA) {
+        return msc_read_blocks(mode, lun, lba, offset, buffer, bufsize);
+    }
+    if (!msc_begin_data_io(lun)) {
+        return -1;
+    }
+    int32_t ret = msc_read_blocks(mode, lun, lba, offset, buffer, bufsize);
+    msc_data_active = false;
+    return ret;
 }
 
 void parseCDCCommand(char *cmd);
 void MscSetCmd(char *cmd) {
     memset(MscCmdBuf, 0, sizeof(MscCmdBuf));
-    memcpy(MscCmdBuf, cmd, sizeof(MscCmdBuf));
-    //strcpy((char *)MscCmdBuf, cmd);
+    if (cmd != NULL) {
+        size_t len = strnlen(cmd, sizeof(MscCmdBuf) - 1U);
+        memcpy(MscCmdBuf, cmd, len);
+    }
 }
 
 // Callback invoked when received WRITE10 command.
 // Process data in buffer to disk's storage and return number of written bytes
 uint32_t last_lba = 0xFFFFFFFF;
-int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t bufsize) {
-    (void)lun;
-    //
-    //
-    //printf("WR:lba%d, off:%d, len:%d\n",lba, offset, bufsize);
-    switch (g_MSC_Configuration) {
-    case MSC_CONF_OSLOADER_EDB:
-
-        if (lba == 40) {
-            buffer[bufsize - 1] = 0;
-            if ((strlen((const char *)buffer) - 1) > 0) {
-                buffer[(uint32_t)((strlen((const char *)buffer) - 1))] = 0;
-            }
-            parseCDCCommand((char *)buffer);
-        }
-
-        if (binBuf != NULL) {
-            // 104 - 167
-            if ((lba >= 104) && (lba <= 167)) {
-                memcpy(&binBuf[512 * (lba - 104)], buffer, bufsize);
-            }
-        }
-        break;
-
-    case MSC_CONF_SYS_DATA:
-        //printf("WR:lba%d, off:%d, len:%d\n",lba, offset, bufsize);
-        //FTL_WriteSector(FLASH_FTL_DATA_SECTOR + lba, 1, buffer);
-        if(bufsize ==  2048)
-        {/*
-            if (last_lba != lba) {
-                FTL_ReadSector(FLASH_FTL_DATA_SECTOR + lba, 1, MSCWRBuf);
-                last_lba = lba;
-            }
-            uint8_t *addr = MSCWRBuf + offset;
-            memcpy(addr, buffer, bufsize);
-            if(offset == 1536)
-                FTL_WriteSector(FLASH_FTL_DATA_SECTOR + lba, 1, MSCWRBuf);
-                */
-            //MTD_WritePhyPage(lba, buffer);
-            
-            #ifndef RAW_FLASH_ACCESS
-            FTL_WriteSector(FLASH_FTL_DATA_SECTOR + lba, 1, buffer);
-            #else
-            MTD_WritePhyPage(lba, buffer);
-            #endif
-            
-        }else{
-            printf("RD:lba=%ld, off:%ld, len:%ld\n",lba, offset, bufsize);
-        }
-        break;
-
-    default:
-        break;
+static int32_t msc_write_blocks(uint32_t mode, uint8_t lun, uint32_t lba, uint32_t offset,
+                                uint8_t *buffer, uint32_t bufsize) {
+    if (buffer == NULL) {
+        tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x24, 0x00);
+        return -1;
+    }
+    if (bufsize == 0U) {
+        return 0;
     }
 
-    /*
-      uint8_t *addr = MSCWRBuf + offset;
-      memcpy(addr, buffer, bufsize);
-      FTL_WriteSector(lba, MSCWRBuf);
-    */
+    switch (mode) {
+    case MSC_CONF_OSLOADER_EDB: {
+        if (!usb_maintenance_enabled()) {
+            tud_msc_set_sense(lun, SCSI_SENSE_DATA_PROTECT, 0x27, 0x00);
+            return -1;
+        }
+        if (lba >= MSC_EDB_BLOCK_COUNT || offset > MSC_EDB_TOTAL_BYTES || bufsize > MSC_EDB_TOTAL_BYTES) {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+            return -1;
+        }
+        uint32_t start_pos = lba * MSC_EDB_BLOCK_SIZE + offset;
+        if (start_pos >= MSC_EDB_TOTAL_BYTES || bufsize > (MSC_EDB_TOTAL_BYTES - start_pos)) {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+            return -1;
+        }
 
-    // MTD_WritePhyPage(lba, buffer);
+        if (lba == 40U && offset == 0U) {
+            size_t len = strnlen((const char *)buffer, bufsize - 1U);
+            while (len > 0U && (buffer[len - 1U] == '\n' || buffer[len - 1U] == '\r')) {
+                --len;
+            }
+            buffer[len] = '\0';
+            parseCDCCommand((char *)buffer);
+        } else if (lba >= 104U && lba <= 167U) {
+            if (binBuf != NULL) {
+                uint32_t byte_off = MSC_EDB_BLOCK_SIZE * (lba - 104U) + offset;
+                if (byte_off < CDC_BINMODE_BUFSIZE && bufsize <= (CDC_BINMODE_BUFSIZE - byte_off)) {
+                    memcpy(&binBuf[byte_off], buffer, bufsize);
+                } else {
+                    tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+                    return -1;
+                }
+            }
+        }
+    } break;
 
-    // FTL_WriteSector(MSCpartStartSector + lba, 1, buffer);
+    case MSC_CONF_SYS_DATA: {
+#ifndef RAW_FLASH_ACCESS
+        if (!FTL_inited()) {
+            tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+            return -1;
+        }
+        int total_sectors = FTL_GetSectorCount();
+        if (total_sectors <= FLASH_FTL_DATA_SECTOR) {
+            tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+            return -1;
+        }
+        uint32_t max_lba = (uint32_t)(total_sectors - FLASH_FTL_DATA_SECTOR);
+        if (lba >= max_lba) {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+            return -1;
+        }
 
-    return bufsize;
+        if (offset == 0U && bufsize == MSC_SYS_BLOCK_SIZE) {
+            if (FTL_WriteSector(FLASH_FTL_DATA_SECTOR + lba, 1, buffer) != 0) {
+                tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);
+                return -1;
+            }
+        } else if (offset < MSC_SYS_BLOCK_SIZE && bufsize <= (MSC_SYS_BLOCK_SIZE - offset)) {
+            uint8_t *bounce = pvPortMalloc(MSC_SYS_BLOCK_SIZE);
+            if (bounce == NULL) {
+                tud_msc_set_sense(lun, SCSI_SENSE_HARDWARE_ERROR, 0x00, 0x00);
+                return -1;
+            }
+            if (FTL_ReadSector(FLASH_FTL_DATA_SECTOR + lba, 1, bounce) != 0) {
+                vPortFree(bounce);
+                tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
+                return -1;
+            }
+            memcpy(&bounce[offset], buffer, bufsize);
+            int rc = FTL_WriteSector(FLASH_FTL_DATA_SECTOR + lba, 1, bounce);
+            vPortFree(bounce);
+            if (rc != 0) {
+                tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);
+                return -1;
+            }
+        } else {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x24, 0x00);
+            return -1;
+        }
+#else
+        if (lba >= 65536U || offset != 0U || bufsize != MSC_SYS_BLOCK_SIZE) {
+            tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+            return -1;
+        }
+        if (MTD_WritePhyPage(lba, buffer) != 0) {
+            tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);
+            return -1;
+        }
+#endif
+    } break;
+
+    default:
+        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x00);
+        return -1;
+    }
+
+    return (int32_t)bufsize;
+}
+
+int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t bufsize) {
+    uint32_t mode = g_MSC_Configuration;
+    if (mode != MSC_CONF_SYS_DATA) {
+        return msc_write_blocks(mode, lun, lba, offset, buffer, bufsize);
+    }
+    if (!msc_begin_data_io(lun)) {
+        return -1;
+    }
+    int32_t ret = msc_write_blocks(mode, lun, lba, offset, buffer, bufsize);
+    msc_data_active = false;
+    return ret;
 }
 
 // Callback invoked when received an SCSI command not in built-in list below
 // - READ_CAPACITY10, READ_FORMAT_CAPACITY, INQUIRY, MODE_SENSE6, REQUEST_SENSE
 // - READ10 and WRITE10 has their own callbacks
 int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const scsi_cmd[16], void *buffer, uint16_t bufsize) {
-    // read10 & write10 has their own callback and MUST not be handled here
-
-    void const *response = NULL;
-    uint16_t resplen = 0;
-
-    // most scsi handled is input
-    bool in_xfer = true;
+    (void)buffer;
+    (void)bufsize;
 
     switch (scsi_cmd[0]) {
     case SCSI_CMD_PREVENT_ALLOW_MEDIUM_REMOVAL:
-        // Host is about to read/write etc ... better not to disconnect disk
-        resplen = 0;
-        break;
+        return 0;
+
+    case SCSI_CMD_SYNCHRONIZE_CACHE_10:
+        return sync_msc_data(lun) ? 0 : -1;
 
     default:
-        // Set Sense = Invalid Command Operation
         tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00);
-
-        // negative means error -> tinyusb could stall and/or response with failed status
-        resplen = -1;
-        break;
+        return -1;
     }
-
-    // return resplen must not larger than bufsize
-    if (resplen > bufsize)
-        resplen = bufsize;
-
-    if (response && (resplen > 0)) {
-        if (in_xfer) {
-            memcpy(buffer, response, resplen);
-        } else {
-            // SCSI output
-        }
-    }
-
-    return resplen;
 }
 
 #endif

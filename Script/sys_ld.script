@@ -1,40 +1,45 @@
+/* Reserve 0x02000000..0x02006FFF (28 KB) for Giac fixed small-object slabs:
+ *   0x02000000..0x02000FFF (4 KB)  : giac::tab16 (ALLOC16=256 * 16B)
+ *   0x02001000..0x02003FFF (12 KB) : giac::tab24 (ALLOC24=512 * 24B)
+ *   0x02004000..0x02006FFF (12 KB) : giac::tab48 (ALLOC48=256 * 48B)
+ * (Legacy 4 KB screen_1bpp reclaimed after removing legacy KhiCAS UI.)
+ */
 MEMORY
 {
-  vmRAM    (rwx) : ORIGIN = 0x02004000, LENGTH = 200K
-  vmROM    (rx ) : ORIGIN = 0x00100000, LENGTH = 6M
+  vmRAM    (rwx) : ORIGIN = 0x02007000, LENGTH = 308K
+  vmROM    (rx ) : ORIGIN = 0x00100000, LENGTH = 4M
 }
 
 OUTPUT_ARCH(arm)
 ENTRY(_init)
 
+/* Raw images use section load addresses. Device access is set by the MMU. */
+PHDRS
+{
+	code PT_LOAD FLAGS(5);
+	ram PT_LOAD FLAGS(6);
+	zero PT_LOAD FLAGS(6);
+}
+
 SECTIONS
 {
 
 	.init.text :
-	{ 
-		*(.init)
-
-	} >vmROM
+	{
+		KEEP(*(.init))
+	} >vmROM :code
 
 	.sysinfo.data :
-	{ 
-		*(.sysinfo.data)
-
+	{
+		KEEP(*(.sysinfo .sysinfo.* .sysinfo.data))
 	} >vmROM
 
-/*
-  	.dtors          :
-  	{
-    	KEEP (*(SORT(.dtors.*)))
-    	KEEP (*(.dtors))
-  	} >vmROM
-*/
 	.init.data :
 	{
-		*(.init.data)
+		KEEP(*(.init.data))
 	} >vmROM
-	
- 	.fini_array    :
+
+	.fini_array :
  	{
  	  PROVIDE (__fini_array_start = .);
  	  KEEP (*(SORT_BY_INIT_PRIORITY(.fini_array.*) SORT_BY_INIT_PRIORITY(.dtors.*)))
@@ -42,74 +47,149 @@ SECTIONS
  	  PROVIDE (__fini_array_end = .);
  	} >vmROM
 
-  	.ctors          :
+	.ctors :
   	{
 		PROVIDE(__ctors_start__ = .);
-		
 		KEEP (*(SORT(.init_array.*)))
 		KEEP (*(.init_array))
-		PROVIDE(__ctors_end__ = .);	
-		  
+		PROVIDE(__ctors_end__ = .);
   	} >vmROM
 
 	. = ALIGN(4);
-	.text :	
+	.text :
 	{
-		*(.text)
+		/* Tier 1 (pinned first 16 KB of VROM): IRQ/SWI, FreeRTOS, LLAPI, malloc lock, libgcc soft-float */
+		*sys_startup.S.obj(.text .text.*)
+		*SysIRQ.c.obj(.text .text.*)
+		*port.c.obj(.text .text.*)
+		*portISR.c.obj(.text .text.*)
+		*sys_llapi.c.obj(.text .text.*)
+		*tasks.c.obj(.text .text.*)
+		*queue.c.obj(.text .text.*)
+		*list.c.obj(.text .text.*)
+		*memMang.c.obj(.text .text.*)
+		*newlib_stub.c.obj(.text .text.*)
+		*libgcc.a:*(.text .text.*)
+		/* Keep ARM/Thumb interwork veneers inside Tier 1 (pinned first 16 KB VROM) */
+		*(.glue_7 .glue_7t)
+		*(.vfp11_veneer .v4_bx)
+
+		/* Hot Giac value operations cross translation units, including weak
+		 * copies in CalcEngine. Collect them before object-wide selectors.
+		 * Keep the much larger arithmetic/lexer bodies out of this group. */
+		*(.text._ZN4giac3genD* .text._ZN4giac3genC?ERKS0_ .text._ZN4giac3genaSERKS0_*)
+		*(.text._ZN4giac*delete* .text._ZN4giacL9allocfast* .text._ZN4giac*new_ref_*)
+		*(.text._ZN4giac9control_c* .text.back_key_pressed)
+		*(.text._ZNK4giac18unary_function_ptr* .text._ZNK4giac3gen17is_symb_of_sommet*)
+		*(.text._ZN4giac*is_exactly_zero* .text._ZN4giac*is_undef* .text._ZN4giac*is_one*)
+		*(.text._ZN4giac*equalposcomp* .text._ZN4giac*addtolvar* .text._ZN4giac4lvar*)
+		*(.text._ZNKSt8imvectorIN4giac3genEE* .text._ZNSt8imvectorIN4giac3genEE*)
+
+		/* Tier 2 (hot UI, Calc, 2D typesetter, ARM -O2 tommath, C/math/C++ runtime) */
+		*UICore.cpp.obj(.text .text.*)
+		*CalcApp.cpp.obj(.text .text.*)
+		*CalcPretty.cpp.obj(.text .text.*)
+		*CalcEngine.cpp.obj(.text .text.*)
+		*CasStubs.cpp.obj(.text .text.*)
+		*ui_hanzi12.c.obj(.text .text.*)
+		*libtommath_hp39.a:*(.text .text.*)
+		*libm.a:*(.text .text.*)
+		*libc_nano.a:*(.text .text.*)
+		*libstdc++_nano.a:*(.text .text.*)
+
+		/* Tier 3 (compact Thumb -Os core Giac parser/evaluator/printer before cold Giac modules) */
+		*input_parser.cc.obj(.text .text.*)
+		*gen.cc.obj(.text .text.*)
+		*input_lexer.cc.obj(.text .text.*)
+		*global.cc.obj(.text .text.*)
+		*identificateur.cc.obj(.text .text.*)
+		*symbolic.cc.obj(.text .text.*)
+		*unary.cc.obj(.text .text.*)
+		*vecteur.cc.obj(.text .text.*)
+		*sym2poly.cc.obj(.text .text.*)
+		*gausspol.cc.obj(.text .text.*)
+		*modpoly.cc.obj(.text .text.*)
+		*subst.cc.obj(.text .text.*)
+		*index.cc.obj(.text .text.*)
+		*usual.cc.obj(.text .text.*)
+
+		*(.text .text.* .gnu.linkonce.t.*)
 	} >vmROM
 
 	. = ALIGN(8);
-	.rodata : 
+	.rodata :
 	{
 		. = ALIGN(4);
-		*(.rodata) 
+		/* Frequently dereferenced operator pointers and their backing aliases. */
+		*(.rodata._ZN4giac*at_plusE .rodata._ZN4giac*at_prodE .rodata._ZN4giac*at_powE)
+		*(.rodata._ZN4giac*at_negE .rodata._ZN4giac*at_invE .rodata._ZN4giac*at_programE)
+		*(.rodata._ZN4giac*at_sqrtE .rodata._ZN4giac*at_stoE .rodata._ZN4giac*at_equalE)
+		*(.rodata._ZN4giac*plus_one* .rodata._ZN4giac*minus_one* .rodata._ZN4giac*undefE)
+		*(.rodata._ZN4giac*at_expE .rodata._ZN4giac*at_lnE .rodata._ZN4giac*at_absE)
+		*(.rodata._ZN4giac*at_sinE .rodata._ZN4giac*at_cosE .rodata._ZN4giac*at_tanE)
+		*(.rodata._ZN4giac*at_integrateE .rodata._ZN4giac*at_intE .rodata._ZN4giac*at_diffE)
+		*(.rodata._ZN4giac*at_ofE .rodata._ZN4giac*at_quoteE .rodata._ZN4giac*at_ansE)
+		*(.rodata._ZN4giac*at_pointE .rodata._ZN4giac*at_pntE .rodata._ZN4giac*at_normalE)
+		*(.rodata._ZN4giac*at_regroupE .rodata._ZN4giac*at_simplifyE .rodata._ZN4giac*at_factorE)
+		*(.rodata._ZN4giac*at_expandE .rodata._ZN4giac*at_solveE .rodata._ZN4giac*at_limitE)
+		*(.rodata._ZN4giac*zeroE .rodata._ZN4giac*cst_pi* .rodata._ZN4giac*ref_x38* .rodata._ZN4giac*sqrt*_symb*)
+		*vgafont.c.obj(.rodata .rodata.*)
+		*ui_hanzi12.c.obj(.rodata .rodata.*)
+		*CalcPretty.cpp.obj(.rodata .rodata.*)
+		*CalcCatalog.cpp.obj(.rodata .rodata.*)
+		*(.rodata .rodata.* .gnu.linkonce.r.*)
+		. = ALIGN(4);
 		fonts_hzk_start = .;
-		INCLUDE "../../fonts/fonts_hzk16s.ld"
+		INCLUDE "fonts_hzk16s.ld"
 		fonts_hzk_end = .;
 	} >vmROM
 
 	.ARM.extab :
-    {
-        *(.ARM.extab* .gnu.linkonce.armextab.*)
-    } >vmROM
-
-	.ARM.exidx : {
-	    __exidx_start = .;
-	    *(.ARM.exidx* .gnu.linkonce.armexidx.*)
-	    __exidx_end = .;
+	{
+		*(.ARM.extab* .gnu.linkonce.armextab.*)
 	} >vmROM
 
-	__init_data = .;
-	.data : 
+	.ARM.exidx :
+	{
+		__exidx_start = .;
+		*(.ARM.exidx* .gnu.linkonce.armexidx.*)
+		__exidx_end = .;
+	} >vmROM
+
+	.data :
 	{
 		. = ALIGN(4);
 		__data_start = .;
-		*(.data .data.*)
-		*(.gnu.linkonce.d.*)
+		*(.data .data.* .gnu.linkonce.d.*)
 		CONSTRUCTORS
 		. = ALIGN(4);
 		__data_end = .;
-	} >vmRAM AT >vmROM
+	} >vmRAM AT >vmROM :ram
+
+	__init_data = LOADADDR(.data);
+
 	. = ALIGN(8);
-    .bss : {
+	.bss (NOLOAD) : AT(ADDR(.bss))
+	{
 		. = ALIGN(8);
-        _sbss = .;
-        *(.bss .bss.*)
-        *(.gnu.linkonce.b.*)
-        *(COMMON)
-        . = ALIGN(8);
-        _ebss = .;
-    } > vmRAM
-	. = ALIGN(4);
-	.sys_stack : {
+		_sbss = .;
+		*(.bss .bss.* .gnu.linkonce.b.*)
+		*(COMMON)
+		. = ALIGN(8);
+		_ebss = .;
+	} > vmRAM :zero
+
+	. = ALIGN(8);
+	.sys_stack (NOLOAD) : AT(ADDR(.sys_stack))
+	{
 		. = . + 0x1000;
-		. = ALIGN(4);
+		. = ALIGN(8);
 		SYSTEM_STACK = .;
-	} > vmRAM
-	.heap : {
+	} > vmRAM :zero
+
+	.heap (NOLOAD) : AT(ADDR(.heap))
+	{
 		. = ALIGN(16);
 		__HEAP_START = .;
-	} > vmRAM
-	
-
+	} > vmRAM :zero
 }

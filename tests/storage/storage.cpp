@@ -1,0 +1,204 @@
+#include "CalcStorage.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+
+using std::string;
+static const CalcStoragePaths paths{"p", "a", "t"};
+static std::map<char, string> disk;
+static int handles;
+static size_t reads, bytes, opens, creates;
+static int failAt, calls;
+static size_t writeBudget = SIZE_MAX;
+static bool shortRead;
+
+static void reset(int failure = 0) {
+    assert(!handles);
+    reads = bytes = opens = creates = calls = 0;
+    failAt = failure;
+    writeBudget = SIZE_MAX;
+    shortRead = false;
+}
+
+static bool fail() { return ++calls == failAt; }
+
+FRESULT f_open(FIL *file, const TCHAR *name, BYTE mode) {
+    ++opens;
+    if (fail()) return FR_DISK_ERR;
+    if (mode == FA_READ) {
+        if (!disk.count(*name)) return FR_NO_FILE;
+    } else {
+        assert(mode == (FA_CREATE_ALWAYS | FA_WRITE));
+        assert(!handles);
+        ++creates;
+        disk[*name].clear();
+    }
+    ++handles;
+    *file = {};
+    file->flag = mode;
+    file->clust = *name;
+    file->obj.objsize = disk[*name].size();
+    return FR_OK;
+}
+
+FRESULT f_read(FIL *file, void *buf, UINT count, UINT *read) {
+    assert(file->flag == FA_READ);
+    const string &data = disk.at(file->clust);
+    *read = std::min<size_t>(count, data.size() - file->fptr);
+    if (fail()) {
+        if (!shortRead) return FR_DISK_ERR;
+        --*read;
+    }
+    memcpy(buf, data.data() + file->fptr, *read);
+    file->fptr += *read;
+    ++reads;
+    bytes += *read;
+    return FR_OK;
+}
+
+FRESULT f_lseek(FIL *file, FSIZE_t offset) {
+    if (fail()) return FR_DISK_ERR;
+    assert(offset <= f_size(file));
+    file->fptr = offset;
+    return FR_OK;
+}
+
+FRESULT f_write(FIL *file, const void *buf, UINT count, UINT *written) {
+    assert(file->flag & FA_WRITE);
+    if (fail()) return FR_DISK_ERR;
+    *written = std::min<size_t>(count, writeBudget);
+    writeBudget -= *written;
+    disk.at(file->clust).append(static_cast<const char *>(buf), *written);
+    return FR_OK;
+}
+
+FRESULT f_sync(FIL *) { return fail() ? FR_DISK_ERR : FR_OK; }
+
+FRESULT f_close(FIL *file) {
+    assert(file->flag && handles);
+    file->flag = 0;
+    --handles;
+    return fail() ? FR_DISK_ERR : FR_OK;
+}
+
+// Independent bitwise CRC reference for the existing on-disk format.
+static string snapshot(unsigned generation, const string &data) {
+    char header[26];
+    snprintf(header, sizeof header, "#Calc1 %08x ", generation);
+    uint32_t crc = UINT32_MAX;
+    for (unsigned char c : string(header) + data) {
+        crc ^= c;
+        for (int n = 0; n < 8; ++n) crc = (crc >> 1) ^ (crc & 1 ? 0xedb88320U : 0);
+    }
+    snprintf(header + 16, 10, "%08x\n", ~crc);
+    return header + data;
+}
+
+static bool save(const string &data) {
+    FIL f{};
+    return calcStorageSave(&f, paths, data.data(), data.size(), 4096);
+}
+
+static void expect(const string &data) {
+    FIL f{};
+    assert(calcStorageOpen(&f, paths, 4096));
+    assert(disk.at(f.clust).substr(f.fptr) == data);
+    assert(f_close(&f) == FR_OK);
+    assert(!handles);
+}
+
+int main() {
+    FIL f{};
+    assert(!calcStorageOpen(&f, paths, 4096));
+    disk['t'] = "legacy temporary";
+    expect(disk.at('t'));
+    disk['p'] = "legacy primary";
+    expect(disk.at('p'));
+    assert(save("") && disk.at('a') == snapshot(1, "") && disk.at('p') == "legacy primary");
+    expect("");
+    assert(!save(string(4097, 'x')));
+
+    const string old(4096, 'x'), current(4096, '\xff');
+    for (bool alt : {false, true}) {
+        const char active = alt ? 'a' : 'p', inactive = alt ? 'p' : 'a';
+        disk = {{active, snapshot(0, current)}, {inactive, snapshot(UINT32_MAX, old)}};
+        reset();
+        expect(current);
+        printf("open %c: %zu opens, %zu reads, %zu bytes\n", active, opens, reads, bytes);
+        assert(opens == 2 && bytes == 4146);
+        reset();
+        assert(save(current) && !creates && bytes == 4146);
+        reset();
+        assert(save(old) && creates == 1 && bytes == 4146);
+        assert(disk.at(inactive) == snapshot(1, old));
+        printf("save %c: %zu opens, %zu reads, %zu bytes\n", inactive, opens, reads, bytes);
+        disk.at(inactive).back() ^= 1;
+        reset();
+        expect(current);
+        assert(bytes == 8242);
+        assert(save(old) && disk.at(inactive) == snapshot(1, old));
+    }
+
+    for (unsigned generation : {7U, 0x80000007U}) {
+        disk = {{'p', snapshot(7, old)}, {'a', snapshot(generation, current)}};
+        expect(old);
+    }
+
+    disk = {{'p', snapshot(1, old)}, {'a', snapshot(2, current)}};
+    reset(5); // First payload read of the alternate slot fails.
+    expect(old);
+    reset(2); // Primary header read fails.
+    expect(current);
+    reset();
+    expect(current);
+    const int seekCall = calls - 1; // Last call in expect() is the caller's close.
+    reset(seekCall);
+    assert(!calcStorageOpen(&f, paths, 4096));
+    reset();
+    disk.at('a')[14] = '3'; // Syntactically valid generation, stale CRC.
+    expect(old);
+    disk.at('a')[14] = 'g';
+    expect(old);
+    disk.at('p') = "#Calc1 ";
+    assert(!calcStorageOpen(&f, paths, 4096));
+    disk.at('p') = snapshot(3, old + "x");
+    assert(!calcStorageOpen(&f, paths, 4096));
+
+    const string next(300, 'z');
+    for (bool corrupt : {false, true}) {
+        disk = {{'p', snapshot(1, old)}, {'a', snapshot(2, current)}};
+        if (corrupt) disk.at('a').back() ^= 1;
+        const auto before = disk;
+        const char active = corrupt ? 'p' : 'a';
+        reset();
+        assert(save(next));
+        const int count = calls;
+        for (int i = 1; i <= count; ++i) {
+            reset(i);
+            disk = before;
+            assert(!save(next));
+            assert(disk.at(active) == before.at(active));
+            if (!creates) assert(disk == before);
+        }
+        for (int i : {2, 4, 5, 36}) {
+            reset(i);
+            shortRead = true;
+            disk = before;
+            assert(!save(next) && disk == before);
+        }
+        for (size_t cut = 0; cut < 25 + next.size(); ++cut) {
+            reset();
+            disk = before;
+            writeBudget = cut;
+            assert(!save(next));
+            assert(disk.at(active) == before.at(active));
+            expect(corrupt ? old : current);
+        }
+    }
+    reset();
+    puts("storage OK");
+}

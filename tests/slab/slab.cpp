@@ -1,0 +1,69 @@
+// g++ -std=c++11 -O2 -fsanitize=address,undefined tests/slab/slab.cpp -o /tmp/test-slab && /tmp/test-slab
+#include <cassert>
+#include <cstdlib>
+#include <new>
+#include <random>
+#include <set>
+
+struct four_int { unsigned data[4]; };
+struct six_int { unsigned data[6]; };
+struct twelve_int { unsigned data[12]; };
+#define HP39
+#include "../../Libs/src/khicas/gen_slab.h"
+
+template<class T, size_t N>
+void exercise(T (&pool)[N], size_t request){
+  const size_t total=freeslotmem();
+  std::set<unsigned> holes;
+  for (unsigned i=0;i<N;++i){
+    assert(allocfast(request)==pool+i);
+    assert(freeslotmem()==total-(i+1)*sizeof(T));
+  }
+  void * overflow=allocfast(request);
+  assert(overflow && freeslotmem()==total-N*sizeof(T));
+  deletefast(overflow);
+  deletefast(reinterpret_cast<char *>(pool)+1);
+  assert(freeslotmem()==total-N*sizeof(T));
+
+  std::mt19937 random(123);
+  for (unsigned n=0;n<50000;++n){
+    const unsigned i=random()%N;
+    if (holes.empty() || (random()&1)){
+      if (!holes.insert(i).second)
+        continue;
+      pool[i].data[0]=42;
+      deletefast(pool+i);
+      assert(pool[i].data[0]==(sizeof(T)==24 ? 42u : 0u));
+    } else {
+      assert(allocfast(request)==pool+*holes.begin());
+      holes.erase(holes.begin());
+    }
+    assert(freeslotmem()==total-(N-holes.size())*sizeof(T));
+  }
+  for (unsigned i=0;i<N;++i)
+    if (!holes.count(i))
+      deletefast(pool+i);
+  assert(freeslotmem()==total);
+}
+
+int main(){
+  deletefast(nullptr);
+  assert(freeslotmem()==28672);
+  for (unsigned size : {16,24,32,48,64})
+    deletefast(allocfast(size));
+  static four_int a[256];
+  static six_int b[512];
+  static twelve_int c[256];
+  tab16=a;
+  tab24=b;
+  tab48=c;
+  exercise(a,16);
+  exercise(b,24);
+  exercise(c,48);
+  exercise(c,32);
+  assert(allocfast(32)==c);
+  assert(allocfast(48)==c+1);
+  deletefast(c);
+  deletefast(c+1);
+  assert(freeslotmem()==28672);
+}

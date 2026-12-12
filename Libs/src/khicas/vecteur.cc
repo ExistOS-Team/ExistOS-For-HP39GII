@@ -1,5 +1,8 @@
 // -*- mode:C++ ; compile-command: "g++ -I. -I.. -I../include -g -c vecteur.cc -fno-strict-aliasing -DGIAC_GENERIC_CONSTANTS -DHAVE_CONFIG_H -DIN_GIAC" -*-
 #include "giacPCH.h"
+#ifdef HP39
+#include "small_rref.h"
+#endif
 /*
  *  Copyright (C) 2000,14 B. Parisse, Institut Fourier, 38402 St Martin d'Heres
  *
@@ -2659,7 +2662,10 @@ namespace giac {
 #else // HAVE_LIBMPFR
     int nbits=45;
     rprec = 37;
-    vecteur v_accurate(*evalf_double(v,1,contextptr)._VECTptr);
+    gen v_ev=evalf_double(v,1,contextptr);
+    if (v_ev.type!=_VECT || is_undef(v_ev))
+      return vecteur(1,is_undef(v_ev)?v_ev:gensizeerr(contextptr));
+    vecteur v_accurate(*v_ev._VECTptr);
     if (crystalball.empty()){
       in_proot(v,eps,rprec,crystalball,true,contextptr);
       // CERR << crystalball << '\n';
@@ -2674,6 +2680,11 @@ namespace giac {
     gen r,vr,dr;
     vecteur cur_v(v_accurate),dcur_v(dv_accurate),new_v;
     for (int i=0;;++i,eps*=1.1){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+	return res;
       if (cur_v.size()<2)
 	return res;
       // gen scale=linfnorm(cur_v);
@@ -2682,8 +2693,12 @@ namespace giac {
 	r=crystalball.back();
 	crystalball.pop_back();
       }
-      else
-	r=a_root(*evalf_double(cur_v,1,contextptr)._VECTptr,0,eps); // ok
+      else {
+	gen curv_ev=evalf_double(cur_v,1,contextptr);
+	if (curv_ev.type!=_VECT || is_undef(curv_ev))
+	  return res;
+	r=a_root(*curv_ev._VECTptr,0,eps); // ok
+      }
       if (debug_infolevel)
 	CERR << "Approx float root " << r << '\n';
       if (is_undef(r))
@@ -2695,6 +2710,11 @@ namespace giac {
       oldval=horner(cur_v,r);
       int vsize2=vsize*(1+nbits/48);
       for (;j<SOLVER_MAX_ITERATE*vsize2;j++){
+#ifdef TIMEOUT
+	control_c();
+#endif
+	if (ctrl_c || interrupted)
+	  return res;
 	if (!(j%vsize2)){
 	  if (is_zero(im(r,contextptr),contextptr))
 	    r=r*accurate_evalf(gen(1.,1e-2),nbits);
@@ -2724,6 +2744,11 @@ namespace giac {
 	}
       }
       for (j=0;j<vsize;j++){
+#ifdef TIMEOUT
+	control_c();
+#endif
+	if (ctrl_c || interrupted)
+	  return res;
 	dr=horner(v_accurate,r)/horner(dv_accurate,r);
 	r=r-dr;
 	if (is_zero(dr) || is_positive(-rprec-ln(abs(dr,contextptr)/abs(r,contextptr),contextptr)/std::log(2.0),contextptr))
@@ -2742,7 +2767,10 @@ namespace giac {
 	}	
 	vr=horner(cur_v,r,0,new_v);
 	horner(new_v,conj(r,contextptr),0,cur_v); // ok
-	cur_v=*(re(cur_v,contextptr)._VECTptr); // ok
+	gen cur_re=re(cur_v,contextptr);
+	if (cur_re.type!=_VECT)
+	  return res;
+	cur_v=*cur_re._VECTptr; // ok
       }
       else {
 	if (add_conjugate)
@@ -3108,6 +3136,13 @@ namespace giac {
       mpz_t tmpz;
       mpz_init(tmpz);
       for (;it!=itend;++it){
+#ifdef TIMEOUT
+	control_c();
+#endif
+	if (ctrl_c || interrupted){
+	  mpz_clear(tmpz);
+	  return;
+	}
 	if (it->type==_VECT){
 	  vecteur temp;
 	  divvecteur(*it->_VECTptr,a,*it->_VECTptr);
@@ -4964,10 +4999,10 @@ namespace giac {
 
   gen exact_div(const gen & a,const gen & b){
     if (a.type==_POLY && b.type==_POLY){
-      polynome *quoptr=new polynome, rem;
-      if (!divrem1(*a._POLYptr,*b._POLYptr,*quoptr,rem,2)) 
+      polynome quo, rem;
+      if (!divrem1(*a._POLYptr,*b._POLYptr,quo,rem,2))
 	CERR << "bad quo("+a.print()+","+b.print()+")" << '\n';
-      gen res= *quoptr;
+      gen res= quo;
       // if (!is_zero(a-b*res))
       //	CERR << "Bad division" << '\n';
       return res;
@@ -6272,8 +6307,13 @@ namespace giac {
     int n=int(m.size());
     M.clear();
     M.reserve(n);
-    for (int i=0;i<n;++i)
+    for (int i=0;i<n;++i){
+      if (m[i].type!=_VECT){
+        M.clear();
+        return;
+      }
       M.push_back(*m[i]._VECTptr);
+    }
   }
 
   void std_matrix_gen2matrice(const std_matrix<gen> & M,matrice & m){
@@ -6841,21 +6881,182 @@ namespace giac {
   } // end modular/padic algorithm
 #endif // GIAC_HAS_STO_38
 
+  static int igcd_pos(int a, int b){
+    while (b){
+      int t=a%b;
+      a=b;
+      b=t;
+    }
+    return a;
+  }
+
+  // Extract positive integer radicand n > 1 from sqrt(n) or n^(1/2); return 0 otherwise.
+  static int extract_int_sqrt_radicand(const gen & g){
+    if (g.type!=_SYMB)
+      return 0;
+    if (g._SYMBptr->sommet==at_pow && g._SYMBptr->feuille.type==_VECT &&
+        g._SYMBptr->feuille._VECTptr->size()==2){
+      const gen & base=g._SYMBptr->feuille._VECTptr->front();
+      const gen & exp=g._SYMBptr->feuille._VECTptr->back();
+      if (base.type==_INT_ && base.val>1 &&
+          exp.type==_FRAC && exp._FRACptr->num==1 && exp._FRACptr->den==2)
+        return base.val;
+    }
+    if (g._SYMBptr->sommet==at_sqrt && g._SYMBptr->feuille.type==_INT_ &&
+        g._SYMBptr->feuille.val>1)
+      return g._SYMBptr->feuille.val;
+    return 0;
+  }
+
+  // Factor shared integer square roots along a pairwise-GCD coprime basis
+  // so sqrt(2),sqrt(3),sqrt(6) share {2,3} without splitting single roots like sqrt(6) alone.
+  static void factor_shared_int_sqrts(vecteur & res,vecteur & lv,GIAC_CONTEXT){
+    vecteur lvf=lvar(res);
+    if (lvf.size()<2)
+      return;
+    vector<int> vals;
+    for (size_t i=0;i<lvf.size();++i){
+      int v=extract_int_sqrt_radicand(lvf[i]);
+      if (v<=1) continue;
+      bool seen=false;
+      for (size_t j=0;j<vals.size();++j){
+        if (vals[j]==v){ seen=true; break; }
+      }
+      if (!seen) vals.push_back(v);
+    }
+    if (vals.size()<2)
+      return;
+    vector<int> q;
+    for (size_t i=0;i<vals.size();++i){
+      int n=vals[i];
+      for (int d=2; d<=46340 && d*d<=n; ++d){
+        while (n%(d*d)==0)
+          n/=(d*d);
+      }
+      if (n>1) q.push_back(n);
+    }
+    vector<int> basis;
+    while (!q.empty()){
+      int x=q.back();
+      q.pop_back();
+      if (x<=1) continue;
+      bool split=false;
+      for (size_t i=0;i<basis.size();++i){
+        int b=basis[i];
+        int g=igcd_pos(x,b);
+        if (g>1){
+          if (g==b && x==b){ split=true; break; }
+          basis.erase(basis.begin()+i);
+          if (b/g>1) q.push_back(b/g);
+          q.push_back(g);
+          if (x/g>1) q.push_back(x/g);
+          split=true;
+          break;
+        }
+      }
+      if (!split)
+        basis.push_back(x);
+    }
+    vecteur olds, news;
+    for (size_t i=0;i<lvf.size();++i){
+      int n=extract_int_sqrt_radicand(lvf[i]);
+      if (n<=1) continue;
+      int coeff=1, rem=n, nparts=0;
+      gen prod_expr(1);
+      for (size_t j=0;j<basis.size();++j){
+        int p=basis[j], cnt=0;
+        while (rem%p==0){ rem/=p; ++cnt; }
+        for (int k=0;k<cnt/2;++k) coeff*=p;
+        if (cnt&1){
+          gen sr=pow(gen(p),fraction(1,2),contextptr);
+          prod_expr=(nparts==0)?sr:(prod_expr*sr);
+          ++nparts;
+        }
+      }
+      if (rem>1) continue;
+      gen replacement=(coeff>1)?(gen(coeff)*prod_expr):prod_expr;
+      if (replacement!=lvf[i]){
+        olds.push_back(lvf[i]);
+        news.push_back(replacement);
+      }
+    }
+    if (!olds.empty()){
+      gen sub=subst(gen(res),olds,news,false,contextptr);
+      if (sub.type==_VECT){
+        res=*sub._VECTptr;
+        lv=alg_lvar(res);
+      }
+    }
+  }
+
+  static int count_alg_vars(const gen & g){
+    vecteur lv=lvar(g);
+    int n_alg=0;
+    for (size_t i=0;i<lv.size();++i){
+      if (lv[i].is_symb_of_sommet(at_pow) || lv[i].is_symb_of_sommet(at_sqrt) ||
+          lv[i].is_symb_of_sommet(at_rootof))
+        ++n_alg;
+    }
+    return n_alg;
+  }
+
+  // Exact zero check for uncanonical symbolic entries (uses fast evalf filter first).
+  static bool rref_is_zero_pivot(const gen & g,bool check_sym_zero,GIAC_CONTEXT){
+    if (is_exactly_zero(g))
+      return true;
+    if (!check_sym_zero)
+      return false;
+    if (lidnt(g).empty()){
+      gen d=evalf_double(g,1,contextptr);
+      if (d.type==_DOUBLE_ && std::abs(d._DOUBLE_val)>1e-6)
+        return false;
+      if (d.type==_CPLX && d._CPLXptr->type==_DOUBLE_ && (d._CPLXptr+1)->type==_DOUBLE_){
+        double re=d._CPLXptr->_DOUBLE_val, im=(d._CPLXptr+1)->_DOUBLE_val;
+        if (re*re+im*im>1e-12)
+          return false;
+      }
+    }
+    if (is_zero(g,contextptr))
+      return true;
+    gen sg=simplifier(g,contextptr);
+    if (is_exactly_zero(sg) || (!is_undef(sg) && is_zero(sg,contextptr)))
+      return true;
+    if (count_alg_vars(sg)<=3){
+      gen ng=normal(sg,contextptr);
+      if (is_exactly_zero(ng) || (!is_undef(ng) && is_zero(ng,contextptr)))
+        return true;
+    }
+    return false;
+  }
+
   // find lvar after doing halftan/tsimplify
   void alg_lvar_halftan_tsimplify(vecteur & res,vecteur & lv,GIAC_CONTEXT){
     lv=alg_lvar(res);
+    factor_shared_int_sqrts(res,lv,contextptr);
     if (!lv.empty() && lv.front().type==_VECT && lv.front()._VECTptr->size()>1){
-      vecteur lw=*halftan(lv.front(),contextptr)._VECTptr;
-      if (lvar(lw).size()<lv.front()._VECTptr->size()){
-	res=*subst(gen(res),lv.front(),lw,false,contextptr)._VECTptr;
-	lv=alg_lvar(res);
+      gen hres=halftan(lv.front(),contextptr);
+      if (hres.type==_VECT){
+        vecteur lw=*hres._VECTptr;
+        if (lvar(lw).size()<lv.front()._VECTptr->size()){
+          gen sres=subst(gen(res),lv.front(),lw,false,contextptr);
+          if (sres.type==_VECT){
+            res=*sres._VECTptr;
+            lv=alg_lvar(res);
+          }
+        }
       }
       if (!lv.empty() && lv.front().type==_VECT && lv.front()._VECTptr->size()>1){
-	lw=*tsimplify(lv.front(),contextptr)._VECTptr;
-	if (lvar(lw).size()<lv.front()._VECTptr->size()){
-	  res=*subst(gen(res),lv.front(),lw,false,contextptr)._VECTptr;
-	  lv=alg_lvar(res);
-	}
+        gen tres=tsimplify(lv.front(),contextptr);
+        if (tres.type==_VECT){
+          vecteur lw=*tres._VECTptr;
+          if (lvar(lw).size()<lv.front()._VECTptr->size()){
+            gen sres=subst(gen(res),lv.front(),lw,false,contextptr);
+            if (sres.type==_VECT){
+              res=*sres._VECTptr;
+              lv=alg_lvar(res);
+            }
+          }
+        }
       }
     }
   }
@@ -6893,11 +7094,20 @@ namespace giac {
       pivotline=l;
       pivotcol=c;
       if (l<dont_swap_below){ // scan current line for the best pivot available
+	bool check_sym=!convert_internal && !num_mat;
+	if (check_sym && !is_exactly_zero(pivot) && rref_is_zero_pivot(pivot,true,contextptr)){
+	  pivot=0;
+	  M[l][c]=0;
+	}
 	for (int ctemp=c+1;ctemp<cmax;++ctemp){
 	  temp=M[l][ctemp];
 	  if (debug_infolevel>2)
 	    print_debug_info(temp);
-	  if (!is_exactly_zero(temp) && betterpivot(temp,pivot,num_mat,contextptr)){
+	  if (check_sym && !is_exactly_zero(temp) && rref_is_zero_pivot(temp,true,contextptr)){
+	    M[l][ctemp]=0;
+	    continue;
+	  }
+	  if (!is_exactly_zero(temp) && (is_exactly_zero(pivot) || betterpivot(temp,pivot,num_mat,contextptr))){
 	    pivot=temp;
 	    pivotcol=ctemp;
 	  }
@@ -6914,10 +7124,19 @@ namespace giac {
 	  }
 	}
 	else {
+	  bool check_sym=!convert_internal && !num_mat;
+	  if (check_sym && !is_exactly_zero(pivot) && rref_is_zero_pivot(pivot,true,contextptr)){
+	    pivot=0;
+	    M[l][c]=0;
+	  }
 	  for (int ltemp=l+1;ltemp<lmax;++ltemp){
 	    temp=M[ltemp][c];
 	    if (debug_infolevel>2)
 	      print_debug_info(temp);
+	    if (check_sym && !is_exactly_zero(temp) && rref_is_zero_pivot(temp,true,contextptr)){
+	      M[ltemp][c]=0;
+	      continue;
+	    }
 	    if (!is_exactly_zero(temp) && (is_exactly_zero(pivot) || betterpivot(temp,pivot,num_mat,contextptr)) ){
 	      pivot=temp;
 	      pivotline=ltemp;
@@ -6927,16 +7146,14 @@ namespace giac {
       }
       if (debug_infolevel>2)
 	CERR << '\n';
-      //COUT << "line " << l << " pivot " << pivot << '\n';
-      // check changed here and in remove_identity for m:=[[0.0005,0,0,-0.0005,0,0,0,1],[0,9.69696969697E-4+0.00125*i,0,-0.00125*i,-6.66666666667E-4,-3.0303030303E-4,0,0],[0,0,3.57142857143E-4-0.0025*i,0,0.0025*i,0,-3.57142857143E-4,0],[-0.0005,-0.00125*i,0,0.0005+0.00125*i,0,0,0,0],[0,-6.66666666667E-4,0.0025*i,0,6.66666666667E-4-0.0025*i,0,0,0],[0,-3.0303030303E-4,0,0,0,3.0303030303E-4-1.66666666667E-3*i,0,0],[0,0,-3.57142857143E-4,0,0,0,3.57142857143E-4+0.005*i,0],[1,0,0,0,0,0,0,0]] ; inv(m);
-      if (!is_exactly_zero(pivot)
-	  //!is_zero(pivot,contextptr)
-	  ){
+      if (!rref_is_zero_pivot(pivot,!convert_internal && !num_mat,contextptr)){
 	if (step_rref){
 	  std_matrix_gen2matrice(M,res);
 	  gen pivot1=pivot;
 	  if (convert_internal){
-	    res = *r2sym(res,lv,contextptr)._VECTptr;
+	    gen rs=r2sym(res,lv,contextptr);
+	    if (rs.type!=_VECT) return 0;
+	    res = *rs._VECTptr;
 	    pivot1 = r2sym(pivot1,lv,contextptr);
 	  }
 	  gprintf(step_rrefpivot,gettext("%gen\nReduce column %gen with pivot %gen at row %gen"),makevecteur(res,c+1,pivot1,pivotline+1),contextptr);
@@ -6945,8 +7162,11 @@ namespace giac {
 	if (l!=pivotline){
 	  if (step_rref){
 	    std_matrix_gen2matrice(M,res);
-	    if (convert_internal)
-	      res = *r2sym(res,lv,contextptr)._VECTptr;
+	    if (convert_internal){
+	      gen rs=r2sym(res,lv,contextptr);
+	      if (rs.type!=_VECT) return 0;
+	      res = *rs._VECTptr;
+	    }
 	    gprintf(step_rrefexchange,gettext("Exchange row %gen and row %gen"),makevecteur(l+1,pivotline+1),contextptr);
 	  }
 	  swap(M[l],M[pivotline]);
@@ -6959,6 +7179,11 @@ namespace giac {
 	// make the reduction
 	if (fullreduction){ // should be done after for efficiency
 	  for (int ltemp=linit;ltemp<lmax;++ltemp){
+#ifdef TIMEOUT
+	    control_c();
+#endif
+	    if (ctrl_c || interrupted)
+	      return 0;
 	    if (debug_infolevel>=2)
 	      CERR << "// " << l << "," << ltemp << " "<< '\n';
 	    if (step_rref && l!=ltemp){
@@ -6968,7 +7193,9 @@ namespace giac {
 		coeff1=1; coeff2=coeff2/pivot;
 	      }
 	      if (convert_internal){
-		res = *r2sym(res,lv,contextptr)._VECTptr;
+		gen rs=r2sym(res,lv,contextptr);
+		if (rs.type!=_VECT) return 0;
+		res = *rs._VECTptr;
 		coeff1=r2sym(coeff1,lv,contextptr);
 		coeff2=r2sym(coeff2,lv,contextptr);
 	      }
@@ -6977,13 +7204,24 @@ namespace giac {
 	    if (ltemp!=l){
 	      if (algorithm!=RREF_GAUSS_JORDAN) // M[ltemp] = rdiv( pivot * M[ltemp] - M[ltemp][pivotcol]* M[l], bareiss);
 		linear_combination(pivot,M[ltemp],-M[ltemp][pivotcol],M[l],bareiss,invbareiss,M[ltemp],eps,0);
-	      else // M[ltemp]=M[ltemp]-rdiv(M[ltemp][pivotcol],pivot)*M[l];
-		linear_combination(plus_one,M[ltemp],-rdiv(M[ltemp][pivotcol],pivot,contextptr),M[l],plus_one,plus_one,M[ltemp],eps,0);
+	      else { // M[ltemp]=M[ltemp]-rdiv(M[ltemp][pivotcol],pivot)*M[l];
+		gen factor_gj=rdiv(M[ltemp][pivotcol],pivot,contextptr);
+		if (!is_exactly_zero(factor_gj)){
+		  linear_combination(plus_one,M[ltemp],-factor_gj,M[l],plus_one,plus_one,M[ltemp],eps,0);
+		  if (!convert_internal && !num_mat)
+		    M[ltemp][pivotcol]=0;
+		}
+	      }
 	    }
 	  }
 	}
 	else { // subdiagonal reduction
 	  for (int ltemp=l+1;ltemp<lmax;++ltemp){
+#ifdef TIMEOUT
+	    control_c();
+#endif
+	    if (ctrl_c || interrupted)
+	      return 0;
 	    if (debug_infolevel>=2)
 	      CERR << "// " << l << "," << ltemp << " "<< '\n';
 	    if (step_rref){
@@ -6993,7 +7231,9 @@ namespace giac {
 		coeff1=1; coeff2=coeff2/pivot;
 	      }
 	      if (convert_internal){
-		res = *r2sym(res,lv,contextptr)._VECTptr;
+		gen rs=r2sym(res,lv,contextptr);
+		if (rs.type!=_VECT) return 0;
+		res = *rs._VECTptr;
 		coeff1=r2sym(coeff1,lv,contextptr);
 		coeff2=r2sym(coeff2,lv,contextptr);
 	      }
@@ -7004,6 +7244,8 @@ namespace giac {
 	    else {
 	      gen coeff=M[ltemp][pivotcol]/pivot;
 	      linear_combination(plus_one,M[ltemp],-coeff,M[l],plus_one,plus_one,M[ltemp],eps,(c+1)*(rref_or_det_or_lu>0));
+	      if (!convert_internal && !num_mat && rref_or_det_or_lu==0)
+		M[ltemp][pivotcol]=0;
 	      if (rref_or_det_or_lu==2 || rref_or_det_or_lu == 3){
 		M[ltemp][pivotcol]=0;
 		M[ltemp][l]=coeff; // pivotcol replaced by l
@@ -7085,9 +7327,9 @@ namespace giac {
   // algorithm=0 Gauss-Jordan, 1 guess, 2 Bareiss, 3 modular, 4 p-adic, 5 interp
   // rref_or_det_or_lu = 0 for rref, 1 for det, 2 for lu, 
   // 3 for lu without pemutation
-  int mrref(const matrice & a, matrice & res, vecteur & pivots, gen & det,int l, int lmax, int c,int cmax,
+  static int mrref_impl(const matrice & a, matrice & res, vecteur & pivots, gen & det,int l, int lmax, int c,int cmax,
 	    int fullreduction_,int dont_swap_below,bool convert_internal,int algorithm_,int rref_or_det_or_lu,
-	    GIAC_CONTEXT){
+	    bool divide_pivots_in_field, GIAC_CONTEXT){
     if (!ckmatrix(a))
       return 0;
     double eps=epsilon(contextptr);
@@ -7199,11 +7441,17 @@ namespace giac {
       if (is_fully_numeric(a))
 	res=a;
       else {
-	res=*evalf_VECT(a,0,1,contextptr)._VECTptr;
+	gen ev=evalf_VECT(a,0,1,contextptr);
+	if (ev.type!=_VECT)
+	  return 0;
+	res=*ev._VECTptr;
 	num_mat=is_fully_numeric(res);
 	if (!num_mat){
 	  *logptr(contextptr) << "Converting to exact approx symbolic matrix\n" ;
-	  res=*exact(a,contextptr)._VECTptr;
+	  gen ex=exact(a,contextptr);
+	  if (ex.type!=_VECT)
+	    return 0;
+	  res=*ex._VECTptr;
 	}
       }
     }
@@ -7254,7 +7502,38 @@ namespace giac {
     if (convert_internal){
       // convert a to internal form
       alg_lvar_halftan_tsimplify(res,lv,contextptr);
-      res = *(e2r(res,lv,contextptr)._VECTptr);
+      if (ctrl_c || interrupted)
+        return 0;
+      gen e2r_res = e2r(res,lv,contextptr);
+      if (e2r_res.type!=_VECT || !ckmatrix(e2r_res)){
+        // Algebraic extension exceeded MAX_COMMON_ALG_EXT_ORDER_SIZE or errored:
+        // fall back cleanly to symbolic Gauss-Jordan instead of dereferencing non-vecteur.
+        if (ctrl_c || interrupted)
+          return 0;
+        matrice orig(res);
+        int ok_fb=mrref_impl(orig,res,pivots,det,l,lmax,c,cmax,fullreduction,dont_swap_below,false,RREF_GAUSS_JORDAN,rref_or_det_or_lu,false,contextptr);
+        if (ok_fb && rm_idn_after){
+          int sz=int(res.size());
+          for (int ii=0;ii<sz;++ii){
+            if (ctrl_c || interrupted) return 0;
+            if (res[ii].type!=_VECT || int(res[ii]._VECTptr->size())<=sz) return 0;
+            vecteur v=*res[ii]._VECTptr;
+            if (rref_is_zero_pivot(v[ii],true,contextptr)) return 0;
+            gen pivv=v[ii];
+            gen tmp=new ref_vecteur(v.begin()+sz,v.end());
+            divvecteur(*tmp._VECTptr,pivv,*tmp._VECTptr);
+            vecteur & w=*tmp._VECTptr;
+            for (size_t jj=0;jj<w.size();++jj){
+              if (rref_is_zero_pivot(w[jj],true,contextptr))
+                w[jj]=0;
+            }
+            res[ii]=tmp;
+          }
+          return 2;
+        }
+        return ok_fb;
+      }
+      res = *e2r_res._VECTptr;
       if (lv.size()==1 && lv.front().type==_VECT && lv.front()._VECTptr->empty()){
 	// cleanup res
 	int i=0;
@@ -7311,6 +7590,11 @@ namespace giac {
       // remove common denominator of each line (fraction-free elim)
       iterateur it=res.begin(),itend=res.end();
       for (;it!=itend;++it){
+#ifdef TIMEOUT
+	control_c();
+#endif
+	if (ctrl_c || interrupted || it->type!=_VECT)
+	  return 0;
 	if (num_mat){ // divide each line by max coeff in abs value
 	  lcm_deno=linfnorm(*it,contextptr);
 	  detnum=lcm_deno*detnum;
@@ -7343,8 +7627,12 @@ namespace giac {
 	    detden = detden * lcm_deno;
 	  }
 	  gcd_num=common_num(*it->_VECTptr);
+	  if (ctrl_c || interrupted)
+	    return 0;
 	  if (!is_zero(gcd_num,contextptr))
 	    *it=rdiv(*it,gcd_num,contextptr);
+	  if (ctrl_c || interrupted || it->type!=_VECT)
+	    return 0;
 	  detnum=detnum*gcd_num;
 	} // end else (non num mat)
       } // end for (;it!=itend;)
@@ -7566,8 +7854,12 @@ namespace giac {
       }
     }
 
+    if (ctrl_c || interrupted || !ckmatrix(res))
+      return 0;
     std_matrix<gen> M;
     matrice2std_matrix_gen(res,M);
+    if (int(M.size())!=int(res.size()))
+      return 0;
     // vecteur vtemp;
     pivots.clear();
     pivots.reserve(cmax-c);
@@ -7591,6 +7883,10 @@ namespace giac {
 	int shift=c-linit;
 	gen d=Mlast[shift+lmax-1];
 	for (l=lmax-2;l>=linit;--l){
+#ifdef TIMEOUT
+	  control_c();
+#endif
+	  if (ctrl_c || interrupted) return 0;
 	  vecteur Mlcopy(M[l]);
 	  vecteur & Ml=M[l];
 	  // Ll <- a_{n-1,n-1}*Ll-(a_{l,n-1}*L_{n-1}-a_{l,n-2}*L_{n-2}...)
@@ -7615,8 +7911,11 @@ namespace giac {
       CERR << "// mrref reduction end:" << CLOCK()*1e-6 << '\n';
     if (step_rref){
       std_matrix_gen2matrice(M,res);
-      if (convert_internal)
-	res = *r2sym(res,lv,contextptr)._VECTptr;
+      if (convert_internal){
+	gen rs=r2sym(res,lv,contextptr);
+	if (rs.type!=_VECT) return 0;
+	res = *rs._VECTptr;
+      }
       gprintf(step_rrefend,gettext("End reduction %gen"),makevecteur(res),contextptr);
     }
     if (algorithm!=RREF_GAUSS_JORDAN){
@@ -7645,12 +7944,47 @@ namespace giac {
       if (rm_idn_after){
 	if (!remove_identity(res,contextptr))
 	  return 0;
-	res = *(r2sym (res,lv,contextptr)._VECTptr);
-	res =*normal(res,contextptr)._VECTptr;
+	gen rs=r2sym(res,lv,contextptr);
+	if (rs.type!=_VECT) return 0;
+	gen ns=normal(rs,contextptr);
+	if (ns.type!=_VECT) return 0;
+	res = *ns._VECTptr;
 	ok=2;
       }
-      else
-	res = *(r2sym (res,lv,contextptr)._VECTptr);
+      else {
+	if (divide_pivots_in_field && rref_or_det_or_lu==0){
+	  bool empty_lv=(lv.size()==1 && lv.front().type==_VECT && lv.front()._VECTptr->empty());
+	  for (size_t i=0;i<res.size();++i){
+	    if (ctrl_c || interrupted) return 0;
+	    if (res[i].type!=_VECT) continue;
+	    vecteur & row=*res[i]._VECTptr;
+	    if (empty_lv){
+	      for (size_t j=0;j<row.size();++j){
+		if (row[j].type==_POLY && row[j]._POLYptr->dim==0){
+		  row[j]=row[j]._POLYptr->coord.empty()?gen(0):row[j]._POLYptr->coord.front().value;
+		}
+	      }
+	    }
+	    int pcol=-1;
+	    for (int j=0;j<cmax && j<int(row.size());++j){
+	      if (!is_exactly_zero(row[j])){ pcol=j; break; }
+	    }
+	    if (pcol>=0 && !is_one(row[pcol]) && row[pcol].type!=_POLY){
+	      gen invp=inv(row[pcol],contextptr);
+	      if (!is_undef(invp)){
+		row[pcol]=1;
+		for (int j=pcol+1;j<int(row.size());++j){
+		  if (!is_exactly_zero(row[j]))
+		    row[j]=row[j]*invp;
+		}
+	      }
+	    }
+	  }
+	}
+	gen rs=r2sym(res,lv,contextptr);
+	if (rs.type!=_VECT) return 0;
+	res = *rs._VECTptr;
+      }
     }
     if (rref_or_det_or_lu==2 || rref_or_det_or_lu == 3){
       vecteur P;
@@ -7659,7 +7993,27 @@ namespace giac {
     }
     if (debug_infolevel>2)
       CERR << "// mrref end:" << CLOCK()*1e-6 << " " << M << '\n';
+    if (!convert_internal && !num_mat && rref_or_det_or_lu==0){
+      for (size_t i=0;i<res.size();++i){
+        if (res[i].type!=_VECT) continue;
+        vecteur & row=*res[i]._VECTptr;
+        for (size_t j=0;j<row.size();++j){
+#ifdef TIMEOUT
+          control_c();
+#endif
+          if (ctrl_c || interrupted) return 0;
+          if (!is_exactly_zero(row[j]) && rref_is_zero_pivot(row[j],true,contextptr))
+            row[j]=0;
+        }
+      }
+    }
     return ok;
+  }
+
+  int mrref(const matrice & a, matrice & res, vecteur & pivots, gen & det,int l, int lmax, int c,int cmax,
+	    int fullreduction_,int dont_swap_below,bool convert_internal,int algorithm_,int rref_or_det_or_lu,
+	    GIAC_CONTEXT){
+    return mrref_impl(a,res,pivots,det,l,lmax,c,cmax,fullreduction_,dont_swap_below,convert_internal,algorithm_,rref_or_det_or_lu,false,contextptr);
   }
 
   // convert a to vector< vector<int> > with modular reduction (if modulo!=0)
@@ -9658,8 +10012,12 @@ namespace giac {
     // Large mod reduction (coeff do not fit in an int)
     res=a;
     // COUT << res << '\n';
+    if (ctrl_c || interrupted || !ckmatrix(res))
+      return 0;
     std_matrix<gen> M;
     matrice2std_matrix_gen(res,M);
+    if (int(M.size())!=int(res.size()))
+      return 0;
     gen pivot,temp;
     // vecteur vtemp;
     int pivotline,pivotcol;
@@ -10673,7 +11031,7 @@ namespace giac {
 	return false;
       vecteur v=*a_orig._VECTptr;
       int s=int(v.size());
-      if (s<=3 && v[0].is_symb_of_sommet(at_pnt)){
+      if (s>0 && s<=3 && v[0].is_symb_of_sommet(at_pnt)){
 	for (int i=0;i<s;++i){
 	  v[i]=remove_at_pnt(v[i]);
 	  if (v[i].subtype==_VECTOR__VECT && v[i]._VECTptr->size()==2)
@@ -10721,6 +11079,60 @@ namespace giac {
     }
     return true;
   }
+#ifdef HP39
+  // Keep the bounded scratch frame off the stack during general Giac fallback.
+  static __attribute__((noinline)) bool try_small_rref(const matrice &a,matrice &out,GIAC_CONTEXT){
+    const int rows=int(a.size()),cols=int(a.front()._VECTptr->size());
+    if (rows>small_rref::max_rows || cols>small_rref::max_cols) return false;
+    small_rref work;
+    work.init();
+    for (int i=0;i<rows;++i){
+      const vecteur &row=*a[i]._VECTptr;
+      for (int j=0;j<cols;++j){
+        const gen *v=&row[j];
+        int coeff=1,root=1;
+        if (v->type==_INT_ && !v->subtype) coeff=v->val;
+        else {
+          if (v->is_symb_of_sommet(at_neg)){
+            coeff=-1;
+            v=&v->_SYMBptr->feuille;
+          }
+          root=extract_int_sqrt_radicand(*v);
+          if (!root) return false;
+        }
+        if (!work.set(i,j,coeff,root)) return false;
+      }
+    }
+    if (!work.solve(rows,cols,[](){ control_c(); return ctrl_c || interrupted; }))
+      return false;
+    // Construct ordinary Giac expressions only once, after elimination.
+    vecteur roots(work.terms);
+    out.reserve(rows);
+    for (int i=0;i<rows;++i){
+      if (ctrl_c || interrupted) return false;
+      vecteur row(cols);
+      int denom=0;
+      for (int j=0;j<cols;++j){
+        const small_rref::element &e=work.data[i][j];
+        if (!denom){
+          denom=e.v[0];
+          row[j]=denom?1:0;
+          continue;
+        }
+        gen value(e.v[0]);
+        for (int k=1;k<work.terms;++k){
+          if (!e.v[k]) continue;
+          if (is_exactly_zero(roots[k])) roots[k]=sqrt(gen(work.rad[k]),contextptr);
+          value=value+gen(e.v[k])*roots[k];
+        }
+        row[j]=rdiv(value,gen(denom),contextptr);
+      }
+      out.push_back(row);
+    }
+    return true;
+  }
+#endif
+
   gen _rref(const gen & a_orig,GIAC_CONTEXT) {
     if ( a_orig.type==_STRNG && a_orig.subtype==-1) return  a_orig;
     matrice a;
@@ -10733,19 +11145,50 @@ namespace giac {
     gen det;
     vecteur pivots;
     matrice res;
+#ifdef HP39
+    if (algorithm==RREF_GUESS && convert_internal && !keep_pivot && last_col==-1 &&
+        !step_infolevel(contextptr) && !approx_mode(contextptr)){
+      if (try_small_rref(a,res,contextptr)) return res;
+      if (ctrl_c || interrupted) return gensizeerr(gettext("Interrupted"));
+      res.clear();
+    }
+#endif
     int ncols=int(a.front()._VECTptr->size());
     if (last_col>=0)
       ncols=giacmin(ncols,last_col);
-    if (!mrref(a,res,pivots,det,0,int(a.size()),0,ncols,
+    if (!mrref_impl(a,res,pivots,det,0,int(a.size()),0,ncols,
 	  /* fullreduction */1,0,convert_internal,algorithm,0,
-	       contextptr))
-      return gendimerr(contextptr);
+	       convert_internal && !keep_pivot,contextptr))
+      return (ctrl_c || interrupted)?gensizeerr(gettext("Interrupted")):gendimerr(contextptr);
+    if (!ckmatrix(res,true,false)) return gendimerr(contextptr);
     if (!keep_pivot){
       mdividebypivot(res,ncols,contextptr);
+      if (ctrl_c || interrupted)
+	return gensizeerr(gettext("Interrupted"));
     }
     if (res.front().type==_VECT && res.front()._VECTptr->front().type==_MOD)
       return res;
-    return ratnormal(res,contextptr);
+    for (size_t i=0;i<res.size();++i){
+      if (res[i].type!=_VECT) continue;
+      vecteur & row=*res[i]._VECTptr;
+      for (size_t j=0;j<row.size();++j){
+#ifdef TIMEOUT
+        control_c();
+#endif
+        if (ctrl_c || interrupted) return gensizeerr(gettext("Interrupted"));
+        if (row[j].type==_SYMB || row[j].type==_FRAC || row[j].type==_MOD){
+          bool has_sym=!lidnt(row[j]).empty();
+          if (has_sym || count_alg_vars(row[j])<=3){
+            gen rn=ratnormal(row[j],contextptr);
+            if (!is_undef(rn)) row[j]=rn;
+          } else if (taille(row[j],128)<128){
+            gen tn=simplifier(row[j],contextptr);
+            if (!is_undef(tn)) row[j]=tn;
+          }
+        }
+      }
+    }
+    return res;
   }
   static const char _rref_s []="rref";
   static define_unary_function_eval (__rref,&_rref,_rref_s);
@@ -10774,7 +11217,7 @@ namespace giac {
     }
     else {
       for (;it!=itend;++it){
-	if (!is_zero(*it,contextptr))
+	if (!rref_is_zero_pivot(*it,true,contextptr))
 	  return *it;
       }
     }
@@ -10791,9 +11234,15 @@ namespace giac {
     vecteur::const_iterator ita=a.begin(),itaend=a.end();
     gen pivot;
     for (;ita!=itaend;++ita){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted) return;
       pivot=first_non_zero(*(ita->_VECTptr),lastcol,contextptr);
-      if (!is_exactly_zero(pivot))
+      if (!is_exactly_zero(pivot) && !is_one(pivot)){
 	divvecteur(*(ita->_VECTptr),pivot,*(ita->_VECTptr));
+	if (ctrl_c || interrupted) return;
+      }
     }
   }
 

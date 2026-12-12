@@ -186,6 +186,18 @@ uint16_t mscd_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uint1
   return drv_len;
 }
 
+static bool send_status_when_ready(uint8_t rhport, mscd_interface_t* p_msc)
+{
+  if ( p_msc->stage == MSC_STAGE_STATUS &&
+       !usbd_edpt_stalled(rhport, p_msc->ep_in) &&
+       !usbd_edpt_stalled(rhport, p_msc->ep_out) )
+  {
+    TU_VERIFY(usbd_edpt_xfer(rhport, p_msc->ep_in, (uint8_t*) &p_msc->csw, sizeof(msc_csw_t)));
+    p_msc->stage = MSC_STAGE_STATUS_SENT;
+  }
+  return true;
+}
+
 // Invoked when a control transfer occurred on an interface of this class
 // Driver response accordingly to the request and the transfer stage (setup/data/ack)
 // return false to stall control endpoint (e.g unsupported request)
@@ -194,7 +206,15 @@ bool mscd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t 
   // nothing to do with DATA & ACK stage
   if (stage != CONTROL_STAGE_SETUP) return true;
 
-  // Handle class request only
+  // USBD clears the halt before forwarding the standard endpoint request.
+  if ( p_request->bmRequestType_bit.type == TUSB_REQ_TYPE_STANDARD &&
+       p_request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_ENDPOINT &&
+       p_request->bRequest == TUSB_REQ_CLEAR_FEATURE &&
+       p_request->wValue == TUSB_REQ_FEATURE_EDPT_HALT )
+  {
+    return send_status_when_ready(rhport, &_mscd_itf);
+  }
+
   TU_VERIFY(p_request->bmRequestType_bit.type == TUSB_REQ_TYPE_CLASS);
 
   switch ( p_request->bRequest )
@@ -418,6 +438,7 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
       p_csw->signature    = MSC_CSW_SIGNATURE;
       p_csw->tag          = p_cbw->tag;
       p_csw->data_residue = 0;
+      p_csw->status       = MSC_CSW_STATUS_PASSED;
 
       /*------------- Parse command and prepare DATA -------------*/
       p_msc->stage = MSC_STAGE_DATA;
@@ -498,7 +519,9 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
           if ( cb_result < 0 )
           {
             p_csw->status = MSC_CSW_STATUS_FAILED;
-            tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+            if (p_msc->sense_key == 0) {
+              tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+            }
           }else
           {
             p_csw->status = MSC_CSW_STATUS_PASSED;
@@ -521,7 +544,13 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
             p_csw->status       = MSC_CSW_STATUS_FAILED;
             p_msc->stage        = MSC_STAGE_STATUS;
 
-            tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+            if (p_msc->sense_key == 0) {
+              tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+            }
+            // Terminate the OUT data phase if the host still has data to send.
+            if (xferred_bytes < p_msc->total_len - p_msc->xferred_len) {
+              usbd_edpt_stall(rhport, p_msc->ep_out);
+            }
             break;
           }else
           {
@@ -614,27 +643,7 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
     default : break;
   }
 
-  if ( p_msc->stage == MSC_STAGE_STATUS )
-  {
-    // Either endpoints is stalled, need to wait until it is cleared by host
-    if ( usbd_edpt_stalled(rhport,  p_msc->ep_in) || usbd_edpt_stalled(rhport,  p_msc->ep_out) )
-    {
-      // simulate an transfer complete with adjusted parameters --> this driver callback will fired again
-      // and response with status phase after halted endpoints are cleared.
-      // note: use ep_out to prevent confusing with STATUS complete
-      dcd_event_xfer_complete(rhport, p_msc->ep_out, 0, XFER_RESULT_SUCCESS, false);
-    }
-    else
-    {
-      // Move to Status Sent stage
-      p_msc->stage = MSC_STAGE_STATUS_SENT;
-
-      // Send SCSI Status
-      TU_ASSERT(usbd_edpt_xfer(rhport, p_msc->ep_in , (uint8_t*) &p_msc->csw, sizeof(msc_csw_t)));
-    }
-  }
-
-  return true;
+  return send_status_when_ready(rhport, p_msc);
 }
 
 /*------------------------------------------------------------------*/
@@ -665,8 +674,11 @@ static void proc_read10_cmd(uint8_t rhport, mscd_interface_t* p_msc)
     // negative means error -> pipe is stalled & status in CSW set to failed
     p_csw->data_residue = p_cbw->total_bytes - p_msc->xferred_len;
     p_csw->status       = MSC_CSW_STATUS_FAILED;
+    p_msc->stage        = MSC_STAGE_STATUS;
 
-    tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+    if (p_msc->sense_key == 0) {
+      tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00); // Sense = Invalid Command Operation
+    }
     usbd_edpt_stall(rhport, p_msc->ep_in);
   }
   else if ( nbytes == 0 )
@@ -691,6 +703,7 @@ static void proc_write10_cmd(uint8_t rhport, mscd_interface_t* p_msc)
     msc_csw_t* p_csw = &p_msc->csw;
     p_csw->data_residue = p_cbw->total_bytes;
     p_csw->status       = MSC_CSW_STATUS_FAILED;
+    p_msc->stage        = MSC_STAGE_STATUS;
 
     tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_DATA_PROTECT, 0x27, 0x00); // Sense = Write protected
     usbd_edpt_stall(rhport, p_msc->ep_out);

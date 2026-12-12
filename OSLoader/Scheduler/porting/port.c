@@ -26,13 +26,12 @@
  */
 
 /*-----------------------------------------------------------
- * Implementation of functions defined in portable.h for the ST STR75x ARM7
- * port.
+ * Implementation of functions defined in portable.h for ARM926EJ-S.
  *----------------------------------------------------------*/
 
 /* Library includes. */
 #include "portmacro.h"
- 
+
 /* Scheduler includes. */
 #include "FreeRTOS.h"
 #include "task.h"
@@ -40,206 +39,182 @@
 #include "timer_up.h"
 
 /* Constants required to setup the initial stack. */
-#define portINITIAL_SPSR				( ( StackType_t ) (0x1F) ) /* SYS mode, ARM mode, interrupts enabled. */
-//#define portINITIAL_SPSR				( ( StackType_t ) (0xDF) ) /* SYS mode, ARM mode, interrupts disable. */
-#define portTHUMB_MODE_BIT				( ( StackType_t ) 0x20 )
-#define portINSTRUCTION_SIZE			( ( StackType_t ) 4 )
+#define portINITIAL_SPSR            ( ( StackType_t ) ( 0x1FUL ) ) /* SYS mode, ARM mode, interrupts enabled. */
+#define portTHUMB_MODE_BIT          ( ( StackType_t ) ( 0x20UL ) )
+#define portINSTRUCTION_SIZE        ( ( StackType_t ) 4UL )
 
 /* Constants required to handle critical sections. */
-#define portNO_CRITICAL_NESTING 		( ( uint32_t ) 0 )
-  
-/*-----------------------------------------------------------*/
+#define portNO_CRITICAL_NESTING     ( ( uint32_t ) 0UL )
 
-/* Setup the TB to generate the tick interrupts. */
-void prvSetupTimerInterrupt( void );
+#if ( portCONTEXT_REGS_IN_TCB == 1 )
+_Static_assert( portCONTEXT_FRAME_SIZE == ( 18U * 4U * 4U ),
+                "portCONTEXT_FRAME_SIZE must hold 4 x 18-word frames matching boot_asm.S" );
+#endif
 
 /*-----------------------------------------------------------*/
 
 /*
- * Initialise the stack of a task to look exactly as if a call to
- * portSAVE_CONTEXT had been called.
- *
- * See header file for description.
+ * Initialise the stack/context frame of a task to look exactly as if a call to
+ * context save had been executed.
  */
-
-
 #if ( portCONTEXT_REGS_IN_TCB == 1 )
 
-StackType_t *pxPortInitialiseStack(StackType_t * pxREGSFrameStack, StackType_t *pxTopOfStack, TaskFunction_t pxCode, void *pvParameters )
+StackType_t *pxPortInitialiseStack( StackType_t *pxREGSFrameStack, StackType_t *pxTopOfStack, TaskFunction_t pxCode, void *pvParameters )
 {
-	
-	
-	*pxREGSFrameStack = ( StackType_t ) portNO_CRITICAL_NESTING;
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) portINITIAL_SPSR;
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) pvParameters; /* R0 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x01010101; /* R1 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x02020202; /* R2 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x03030303; /* R3 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x04040404; /* R4 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x05050505; /* R5 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x06060606; /* R6 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x07070707; /* R7 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x08080808; /* R8 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x09090909; /* R9 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x10101010; /* R10 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x11111111; /* R11 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x12121212; /* R12 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) pxTopOfStack; /* R13 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) 0x14141414; /* R14 */
-	pxREGSFrameStack++;
-	*pxREGSFrameStack =	( StackType_t ) pxCode + portINSTRUCTION_SIZE; /* LR */
-	pxREGSFrameStack++;
+    StackType_t xInitialSPSR = portINITIAL_SPSR;
+    uint32_t ulCodeAddr = ( uint32_t ) pxCode;
+    StackType_t *pxAlignedTOS = ( StackType_t * ) ( ( ( uint32_t ) pxTopOfStack ) & ~7UL );
 
-	return pxREGSFrameStack;
-	
+    if( ( ulCodeAddr & 1UL ) != 0UL )
+    {
+        /* Thumb task entry: set T bit in SPSR and clear bit 0 of entry PC. */
+        xInitialSPSR |= portTHUMB_MODE_BIT;
+        ulCodeAddr &= ~1UL;
+    }
+
+    *pxREGSFrameStack = ( StackType_t ) portNO_CRITICAL_NESTING;
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = xInitialSPSR;
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) pvParameters; /* R0 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x01010101UL; /* R1 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x02020202UL; /* R2 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x03030303UL; /* R3 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x04040404UL; /* R4 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x05050505UL; /* R5 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x06060606UL; /* R6 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x07070707UL; /* R7 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x08080808UL; /* R8 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x09090909UL; /* R9 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x10101010UL; /* R10 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x11111111UL; /* R11 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x12121212UL; /* R12 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) pxAlignedTOS; /* R13 (8-byte aligned) */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) 0x14141414UL; /* R14 */
+    pxREGSFrameStack++;
+    *pxREGSFrameStack = ( StackType_t ) ( ulCodeAddr + portINSTRUCTION_SIZE ); /* ret_PC */
+    pxREGSFrameStack++;
+
+    return pxREGSFrameStack;
 }
 
 #else
 
 StackType_t *pxPortInitialiseStack( StackType_t *pxTopOfStack, TaskFunction_t pxCode, void *pvParameters )
 {
-StackType_t *pxOriginalTOS;
+    StackType_t *pxOriginalTOS;
+    StackType_t xInitialSPSR = portINITIAL_SPSR;
+    uint32_t ulCodeAddr = ( uint32_t ) pxCode;
 
-	pxOriginalTOS = pxTopOfStack;
+    pxTopOfStack = ( StackType_t * ) ( ( ( uint32_t ) pxTopOfStack ) & ~7UL );
+    pxOriginalTOS = pxTopOfStack;
 
-	/* To ensure asserts in tasks.c don't fail, although in this case the assert
-	is not really required. */
-	pxTopOfStack--;
+    if( ( ulCodeAddr & 1UL ) != 0UL )
+    {
+        xInitialSPSR |= portTHUMB_MODE_BIT;
+        ulCodeAddr &= ~1UL;
+    }
 
-	/* Setup the initial stack of the task.  The stack is set exactly as
-	expected by the portRESTORE_CONTEXT() macro. */
+    /* To ensure asserts in tasks.c don't fail. */
+    pxTopOfStack--;
 
-	/* First on the stack is the return address - which in this case is the
-	start of the task.  The offset is added to make the return address appear
-	as it would within an IRQ ISR. */
-	*pxTopOfStack = ( StackType_t ) pxCode + portINSTRUCTION_SIZE;		
-	pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) ( ulCodeAddr + portINSTRUCTION_SIZE );
+    pxTopOfStack--;
 
-	*pxTopOfStack = ( StackType_t ) 0x14141414;	/* R14 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) pxOriginalTOS; /* Stack used when task starts goes in R13. */
-	pxTopOfStack--;
-	*pxTopOfStack = ( StackType_t ) 0x12121212;	/* R12 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x11111111;	/* R11 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x10101010;	/* R10 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x09090909;	/* R9 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x08080808;	/* R8 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x07070707;	/* R7 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x06060606;	/* R6 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x05050505;	/* R5 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x04040404;	/* R4 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x03030303;	/* R3 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x02020202;	/* R2 */
-	pxTopOfStack--;	
-	*pxTopOfStack = ( StackType_t ) 0x01010101;	/* R1 */
-	pxTopOfStack--;	
+    *pxTopOfStack = ( StackType_t ) 0x14141414UL; /* R14 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) pxOriginalTOS; /* R13 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x12121212UL; /* R12 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x11111111UL; /* R11 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x10101010UL; /* R10 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x09090909UL; /* R9 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x08080808UL; /* R8 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x07070707UL; /* R7 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x06060606UL; /* R6 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x05050505UL; /* R5 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x04040404UL; /* R4 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x03030303UL; /* R3 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x02020202UL; /* R2 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) 0x01010101UL; /* R1 */
+    pxTopOfStack--;
+    *pxTopOfStack = ( StackType_t ) pvParameters; /* R0 */
+    pxTopOfStack--;
+    *pxTopOfStack = xInitialSPSR;
+    pxTopOfStack--;
+    *pxTopOfStack = portNO_CRITICAL_NESTING;
 
-	/* When the task starts is will expect to find the function parameter in
-	R0. */
-	*pxTopOfStack = ( StackType_t ) pvParameters; /* R0 */
-	pxTopOfStack--;
-
-	/* The status register is set for system mode, with interrupts enabled. */
-	*pxTopOfStack = ( StackType_t ) portINITIAL_SPSR;
-
-	#ifdef THUMB_INTERWORK
-	{
-		/* We want the task to start in thumb mode. */
-		*pxTopOfStack |= portTHUMB_MODE_BIT;
-	}
-	#endif
-
-	pxTopOfStack--;
-
-	/* Interrupt flags cannot always be stored on the stack and will
-	instead be stored in a variable, which is then saved as part of the
-	tasks context. */
-	*pxTopOfStack = portNO_CRITICAL_NESTING;
-
-	return pxTopOfStack;	
+    return pxTopOfStack;
 }
 
 #endif
 
-
-
-
 BaseType_t xPortStartScheduler( void )
 {
-extern void vPortISRStartFirstTask( void );
+    extern void vPortISRStartFirstTask( void );
 
-	/* Start the timer that generates the tick ISR.  Interrupts are disabled
-	here already. */
-	up_TimerSetup();
-	
-	/* Start the first task. */
+    /* Start the timer that generates the tick ISR. Interrupts are disabled here already. */
+    up_TimerSetup();
+
+    /* Start the first task (executed in SVC mode). */
 #if ( portCONTEXT_REGS_IN_TCB == 1 )
-	__asm volatile ("LDR	R0, =pxCurrentTCB");
-	__asm volatile ("LDR	R0, [R0]");
-	__asm volatile ("ADD	R0, R0, #4");
-	__asm volatile ("MOV	R3, R0");
-	__asm volatile ("LDR	R0, [R0]");
-	__asm volatile ("MOV	LR, R0");
-
-	__asm volatile ("SUB	R0,R0, #72");
-	__asm volatile ("SUB	LR,LR, #68");
-
-	__asm volatile ("LDR	R2, =ulCriticalNesting");
-	__asm volatile ("LDR	R1, [R0]");
-	__asm volatile ("STR	R1, [R2]");
-
-	__asm volatile ("LDMIA	LR!, {R0}");
-	__asm volatile ("MSR	SPSR, R0");
-
-	__asm volatile ("SUB	R4, LR, #8");
-	__asm volatile ("STR	R4, [R3]");
-
-	__asm volatile ("LDMIA	LR, {R0-R14}^");
-	__asm volatile ("LDR	LR, [LR, #+60]");
-	__asm volatile ("SUBS 	PC, LR, #4");
-
-
+    __asm volatile (
+        "LDR    R0, =pxCurrentTCB       \n\t"
+        "LDR    R0, [R0]                \n\t"
+        "ADD    R3, R0, #4              \n\t"
+        "LDR    R1, [R3]                \n\t"
+        "SUB    R0, R1, #72             \n\t"
+        "STR    R0, [R3]                \n\t"
+        "LDR    R2, =ulCriticalNesting  \n\t"
+        "LDR    R1, [R0], #4            \n\t"
+        "STR    R1, [R2]                \n\t"
+        "LDR    R1, [R0], #4            \n\t"
+        "MSR    SPSR_cxsf, R1           \n\t"
+        "MOV    LR, R0                  \n\t"
+        "LDMIA  LR, {R0-R14}^           \n\t"
+        "NOP                            \n\t"
+        "LDR    LR, [LR, #+60]          \n\t"
+        "SUBS   PC, LR, #4              \n\t"
+        :
+        :
+        : "r0", "r1", "r2", "r3", "memory"
+    );
 #else
-
-	vPortISRStartFirstTask();	
+    vPortISRStartFirstTask();
 #endif
 
-
-	/* Should not get here! */
-	return 0;
+    /* Should not get here! */
+    return 0;
 }
 /*-----------------------------------------------------------*/
 
 void vPortEndScheduler( void )
 {
-	/* It is unlikely that the ARM port will require this function as there
-	is nothing to return to.  */
+    /* Nothing to return to on bare-metal ARM926EJ-S. */
 }
 /*-----------------------------------------------------------*/
-

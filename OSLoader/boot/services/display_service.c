@@ -3,11 +3,16 @@
 
 void vDispSvc(void *pvParameters)
 {
-    DisplayInit();
+    (void)pvParameters;
 
+    DisplayInit();
     DisplaySetIndicate(0, 0);
 
-    for(;;){
+    if (g_boot_events != NULL) {
+        (void)xEventGroupSetBits(g_boot_events, EVT_DISP_READY);
+    }
+
+    for (;;) {
         DisplayTask();
     }
 }

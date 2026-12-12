@@ -6,35 +6,35 @@
 
 #define LF_TimerFreq    (configTICK_RATE_HZ)
 
-//volatile unsigned long ulHighFrequencyTimerTicks;
-
 int LFTimer = -1;
 
-
-bool up_TimerSetup( void ){
-
+bool up_TimerSetup(void)
+{
     portTimerInit();
 
     LFTimer = portGetTimer();
-    
-    portSetTimerPeriod(LFTimer, 1000000 / (LF_TimerFreq));
+    if (LFTimer < 0) {
+        return false;
+    }
 
-    portEnableTimerIRQ(LFTimer, true);
+    if (!portSetTimerPeriod(LFTimer, 1000000U / (unsigned int)(LF_TimerFreq))) {
+        return false;
+    }
 
-    portEnableTimer(LFTimer, true);
-    
+    if (!portEnableTimerIRQ(LFTimer, true)) {
+        return false;
+    }
+
+    if (!portEnableTimer(LFTimer, true)) {
+        return false;
+    }
+
     return true;
 }
 
-
-
-void up_TimerTick()
+void up_TimerTick(void)
 {
-    
-    if( xTaskIncrementTick() != pdFALSE )
-	{	
-		vTaskSwitchContext();
-	}
+    if (xTaskIncrementTick() != pdFALSE) {
+        vTaskSwitchContext();
+    }
 }
-
-

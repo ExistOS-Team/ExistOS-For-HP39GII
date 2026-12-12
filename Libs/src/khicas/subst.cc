@@ -851,6 +851,11 @@ namespace giac {
   }
 
   gen subst(const gen & e,const vector<const unary_function_ptr *> & v,const vector< gen_op_context > & w,bool quotesubst,GIAC_CONTEXT){
+#ifdef TIMEOUT
+    control_c();
+#endif
+    if (ctrl_c || interrupted)
+      return gensizeerr(gettext("Interrupted"));
     if (v.empty())
       return e;
     if (e.type==_VECT){
@@ -3175,6 +3180,11 @@ namespace giac {
   define_unary_function_ptr5( at_limite ,alias_at_limite,&__limite,0,true);
 
   static gen symb_inv_mult_conjugate(const gen & e,GIAC_CONTEXT){
+#ifdef TIMEOUT
+    control_c();
+#endif
+    if (ctrl_c || interrupted)
+      return gensizeerr(gettext("Interrupted"));
     // find fractional powers in e and multiply by conjugate expression
     // this should speedup normal because inv_EXT is slow 
     // with common extensions
@@ -3214,6 +3224,11 @@ namespace giac {
     else
       pmin.coord.push_back(monomial<gen>(-tmpvar,0.1,pden.dim));
     egcd(pden,pmin,pu,pv,pd);
+#ifdef TIMEOUT
+    control_c();
+#endif
+    if (ctrl_c || interrupted)
+      return gensizeerr(gettext("Interrupted"));
     // 1/pden=pu/pd
     num=r2e(pu,l,contextptr)*r2e(num,l,contextptr);
     den=ratnormal(r2e(pd,l,contextptr),contextptr);
@@ -3226,6 +3241,11 @@ namespace giac {
   }
 
   static gen do_invfracpow(const gen & e,GIAC_CONTEXT){
+#ifdef TIMEOUT
+    control_c();
+#endif
+    if (ctrl_c || interrupted)
+      return gensizeerr(gettext("Interrupted"));
     if (e.type!=_SYMB)
       return symb_inv(e);
     const unary_function_ptr & u=e._SYMBptr->sommet;

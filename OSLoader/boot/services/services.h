@@ -2,34 +2,46 @@
 #define SERVICES_H
 
 #include <stdbool.h>
+#include "FreeRTOS.h"
+#include "event_groups.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// USB服务
-void vTaskTinyUSB(void *pvParameters);
+/* Boot service readiness synchronization bits */
+#define EVT_DISP_READY   (1UL << 0)
+#define EVT_MTD_READY    (1UL << 1)
+#define EVT_FTL_READY    (1UL << 2)
+#define EVT_VM_READY     (1UL << 3)
+#define EVT_LLAPI_READY  (1UL << 4)
 
-// MTD服务
+extern EventGroupHandle_t g_boot_events;
+extern volatile bool g_vm_inited;
+
+/* USB service */
+void vTaskTinyUSB(void *pvParameters);
+bool usb_maintenance_enabled(void);
+void msc_start_data_io(void);
+void msc_stop_data_io(void);
+
+/* MTD service */
 void vMTDSvc(void *pvParameters);
 
-// FTL服务
+/* FTL service */
 void vFTLSvc(void *pvParameters);
 
-// 键盘服务
+/* Keyboard service */
 void vKeysSvc(void *pvParameters);
 
-// 虚拟内存管理服务
+/* Virtual memory manager service */
 void vVMMgrSvc(void *pvParameters);
 
-// LLAPI服务
+/* LLAPI service */
 void vLLAPISvc(void *pvParameters);
 
-// 显示服务
+/* Display service */
 void vDispSvc(void *pvParameters);
-
-// 外部变量声明
-extern bool g_vm_inited;
 
 #ifdef __cplusplus
 }

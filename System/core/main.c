@@ -1,10 +1,8 @@
-
-
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
-
 #include <math.h>
 
 #include "keyboard.h"
@@ -15,80 +13,101 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
-
-//#include "ff.h"
+#include "semphr.h"
 
 #include "debug.h"
 #include "crush/CrashLog.h"
 
 #include "SystemFs.h"
 #include "SystemUI.h"
-
 #include "VROMLoader.h"
-
 #include "filesystem/fatfs/ff.h"
-//#include "mpy_port.h"
-void check_emulator_status();
+
+extern bool isSwapHeapActive(void);
+extern size_t getOnChipHeapAllocated(void);
+extern size_t getSwapMemHeapAllocated(void);
+extern uint32_t getHeapAllocateSize(void);
+extern uint32_t getCurStackAdr(void);
+extern void IRQ_ISR(void);
+extern void SWI_ISR(void);
+extern void SystemUIInit(void);
+extern void UI_OOM(void);
+
+extern uint32_t SYSTEM_STACK;
+extern bool g_system_in_emulator;
+
+void check_emulator_status(void);
 
 uint32_t OnChipMemorySize = BASIC_RAM_SIZE;
 uint32_t SwapMemorySize = 0;
 uint32_t TotalAllocatableSize = BASIC_RAM_SIZE;
 bool MemorySwapEnable = false;
 
+static uint32_t computeSwapCapacity(void) {
+    uint32_t total_vm_ram = ll_mem_swap_size();
+    if (total_vm_ram > OnChipMemorySize) {
+        return total_vm_ram - OnChipMemorySize;
+    }
+    return 0U;
+}
+
 void enableMemSwap(bool enable) {
+    if (!enable && isSwapHeapActive()) {
+        printf("Cannot disable memory swap while swap heap is active; reboot required.\n");
+        return;
+    }
+
     MemorySwapEnable = enable;
-    ll_mem_swap_enable(enable);
+    ll_mem_swap_enable(enable ? 1U : 0U);
     if (enable) {
-        SwapMemorySize = ll_mem_swap_size();
+        SwapMemorySize = computeSwapCapacity();
     } else {
-        SwapMemorySize = 0;
+        SwapMemorySize = 0U;
     }
     TotalAllocatableSize = OnChipMemorySize + SwapMemorySize;
 }
 
-volatile unsigned long ulHighFrequencyTimerTicks;
+volatile unsigned long ulHighFrequencyTimerTicks = 0;
 
-char pcWriteBuffer[4096];
-void printTaskList() {
+void SystemPrintStats(void) {
+    char *pcWriteBuffer = (char *)malloc(1024);
+    if (pcWriteBuffer == NULL) {
+        return;
+    }
 
-    size_t getOnChipHeapAllocated();
-    size_t getSwapMemHeapAllocated();
-    uint32_t getHeapAllocateSize();
-
-    vTaskList((char *)&pcWriteBuffer);
+    pcWriteBuffer[0] = '\0';
+    vTaskList(pcWriteBuffer);
     printf("=============SYSTEM STATUS=================\r\n");
     printf("Task Name         Task Status   Priority   Stack   ID\n");
     printf("%s\n", pcWriteBuffer);
-    printf("Task Name                Running Count         CPU %%\n");
-    vTaskGetRunTimeStats((char *)&pcWriteBuffer);
-    printf("%s\n", pcWriteBuffer);
     printf("Status:  X-Running  R-Ready  B-Block  S-Suspend  D-Delete\n");
 
-    uint32_t free, total;
+    uint32_t free_mem = 0, total_mem = 0;
     float mem_cmpr = ll_mem_comprate();
-    uint32_t total_phy_mem = ll_mem_phy_info(&free, &total);
-    total_phy_mem /= 1024;
-    free /= 1024;
-    total /= 1024;
+    (void)ll_mem_phy_info(&free_mem, &total_mem);
+    free_mem /= 1024U;
+    total_mem /= 1024U;
 
-    printf("Allocate MEM:%d/%d KB\n", getHeapAllocateSize() / 1024, TotalAllocatableSize / 1024);
-    printf("ZRAM:%d/%d KB\n", total - free, total);
-    printf("Compression_rate: %.2f\n", mem_cmpr);
-    printf("SRAM Heap Pre-allocated: %d KB\n", getOnChipHeapAllocated() / 1024);
-    printf("Swap Heap Pre-allocated: %d KB\n", getSwapMemHeapAllocated() / 1024);
-    //    printf("Free memory:   %d Bytes\n", (unsigned int)xPortGetFreeHeapSize());
+    printf("Allocate MEM:%lu/%lu KB\n",
+           (unsigned long)(getHeapAllocateSize() / 1024U),
+           (unsigned long)(TotalAllocatableSize / 1024U));
+    printf("ZRAM:%lu/%lu KB\n",
+           (unsigned long)((total_mem >= free_mem) ? (total_mem - free_mem) : 0U),
+           (unsigned long)total_mem);
+    printf("Compression_rate: %.2f\n", (double)mem_cmpr);
+    printf("SRAM Heap Pre-allocated: %lu KB\n", (unsigned long)(getOnChipHeapAllocated() / 1024U));
+    printf("Swap Heap Pre-allocated: %lu KB\n", (unsigned long)(getSwapMemHeapAllocated() / 1024U));
+
+    free(pcWriteBuffer);
 }
 
-void vTask1(void *par1) {
-    while (1) {
-        printTaskList();
-        vTaskDelay(pdMS_TO_TICKS(10000));
-    }
+void printTaskList(void) {
+    SystemPrintStats();
 }
 
 void softDelayMs(uint32_t ms) {
     uint32_t cur = ll_get_time_ms();
-    while ((ll_get_time_ms() - cur) < ms) {
+    while ((uint32_t)(ll_get_time_ms() - cur) < ms) {
         ;
     }
 }
@@ -97,168 +116,187 @@ void delay_ms(uint32_t ms) {
     vTaskDelay(pdMS_TO_TICKS(ms));
 }
 
-void vTask2(void *par1) {
-    uint32_t ticks = 0;
-    while (1) {
-        printf("SYS Run Time: %d s\n", ticks);
-        ticks++;
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-}
-
 void vApplicationIdleHook(void) {
     ll_system_idle();
 }
 
-void exp_exec(void *par);
-static bool time_lable_refresh = true;
+#define EMU_DATA_PORT       ((volatile uint8_t *)0x20000000)
+#define EMU_DATA_MAX_FSIZE  (1024U * 1024U)
 
-#define EMU_DATA_PORT ((volatile uint8_t *)0x20000000)
-extern bool g_system_in_emulator;
+static volatile bool g_cas_stack_busy = false;
 
-void khicasTask(void *_) {
+/* Dedicated static 4bpp framebuffer for UI_Display & Calc (16,256 B = 128 B/row x 127 rows),
+ * halving static RAM & VRAM footprint (16/64 pages) with zero loss on 16-level LCD. */
+static uint8_t g_ui_framebuffer[(LCD_PIX_W / 2U) * LCD_PIX_H] __attribute__((aligned(8)));
 
-    SystemUISuspend();
+/* Static CAS eval worker stack + TCB (28 KB, after removing legacy KhiCAS UI). */
+static StaticTask_t g_cas_tcb;
+static StackType_t g_cas_stack[KhiCAS_STACK_SIZE] __attribute__((aligned(8)));
 
-    void testcpp();
-    testcpp();
+uint8_t *SystemGetSharedUiBuffer(void) {
+    return g_ui_framebuffer;
+}
 
-    SystemUIResume();
+bool SystemAcquireCasStack(StackType_t **out_stack, uint32_t *out_words, StaticTask_t **out_tcb) {
+    taskENTER_CRITICAL();
+    if (g_cas_stack_busy) {
+        taskEXIT_CRITICAL();
+        return false;
+    }
+    g_cas_stack_busy = true;
+    taskEXIT_CRITICAL();
 
+    if (out_stack != NULL) *out_stack = g_cas_stack;
+    if (out_words != NULL) *out_words = KhiCAS_STACK_SIZE;
+    if (out_tcb != NULL) *out_tcb = &g_cas_tcb;
+    return true;
+}
+
+void SystemReleaseCasStack(void) {
+    taskENTER_CRITICAL();
+    g_cas_stack_busy = false;
+    taskEXIT_CRITICAL();
+}
+
+static void main_thread(void *arg) {
+    (void)arg;
+
+    /* Mount FATFS before initializing crash logger and UI to avoid boot race */
+    SystemFSInit();
+    crash_log_init();
+    SystemUIInit();
+
+    /* Reclaim main_thread's stack & TCB once boot initialization is done */
     vTaskDelete(NULL);
 }
 
-void StartKhiCAS() {
-    xTaskCreate(khicasTask, "KhiCAS", KhiCAS_STACK_SIZE, NULL, configMAX_PRIORITIES - 3, (NULL));
-}
+int main(void) {
+    uintptr_t stack_top = ((uintptr_t)&SYSTEM_STACK) & ~(uintptr_t)7U;
 
-void main_thread() {
-
-    // printf("R13:%08x\n", get_stack());
-
-    void SystemUIInit();
-    SystemUIInit();
-    SystemFSInit();
-    
-    // 初始化崩溃日志系统
-    crash_log_init();
-
-    // StartKhiCAS();
-
-    for (;;) {
-
-        vTaskDelay(pdMS_TO_TICKS(3000));
-    }
-}
-
-uint32_t __attribute__((naked)) getCurStackAdr() {
-    __asm volatile("mov r0,r13");
-    __asm volatile("mov pc,lr");
-}
-extern uint32_t SYSTEM_STACK; // in ld script
-void main() {
-    void IRQ_ISR();
-    void SWI_ISR();
-    ll_set_irq_stack((uint32_t)&SYSTEM_STACK);
-    ll_set_irq_vector(((uint32_t)IRQ_ISR) + 4);
-    ll_set_svc_stack(((uint32_t)&SYSTEM_STACK) - 0x500);
-    ll_set_svc_vector(((uint32_t)SWI_ISR) + 4);
+    /* OSLoader LL_SWI_SET_IRQ_VECTOR stores para0 verbatim (restored via SUBS PC, LR, #4),
+     * while LL_SWI_SET_SVC_VECTOR adds +4 inside OSLoader (llapi.c:358).
+     * 4 KB .sys_stack split: top 1.5 KB IRQ stack, lower 2.5 KB SVC/boot stack. */
+    ll_set_irq_stack((uint32_t)stack_top);
+    ll_set_irq_vector(((uint32_t)IRQ_ISR) + 4U);
+    ll_set_svc_stack((uint32_t)(stack_top - 0x600U));
+    ll_set_svc_vector((uint32_t)SWI_ISR);
     ll_enable_irq(false);
 
     ll_cpu_slowdown_enable(false);
+#if !CONFIG_ENABLE_USB_CHARGING
+    (void)ll_charge_enable(false);
+#endif
 
-    uint32_t memsz, phy_total, phy_free;
-    memsz = ll_mem_phy_info(&phy_free, &phy_total);
+    uint32_t phy_free = 0, phy_total = 0;
+    uint32_t memsz = ll_mem_phy_info(&phy_free, &phy_total);
     if (memsz > OnChipMemorySize) {
         OnChipMemorySize = memsz;
     }
+    SwapMemorySize = 0U;
+    TotalAllocatableSize = OnChipMemorySize;
 
     VROMLoader_Initialize();
 
     printf("System Booting...\n");
+    printf("SP:%08lx\n", (unsigned long)getCurStackAdr());
 
-    printf("SP:%08x\n", getCurStackAdr());
-
-    uint32_t free, total, total_comp;
-    total_comp = ll_mem_phy_info(&free, &total);
-    if (total_comp > OnChipMemorySize) {
-        OnChipMemorySize = total_comp;
+    if (xTaskCreate(main_thread, "System", 1024, NULL, configMAX_PRIORITIES - 3, NULL) != pdPASS) {
+        PANIC("Failed to create System main_thread");
     }
-    SwapMemorySize = ll_mem_swap_size();
-    TotalAllocatableSize = OnChipMemorySize + SwapMemorySize;
-
-    xTaskCreate(vTask1, "PrintTask", 400, NULL, configMAX_PRIORITIES - 1, NULL);
-    xTaskCreate(main_thread, "System", 400, NULL, configMAX_PRIORITIES - 3, NULL);
 
     vTaskStartScheduler();
 
     for (;;) {
-        void symtab_def();
-        symtab_def();
+        ll_system_idle();
     }
+    return 0;
 }
 
 void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName) {
-    STACK_OVERFLOW("SYS StackOverflowHook:%s\n", pcTaskName);
+    (void)xTask;
+    crash_handler(CRASH_TYPE_STACK_OVERFLOW, __FILE__, __LINE__,
+                  "SYS StackOverflowHook:%s", pcTaskName ? pcTaskName : "Unknown");
 }
 
-void vAssertCalled(char *file, int line) {
-    ASSERT_FAIL("SYS ASSERTION FAILED AT %s:%d\n", file, line);
+void vAssertCalled(const char *file, int line) {
+    crash_handler(CRASH_TYPE_ASSERT, file, line,
+                  "SYS ASSERTION FAILED AT %s:%d", file ? file : "Unknown", line);
 }
 
-void vApplicationGetTimerTaskMemory(StaticTask_t **ppxTimerTaskTCBBuffer,
-                                    StackType_t **ppxTimerTaskStackBuffer,
-                                    uint32_t *pulTimerTaskStackSize) {
-    *ppxTimerTaskTCBBuffer = (StaticTask_t *)pvPortMalloc(sizeof(StaticTask_t));
-    *ppxTimerTaskStackBuffer = (StackType_t *)pvPortMalloc(configMINIMAL_STACK_SIZE * 4);
-    *pulTimerTaskStackSize = configMINIMAL_STACK_SIZE;
-}
-
-void vApplicationMallocFailedHook() {
-
-    void UI_OOM();
-    UI_OOM();
-    OUT_OF_MEMORY("SYS ASSERT: Out of Memory.\n");
-}
-
-void check_emulator_status() {
-
-    if (g_system_in_emulator) {
-        if (EMU_DATA_PORT[0]) {
-            FIL savef;
-            FRESULT fr;
-            UINT br;
-            char *fname = (char *)&EMU_DATA_PORT[10];
-            uint32_t fsz = ((uint32_t *)(&EMU_DATA_PORT[4]))[0];
-            printf("File send command detected.\n");
-            printf("Receive file:%s\n", fname);
-            printf("file size:%d\n", fsz);
-
-            fname--;
-            *fname = '/';
-            fr = f_open(&savef, fname, FA_CREATE_ALWAYS | FA_WRITE);
-            if (fr) {
-                printf("Failed to create file:%s\n", fname);
-            } else {
-                f_write(&savef, (const void *)&EMU_DATA_PORT[200], fsz, &br);
-                printf("File wrote to:%s, wsz:%d\n", fname, br);
-                f_close(&savef);
-
-                char *testname = fname + 1;
-                while (*testname) {
-                    if (
-                        (testname[0] == '.') &&
-                        (testname[1] == 'e') &&
-                        (testname[2] == 'x') &&
-                        (testname[3] == 'p') &&
-                        (testname[4] == 0)) {
-                        // xTaskCreate(exp_exec, fname + 1, configMINIMAL_STACK_SIZE, fname, configMAX_PRIORITIES - 3, NULL);
-                    }
-                    testname++;
-                }
-            }
-
-            EMU_DATA_PORT[0] = 0;
+void vApplicationMallocFailedHook(void) {
+    static volatile bool in_oom = false;
+    if (in_oom) {
+        ll_enable_irq(false);
+        for (;;) {
+            ll_system_idle();
         }
     }
+    in_oom = true;
+
+    UI_OOM();
+    crash_handler(CRASH_TYPE_OUT_OF_MEMORY, __FILE__, __LINE__, "SYS ASSERT: Out of Memory.");
+}
+
+void check_emulator_status(void) {
+    if (!g_system_in_emulator) {
+        return;
+    }
+    if (EMU_DATA_PORT[0] == 0U) {
+        return;
+    }
+
+    /* Copy volatile filename safely into bounded local buffer */
+    char path[192];
+    path[0] = '/';
+    size_t i = 0;
+    while (i < 189U) {
+        uint8_t ch = EMU_DATA_PORT[10U + i];
+        if (ch == 0U) {
+            break;
+        }
+        path[1U + i] = (char)ch;
+        i++;
+    }
+    path[1U + i] = '\0';
+
+    uint32_t fsz = ((uint32_t)EMU_DATA_PORT[4]) |
+                   ((uint32_t)EMU_DATA_PORT[5] << 8) |
+                   ((uint32_t)EMU_DATA_PORT[6] << 16) |
+                   ((uint32_t)EMU_DATA_PORT[7] << 24);
+
+    if (i == 0U || fsz > EMU_DATA_MAX_FSIZE) {
+        printf("Invalid emulator file packet (name_len=%u, size=%lu)\n",
+               (unsigned)i, (unsigned long)fsz);
+        EMU_DATA_PORT[0] = 0U;
+        return;
+    }
+
+    printf("File send command detected.\n");
+    printf("Receive file:%s\n", path);
+    printf("file size:%lu\n", (unsigned long)fsz);
+
+    FIL *savef = (FIL *)pvPortMalloc(sizeof(FIL));
+    if (savef == NULL) {
+        printf("Failed to allocate FIL for emulator transfer\n");
+        EMU_DATA_PORT[0] = 0U;
+        return;
+    }
+
+    FRESULT fr = f_open(savef, path, FA_CREATE_ALWAYS | FA_WRITE);
+    if (fr != FR_OK) {
+        printf("Failed to create file:%s (fr=%d)\n", path, (int)fr);
+    } else {
+        UINT bw = 0;
+        fr = f_write(savef, (const void *)&EMU_DATA_PORT[200], fsz, &bw);
+        if (fr != FR_OK || bw != fsz) {
+            printf("File write failed:%s (fr=%d, bw=%u/%lu)\n",
+                   path, (int)fr, (unsigned)bw, (unsigned long)fsz);
+        } else {
+            printf("File wrote to:%s, wsz:%u\n", path, (unsigned)bw);
+        }
+        (void)f_close(savef);
+    }
+
+    vPortFree(savef);
+    EMU_DATA_PORT[0] = 0U;
 }

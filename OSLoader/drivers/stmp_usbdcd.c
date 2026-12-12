@@ -1,4 +1,4 @@
-/* 
+/*
  * The MIT License (MIT)
  *
  * Copyright (c) 2018, hathach (tinyusb.org)
@@ -34,17 +34,24 @@
 #include "regsclkctrl.h"
 #include "regsdigctl.h"
 
+#include "board_up.h"
 #include "hw_irq.h"
-
 #include "interrupt_up.h"
 
 //--------------------------------------------------------------------+
 // MACRO TYPEDEF CONSTANT ENUM DECLARATION
 //--------------------------------------------------------------------+
 
+#ifndef TUP_DCD_ENDPOINT_MAX
+#define TUP_DCD_ENDPOINT_MAX 4
+#endif
+
+TU_VERIFY_STATIC(TUP_DCD_ENDPOINT_MAX == 4, "STMP3770 has 4 bidirectional endpoints");
+
 // ENDPTCTRL
 enum {
   ENDPTCTRL_STALL          = TU_BIT(0),
+  ENDPTCTRL_TYPE_MASK      = (3U << 2),
   ENDPTCTRL_TOGGLE_INHIBIT = TU_BIT(5), ///< used for test only
   ENDPTCTRL_TOGGLE_RESET   = TU_BIT(6),
   ENDPTCTRL_ENABLE         = TU_BIT(7)
@@ -55,7 +62,7 @@ enum {
   USBCMD_RUN_STOP         = TU_BIT(0),
   USBCMD_RESET            = TU_BIT(1),
   USBCMD_SETUP_TRIPWIRE   = TU_BIT(13),
-  USBCMD_ADD_QTD_TRIPWIRE = TU_BIT(14)  ///< This bit is used as a semaphore to ensure the to proper addition of a new dTD to an active (primed) endpoint’s linked list. This bit is set and cleared by software during the process of adding a new dTD
+  USBCMD_ADD_QTD_TRIPWIRE = TU_BIT(14)  ///< This bit is used as a semaphore to ensure the proper addition of a new dTD to an active (primed) endpoint's linked list.
 };
 // Interrupt Threshold bit 23:16
 
@@ -77,6 +84,7 @@ enum {
   PORTSC1_CURRENT_CONNECT_STATUS = TU_BIT(0),
   PORTSC1_FORCE_PORT_RESUME      = TU_BIT(6),
   PORTSC1_SUSPEND                = TU_BIT(7),
+  PORTSC1_PORT_RESET             = TU_BIT(8),
   PORTSC1_FORCE_FULL_SPEED       = TU_BIT(24),
   PORTSC1_PORT_SPEED             = TU_BIT(26) | TU_BIT(27)
 };
@@ -85,12 +93,9 @@ enum {
 enum {
   OTGSC_VBUS_DISCHARGE          = TU_BIT(0),
   OTGSC_VBUS_CHARGE             = TU_BIT(1),
-//  OTGSC_HWASSIST_AUTORESET    = TU_BIT(2),
   OTGSC_OTG_TERMINATION         = TU_BIT(3), ///< Must set to 1 when OTG go to device mode
   OTGSC_DATA_PULSING            = TU_BIT(4),
   OTGSC_ID_PULLUP               = TU_BIT(5),
-//  OTGSC_HWASSIT_DATA_PULSE    = TU_BIT(6),
-//  OTGSC_HWASSIT_BDIS_ACONN    = TU_BIT(7),
   OTGSC_ID                      = TU_BIT(8), ///< 0 = A device, 1 = B Device
   OTGSC_A_VBUS_VALID            = TU_BIT(9),
   OTGSC_A_SESSION_VALID         = TU_BIT(10),
@@ -108,7 +113,7 @@ enum {
   USBMODE_SLOM = TU_BIT(3),
   USBMODE_SDIS = TU_BIT(4),
 
-  USBMODE_VBUS_POWER_SELCT = TU_BIT(5), // Enable for LPC18XX/43XX in host most only
+  USBMODE_VBUS_POWER_SELCT = TU_BIT(5), // Enable for LPC18XX/43XX in host mode only
 };
 
 #define __I volatile const /*!< defines 'read only' permissions      */
@@ -119,7 +124,7 @@ enum {
 typedef struct
 {
     //------------- ID + HW Parameter Registers-------------//
-    __I uint32_t TU_RESERVED[64]; ///< For iMX RT10xx, but not used by LPC18XX/LPC43XX
+    __I uint32_t TU_RESERVED[64];
 
     //------------- Capability Registers-------------//
     __I uint8_t CAPLENGTH; ///< Capability Registers Length
@@ -160,12 +165,8 @@ typedef struct
     __IO uint32_t ENDPTFLUSH;     ///< Endpoint Flush
     __I uint32_t ENDPTSTAT;       ///< Endpoint Status
     __IO uint32_t ENDPTCOMPLETE;  ///< Endpoint Complete
-    __IO uint32_t ENDPTCTRL[5];   ///< Endpoint Control 0 - 5
+    __IO uint32_t ENDPTCTRL[TUP_DCD_ENDPOINT_MAX]; ///< Endpoint Control 0 - 3
 } dcd_registers_t;
-
-
-
-
 
 // Queue Transfer Descriptor
 typedef struct
@@ -173,22 +174,27 @@ typedef struct
     // Word 0: Next QTD Pointer
     uint32_t next; ///< Next link pointer This field contains the physical memory address of the next dTD to be processed
 
-    // Word 1: qTQ Token
-    uint32_t : 3;
-    volatile uint32_t xact_err : 1;
-    uint32_t : 1;
-    volatile uint32_t buffer_err : 1;
-    volatile uint32_t halted : 1;
-    volatile uint32_t active : 1;
-    uint32_t : 2;
-    uint32_t iso_mult_override : 2; ///< This field can be used for transmit ISOs to override the MULT field in the dQH. This field must be zero for all packet types that are not transmit-ISO.
-    uint32_t : 3;
-    uint32_t int_on_complete : 1;
-    volatile uint32_t total_bytes : 15;
-    uint32_t : 0;
+    // Word 1: qTD Token
+    union {
+        struct {
+            uint32_t : 3;
+            volatile uint32_t xact_err : 1;
+            uint32_t : 1;
+            volatile uint32_t buffer_err : 1;
+            volatile uint32_t halted : 1;
+            volatile uint32_t active : 1;
+            uint32_t : 2;
+            uint32_t iso_mult_override : 2;
+            uint32_t : 3;
+            uint32_t int_on_complete : 1;
+            volatile uint32_t total_bytes : 15;
+            uint32_t : 0;
+        };
+        volatile uint32_t token;
+    };
 
-    // Word 2-6: Buffer Page Pointer List, Each element in the list is a 4K page aligned, physical memory address. The lower 12 bits in each pointer are reserved (except for the first one) as each memory pointer must reference the start of a 4K page
-    uint32_t buffer[5]; ///< buffer1 has frame_n for TODO Isochronous
+    // Word 2-6: Buffer Page Pointer List
+    uint32_t buffer[5];
 
     //------------- DCD Area -------------//
     uint16_t expected_bytes;
@@ -197,18 +203,16 @@ typedef struct
 
 TU_VERIFY_STATIC(sizeof(dcd_qtd_t) == 32, "size is not correct");
 
-
-
 // Queue Head
 typedef struct
 {
     // Word 0: Capabilities and Characteristics
-    uint32_t : 15;                  ///< Number of packets executed per transaction descriptor 00 - Execute N transactions as demonstrated by the USB variable length protocol where N is computed using Max_packet_length and the Total_bytes field in the dTD. 01 - Execute one transaction 10 - Execute two transactions 11 - Execute three transactions Remark: Non-isochronous endpoints must set MULT = 00. Remark: Isochronous endpoints must set MULT = 01, 10, or 11 as needed.
-    uint32_t int_on_setup : 1;      ///< Interrupt on setup This bit is used on control type endpoints to indicate if USBINT is set in response to a setup being received.
-    uint32_t max_package_size : 11; ///< This directly corresponds to the maximum packet size of the associated endpoint (wMaxPacketSize)
+    uint32_t : 15;
+    uint32_t int_on_setup : 1;
+    uint32_t max_package_size : 11;
     uint32_t : 2;
-    uint32_t zero_length_termination : 1; ///< This bit is used for non-isochronous endpoints to indicate when a zero-length packet is received to terminate transfers in case the total transfer length is “multiple”. 0 - Enable zero-length packet to terminate transfers equal to a multiple of Max_packet_length (default). 1 - Disable zero-length packet on transfers that are equal in length to a multiple Max_packet_length.
-    uint32_t iso_mult : 2;                ///<
+    uint32_t zero_length_termination : 1;
+    uint32_t iso_mult : 2;
     uint32_t : 0;
 
     // Word 1: Current qTD Pointer
@@ -220,15 +224,11 @@ typedef struct
     // Word 10-11: Setup request (control OUT only)
     volatile tusb_control_request_t setup_request;
 
-    //--------------------------------------------------------------------+
-    /// Due to the fact QHD is 64 bytes aligned but occupies only 48 bytes
-    /// thus there are 16 bytes padding free that we can make use of.
-    //--------------------------------------------------------------------+
+    // 16 bytes padding to reach 64-byte alignment
     uint8_t reserved[16];
 } dcd_qhd_t;
 
 TU_VERIFY_STATIC(sizeof(dcd_qhd_t) == 64, "size is not correct");
-
 
 //--------------------------------------------------------------------+
 // Variables
@@ -237,20 +237,21 @@ TU_VERIFY_STATIC(sizeof(dcd_qhd_t) == 64, "size is not correct");
 typedef struct
 {
     dcd_registers_t *regs;  // registers
-    const uint32_t irqnum; // IRQ number
+    const uint32_t irqnum;  // IRQ number
     const uint8_t ep_count; // Max bi-directional Endpoints
 } dcd_controller_t;
 
 // Each endpoint with direction (IN/OUT) occupies a queue head
 // Therefore QHD_MAX is 2 x max endpoint count
-#define QHD_MAX (4 * 2)
+#define QHD_MAX (TUP_DCD_ENDPOINT_MAX * 2)
 
 static const dcd_controller_t _dcd_controller[] =
 {
-    {.regs = (dcd_registers_t *)REGS_USBCTRL_BASE, .irqnum = VECTOR_IRQ_USB_CTRL, .ep_count = 4}
+    {.regs = (dcd_registers_t *)REGS_USBCTRL_BASE, .irqnum = VECTOR_IRQ_USB_CTRL, .ep_count = TUP_DCD_ENDPOINT_MAX}
 };
 
-#define QTD_NEXT_INVALID 0x01
+#define QTD_NEXT_INVALID 0x01U
+#define DCD_SPIN_LIMIT   100000U
 
 typedef struct {
     // Must be at 2K alignment
@@ -259,14 +260,22 @@ typedef struct {
 } dcd_data_t;
 
 CFG_TUSB_MEM_SECTION TU_ATTR_ALIGNED(2048) static dcd_data_t _dcd_data;
-
+static volatile bool _bus_reset_pending = false;
 
 //--------------------------------------------------------------------+
 // HELPER
 //--------------------------------------------------------------------+
 // index to bit position in register
 static inline uint8_t ep_idx2bit(uint8_t ep_idx) {
-    return ep_idx / 2 + ((ep_idx % 2) ? 16 : 0);
+    return (uint8_t)(ep_idx / 2U + ((ep_idx % 2U) ? 16U : 0U));
+}
+
+static inline tusb_speed_t portsc_get_speed(uint32_t portsc) {
+    uint32_t speed = (portsc & PORTSC1_PORT_SPEED) >> PORTSC1_PORT_SPEED_POS;
+    if (speed > (uint32_t)TUSB_SPEED_HIGH) {
+        return TUSB_SPEED_FULL;
+    }
+    return (tusb_speed_t)speed;
 }
 
 static void qtd_init(dcd_qtd_t *p_qtd, void *data_ptr, uint16_t total_bytes) {
@@ -279,7 +288,7 @@ static void qtd_init(dcd_qtd_t *p_qtd, void *data_ptr, uint16_t total_bytes) {
     if (data_ptr != NULL) {
         p_qtd->buffer[0] = (uint32_t)data_ptr;
         for (uint8_t i = 1; i < 5; i++) {
-            p_qtd->buffer[i] |= tu_align4k(p_qtd->buffer[i - 1]) + 4096;
+            p_qtd->buffer[i] = tu_align4k(p_qtd->buffer[i - 1]) + 4096U;
         }
     }
 }
@@ -290,13 +299,14 @@ static void qtd_init(dcd_qtd_t *p_qtd, void *data_ptr, uint16_t total_bytes) {
 
 static void bus_reset(uint8_t rhport) {
     dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
+    uint32_t spin;
 
     // The reset value for all endpoint types is the control endpoint. If one endpoint
     // direction is enabled and the paired endpoint of opposite direction is disabled, then the
     // endpoint type of the unused direction must be changed from the control type to any other
     // type (e.g. bulk). Leaving an un-configured endpoint control will cause undefined behavior
     // for the data PID tracking on the active endpoint.
-    for (int i = 1; i < _dcd_controller[rhport].ep_count; i++) {
+    for (uint8_t i = 1; i < _dcd_controller[rhport].ep_count; i++) {
         dcd_reg->ENDPTCTRL[i] = (TUSB_XFER_BULK << 2) | (TUSB_XFER_BULK << 18);
     }
 
@@ -308,12 +318,13 @@ static void bus_reset(uint8_t rhport) {
     dcd_reg->ENDPTCOMPLETE = dcd_reg->ENDPTCOMPLETE;
 
     dcd_reg->ENDPTPRIME = 0;
-    while (dcd_reg->ENDPTPRIME) {
+    spin = DCD_SPIN_LIMIT;
+    while (dcd_reg->ENDPTPRIME && (--spin > 0U)) {
     }
-    dcd_reg->ENDPTFLUSH = 0xFFFFFFFF;
-    while (dcd_reg->ENDPTFLUSH) {
+    dcd_reg->ENDPTFLUSH = 0xFFFFFFFFU;
+    spin = DCD_SPIN_LIMIT;
+    while (dcd_reg->ENDPTFLUSH && (--spin > 0U)) {
     }
-    // read reset bit in portsc
 
     //------------- Queue Head & Queue TD -------------//
     tu_memclr(&_dcd_data, sizeof(dcd_data_t));
@@ -324,7 +335,6 @@ static void bus_reset(uint8_t rhport) {
 
     _dcd_data.qhd[0].int_on_setup = 1; // OUT only
 }
-
 
 /*------------------------------------------------------------------*/
 /* Device API
@@ -350,14 +360,9 @@ void usb_phy_enable_usb_controller(bool enable) {
 
 void usb_phy_pwr_enable(bool enable) {
     if (enable) {
-
-        
-        HW_USBPHY_PWD_CLR(0xffffffff);
-        
+        HW_USBPHY_PWD_CLR(0xffffffffU);
     } else {
-
-        HW_USBPHY_PWD_SET(0xffffffff);
-
+        HW_USBPHY_PWD_SET(0xffffffffU);
     }
 }
 
@@ -377,11 +382,14 @@ void usb_phy_enable(bool on) {
     }
 }
 
-
 //--------------------------------------------------------------------+
 // ISR
 //--------------------------------------------------------------------+
 void dcd_int_handler(uint8_t rhport) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller)) {
+        return;
+    }
+
     dcd_registers_t *const dcd_reg = _dcd_controller[rhport].regs;
 
     uint32_t int_enable = dcd_reg->USBINTR;
@@ -393,31 +401,40 @@ void dcd_int_handler(uint8_t rhport) {
         return;
 
     if (int_status & INTR_RESET) {
-
         bus_reset(rhport);
+        _bus_reset_pending = true;
+    }
 
-        uint32_t speed = (dcd_reg->PORTSC1 & PORTSC1_PORT_SPEED) >> PORTSC1_PORT_SPEED_POS;
-        dcd_event_bus_reset(rhport, (tusb_speed_t)speed, true);
+    if (int_status & INTR_PORT_CHANGE) {
+        uint32_t const portsc = dcd_reg->PORTSC1;
+        if (!(portsc & PORTSC1_PORT_RESET)) {
+            tusb_speed_t speed = portsc_get_speed(portsc);
+            if (_bus_reset_pending) {
+                _bus_reset_pending = false;
+                dcd_event_bus_reset(rhport, speed, true);
+            } else if (!(portsc & PORTSC1_SUSPEND)) {
+                if ((dcd_reg->DEVICEADDR >> 25) & 0x7FU) {
+                    dcd_event_bus_signal(rhport, DCD_EVENT_RESUME, true);
+                } else {
+                    dcd_event_bus_reset(rhport, speed, true);
+                }
+            }
+        }
+    }
+
+    if (_bus_reset_pending && !(dcd_reg->PORTSC1 & PORTSC1_PORT_RESET)) {
+        _bus_reset_pending = false;
+        dcd_event_bus_reset(rhport, portsc_get_speed(dcd_reg->PORTSC1), true);
     }
 
     if (int_status & INTR_SUSPEND) {
         if (dcd_reg->PORTSC1 & PORTSC1_SUSPEND) {
             // Note: Host may delay more than 3 ms before and/or after bus reset before doing enumeration.
-            if ((dcd_reg->DEVICEADDR >> 25) & 0x0f) {
+            if ((dcd_reg->DEVICEADDR >> 25) & 0x7FU) {
                 dcd_event_bus_signal(rhport, DCD_EVENT_SUSPEND, true);
             }
         }
     }
-
-    // TODO disconnection does not generate interrupt !!!!!!
-    //	if (int_status & INTR_PORT_CHANGE)
-    //	{
-    //	  if ( !(dcd_reg->PORTSC1 & PORTSC1_CURRENT_CONNECT_STATUS) )
-    //	  {
-    //      dcd_event_t event = { .rhport = rhport, .event_id = DCD_EVENT_UNPLUGGED };
-    //      dcd_event_handler(&event, true);
-    //	  }
-    //	}
 
     if (int_status & INTR_USB) {
         uint32_t const edpt_complete = dcd_reg->ENDPTCOMPLETE;
@@ -425,23 +442,38 @@ void dcd_int_handler(uint8_t rhport) {
 
         if (dcd_reg->ENDPTSETUPSTAT) {
             //------------- Set up Received -------------//
-            // 23.10.10.2 Operational model for setup transfers
-            dcd_reg->ENDPTSETUPSTAT = dcd_reg->ENDPTSETUPSTAT; // acknowledge
+            // ChipIdea setup tripwire mechanism: copy 8-byte setup request atomically
+            volatile uint32_t const *setup_src =
+                (volatile uint32_t const *)&_dcd_data.qhd[0].setup_request;
+            uint32_t setup_words[2];
+            uint32_t retries = 16U;
 
-            dcd_event_setup_received(rhport, (uint8_t *)&_dcd_data.qhd[0].setup_request, true);
+            do {
+                dcd_reg->ENDPTSETUPSTAT = dcd_reg->ENDPTSETUPSTAT;
+                dcd_reg->USBCMD |= USBCMD_SETUP_TRIPWIRE;
+                setup_words[0] = setup_src[0];
+                setup_words[1] = setup_src[1];
+            } while (!(dcd_reg->USBCMD & USBCMD_SETUP_TRIPWIRE) && (--retries > 0U));
+
+            dcd_reg->USBCMD &= ~USBCMD_SETUP_TRIPWIRE;
+
+            uint8_t setup_packet[8];
+            memcpy(setup_packet, setup_words, sizeof(setup_packet));
+            dcd_event_setup_received(rhport, setup_packet, true);
         }
 
         if (edpt_complete) {
             for (uint8_t ep_idx = 0; ep_idx < QHD_MAX; ep_idx++) {
                 if (tu_bit_test(edpt_complete, ep_idx2bit(ep_idx))) {
-                    // 23.10.12.3 Failed QTD also get ENDPTCOMPLETE set
+                    // Failed QTD also get ENDPTCOMPLETE set
                     dcd_qtd_t *p_qtd = &_dcd_data.qtd[ep_idx];
 
-                    uint8_t result = p_qtd->halted ? XFER_RESULT_STALLED : (p_qtd->xact_err || p_qtd->buffer_err) ? XFER_RESULT_FAILED
-                                                                                                                  : XFER_RESULT_SUCCESS;
+                    uint8_t result = p_qtd->halted ? XFER_RESULT_STALLED
+                                                   : (p_qtd->xact_err || p_qtd->buffer_err) ? XFER_RESULT_FAILED
+                                                                                            : XFER_RESULT_SUCCESS;
 
-                    uint8_t const ep_addr = (ep_idx / 2) | ((ep_idx & 0x01) ? TUSB_DIR_IN_MASK : 0);
-                    dcd_event_xfer_complete(rhport, ep_addr, p_qtd->expected_bytes - p_qtd->total_bytes, result, true); // only number of bytes in the IOC qtd
+                    uint8_t const ep_addr = (uint8_t)((ep_idx / 2U) | ((ep_idx & 0x01U) ? TUSB_DIR_IN_MASK : 0U));
+                    dcd_event_xfer_complete(rhport, ep_addr, p_qtd->expected_bytes - p_qtd->total_bytes, result, true);
                 }
             }
         }
@@ -455,117 +487,153 @@ void dcd_int_handler(uint8_t rhport) {
     }
     if (int_status & INTR_ERROR)
         TU_ASSERT(false, );
-
 }
 
-void usb_dcd_isr(void) 
-{
+void usb_dcd_isr(void) {
     dcd_int_handler(0);
 }
 
-
 // Initialize controller to device mode
-void dcd_init (uint8_t rhport)
-{
+void dcd_init(uint8_t rhport) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller)) {
+        return;
+    }
+
+    dcd_int_disable(rhport);
 
     tu_memclr(&_dcd_data, sizeof(dcd_data_t));
+    _bus_reset_pending = false;
     dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
 
-    portEnableIRQ(HW_IRQ_USB_CTRL, true);
     usb_phy_enable(true);
-    
-    //usb_drv_reset();
 
     dcd_reg->USBCMD |= USBCMD_RESET;
-    while (dcd_reg->USBCMD & USBCMD_RESET) {
+    uint32_t spin = DCD_SPIN_LIMIT;
+    while ((dcd_reg->USBCMD & USBCMD_RESET) && (--spin > 0U)) {
     }
-    //REG_USBMODE = USBMODE_CTRL_MODE_DEVICE;
+
     // Set mode to device, must be set immediately after reset
     dcd_reg->USBMODE = USBMODE_CM_DEVICE;
-    dcd_reg->OTGSC = OTGSC_VBUS_DISCHARGE | OTGSC_OTG_TERMINATION;
-    //REG_DEVICEADDR = 0;
+    // Do NOT assert OTGSC_VBUS_DISCHARGE while attached as a bus-powered device
+    dcd_reg->OTGSC = OTGSC_OTG_TERMINATION;
 
     dcd_reg->ENDPTLISTADDR = (uint32_t)((uint8_t *)_dcd_data.qhd); // Endpoint List Address has to be 2K alignment
-    //printf("ep addr %08x %08x\n",_dcd_data.qhd,dcd_reg->ENDPTLISTADDR);
 
     dcd_reg->USBSTS = dcd_reg->USBSTS;
-    dcd_reg->USBINTR = INTR_USB | INTR_ERROR | INTR_PORT_CHANGE | INTR_RESET | INTR_SUSPEND /*| INTR_SOF*/;
+    dcd_reg->USBINTR = INTR_USB | INTR_ERROR | INTR_PORT_CHANGE | INTR_RESET | INTR_SUSPEND;
 
-    dcd_reg->USBCMD &= ~0x00FF0000;     // Interrupt Threshold Interval = 0
-    dcd_reg->USBCMD |= USBCMD_RUN_STOP; // Connect
+    dcd_reg->USBCMD &= ~0x00FF0000U;     // Interrupt Threshold Interval = 0
+    dcd_reg->USBCMD |= USBCMD_RUN_STOP;  // Connect
+
+    dcd_int_enable(rhport);
 }
 
 // Enable device interrupt
-void dcd_int_enable (uint8_t rhport)
-{
-  portEnableIRQ(HW_IRQ_USB_CTRL, true);
+void dcd_int_enable(uint8_t rhport) {
+    (void)rhport;
+    portEnableIRQ(HW_IRQ_USB_CTRL, true);
 }
 
 // Disable device interrupt
-void dcd_int_disable (uint8_t rhport)
-{
-  portEnableIRQ(HW_IRQ_USB_CTRL, false);
+void dcd_int_disable(uint8_t rhport) {
+    (void)rhport;
+    portEnableIRQ(HW_IRQ_USB_CTRL, false);
 }
 
 // Receive Set Address request, mcu port must also include status IN response
-void dcd_set_address (uint8_t rhport, uint8_t dev_addr)
-{
+void dcd_set_address(uint8_t rhport, uint8_t dev_addr) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller)) {
+        return;
+    }
+
     dcd_edpt_xfer(rhport, tu_edpt_addr(0, TUSB_DIR_IN), NULL, 0);
 
     dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
-    dcd_reg->DEVICEADDR = (dev_addr << 25) | TU_BIT(24);
+    dcd_reg->DEVICEADDR = ((uint32_t)dev_addr << 25) | TU_BIT(24);
 }
 
 // Wake up host
-void dcd_remote_wakeup (uint8_t rhport)
-{
-  (void) rhport;
+void dcd_remote_wakeup(uint8_t rhport) {
+    (void)rhport;
 }
 
 // Connect by enabling internal pull-up resistor on D+/D-
-void dcd_connect(uint8_t rhport)
-{
+void dcd_connect(uint8_t rhport) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller)) {
+        return;
+    }
     dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
     dcd_reg->USBCMD |= USBCMD_RUN_STOP;
 }
 
 // Disconnect by disabling internal pull-up resistor on D+/D-
-void dcd_disconnect(uint8_t rhport)
-{
+void dcd_disconnect(uint8_t rhport) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller)) {
+        return;
+    }
     dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
     dcd_reg->USBCMD &= ~USBCMD_RUN_STOP;
 }
 
-void dcd_sof_enable(uint8_t rhport, bool en)
-{
-  (void) rhport;
-  (void) en;
-
-  // TODO implement later
+void dcd_sof_enable(uint8_t rhport, bool en) {
+    (void)rhport;
+    (void)en;
 }
 
 //--------------------------------------------------------------------+
 // Endpoint API
 //--------------------------------------------------------------------+
-void dcd_edpt_close_all (uint8_t rhport)
-{
-  (void) rhport;
-  // TODO implement dcd_edpt_close_all()
+void dcd_edpt_close_all(uint8_t rhport) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller)) {
+        return;
+    }
+
+    dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
+    uint8_t const ep_count = _dcd_controller[rhport].ep_count;
+
+    dcd_int_disable(rhport);
+
+    uint32_t ep_mask = 0;
+    for (uint8_t epnum = 1; epnum < ep_count; epnum++) {
+        dcd_reg->ENDPTCTRL[epnum] = (TUSB_XFER_BULK << 2) | (TUSB_XFER_BULK << 18);
+        ep_mask |= TU_BIT(epnum) | TU_BIT(epnum + 16U);
+    }
+
+    dcd_reg->ENDPTFLUSH = ep_mask;
+    uint32_t spin = DCD_SPIN_LIMIT;
+    while ((dcd_reg->ENDPTFLUSH & ep_mask) && (--spin > 0U)) {
+    }
+    dcd_reg->ENDPTCOMPLETE = ep_mask;
+
+    for (uint8_t ep_idx = 2; ep_idx < QHD_MAX; ep_idx++) {
+        tu_memclr(&_dcd_data.qhd[ep_idx], sizeof(dcd_qhd_t));
+        _dcd_data.qhd[ep_idx].qtd_overlay.next = QTD_NEXT_INVALID;
+        tu_memclr(&_dcd_data.qtd[ep_idx], sizeof(dcd_qtd_t));
+        _dcd_data.qtd[ep_idx].next = QTD_NEXT_INVALID;
+    }
+
+    dcd_int_enable(rhport);
 }
 
-
 // Configure endpoint's registers according to descriptor
-bool dcd_edpt_open (uint8_t rhport, tusb_desc_endpoint_t const * p_endpoint_desc)
-{
+bool dcd_edpt_open(uint8_t rhport, tusb_desc_endpoint_t const *p_endpoint_desc) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller) || p_endpoint_desc == NULL) {
+        return false;
+    }
+
     // TODO not support ISO yet
     TU_VERIFY(p_endpoint_desc->bmAttributes.xfer != TUSB_XFER_ISOCHRONOUS);
 
     uint8_t const epnum = tu_edpt_number(p_endpoint_desc->bEndpointAddress);
     uint8_t const dir = tu_edpt_dir(p_endpoint_desc->bEndpointAddress);
-    uint8_t const ep_idx = 2 * epnum + dir;
 
     // Must not exceed max endpoint number
-    TU_ASSERT(epnum < _dcd_controller[rhport].ep_count);
+    if (epnum >= _dcd_controller[rhport].ep_count) {
+        return false;
+    }
+    uint8_t const ep_idx = (uint8_t)(2U * epnum + dir);
+
+    dcd_int_disable(rhport);
 
     //------------- Prepare Queue Head -------------//
     dcd_qhd_t *p_qhd = &_dcd_data.qhd[ep_idx];
@@ -575,75 +643,108 @@ bool dcd_edpt_open (uint8_t rhport, tusb_desc_endpoint_t const * p_endpoint_desc
     p_qhd->max_package_size = p_endpoint_desc->wMaxPacketSize.size;
     p_qhd->qtd_overlay.next = QTD_NEXT_INVALID;
 
-    //CleanInvalidateDCache_by_Addr((uint32_t*) &_dcd_data, sizeof(dcd_data_t));
-    // Enable EP Control
+    // Clear old TXTYPE/RXTYPE/STALL/TOGGLE_INHIBIT before enabling endpoint
     dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
-    dcd_reg->ENDPTCTRL[epnum] |= ((p_endpoint_desc->bmAttributes.xfer << 2) | ENDPTCTRL_ENABLE | ENDPTCTRL_TOGGLE_RESET) << (dir ? 16 : 0);
+    uint32_t const shift = dir ? 16U : 0U;
+    uint32_t const clear_mask = (ENDPTCTRL_STALL | ENDPTCTRL_TYPE_MASK | ENDPTCTRL_TOGGLE_INHIBIT) << shift;
+    uint32_t const set_val = (((uint32_t)p_endpoint_desc->bmAttributes.xfer << 2) |
+                              ENDPTCTRL_ENABLE | ENDPTCTRL_TOGGLE_RESET) << shift;
+    uint32_t epctrl = dcd_reg->ENDPTCTRL[epnum];
+    epctrl &= ~clear_mask;
+    epctrl |= set_val;
+    dcd_reg->ENDPTCTRL[epnum] = epctrl;
 
-    //printf("p_endpoint_desc %08x\n",p_endpoint_desc->bmAttributes.xfer );
+    dcd_int_enable(rhport);
+
     return true;
 }
 
 // Submit a transfer, When complete dcd_event_xfer_complete() is invoked to notify the stack
-bool dcd_edpt_xfer (uint8_t rhport, uint8_t ep_addr, uint8_t * buffer, uint16_t total_bytes)
-{
+bool dcd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t *buffer, uint16_t total_bytes) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller)) {
+        return false;
+    }
+
     dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
     uint8_t const epnum = tu_edpt_number(ep_addr);
     uint8_t const dir = tu_edpt_dir(ep_addr);
-    uint8_t const ep_idx = 2 * epnum + dir;
-    #include "board_up.h"
-    if (epnum == 0) {
-        // follows UM 24.10.8.1.1 Setup packet handling using setup lockout mechanism
-        // wait until ENDPTSETUPSTAT before priming data/status in response TODO add time out
-        uint32_t start = portBoardGetTime_s();
+    if (epnum >= _dcd_controller[rhport].ep_count) {
+        return false;
+    }
+    uint8_t const ep_idx = (uint8_t)(2U * epnum + dir);
+
+    if (epnum == 0U) {
+        // Wait with bounded timeout until ENDPTSETUPSTAT clears before priming EP0 data/status
+        uint32_t start_us = portBoardGetTime_us();
+        uint32_t spin = DCD_SPIN_LIMIT;
         while (dcd_reg->ENDPTSETUPSTAT & TU_BIT(0)) {
-            if(portBoardGetTime_s() - start > 3)
-            {
-                printf("USB TIME OUT!!\n");
-                break;
+            if (((uint32_t)(portBoardGetTime_us() - start_us) > 5000U) || (--spin == 0U)) {
+                return false;
             }
-            
         }
+    }
+
+    dcd_int_disable(rhport);
+
+    if ((epnum == 0U) && (dcd_reg->ENDPTSETUPSTAT & TU_BIT(0))) {
+        dcd_int_enable(rhport);
+        return false;
     }
 
     dcd_qhd_t *p_qhd = &_dcd_data.qhd[ep_idx];
     dcd_qtd_t *p_qtd = &_dcd_data.qtd[ep_idx];
 
-    // Force the CPU to flush the buffer. We increase the size by 32 because the call aligns the
-    // address to 32-byte boundaries.
-    // void* cast to suppress cast-align warning, buffer must be
-    //CleanInvalidateDCache_by_Addr((uint32_t*) tu_align((uint32_t) buffer, 4), total_bytes + 31);
     //------------- Prepare qtd -------------//
     qtd_init(p_qtd, buffer, total_bytes);
-    p_qtd->int_on_complete = true;
+    p_qtd->int_on_complete = 1;
+
+    // Clear stale overlay status/token bits (active, halted, errors, total_bytes) before priming
+    p_qhd->qtd_overlay.token = 0;
     p_qhd->qtd_overlay.next = (uint32_t)((uint8_t *)p_qtd); // link qtd to qhd
 
-    //CleanInvalidateDCache_by_Addr((uint32_t*) &_dcd_data, sizeof(dcd_data_t));
+    __asm volatile("" ::: "memory");
     // start transfer
     dcd_reg->ENDPTPRIME = TU_BIT(ep_idx2bit(ep_idx));
+
+    dcd_int_enable(rhport);
 
     return true;
 }
 
 // Stall endpoint
-void dcd_edpt_stall (uint8_t rhport, uint8_t ep_addr)
-{
+void dcd_edpt_stall(uint8_t rhport, uint8_t ep_addr) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller)) {
+        return;
+    }
+
     uint8_t const epnum = tu_edpt_number(ep_addr);
     uint8_t const dir = tu_edpt_dir(ep_addr);
+    if (epnum >= _dcd_controller[rhport].ep_count) {
+        return;
+    }
 
+    dcd_int_disable(rhport);
     dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
-    dcd_reg->ENDPTCTRL[epnum] |= ENDPTCTRL_STALL << (dir ? 16 : 0);
+    dcd_reg->ENDPTCTRL[epnum] |= ENDPTCTRL_STALL << (dir ? 16U : 0U);
+    dcd_int_enable(rhport);
 }
 
 // clear stall, data toggle is also reset to DATA0
-void dcd_edpt_clear_stall (uint8_t rhport, uint8_t ep_addr)
-{
+void dcd_edpt_clear_stall(uint8_t rhport, uint8_t ep_addr) {
+    if (rhport >= TU_ARRAY_SIZE(_dcd_controller)) {
+        return;
+    }
+
     uint8_t const epnum = tu_edpt_number(ep_addr);
     uint8_t const dir = tu_edpt_dir(ep_addr);
+    if (epnum >= _dcd_controller[rhport].ep_count) {
+        return;
+    }
 
     // data toggle also need to be reset
+    dcd_int_disable(rhport);
     dcd_registers_t *dcd_reg = _dcd_controller[rhport].regs;
-    dcd_reg->ENDPTCTRL[epnum] |= ENDPTCTRL_TOGGLE_RESET << (dir ? 16 : 0);
-    dcd_reg->ENDPTCTRL[epnum] &= ~(ENDPTCTRL_STALL << (dir ? 16 : 0));
+    dcd_reg->ENDPTCTRL[epnum] |= ENDPTCTRL_TOGGLE_RESET << (dir ? 16U : 0U);
+    dcd_reg->ENDPTCTRL[epnum] &= ~(ENDPTCTRL_STALL << (dir ? 16U : 0U));
+    dcd_int_enable(rhport);
 }
-

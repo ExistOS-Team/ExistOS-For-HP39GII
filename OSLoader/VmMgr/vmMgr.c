@@ -1,7 +1,16 @@
-
+#include <limits.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "SystemConfig.h"
-//#include "ff.h"
+#include "FreeRTOS.h"
+#include "queue.h"
+#include "semphr.h"
+#include "task.h"
+
 #include "FTL_up.h"
 #include "display_up.h"
 #include "mtd_up.h"
@@ -11,1026 +20,1378 @@
 #include "llapi.h"
 #include "llapi_code.h"
 #include "mapList.h"
-//#include "mem_malloc.h"
 #include "mmu.h"
-#include "queue.h"
 #include "vmMgr.h"
 
-#include "minilzo.h"
-#include "quicklz.h"
-#include "tlsf/tlsf.h"
-
-typedef struct CachePageInfo_t {
-    struct CachePageInfo_t *prev;
-    struct CachePageInfo_t *next;
-    uint32_t mapToVirtAddr;
-    uint32_t PageOnPhyAddr;
-    uint32_t onPart;
-    uint32_t onSector;
-    uint32_t sectorOffset;
-    bool dirty;
-    bool lock;
-} CachePageInfo_t;
-
-
-
-
-static MapList_t *maplist;
-
-
-static inline void mapListInit()
-{
-    maplist = pvPortMalloc(sizeof(MapList_t));
-    memset(maplist, 0, sizeof(MapList_t));
-}
-
-
-static inline uint32_t mapList_AddPartitionMap(int part, uint32_t perm, uint32_t VMemStartAddr, uint32_t PartStartSector, uint32_t memSize)
-{
-    MapList_t *tmp = pvPortMalloc(sizeof(MapList_t));
-    MapList_t *chain = maplist;
-    if(tmp == NULL){
-        return 1;
-    }
-
-    tmp->next = NULL;
-    tmp->memSize = memSize;
-    tmp->part = part;
-    tmp->PartStartSector = PartStartSector;
-    tmp->perm = perm;
-    tmp->VMemStartAddr = VMemStartAddr;
-
-    while(chain->next != NULL){
-        chain = chain->next;
-    }
-    chain->next = tmp;
-    return 0;
-}
-
-static inline MapList_t *mapList_findVirtAddrInWhichMap(uint32_t Addr)
-{
-    MapList_t *chain = maplist;
-
-    if(  (Addr >= chain->VMemStartAddr) && (Addr < (chain->VMemStartAddr + chain->memSize))  ){
-         return chain;
-    }
-    chain = chain->next;
-
-    while(chain != NULL){
-        if(  (Addr >= chain->VMemStartAddr) && (Addr < (chain->VMemStartAddr + chain->memSize))  ){
-         return chain;
-        }
-        chain = chain->next;
-    }
-    
-    return NULL;
-}
-
-
+#if SEPARATE_VMM_CACHE
+    #if MEM_COMPRESSION_ALGORITHM == MINILZO
+        #include "minilzo.h"
+    #elif MEM_COMPRESSION_ALGORITHM == QUICKLZ
+        #include "quicklz.h"
+    #endif
+    #include "tlsf/tlsf.h"
+#endif
 
 #if SEPARATE_VMM_CACHE
-uint8_t CachePageTotal[PAGE_SIZE * (NUM_CACHEPAGE_VROM + NUM_CACHEPAGE_VRAM)] __attribute__((aligned(PAGE_SIZE)));
-uint8_t *CachePageVROM = &CachePageTotal[0];
-uint8_t *CachePageVRAM = &CachePageTotal[PAGE_SIZE * NUM_CACHEPAGE_VROM];
-uint8_t ZRAM[ZRAM_SIZE];
+    #define CACHE_IDX_NONE    (0xFFU)
+    #define CACHE_FLAG_DIRTY  (1U << 0)
+    #define CACHE_FLAG_HOT    (1U << 1)
+    #define CACHE_FLAG_PINNED (1U << 2)
+    #define VROM_PINNED_PAGES (16U * 1024U / VROM_PAGE_SIZE) /* Pin first 16 KB of VM_ROM */
+    #define VROM_L2_SLOTS     (10U) /* 10 x 1 KB exclusive LRU victim + sibling read-ahead cache */
+    #define VRAM_CLOCK_MAX    (8U)  /* Bounded second-chance sweep */
+    #define ZRAM_FLAG_RAW     (0x8000U)
+    #define ZRAM_LEN_MASK     (0x7FFFU)
+    #define ZRAM_MAX_PAGES    (ZRAM_COMPRESSED_SIZE / VRAM_PAGE_SIZE)
+    #define VROM_VA_SLOTS     (VM_ROM_SIZE / VROM_PAGE_SIZE)
+    #define VRAM_VA_SLOTS     (VM_RAM_SIZE / VRAM_PAGE_SIZE)
 
-uint32_t ZRAMAddress_Tab[ZRAM_COMPRESSED_SIZE / 1024];
-static CachePageInfo_t CachePageInfoVROM[NUM_CACHEPAGE_VROM];
-static CachePageInfo_t CachePageInfoVRAM[NUM_CACHEPAGE_VRAM];
+    _Static_assert(NUM_CACHEPAGE_VROM < 255U && NUM_CACHEPAGE_VRAM < 255U,
+                   "CachePage index must fit in uint8_t");
+    _Static_assert(ZRAM_SIZE <= (65535U * 8U),
+                   "ZRAM 8-byte aligned offset must fit in uint16_t");
 
-static volatile CachePageInfo_t *CachePageVROMCur;
-static volatile CachePageInfo_t *CachePageVROMHead;
-static volatile CachePageInfo_t *CachePageVROMTail;
+    typedef struct CachePageInfo_t {
+        uint32_t mapToVirtAddr;
+        uint8_t prev;
+        uint8_t next;
+        uint8_t flags;
+        uint8_t pad;
+    } CachePageInfo_t; /* 8 bytes */
 
-static volatile CachePageInfo_t *CachePageVRAMCur;
-static volatile CachePageInfo_t *CachePageVRAMHead;
-static volatile CachePageInfo_t *CachePageVRAMTail;
+    uint8_t CachePageTotal[NUM_CACHEPAGE_VROM * VROM_PAGE_SIZE + NUM_CACHEPAGE_VRAM * VRAM_PAGE_SIZE]
+        __attribute__((section(".vm_nocache_bss"), aligned(4096)));
+    uint8_t *CachePageVROM = &CachePageTotal[0];
+    uint8_t *CachePageVRAM = &CachePageTotal[NUM_CACHEPAGE_VROM * VROM_PAGE_SIZE];
+    /* The single pager waits for each MTD/FTL request before reusing this uncached sector. */
+    static uint8_t vm_dma_buf[2048U] __attribute__((aligned(32)));
 
-#define CACHEVROM_PAGEn_BASE(n) (uint32_t)(&CachePageVROM[n * PAGE_SIZE])
-#define CACHEVRAM_PAGEn_BASE(n) (uint32_t)(&CachePageVRAM[n * PAGE_SIZE])
+    uint8_t ZRAM[ZRAM_SIZE] __attribute__((section(".cached_bss"), aligned(8)));
+    static uint16_t ZRAMOffset_Tab[ZRAM_MAX_PAGES] __attribute__((section(".cached_bss")));
+    static uint16_t ZRAMSize_Tab[ZRAM_MAX_PAGES] __attribute__((section(".cached_bss")));
+    static uint8_t VromVaToCache[VROM_VA_SLOTS] __attribute__((section(".cached_bss")));
+    static uint8_t VramVaToCache[VRAM_VA_SLOTS] __attribute__((section(".cached_bss")));
+    static uint32_t zram_staging_buf[VRAM_PAGE_SIZE / sizeof(uint32_t)]
+        __attribute__((section(".cached_bss"), aligned(32)));
+    static uint32_t vrom_l2_data[VROM_L2_SLOTS][VROM_PAGE_SIZE / sizeof(uint32_t)]
+        __attribute__((section(".cached_bss"), aligned(32)));
+    static uint32_t vrom_l2_va[VROM_L2_SLOTS] __attribute__((section(".cached_bss")));
+    static uint8_t vrom_l2_prev[VROM_L2_SLOTS] __attribute__((section(".cached_bss")));
+    static uint8_t vrom_l2_next[VROM_L2_SLOTS] __attribute__((section(".cached_bss")));
+    static uint8_t vrom_l2_head = CACHE_IDX_NONE;
+    static uint8_t vrom_l2_tail = CACHE_IDX_NONE;
+    uint32_t g_page_vrom_l2_hit_cnt = 0U;
+    static bool zram_pool_inited = false;
+    static SemaphoreHandle_t zram_mutex = NULL;
 
-bool mem_swap_enable = 0;
+    static CachePageInfo_t CachePageInfoVROM[NUM_CACHEPAGE_VROM] __attribute__((section(".cached_bss")));
+    static CachePageInfo_t CachePageInfoVRAM[NUM_CACHEPAGE_VRAM] __attribute__((section(".cached_bss")));
 
+    static uint8_t CachePageVROMHead = CACHE_IDX_NONE;
+    static uint8_t CachePageVROMTail = CACHE_IDX_NONE;
+    static uint8_t CachePageVRAMHead = CACHE_IDX_NONE;
+    static uint8_t CachePageVRAMTail = CACHE_IDX_NONE;
+
+    #define CACHEVROM_PAGEn_BASE(n) ((uint32_t)(&CachePageVROM[(uint32_t)(n) * VROM_PAGE_SIZE]))
+    #define CACHEVRAM_PAGEn_BASE(n) ((uint32_t)(&CachePageVRAM[(uint32_t)(n) * VRAM_PAGE_SIZE]))
+
+    bool mem_swap_enable = false;
+
+    static uint32_t compress_buffer[(VRAM_PAGE_SIZE + (VRAM_PAGE_SIZE / 16U) + 64U + 8U) / sizeof(uint32_t)]
+        __attribute__((section(".cached_bss"), aligned(8)));
+    #if MEM_COMPRESSION_ALGORITHM == MINILZO
+        static uint32_t comp_wrkbuffer[2048U / sizeof(uint32_t)]
+            __attribute__((section(".cached_bss"), aligned(8)));
+    #elif MEM_COMPRESSION_ALGORITHM == QUICKLZ
+        static qlz_state_compress comp_state __attribute__((section(".cached_bss")));
+        static qlz_state_decompress decomp_state __attribute__((section(".cached_bss")));
+    #endif
+
+    extern uint32_t g_mem_comp_rate[16];
+    extern uint32_t g_mem_comp_rate_ptr;
 #else
-uint8_t CachePage[PAGE_SIZE * NUM_CACHEPAGE] __attribute__((aligned(PAGE_SIZE)));
-static CachePageInfo_t CachePageInfo[NUM_CACHEPAGE];
-static volatile CachePageInfo_t *CachePageCur;
-static volatile CachePageInfo_t *CachePageHead;
-static volatile CachePageInfo_t *CachePageTail;
-#define CACHE_PAGEn_BASE(n) (uint32_t)(&CachePage[n * PAGE_SIZE])
+    typedef struct CachePageInfo_t {
+        struct CachePageInfo_t *prev;
+        struct CachePageInfo_t *next;
+        uint32_t mapToVirtAddr;
+        uint32_t PageOnPhyAddr;
+        uint32_t onPart;
+        uint32_t onSector;
+        uint32_t sectorOffset;
+        bool dirty;
+        bool lock;
+    } CachePageInfo_t;
+
+    uint8_t CachePage[PAGE_SIZE * NUM_CACHEPAGE] __attribute__((section(".vm_nocache_bss"), aligned(PAGE_SIZE)));
+    static CachePageInfo_t CachePageInfo[NUM_CACHEPAGE];
+    static CachePageInfo_t *CachePageCur = NULL;
+    static CachePageInfo_t *CachePageHead = NULL;
+    static CachePageInfo_t *CachePageTail = NULL;
+    #define CACHE_PAGEn_BASE(n) ((uint32_t)(&CachePage[(n) * PAGE_SIZE]))
+
+    #if USE_TINY_PAGE
+        static uint8_t page_save_wr_buf[2048] __attribute__((aligned(8)));
+        static uint8_t page_save_rd_buf[2048] __attribute__((aligned(8)));
+        static uint32_t pagebuf_last_rd = 0xFFFFFFFFU;
+    #endif
 #endif
 
 #if (VMRAM_USE_FTL == 0)
-uint8_t vm_ram_none_ftl[VM_RAM_SIZE_NONE_FTL] __attribute__((aligned(PAGE_SIZE)));
+    uint8_t vm_ram_none_ftl[VM_RAM_SIZE_NONE_FTL] __attribute__((aligned(PAGE_SIZE)));
 #endif
 
 static bool vmMgrInit = false;
 
-// extern SemaphoreHandle_t LL_upSysContextMutex;
-extern TaskHandle_t upSystem;
-extern bool upSystemInException;
-uint32_t g_page_vram_fault_cnt = 0;
-uint32_t g_page_vrom_fault_cnt = 0;
+uint32_t g_page_vram_fault_cnt = 0U;
+uint32_t g_page_vrom_fault_cnt = 0U;
+volatile bool g_vm_in_pagefault = false;
 
-extern bool g_vm_in_pagefault;
+QueueHandle_t PageFaultQueue = NULL;
 
-//tlsf_t tlsf_pool;
+extern volatile uint32_t swapping;
 
-uint8_t *VMMGR_GetCacheAddress() {
+uint8_t *VMMGR_GetCacheAddress(void)
+{
 #if SEPARATE_VMM_CACHE
     return CachePageTotal;
 #else
     return CachePage;
 #endif
 }
-/*
-uint8_t calc_chksum(uint8_t *buf, uint32_t size) {
-    uint8_t result = 0;
-    uint32_t i = 0;
-    while (size--) {
-        result ^= buf[i++];
+
+static void taskAccessFaultAddr(pageFaultInfo_t *info, const char *res)
+{
+    VM_ERR("Access Invalid Address:%08lx\n", (unsigned long)info->FaultMemAddr);
+    VM_ERR("%s\n", (res != NULL) ? res : "(null)");
+
+    if (info->FaultTask != NULL) {
+        uint32_t *tcb = (uint32_t *)info->FaultTask;
+        uint32_t *regs = (uint32_t *)tcb[1];
+        if (regs != NULL) {
+            regs -= 16;
+            for (int i = 0; i < 16; i++) {
+                VM_ERR("SAVED REGS[%d]:%08lx\n", i, (unsigned long)regs[i]);
+            }
+        }
     }
-    return result;
-}
-*/
-QueueHandle_t PageFaultQueue;
 
-void VM_Unconscious(TaskHandle_t task, char *res, uint32_t address);
-
-static void taskAccessFaultAddr(pageFaultInfo_t *info, char *res) {
-    // VM_ERR("Fault Task:%s\n", pcTaskGetTaskName(info->FaultTask));
-    VM_ERR("Access Invalid Address:%08lx\n", info->FaultMemAddr);
-    VM_ERR("%s\n", res);
-
-    uint32_t *regs = (uint32_t *)info->FaultTask;
-    regs = (uint32_t *)regs[1];
-
-    regs -= 16;
-    for (int i = 0; i < 16; i++) {
-        VM_ERR("SAVED REGS[%d]:%08lx\n", i, regs[i]);
-    }
     switch (info->FSR) {
     case FSR_UNKNOWN:
-        VM_Unconscious(info->FaultTask, "[UNK]", info->FaultMemAddr);
+        VM_Unconscious(info->FaultTask, "[UNK]", info->FaultMemAddr, info->FSR);
         break;
     case FSR_DATA_UNALIGN:
-        VM_Unconscious(info->FaultTask, "[ACCESS UNALIGN]", info->FaultMemAddr);
+        VM_Unconscious(info->FaultTask, "[ACCESS UNALIGN]", info->FaultMemAddr, info->FSR);
         break;
     case FSR_INST_FETCH:
-        VM_Unconscious(info->FaultTask, "[INS FETCH]", info->FaultMemAddr);
+        VM_Unconscious(info->FaultTask, "[INS FETCH]", info->FaultMemAddr, info->FSR);
         break;
     case FSR_DATA_WR_RDONLY:
-        VM_Unconscious(info->FaultTask, "[WR RO]", info->FaultMemAddr);
+        VM_Unconscious(info->FaultTask, "[WR RO]", info->FaultMemAddr, info->FSR);
         break;
     case FSR_DATA_ACCESS_UNMAP_DAB:
     case FSR_DATA_ACCESS_UNMAP_PAB:
-        VM_Unconscious(info->FaultTask, "[MEMORY UNMAP]", info->FaultMemAddr);
+        VM_Unconscious(info->FaultTask, "[MEMORY UNMAP]", info->FaultMemAddr, info->FSR);
         break;
     case FSR_ZRAM_OOM:
-        VM_Unconscious(info->FaultTask, "[ZRAM OOM]", info->FaultMemAddr);
+        VM_Unconscious(info->FaultTask, "[ZRAM OOM]", info->FaultMemAddr, info->FSR);
         break;
     case FSR_SWAP_NOTENABLE:
-        VM_Unconscious(info->FaultTask, "[SWAP NOT ENABLE]", info->FaultMemAddr);
-        break;    
+        VM_Unconscious(info->FaultTask, "[SWAP NOT ENABLE]", info->FaultMemAddr, info->FSR);
+        break;
+    case FSR_NAND_IO_ERR:
+        VM_Unconscious(info->FaultTask, "[NAND IO ERR]", info->FaultMemAddr, info->FSR);
+        break;
+    case FSR_ZRAM_CORRUPT:
+        VM_Unconscious(info->FaultTask, "[ZRAM CORRUPT]", info->FaultMemAddr, info->FSR);
+        break;
+    case FSR_UNDEF_INST:
+        VM_Unconscious(info->FaultTask, "[UND]", info->FaultMemAddr, info->FSR);
+        break;
     default:
-        VM_Unconscious(info->FaultTask, "[???]", info->FaultMemAddr);
+        VM_Unconscious(info->FaultTask, "[???]", info->FaultMemAddr, info->FSR);
         break;
     }
-    // cdmp_dump_layout();
 }
 
-extern volatile uint32_t swapping;
-
-inline static bool vmMgr_CheckAddrVaild(uint32_t addr) {
-    MapList_t *L;
-    L = mapList_findVirtAddrInWhichMap(addr);
-
+bool vmMgr_CheckAddrVaild(uint32_t addr)
+{
+    MapList_t *L = mapList_findVirtAddrInWhichMap(addr);
     if (L == NULL) {
         return false;
     }
+    return ((addr - L->VMemStartAddr) < L->memSize);
+}
 
-    if ((addr - L->VMemStartAddr) >= L->memSize) {
+bool vmMgr_checkUserRangeValid(uint32_t addr, uint32_t len, uint32_t perm)
+{
+    if ((len == 0U) || (addr < (uint32_t)MEMORY_SIZE)) {
+        return false;
+    }
+
+    uint32_t end = addr + (len - 1U);
+    if (end < addr) {
+        return false;
+    }
+
+#if (VMRAM_USE_FTL == 0)
+    if ((addr >= (uint32_t)VM_RAM_BASE) &&
+        ((addr - (uint32_t)VM_RAM_BASE) < (uint32_t)VM_RAM_SIZE_NONE_FTL) &&
+        ((end - (uint32_t)VM_RAM_BASE) < (uint32_t)VM_RAM_SIZE_NONE_FTL)) {
+        return ((perm & ~(uint32_t)(PERM_R | PERM_W)) == 0U);
+    }
+#endif
+
+    MapList_t *entry = mapList_findVirtAddrInWhichMap(addr);
+    if (entry == NULL) {
+        return false;
+    }
+
+    /* Both addr and end must fall within this single MapList_t entry */
+    if ((end - entry->VMemStartAddr) >= entry->memSize) {
+        return false;
+    }
+
+    if ((entry->perm & perm) != perm) {
         return false;
     }
 
     return true;
 }
 
-#if SEPARATE_VMM_CACHE
-
-static uint32_t zram_free, zram_used, zram_total;
-
-/*
-static void zram_tlsf_walker(void* ptr, size_t size, int used, void* user)
+bool vmMgr_checkAddressValid(uint32_t address, uint32_t perm)
 {
-    if(!used)
-    {
-        zram_free += size;
-    }else{
-        zram_used += size;
+    return vmMgr_checkUserRangeValid(address, 1U, perm);
+}
+
+#if SEPARATE_VMM_CACHE
+static uint8_t lru_pop_head_to_tail_idx(CachePageInfo_t *arr, uint8_t *head, uint8_t *tail)
+{
+    uint8_t cur = *head;
+    if ((cur == CACHE_IDX_NONE) || (arr[cur].next == CACHE_IDX_NONE)) {
+        return cur;
+    }
+
+    uint8_t next = arr[cur].next;
+    *head = next;
+    arr[next].prev = CACHE_IDX_NONE;
+
+    arr[*tail].next = cur;
+    arr[cur].prev = *tail;
+    arr[cur].next = CACHE_IDX_NONE;
+    *tail = cur;
+
+    return cur;
+}
+
+static void lru_move_to_tail_idx(CachePageInfo_t *arr, uint8_t *head, uint8_t *tail, uint8_t idx)
+{
+    if ((idx == CACHE_IDX_NONE) || (idx == *tail)) {
+        return;
+    }
+    if (idx == *head) {
+        (void)lru_pop_head_to_tail_idx(arr, head, tail);
+        return;
+    }
+    uint8_t prev = arr[idx].prev;
+    uint8_t next = arr[idx].next;
+    if ((prev != CACHE_IDX_NONE) && (next != CACHE_IDX_NONE)) {
+        arr[prev].next = next;
+        arr[next].prev = prev;
+        arr[idx].prev = *tail;
+        arr[idx].next = CACHE_IDX_NONE;
+        arr[*tail].next = idx;
+        *tail = idx;
     }
 }
-*/
+
+static inline uint8_t vrom_lookup_idx(uint32_t page_va)
+{
+    if ((page_va >= VM_ROM_BASE) && ((page_va - VM_ROM_BASE) < VM_ROM_SIZE)) {
+        return VromVaToCache[(page_va - VM_ROM_BASE) / VROM_PAGE_SIZE];
+    }
+    return CACHE_IDX_NONE;
+}
+
+static inline void vrom_set_idx(uint32_t page_va, uint8_t idx)
+{
+    if ((page_va >= VM_ROM_BASE) && ((page_va - VM_ROM_BASE) < VM_ROM_SIZE)) {
+        VromVaToCache[(page_va - VM_ROM_BASE) / VROM_PAGE_SIZE] = idx;
+    }
+}
+
+static inline uint8_t vram_lookup_idx(uint32_t page_va)
+{
+    if ((page_va >= VM_RAM_BASE) && ((page_va - VM_RAM_BASE) < VM_RAM_SIZE)) {
+        return VramVaToCache[(page_va - VM_RAM_BASE) / VRAM_PAGE_SIZE];
+    }
+    return CACHE_IDX_NONE;
+}
+
+static inline void vram_set_idx(uint32_t page_va, uint8_t idx)
+{
+    if ((page_va >= VM_RAM_BASE) && ((page_va - VM_RAM_BASE) < VM_RAM_SIZE)) {
+        VramVaToCache[(page_va - VM_RAM_BASE) / VRAM_PAGE_SIZE] = idx;
+    }
+}
+
+static uint8_t vrom_select_evict_idx(void)
+{
+    for (uint32_t tries = 0U; tries < NUM_CACHEPAGE_VROM; tries++) {
+        uint8_t cand = lru_pop_head_to_tail_idx(CachePageInfoVROM, &CachePageVROMHead, &CachePageVROMTail);
+        if ((CachePageInfoVROM[cand].flags & CACHE_FLAG_PINNED) == 0U) {
+            return cand;
+        }
+    }
+    return lru_pop_head_to_tail_idx(CachePageInfoVROM, &CachePageVROMHead, &CachePageVROMTail);
+}
+
+static uint8_t vram_select_evict_idx(void)
+{
+    for (uint32_t tries = 0U; tries < VRAM_CLOCK_MAX; tries++) {
+        uint8_t cand = lru_pop_head_to_tail_idx(CachePageInfoVRAM, &CachePageVRAMHead, &CachePageVRAMTail);
+        if ((CachePageInfoVRAM[cand].flags & CACHE_FLAG_HOT) == 0U) {
+            return cand;
+        }
+        CachePageInfoVRAM[cand].flags &= (uint8_t)~CACHE_FLAG_HOT;
+    }
+    return lru_pop_head_to_tail_idx(CachePageInfoVRAM, &CachePageVRAMHead, &CachePageVRAMTail);
+}
+
+static void vrom_l2_init(void)
+{
+    memset(vrom_l2_va, 0, sizeof(vrom_l2_va));
+    for (uint32_t i = 0U; i < VROM_L2_SLOTS; i++) {
+        vrom_l2_prev[i] = (i > 0U) ? (uint8_t)(i - 1U) : CACHE_IDX_NONE;
+        vrom_l2_next[i] = ((i + 1U) < VROM_L2_SLOTS) ? (uint8_t)(i + 1U) : CACHE_IDX_NONE;
+    }
+    vrom_l2_head = 0U;
+    vrom_l2_tail = (uint8_t)(VROM_L2_SLOTS - 1U);
+}
+
+static uint8_t vrom_l2_find(uint32_t va)
+{
+    if (va == 0U) {
+        return CACHE_IDX_NONE;
+    }
+    for (uint32_t i = 0U; i < VROM_L2_SLOTS; i++) {
+        if (vrom_l2_va[i] == va) {
+            return (uint8_t)i;
+        }
+    }
+    return CACHE_IDX_NONE;
+}
+
+static void vrom_l2_unlink(uint8_t s)
+{
+    uint8_t p = vrom_l2_prev[s];
+    uint8_t n = vrom_l2_next[s];
+    if (p != CACHE_IDX_NONE) {
+        vrom_l2_next[p] = n;
+    } else {
+        vrom_l2_head = n;
+    }
+    if (n != CACHE_IDX_NONE) {
+        vrom_l2_prev[n] = p;
+    } else {
+        vrom_l2_tail = p;
+    }
+    vrom_l2_prev[s] = CACHE_IDX_NONE;
+    vrom_l2_next[s] = CACHE_IDX_NONE;
+}
+
+static void vrom_l2_touch_mru(uint8_t s)
+{
+    if ((s == CACHE_IDX_NONE) || (s == vrom_l2_tail)) {
+        return;
+    }
+    vrom_l2_unlink(s);
+    vrom_l2_prev[s] = vrom_l2_tail;
+    vrom_l2_next[s] = CACHE_IDX_NONE;
+    if (vrom_l2_tail != CACHE_IDX_NONE) {
+        vrom_l2_next[vrom_l2_tail] = s;
+    } else {
+        vrom_l2_head = s;
+    }
+    vrom_l2_tail = s;
+}
+
+static void vrom_l2_move_to_head(uint8_t s)
+{
+    if ((s == CACHE_IDX_NONE) || (s == vrom_l2_head)) {
+        return;
+    }
+    vrom_l2_unlink(s);
+    vrom_l2_prev[s] = CACHE_IDX_NONE;
+    vrom_l2_next[s] = vrom_l2_head;
+    if (vrom_l2_head != CACHE_IDX_NONE) {
+        vrom_l2_prev[vrom_l2_head] = s;
+    } else {
+        vrom_l2_tail = s;
+    }
+    vrom_l2_head = s;
+}
+
+static uint8_t vrom_l2_pop_lru(void)
+{
+    uint8_t s = vrom_l2_head;
+    if (s != CACHE_IDX_NONE) {
+        vrom_l2_touch_mru(s);
+    }
+    return s;
+}
+
+static void vrom_l2_insert(uint32_t va, const void *src)
+{
+    if ((va == 0U) || (src == NULL)) {
+        return;
+    }
+    uint8_t existing = vrom_l2_find(va);
+    if (existing != CACHE_IDX_NONE) {
+        vrom_l2_touch_mru(existing);
+        return;
+    }
+    uint8_t s = vrom_l2_pop_lru();
+    if (s != CACHE_IDX_NONE) {
+        vrom_l2_va[s] = va;
+        memcpy(vrom_l2_data[s], src, VROM_PAGE_SIZE);
+    }
+}
+#else
+/* Unified doubly-linked LRU list helpers */
+static CachePageInfo_t *lru_pop_head_to_tail(CachePageInfo_t **head, CachePageInfo_t **tail)
+{
+    CachePageInfo_t *cur = *head;
+    if ((cur == NULL) || (cur->next == NULL)) {
+        return cur;
+    }
+
+    *head = cur->next;
+    (*head)->prev = NULL;
+
+    (*tail)->next = cur;
+    cur->prev = *tail;
+    cur->next = NULL;
+    *tail = cur;
+
+    return cur;
+}
+
+static void lru_move_node_to_tail(CachePageInfo_t **head, CachePageInfo_t **tail, CachePageInfo_t *item)
+{
+    if ((item == NULL) || (item == *tail)) {
+        return;
+    }
+
+    if (item == *head) {
+        (void)lru_pop_head_to_tail(head, tail);
+        return;
+    }
+
+    if ((item->prev != NULL) && (item->next != NULL)) {
+        item->prev->next = item->next;
+        item->next->prev = item->prev;
+        item->prev = *tail;
+        item->next = NULL;
+        (*tail)->next = item;
+        *tail = item;
+    }
+}
+
+static CachePageInfo_t *lru_search_by_vaddr(CachePageInfo_t *tail, uint32_t vaddr)
+{
+    CachePageInfo_t *tmp = tail;
+    while (tmp != NULL) {
+        if (tmp->mapToVirtAddr == vaddr) {
+            return tmp;
+        }
+        tmp = tmp->prev;
+    }
+    return NULL;
+}
+#endif
+
+/*
+ * ARM926EJ-S VIVT cache coherency helpers:
+ * - Before unmapping an evicted VA, clean+invalidate (or invalidate for RO VROM)
+ *   D-cache if not already cleaned, drain write buffer, invalidate I-cache for VROM,
+ *   then unmap + invalidate single-MVA TLB.
+ * - After mapping a newly loaded VA, invalidate D-cache (and I-cache for VROM),
+ *   drain write buffer, and invalidate single-MVA TLB.
+ */
+static void vm_evict_unmap_va(uint32_t old_va, bool is_vrom, bool dcache_already_cleaned)
+{
+    if (old_va != 0U) {
+        uint32_t page_sz = is_vrom ? VROM_PAGE_SIZE : VRAM_PAGE_SIZE;
+        if (!dcache_already_cleaned) {
+            if (is_vrom) {
+                mmu_invalidate_dcache(old_va, page_sz);
+            } else {
+                mmu_clean_invalidated_dcache(old_va, page_sz);
+            }
+        }
+        mmu_drain_buffer();
+        if (is_vrom) {
+            mmu_invalidate_icache_range(old_va, page_sz);
+        }
+        mmu_unmap_page(old_va);
+    }
+}
+
+static void vm_post_map_sync(uint32_t va, bool is_vrom)
+{
+    uint32_t page_sz = is_vrom ? VROM_PAGE_SIZE : VRAM_PAGE_SIZE;
+    mmu_invalidate_dcache(va, page_sz);
+    if (is_vrom) {
+        mmu_invalidate_icache_range(va, page_sz);
+    }
+    mmu_drain_buffer(); /* mmu_map_page already invalidated this translation. */
+}
+
+#if SEPARATE_VMM_CACHE
+
+static void zram_lock(void)
+{
+    if (zram_mutex != NULL) {
+        (void)xSemaphoreTake(zram_mutex, portMAX_DELAY);
+    } else {
+        taskENTER_CRITICAL();
+    }
+}
+
+static void zram_unlock(void)
+{
+    if (zram_mutex != NULL) {
+        (void)xSemaphoreGive(zram_mutex);
+    } else {
+        taskEXIT_CRITICAL();
+    }
+}
 
 void zram_info(uint32_t *free, uint32_t *total)
 {
-    zram_used = get_used_size(ZRAM);
-    //zram_free = get_max_size(ZRAM) - zram_used;
- //   tlsf_walk_pool(tlsf_get_pool(tlsf_pool), zram_tlsf_walker, NULL);
-    
-    zram_total = ZRAM_SIZE;
-    *free = ZRAM_SIZE - zram_used;
-    *total = zram_total;
+    uint32_t used = ZRAM_SIZE;
 
-}
-
-static inline void get_vrom_page_and_move_to_tail() {
-
-    CachePageVROMCur = CachePageVROMHead;
-
-    CachePageVROMHead = CachePageVROMHead->next;
-    CachePageVROMHead->prev = NULL;
-
-    CachePageVROMTail->next = (CachePageInfo_t *)CachePageVROMCur;
-    CachePageVROMCur->prev = (CachePageInfo_t *)CachePageVROMTail;
-    CachePageVROMCur->next = NULL;
-
-    CachePageVROMTail = CachePageVROMCur;
-}
-static inline void get_vram_page_and_move_to_tail() {
-
-    CachePageVRAMCur = CachePageVRAMHead;
-
-    CachePageVRAMHead = CachePageVRAMHead->next;
-    CachePageVRAMHead->prev = NULL;
-
-    CachePageVRAMTail->next = (CachePageInfo_t *)CachePageVRAMCur;
-    CachePageVRAMCur->prev = (CachePageInfo_t *)CachePageVRAMTail;
-    CachePageVRAMCur->next = NULL;
-
-    CachePageVRAMTail = CachePageVRAMCur;
-}
-
-static inline void move_vrom_cache_page_to_tail(CachePageInfo_t *item) {
-    if ((!item->next) && (item->prev)) {
-        return;
+    if (zram_pool_inited) {
+        zram_lock();
+        used = (uint32_t)get_used_size(ZRAM);
+        zram_unlock();
     }
-    if ((item->prev) && (item->next)) {
-        item->prev->next = item->next;
-        item->next->prev = item->prev;
-        item->prev = (CachePageInfo_t *)CachePageVROMTail;
-        CachePageVROMTail->next = item;
-        CachePageVROMTail = item;
-        return;
+
+    /* Dereference caller pointers only after releasing ZRAM lock to prevent page-fault deadlock */
+    if (free != NULL) {
+        *free = (used < (uint32_t)ZRAM_SIZE) ? ((uint32_t)ZRAM_SIZE - used) : 0U;
     }
-    if ((item->next) && (!item->prev)) {
-        get_vrom_page_and_move_to_tail();
+    if (total != NULL) {
+        *total = (uint32_t)ZRAM_SIZE;
     }
 }
 
-static inline void move_vram_cache_page_to_tail(CachePageInfo_t *item) {
-    if ((!item->next) && (item->prev)) {
-        return;
+static void record_comp_rate(uint32_t compressed_bytes)
+{
+    if (g_mem_comp_rate_ptr >= 16U) {
+        g_mem_comp_rate_ptr = 0U;
     }
-    if ((item->prev) && (item->next)) {
-        item->prev->next = item->next;
-        item->next->prev = item->prev;
-        item->prev = (CachePageInfo_t *)CachePageVRAMTail;
-        CachePageVRAMTail->next = item;
-        CachePageVRAMTail = item;
-        return;
-    }
-    if ((item->next) && (!item->prev)) {
-        get_vram_page_and_move_to_tail();
+    g_mem_comp_rate[g_mem_comp_rate_ptr++] = (compressed_bytes * 100U) / PAGE_SIZE;
+    if (g_mem_comp_rate_ptr >= 16U) {
+        g_mem_comp_rate_ptr = 0U;
     }
 }
 
-static inline CachePageInfo_t *search_vrom_cache_page_by_vaddr(uint32_t vaddr) {
-    CachePageInfo_t *tmp = (CachePageInfo_t *)CachePageVROMTail;
-    do {
-        if (tmp->mapToVirtAddr == vaddr) {
-            return tmp;
-        }
-        tmp = tmp->prev;
-    } while (tmp);
-    return NULL;
+static inline void *zram_slot_ptr(uint32_t ind)
+{
+    uint16_t off = ZRAMOffset_Tab[ind];
+    return (off == 0U) ? NULL : (void *)(ZRAM + ((uint32_t)off << 3));
 }
 
-static inline CachePageInfo_t *search_vram_cache_page_by_vaddr(uint32_t vaddr) {
-    CachePageInfo_t *tmp = (CachePageInfo_t *)CachePageVRAMTail;
-    do {
-        if (tmp->mapToVirtAddr == vaddr) {
-            return tmp;
-        }
-        tmp = tmp->prev;
-    } while (tmp);
-    return NULL;
+static inline uint16_t zram_ptr_to_slot(const void *ptr)
+{
+    if (ptr == NULL) {
+        return 0U;
+    }
+    return (uint16_t)(((uintptr_t)ptr - (uintptr_t)ZRAM) >> 3);
 }
 
-// char compress_buffer[PAGE_SIZE + 42];
-uint32_t compress_buffer[2 * PAGE_SIZE / (sizeof(uint32_t)) + 12];
-// static qlz_state_compress comp_state;
-// static qlz_state_decompress decomp_state;
-uint32_t comp_wrkbuffer[2048 / 4];
-
-extern uint32_t g_mem_comp_rate[16];
-extern uint32_t g_mem_comp_rate_ptr;
-static inline int save_cache_page(CachePageInfo_t *cache_page) {
-    // sizeof(comp_state);
-    // sizeof(decomp_state);
-    int ret = 0;
-    uint32_t sz;
-    if (
-        (cache_page->dirty) &&
-        (cache_page->onPart == MAP_PART_FTL)) {
-        mmu_clean_invalidated_dcache(cache_page->mapToVirtAddr, PAGE_SIZE);
-        mmu_drain_buffer();
-        // printf("sector:%d,%d\n", cache_page->onSector, cache_page->sectorOffset);
-        // printf("ind:%d\n", (cache_page->onSector * 2048 + cache_page->sectorOffset) / PAGE_SIZE);
-        uint32_t ind = (cache_page->onSector * 2048 + cache_page->sectorOffset) / PAGE_SIZE;
-        if (ind < (ZRAM_COMPRESSED_SIZE / PAGE_SIZE)) {
-            //
-            // memcpy(mem_buffer(ZRAMAddress_Tab[ind]), (void *)cache_page->PageOnPhyAddr, PAGE_SIZE);
-            // memset(workbuf_comp, 0, sizeof(workbuf_comp));
-#if MEM_COMPRESSION_ALGORITHM == QUICKLZ
-            sz = qlz_compress((void *)cache_page->PageOnPhyAddr, compress_buffer, PAGE_SIZE, (qlz_state_compress *)&comp_state);
-            g_mem_comp_rate[g_mem_comp_rate_ptr++] = sz * 100 / PAGE_SIZE;
-            if (g_mem_comp_rate_ptr >= 16) {
-                g_mem_comp_rate_ptr = 0;
-            }
-            cdmp_free(ZRAMAddress_Tab[ind]);
-            ZRAMAddress_Tab[ind] = cdmp_alloc(sz);
-            cdmp_wrtie(ZRAMAddress_Tab[ind], 0, sz, (void *)compress_buffer);
-#endif
-#if MEM_COMPRESSION_ALGORITHM == MINILZO
-            int ret = lzo1x_1_compress((void *)cache_page->PageOnPhyAddr, PAGE_SIZE, (char *)compress_buffer, &sz, comp_wrkbuffer);
-            if (ret == LZO_E_OK) {
-                lzo_sizeof_dict_t;
-                // printf("comp:%d>%d\n", PAGE_SIZE, sz);
-            } else {
-                printf("COMPERR:%d\n", ret);
-                while (1)
-                    ;
-            }
-            g_mem_comp_rate[g_mem_comp_rate_ptr++] = sz * 100 / PAGE_SIZE;
-            if (g_mem_comp_rate_ptr >= 16) {
-                g_mem_comp_rate_ptr = 0;
-            }
-
-            ZRAMAddress_Tab[ind] = (uint32_t)tlsf_realloc((void *)ZRAMAddress_Tab[ind], sz);
-            if(ZRAMAddress_Tab[ind])
-            {
-                memcpy((void *)ZRAMAddress_Tab[ind], (void *)compress_buffer, sz );
-            }else{
-                printf("ZRAM OOM!\n");
-                return -2;
-            }
-            
-            //cdmp_free(ZRAMAddress_Tab[ind]);
-            //ZRAMAddress_Tab[ind] = cdmp_alloc(sz);
-            //cdmp_wrtie(ZRAMAddress_Tab[ind], 0, sz, (void *)compress_buffer);
-#endif
-#if MEM_COMPRESSION_ALGORITHM == 0
-            g_mem_comp_rate[g_mem_comp_rate_ptr++] = PAGE_SIZE * 100 / PAGE_SIZE;
-            if (g_mem_comp_rate_ptr >= 16) {
-                g_mem_comp_rate_ptr = 0;
-            }
-            ZRAMAddress_Tab[ind] = (uint32_t)tlsf_realloc(tlsf_pool, (void *)ZRAMAddress_Tab[ind], PAGE_SIZE);
-            if(ZRAMAddress_Tab[ind])
-            {
-                memcpy((void *)ZRAMAddress_Tab[ind], (void *)compress_buffer, sz );
-            }else{
-                printf("ZRAM OOM!\n");
-                return -2;
-            }
-            //cdmp_free(ZRAMAddress_Tab[ind]);
-            //ZRAMAddress_Tab[ind] = cdmp_alloc(PAGE_SIZE);
-            //cdmp_wrtie(ZRAMAddress_Tab[ind], 0, sz, (void *)cache_page->PageOnPhyAddr);
-#endif
-
-            // printf("page comp:%d -> %ld\n", PAGE_SIZE, sz);
-
-            // cdmp_wrtie(ZRAMAddress_Tab[ind], 0, PAGE_SIZE, (void *)cache_page->PageOnPhyAddr);
-        } else {
-            // printf("TO SWAP AREA\n");
-            if (mem_swap_enable) {
-                FTL_ReadSector(cache_page->onSector, 1, (uint8_t *)compress_buffer);
-                memcpy((void *)((uint32_t)compress_buffer + cache_page->sectorOffset), (uint8_t *)cache_page->PageOnPhyAddr, PAGE_SIZE);
-                FTL_WriteSector(cache_page->onSector, 1, (uint8_t *)compress_buffer);
-
-            } else {
-                printf("SWAP IS NOT ENABLE!!\n");
-                return -3;
-            }
-        }
-        /*
-        if(cache_page->mapToVirtAddr - VM_RAM_BASE < ZRAM_SIZE)
-        {
-            uint32_t ind = (cache_page->mapToVirtAddr - VM_RAM_BASE) / PAGE_SIZE;
-
-            //printf("Save IND:%d\n", (cache_page->mapToVirtAddr - VM_RAM_BASE) / PAGE_SIZE );
-            ZRAMAddress_Tab[ind] = cdmp_alloc(PAGE_SIZE);
-            cdmp_wrtie(ZRAMAddress_Tab[ind], 0, PAGE_SIZE, (void *)cache_page->PageOnPhyAddr);
-            chksum[ind] = calc_chksum((uint8_t *)cache_page->PageOnPhyAddr, PAGE_SIZE);
-
-        }else{
-            printf("TO FTL1\n");
-        }
-        */
-
-        /*
-                FTL_ReadSector(cache_page->onSector, 1, page_save_wr_buf);
-                memcpy(&page_save_wr_buf[CachePageCur->sectorOffset], (uint8_t *)cache_page->PageOnPhyAddr, PAGE_SIZE);
-                ret = FTL_WriteSector(cache_page->onSector, 1, (uint8_t *)page_save_wr_buf);
-                if (pagebuf_last_rd == cache_page->onSector) {
-                    pagebuf_last_rd = 0xFFFFFFFF;
-                }
-                */
-
-        cache_page->dirty = false;
-    }
-    return ret;
-}
-
-#else
-
-static inline __attribute__((target("thumb"))) void get_page_and_move_to_tail() {
-
-    CachePageCur = CachePageHead;
-
-    CachePageHead = CachePageHead->next;
-    CachePageHead->prev = NULL;
-
-    CachePageTail->next = (CachePageInfo_t *)CachePageCur;
-    CachePageCur->prev = (CachePageInfo_t *)CachePageTail;
-    CachePageCur->next = NULL;
-
-    CachePageTail = CachePageCur;
-}
-
-static inline __attribute__((target("thumb"))) void move_cache_page_to_tail(CachePageInfo_t *item) {
-    if ((!item->next) && (item->prev)) {
-        return;
-    }
-    if ((item->prev) && (item->next)) {
-        item->prev->next = item->next;
-        item->next->prev = item->prev;
-        item->prev = (CachePageInfo_t *)CachePageTail;
-        CachePageTail->next = item;
-        CachePageTail = item;
-        return;
-    }
-    if ((item->next) && (!item->prev)) {
-        get_page_and_move_to_tail();
-    }
-}
-
-static inline __attribute__((target("thumb"))) CachePageInfo_t *search_cache_page_by_vaddr(uint32_t vaddr) {
-    CachePageInfo_t *tmp = (CachePageInfo_t *)CachePageTail;
-    do {
-        if (tmp->mapToVirtAddr == vaddr) {
-            return tmp;
-        }
-        tmp = tmp->prev;
-    } while (tmp);
-    return NULL;
-}
-
-#if USE_TINY_PAGE
-static uint8_t page_save_wr_buf[2048];
-static uint8_t page_save_rd_buf[2048];
-static uint32_t pagebuf_last_rd = 0xFFFFFFFF;
-#endif
-
-static inline int save_cache_page(CachePageInfo_t *cache_page) {
-    int ret = 0;
-    if (
-        (cache_page->dirty) &&
-        (cache_page->onPart == MAP_PART_FTL)) {
-        mmu_clean_invalidated_dcache(cache_page->mapToVirtAddr, PAGE_SIZE);
-        mmu_drain_buffer();
-#if USE_TINY_PAGE
-        FTL_ReadSector(cache_page->onSector, 1, page_save_wr_buf);
-        memcpy(&page_save_wr_buf[CachePageCur->sectorOffset], (uint8_t *)cache_page->PageOnPhyAddr, PAGE_SIZE);
-        ret = FTL_WriteSector(cache_page->onSector, 1, (uint8_t *)page_save_wr_buf);
-        if (pagebuf_last_rd == cache_page->onSector) {
-            pagebuf_last_rd = 0xFFFFFFFF;
-        }
-#else
-        ret = FTL_WriteSector(cache_page->onSector, 2, (uint8_t *)cache_page->PageOnPhyAddr);
-#endif
-        cache_page->dirty = false;
-    }
-    return ret;
-}
-
-#endif
-
-bool inline __attribute__((target("thumb"))) vmMgr_checkAddressValid(uint32_t address, uint32_t perm) {
-    if (address < MEMORY_SIZE) {
-        return true;
-    }
-#if (VMRAM_USE_FTL == 0)
-    if ((address >= VM_RAM_BASE) && (address <= VM_RAM_BASE + VM_RAM_SIZE_NONE_FTL)) {
-        return true;
-    }
-
-#endif
-    MapList_t *ret = mapList_findVirtAddrInWhichMap(address);
-    if (ret) {
-        if (ret->perm & perm) {
-            return true;
+static bool page_is_all_zero(const void *buf)
+{
+    const uint32_t *w = (const uint32_t *)buf;
+    for (uint32_t i = 0U; i < (VRAM_PAGE_SIZE / sizeof(uint32_t)); i++) {
+        if (w[i] != 0U) {
+            return false;
         }
     }
-    return false;
+    return true;
 }
 
-// volatile uint8_t m_test_read;
-/*
-uint32_t vmMgr_LoadPageGetPAddr(uint32_t vaddr) {
-    if (!vmMgr_checkAddressValid(vaddr, PERM_R)) {
+static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
+{
+    if (dcache_cleaned_out != NULL) {
+        *dcache_cleaned_out = false;
+    }
+    if (idx >= NUM_CACHEPAGE_VRAM) {
         return 0;
     }
-    // m_test_read = *((uint8_t *)vaddr);
-    // m_test_read--;
-
-    for (int i = 0; i < NUM_CACHEPAGE; i++) {
-#if USE_TINY_PAGE
-        if (((CachePageInfo[i].mapToVirtAddr & 0xFFFFFC00) == (vaddr & 0xFFFFFC00))) {
-            mmu_clean_invalidated_dcache(vaddr & 0xFFFFFC00, PAGE_SIZE);
-            return (CachePageInfo[i].PageOnPhyAddr + (vaddr & (PAGE_SIZE - 1)));
-        }
-#else
-        if (((CachePageInfo[i].mapToVirtAddr & 0xFFFFF000) == (vaddr & 0xFFFFF000))) {
-            mmu_clean_invalidated_dcache(vaddr & 0xFFFFF000, PAGE_SIZE);
-            return (CachePageInfo[i].PageOnPhyAddr + (vaddr & (PAGE_SIZE - 1)));
-        }
-#endif
+    CachePageInfo_t *cache_page = &CachePageInfoVRAM[idx];
+    uint32_t va = cache_page->mapToVirtAddr;
+    if ((va == 0U) || ((cache_page->flags & CACHE_FLAG_DIRTY) == 0U)) {
+        return 0;
     }
 
+    mmu_clean_invalidated_dcache(va, VRAM_PAGE_SIZE);
+    mmu_drain_buffer();
+    if (dcache_cleaned_out != NULL) {
+        *dcache_cleaned_out = true;
+    }
+
+    uint32_t phy_addr = CACHEVRAM_PAGEn_BASE(idx);
+    uint32_t rel = va - VM_RAM_BASE;
+    uint32_t ind = rel / VRAM_PAGE_SIZE;
+
+    if (ind < ZRAM_MAX_PAGES) {
+        if (!zram_pool_inited) {
+            VM_ERR("ZRAM pool not initialized!\n");
+            return -2;
+        }
+
+        /* Copy once from uncached CachePageVRAM into D-cached staging buffer
+         * so zero-check and MiniLZO execute at full cache speed without VIVT aliasing. */
+        memcpy(zram_staging_buf, (const void *)phy_addr, VRAM_PAGE_SIZE);
+
+        if (page_is_all_zero(zram_staging_buf)) {
+            cache_page->flags &= (uint8_t)~CACHE_FLAG_DIRTY;
+            return 0;
+        }
+
+        const void *src_data = NULL;
+        size_t store_len = 0U;
+        uint16_t size_tag = 0U;
+
+#if MEM_COMPRESSION_ALGORITHM == QUICKLZ
+        store_len = qlz_compress((const void *)zram_staging_buf,
+                                 (char *)compress_buffer, VRAM_PAGE_SIZE, &comp_state);
+        if ((store_len == 0U) || (store_len > sizeof(compress_buffer)) || (store_len > ZRAM_LEN_MASK)) {
+            VM_ERR("QUICKLZ COMP ERR: sz=%lu\n", (unsigned long)store_len);
+            return -5;
+        }
+        if (store_len >= VRAM_PAGE_SIZE) {
+            store_len = VRAM_PAGE_SIZE;
+            src_data = (const void *)zram_staging_buf;
+            size_tag = (uint16_t)(VRAM_PAGE_SIZE | ZRAM_FLAG_RAW);
+        } else {
+            src_data = (const void *)compress_buffer;
+            size_tag = (uint16_t)store_len;
+        }
+#elif MEM_COMPRESSION_ALGORITHM == MINILZO
+        lzo_uint sz = sizeof(compress_buffer);
+        int comp_ret = lzo1x_1_compress(
+            (const lzo_bytep)zram_staging_buf,
+            VRAM_PAGE_SIZE,
+            (lzo_bytep)compress_buffer,
+            &sz,
+            comp_wrkbuffer);
+        if ((comp_ret != LZO_E_OK) || (sz == 0U) || (sz > sizeof(compress_buffer)) || (sz > ZRAM_LEN_MASK)) {
+            VM_ERR("ZRAM COMP ERR: ret=%d, sz=%lu\n", comp_ret, (unsigned long)sz);
+            return -5;
+        }
+        if (sz >= VRAM_PAGE_SIZE) {
+            store_len = VRAM_PAGE_SIZE;
+            src_data = (const void *)zram_staging_buf;
+            size_tag = (uint16_t)(VRAM_PAGE_SIZE | ZRAM_FLAG_RAW);
+        } else {
+            store_len = (size_t)sz;
+            src_data = (const void *)compress_buffer;
+            size_tag = (uint16_t)store_len;
+        }
+#else
+        store_len = VRAM_PAGE_SIZE;
+        src_data = (const void *)zram_staging_buf;
+        size_tag = (uint16_t)(VRAM_PAGE_SIZE | ZRAM_FLAG_RAW);
+#endif
+
+        record_comp_rate((uint32_t)store_len);
+
+        zram_lock();
+        void *new_ptr = tlsf_malloc(store_len);
+        if (new_ptr != NULL) {
+            ZRAMOffset_Tab[ind] = zram_ptr_to_slot(new_ptr);
+            ZRAMSize_Tab[ind] = size_tag;
+        }
+        zram_unlock();
+
+        if (new_ptr == NULL) {
+            VM_ERR("ZRAM OOM! ind=%lu req=%lu\n", (unsigned long)ind, (unsigned long)store_len);
+            return -2;
+        }
+
+        memcpy(new_ptr, src_data, store_len);
+    } else {
+        if (!mem_swap_enable) {
+            VM_ERR("SWAP IS NOT ENABLE!!\n");
+            return -3;
+        }
+
+        uint32_t on_sector = rel / 2048U;
+        uint32_t sector_off = rel % 2048U;
+        int ftl_ret = FTL_ReadSector(on_sector, 1U, vm_dma_buf);
+        if (ftl_ret != 0) {
+            VM_ERR("SWAP FTL_ReadSector failed: ret=%d, sec=%lu\n", ftl_ret, (unsigned long)on_sector);
+            return -4;
+        }
+
+        memcpy(vm_dma_buf + sector_off, (const uint8_t *)phy_addr, PAGE_SIZE);
+
+        ftl_ret = FTL_WriteSector(on_sector, 1U, vm_dma_buf);
+        if (ftl_ret != 0) {
+            VM_ERR("SWAP FTL_WriteSector failed: ret=%d, sec=%lu\n", ftl_ret, (unsigned long)on_sector);
+            return -4;
+        }
+    }
+
+    cache_page->flags &= (uint8_t)~CACHE_FLAG_DIRTY;
     return 0;
 }
-*/
-#if SEPARATE_VMM_CACHE
 
-void vmMgr_ReleaseAllPage() {
+void vmMgr_ReleaseAllPage(void)
+{
+    /* Flush all dirty lines and invalidate VIVT caches BEFORE unmapping and zeroing SRAM */
+    mmu_clean_invalidate_dcache_all();
+    mmu_invalidate_icache();
+
+    mmu_unmap_all_vm();
+
     memset(CachePageTotal, 0, sizeof(CachePageTotal));
     memset(CachePageInfoVRAM, 0, sizeof(CachePageInfoVRAM));
     memset(CachePageInfoVROM, 0, sizeof(CachePageInfoVROM));
-    for (int i = 0; i < NUM_CACHEPAGE_VROM; i++) {
-        CachePageInfoVROM[i].dirty = false;
-        CachePageInfoVROM[i].onPart = -1;
-        CachePageInfoVROM[i].onSector = 0;
-        CachePageInfoVROM[i].sectorOffset = 0;
-        CachePageInfoVROM[i].PageOnPhyAddr = CACHEVROM_PAGEn_BASE(i);
-        CachePageInfoVROM[i].mapToVirtAddr = 0;
-        CachePageInfoVROM[i].lock = false;
-        if (i > 0) {
-            CachePageInfoVROM[i - 1].next = &CachePageInfoVROM[i];
-            CachePageInfoVROM[i].prev = &CachePageInfoVROM[i - 1];
-        }
+    memset(VromVaToCache, CACHE_IDX_NONE, sizeof(VromVaToCache));
+    memset(VramVaToCache, CACHE_IDX_NONE, sizeof(VramVaToCache));
+
+    for (uint32_t i = 0U; i < NUM_CACHEPAGE_VROM; i++) {
+        CachePageInfoVROM[i].mapToVirtAddr = 0U;
+        CachePageInfoVROM[i].flags = 0U;
+        CachePageInfoVROM[i].prev = (i > 0U) ? (uint8_t)(i - 1U) : CACHE_IDX_NONE;
+        CachePageInfoVROM[i].next = (i + 1U < NUM_CACHEPAGE_VROM) ? (uint8_t)(i + 1U) : CACHE_IDX_NONE;
     }
 
-    CachePageVROMCur = CachePageVROMHead = &CachePageInfoVROM[0];
-    CachePageVROMTail = &CachePageInfoVROM[NUM_CACHEPAGE_VROM - 1];
+    CachePageVROMHead = 0U;
+    CachePageVROMTail = (uint8_t)(NUM_CACHEPAGE_VROM - 1U);
 
-    for (int i = 0; i < NUM_CACHEPAGE_VRAM; i++) {
-        CachePageInfoVRAM[i].dirty = false;
-        CachePageInfoVRAM[i].onPart = -1;
-        CachePageInfoVRAM[i].onSector = 0;
-        CachePageInfoVRAM[i].sectorOffset = 0;
-        CachePageInfoVRAM[i].PageOnPhyAddr = CACHEVRAM_PAGEn_BASE(i);
-        CachePageInfoVRAM[i].mapToVirtAddr = 0;
-        CachePageInfoVRAM[i].lock = false;
-        if (i > 0) {
-            CachePageInfoVRAM[i - 1].next = &CachePageInfoVRAM[i];
-            CachePageInfoVRAM[i].prev = &CachePageInfoVRAM[i - 1];
-        }
+    for (uint32_t i = 0U; i < NUM_CACHEPAGE_VRAM; i++) {
+        CachePageInfoVRAM[i].mapToVirtAddr = 0U;
+        CachePageInfoVRAM[i].flags = 0U;
+        CachePageInfoVRAM[i].prev = (i > 0U) ? (uint8_t)(i - 1U) : CACHE_IDX_NONE;
+        CachePageInfoVRAM[i].next = (i + 1U < NUM_CACHEPAGE_VRAM) ? (uint8_t)(i + 1U) : CACHE_IDX_NONE;
     }
 
-    CachePageVRAMCur = CachePageVRAMHead = &CachePageInfoVRAM[0];
-    CachePageVRAMTail = &CachePageInfoVRAM[NUM_CACHEPAGE_VRAM - 1];
-
-    mmu_drain_buffer();
-
-    for (uint32_t i = VM_ROM_BASE; i < VM_ROM_BASE + VM_ROM_SIZE; i += PAGE_SIZE) {
-        mmu_unmap_page(i);
-        mmu_clean_invalidated_dcache(i, PAGE_SIZE);
-    }
-    for (uint32_t i = VM_RAM_BASE; i < VM_RAM_BASE + VM_RAM_SIZE; i += PAGE_SIZE) {
-        mmu_unmap_page(i);
-        mmu_clean_dcache(i, PAGE_SIZE);
-        mmu_clean_invalidated_dcache(i, PAGE_SIZE);
-    }
-
-    mmu_invalidate_tlb();
-    mmu_invalidate_icache();
-    mmu_invalidate_dcache_all();
+    CachePageVRAMHead = 0U;
+    CachePageVRAMTail = (uint8_t)(NUM_CACHEPAGE_VRAM - 1U);
+    vrom_l2_init();
 }
 
 #else
 
-void vmMgr_ReleaseAllPage() {
-    memset(CachePage, 0, sizeof(CachePage));
-    memset(CachePageInfo, 0, sizeof(CachePageInfo));
-    for (int i = 0; i < NUM_CACHEPAGE; i++) {
-        CachePageInfo[i].dirty = false;
-        CachePageInfo[i].onPart = -1;
-        CachePageInfo[i].onSector = 0;
-        CachePageInfo[i].sectorOffset = 0;
-        CachePageInfo[i].PageOnPhyAddr = CACHE_PAGEn_BASE(i);
-        CachePageInfo[i].mapToVirtAddr = 0;
-        CachePageInfo[i].lock = false;
-        if (i > 0) {
-            CachePageInfo[i - 1].next = &CachePageInfo[i];
-            CachePageInfo[i].prev = &CachePageInfo[i - 1];
-        }
+void zram_info(uint32_t *free, uint32_t *total)
+{
+    if (free != NULL) {
+        *free = 0U;
+    }
+    if (total != NULL) {
+        *total = 0U;
+    }
+}
+
+static int save_cache_page(CachePageInfo_t *cache_page)
+{
+    if ((cache_page == NULL) || (!cache_page->dirty) || (cache_page->onPart != MAP_PART_FTL)) {
+        return 0;
     }
 
-    CachePageCur = CachePageHead = &CachePageInfo[0];
-    CachePageTail = &CachePageInfo[NUM_CACHEPAGE - 1];
-
+    mmu_clean_invalidated_dcache(cache_page->mapToVirtAddr, PAGE_SIZE);
     mmu_drain_buffer();
 
-    for (uint32_t i = VM_ROM_BASE; i < VM_ROM_BASE + VM_ROM_SIZE; i += PAGE_SIZE) {
-        mmu_unmap_page(i);
-        mmu_clean_invalidated_dcache(i, PAGE_SIZE);
+#if USE_TINY_PAGE
+    int ret = FTL_ReadSector(cache_page->onSector, 1U, page_save_wr_buf);
+    if (ret != 0) {
+        return -4;
     }
-    for (uint32_t i = VM_RAM_BASE; i < VM_RAM_BASE + VM_RAM_SIZE; i += PAGE_SIZE) {
-        mmu_unmap_page(i);
-        mmu_clean_dcache(i, PAGE_SIZE);
-        mmu_clean_invalidated_dcache(i, PAGE_SIZE);
+    memcpy(&page_save_wr_buf[cache_page->sectorOffset], (const uint8_t *)cache_page->PageOnPhyAddr, PAGE_SIZE);
+    ret = FTL_WriteSector(cache_page->onSector, 1U, page_save_wr_buf);
+    if (pagebuf_last_rd == cache_page->onSector) {
+        pagebuf_last_rd = 0xFFFFFFFFU;
+    }
+#else
+    int ret = FTL_WriteSector(cache_page->onSector, 2U, (uint8_t *)cache_page->PageOnPhyAddr);
+#endif
+    if (ret != 0) {
+        return -4;
+    }
+
+    cache_page->dirty = false;
+    return 0;
+}
+
+void vmMgr_ReleaseAllPage(void)
+{
+    mmu_clean_invalidate_dcache_all();
+    mmu_invalidate_icache();
+
+    for (uint32_t addr = VM_ROM_BASE; addr < (VM_ROM_BASE + VM_ROM_SIZE); addr += PAGE_SIZE) {
+        mmu_unmap_page(addr);
+    }
+    for (uint32_t addr = VM_RAM_BASE; addr < (VM_RAM_BASE + VM_RAM_SIZE); addr += PAGE_SIZE) {
+        mmu_unmap_page(addr);
     }
 
     mmu_invalidate_tlb();
-    mmu_invalidate_icache();
-    mmu_invalidate_dcache_all();
+
+    memset(CachePage, 0, sizeof(CachePage));
+    memset(CachePageInfo, 0, sizeof(CachePageInfo));
+
+    for (uint32_t i = 0U; i < NUM_CACHEPAGE; i++) {
+        CachePageInfo[i].dirty = false;
+        CachePageInfo[i].onPart = 0U;
+        CachePageInfo[i].onSector = 0U;
+        CachePageInfo[i].sectorOffset = 0U;
+        CachePageInfo[i].PageOnPhyAddr = CACHE_PAGEn_BASE(i);
+        CachePageInfo[i].mapToVirtAddr = 0U;
+        CachePageInfo[i].lock = false;
+        CachePageInfo[i].prev = (i > 0U) ? &CachePageInfo[i - 1U] : NULL;
+        CachePageInfo[i].next = (i + 1U < NUM_CACHEPAGE) ? &CachePageInfo[i + 1U] : NULL;
+    }
+
+    CachePageCur = CachePageHead = &CachePageInfo[0];
+    CachePageTail = &CachePageInfo[NUM_CACHEPAGE - 1U];
 }
 
 #endif
 
-void __attribute__((optimize("-Os"))) vmMgr_task() {
+void vmMgr_task(void)
+{
     pageFaultInfo_t currentFault;
     MapList_t *mapinfo;
 
     for (;;) {
         while (xQueueReceive(PageFaultQueue, &currentFault, portMAX_DELAY) == pdTRUE) {
-            vTaskSuspend(currentFault.FaultTask);
-
-            VM_INFO("PAGE FAULT TASK [%s]. access %08x, FSR:%08x\n",
-                    pcTaskGetName(currentFault.FaultTask), currentFault.FaultMemAddr, currentFault.FSR);
-
-#if USE_HARDWARE_DFLPT
-            if (reload_DFLPT_seg(currentFault.FaultMemAddr >> 20) == 2) {
-                vTaskResume(currentFault.FaultTask);
-                continue;
+            if (currentFault.FaultTask != NULL) {
+                vTaskSuspend(currentFault.FaultTask);
             }
-#endif
 
-            if (vmMgr_CheckAddrVaild(currentFault.FaultMemAddr) == false) {
-                taskAccessFaultAddr(&currentFault, "Area is not mapped.");
-                if (currentFault.FSR == FSR_DATA_ACCESS_UNMAP_PAB) {
-                    printf("PAB\n");
-                }
-                if (currentFault.FSR == FSR_DATA_ACCESS_UNMAP_DAB) {
-                    printf("DAB\n");
-                }
-                continue;
-            }
+            VM_INFO("PAGE FAULT TASK [%s]. access %08lx, FSR:%08lx\n",
+                    (currentFault.FaultTask != NULL) ? pcTaskGetName(currentFault.FaultTask) : "NULL",
+                    (unsigned long)currentFault.FaultMemAddr,
+                    (unsigned long)currentFault.FSR);
 
             switch (currentFault.FSR) {
             case FSR_DATA_ACCESS_UNMAP_PAB:
             case FSR_DATA_ACCESS_UNMAP_DAB: {
-                VM_INFO("Catch UnMap Mem:%s,%08x\n", pcTaskGetName(currentFault.FaultTask), currentFault.FaultMemAddr);
-                mapinfo = mapList_findVirtAddrInWhichMap(currentFault.FaultMemAddr);
-                if (mapinfo) {
-#if SEPARATE_VMM_CACHE
-                    switch (mapinfo->part) {
-                    case MAP_PART_RAWFLASH:
-                        g_page_vrom_fault_cnt++;
-                        get_vrom_page_and_move_to_tail();
-                        if (CachePageVROMCur->mapToVirtAddr) {
-                            mmu_unmap_page(CachePageVROMCur->mapToVirtAddr);
-                        }
-                        CachePageVROMCur->mapToVirtAddr = currentFault.FaultMemAddr & ~(PAGE_SIZE - 1);
-                        CachePageVROMCur->onPart = mapinfo->part;
-                        CachePageVROMCur->onSector = mapinfo->PartStartSector + ((currentFault.FaultMemAddr - mapinfo->VMemStartAddr) & 0xFFFFFC00) / 2048;
-                        CachePageVROMCur->sectorOffset = (currentFault.FaultMemAddr / 1024) % 2 ? 1024 : 0;
-                        CachePageVROMCur->dirty = false;
-                        MTD_ReadPhyPage(CachePageVROMCur->onSector, CachePageVROMCur->sectorOffset, PAGE_SIZE, (uint8_t *)CachePageVROMCur->PageOnPhyAddr);
-
-                        mmu_map_page(
-                            CachePageVROMCur->mapToVirtAddr,
-                            CachePageVROMCur->PageOnPhyAddr,
-                            AP_READONLY,
-                            VM_CACHE_ENABLE,
-                            VM_BUFFER_ENABLE);
-
-                        if (currentFault.FSR == FSR_DATA_ACCESS_UNMAP_DAB)
-                            mmu_clean_invalidated_dcache(CachePageVROMCur->mapToVirtAddr, PAGE_SIZE);
-                        if (currentFault.FSR == FSR_DATA_ACCESS_UNMAP_PAB)
-                            mmu_invalidate_icache();
-                        mmu_invalidate_tlb();
-                        // LL_CheckIRQAndTrap();
+#if USE_HARDWARE_DFLPT
+                if (reload_DFLPT_seg(currentFault.FaultMemAddr >> 20) == 2) {
+                    swapping = 0U;
+                    g_vm_in_pagefault = false;
+                    if (currentFault.FaultTask != NULL) {
                         vTaskResume(currentFault.FaultTask);
+                    }
+                    continue;
+                }
+#endif
+
+                mapinfo = mapList_findVirtAddrInWhichMap(currentFault.FaultMemAddr);
+                if (mapinfo == NULL) {
+                    taskAccessFaultAddr(&currentFault, "Area is not mapped.");
+                    g_vm_in_pagefault = false;
+                    break;
+                }
+
+#if SEPARATE_VMM_CACHE
+                switch (mapinfo->part) {
+                case MAP_PART_RAWFLASH: {
+                    uint32_t page_va = currentFault.FaultMemAddr & ~(uint32_t)(VROM_PAGE_SIZE - 1U);
+                    uint32_t rel_offset = page_va - mapinfo->VMemStartAddr;
+                    uint32_t sector_num = mapinfo->PartStartSector + (rel_offset / 2048U);
+
+                    uint8_t existing = vrom_lookup_idx(page_va);
+                    if (existing != CACHE_IDX_NONE) {
+                        lru_move_to_tail_idx(CachePageInfoVROM, &CachePageVROMHead, &CachePageVROMTail, existing);
+                        mmu_map_page(page_va, CACHEVROM_PAGEn_BASE(existing),
+                                     AP_READONLY, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
+
+                        swapping = 0U;
                         g_vm_in_pagefault = false;
+                        if (currentFault.FaultTask != NULL) {
+                            vTaskResume(currentFault.FaultTask);
+                        }
                         break;
+                    }
 
-                    case MAP_PART_FTL: {
-                        g_page_vram_fault_cnt++;
-                        get_vram_page_and_move_to_tail();
-                        int ret = save_cache_page((CachePageInfo_t *)CachePageVRAMCur);
-                        if(ret == -2)
-                        {
-                            currentFault.FSR = FSR_ZRAM_OOM;
-                            taskAccessFaultAddr(&currentFault, "ZRAM OUT OF MEMORY");
-                            break;
-                        }else if(ret == -3)
-                        {
-                            currentFault.FSR = FSR_SWAP_NOTENABLE;
-                            taskAccessFaultAddr(&currentFault, "SWAP NOT ENABLE");
-                            break;
+                    g_page_vrom_fault_cnt++;
+                    uint8_t idx = vrom_select_evict_idx();
+                    uint32_t old_va = CachePageInfoVROM[idx].mapToVirtAddr;
+                    uint8_t old_flags = CachePageInfoVROM[idx].flags;
+                    if (old_va != 0U) {
+                        vrom_set_idx(old_va, CACHE_IDX_NONE);
+                    }
+                    vm_evict_unmap_va(old_va, true, false);
+                    CachePageInfoVROM[idx].mapToVirtAddr = 0U;
+                    CachePageInfoVROM[idx].flags = 0U;
+
+                    uint32_t phy_addr = CACHEVROM_PAGEn_BASE(idx);
+                    int mtd_ret = 0;
+                    if (VROM_PAGE_SIZE == 4096U) {
+                        /* Direct GPMI DMA into 4 KB-aligned uncached CachePageVROM (zero bounce memcpy). */
+                        mtd_ret = MTD_ReadPhyPage(sector_num, 0U, 2048U, (uint8_t *)phy_addr);
+                        if (mtd_ret == 1) {
+                            memset((uint8_t *)phy_addr, 0xFF, 2048U);
                         }
-                        if (CachePageVRAMCur->mapToVirtAddr) {
-                            mmu_unmap_page(CachePageVRAMCur->mapToVirtAddr);
+                        if (mtd_ret >= 0) {
+                            mtd_ret = MTD_ReadPhyPage(sector_num + 1U, 0U, 2048U, (uint8_t *)(phy_addr + 2048U));
+                            if (mtd_ret == 1) {
+                                memset((uint8_t *)(phy_addr + 2048U), 0xFF, 2048U);
+                            }
                         }
-                        CachePageVRAMCur->mapToVirtAddr = currentFault.FaultMemAddr & ~(PAGE_SIZE - 1);
-                        CachePageVRAMCur->onPart = mapinfo->part;
-                        CachePageVRAMCur->onSector = mapinfo->PartStartSector + ((currentFault.FaultMemAddr - mapinfo->VMemStartAddr) & 0xFFFFFC00) / 2048;
-                        CachePageVRAMCur->sectorOffset = (currentFault.FaultMemAddr / 1024) % 2 ? 1024 : 0;
-                        CachePageVRAMCur->dirty = false;
-                        uint32_t zram_ind = (CachePageVRAMCur->onSector * 2048 + CachePageVRAMCur->sectorOffset) / PAGE_SIZE;
-                        if ((zram_ind < (ZRAM_COMPRESSED_SIZE / PAGE_SIZE))) {
-                            if (ZRAMAddress_Tab[zram_ind]) {
-// memset((void *)CachePageVRAMCur->PageOnPhyAddr, 0, PAGE_SIZE);
-// printf("free:%d\n", zram_ind);
-// cdmp_read(ZRAMAddress_Tab[zram_ind], 0, PAGE_SIZE, (void *)CachePageVRAMCur->PageOnPhyAddr);
-// cdmp_read(ZRAMAddress_Tab[zram_ind], 0, PAGE_SIZE, (void *)compress_buffer);
-// qlz_decompress(compress_buffer, (void *)CachePageVRAMCur->PageOnPhyAddr, &decomp_state);
-// memset(workbuf_comp, 0xFF, sizeof(workbuf_comp));
-#if MEM_COMPRESSION_ALGORITHM == QUICKLZ
-                                qlz_decompress(cdmp_get_memblock(ZRAMAddress_Tab[zram_ind]), (void *)CachePageVRAMCur->PageOnPhyAddr, (qlz_state_decompress *)&decomp_state);
-#endif
-#if MEM_COMPRESSION_ALGORITHM == MINILZO
-                                uint32_t sz;
-                                //int ret = lzo1x_decompress(cdmp_get_memblock(ZRAMAddress_Tab[zram_ind]),
-                                //                           cdmp_memblock_size(ZRAMAddress_Tab[zram_ind]),
-                                //                           (void *)CachePageVRAMCur->PageOnPhyAddr, &sz, NULL);
-                                int ret = lzo1x_decompress(((void *)ZRAMAddress_Tab[zram_ind]),
-                                                           PAGE_SIZE,
-                                                           (void *)CachePageVRAMCur->PageOnPhyAddr, &sz, NULL);
-                                if ((ret == LZO_E_OK) || (ret == LZO_E_INPUT_NOT_CONSUMED) || (ret == LZO_E_INPUT_OVERRUN)) {
-
-                                } else {
-                                    printf("DECOMP ERR:%d\n", ret);
-                                    while (1)
-                                        ;
-                                }
-#endif
-#if MEM_COMPRESSION_ALGORITHM == NONE
-                                cdmp_read(ZRAMAddress_Tab[zram_ind], 0, PAGE_SIZE, (void *)CachePageVRAMCur->PageOnPhyAddr);
-#endif
-
-                                // cdmp_free(ZRAMAddress_Tab[zram_ind]);
-
-                                // memcpy((void *)CachePageVRAMCur->PageOnPhyAddr, mem_buffer(ZRAMAddress_Tab[zram_ind]), PAGE_SIZE);
-                                // mem_free(ZRAMAddress_Tab[zram_ind]);
-                                // ZRAMAddress_Tab[zram_ind] = 0;
+                    } else {
+                        uint8_t l2_hit = vrom_l2_find(page_va);
+                        if (l2_hit != CACHE_IDX_NONE) {
+                            /* Exclusive L2 victim / 2 KB sibling read-ahead hit: zero NAND I/O */
+                            g_page_vrom_l2_hit_cnt++;
+                            if ((old_va != 0U) &&
+                                ((old_flags & CACHE_FLAG_PINNED) == 0U) &&
+                                (vrom_l2_find(old_va) == CACHE_IDX_NONE)) {
+                                memcpy(zram_staging_buf, (const void *)phy_addr, VROM_PAGE_SIZE);
+                                memcpy((void *)phy_addr, vrom_l2_data[l2_hit], VROM_PAGE_SIZE);
+                                memcpy(vrom_l2_data[l2_hit], zram_staging_buf, VROM_PAGE_SIZE);
+                                vrom_l2_va[l2_hit] = old_va;
+                                vrom_l2_touch_mru(l2_hit);
                             } else {
-                                // printf("new page:%ld\n", zram_ind);
+                                memcpy((void *)phy_addr, vrom_l2_data[l2_hit], VROM_PAGE_SIZE);
+                                vrom_l2_va[l2_hit] = 0U;
+                                vrom_l2_move_to_head(l2_hit);
                             }
                         } else {
-                            if (mem_swap_enable) {
-                                FTL_ReadSector(CachePageVRAMCur->onSector, 1, (uint8_t *)compress_buffer);
-                                memcpy((uint8_t *)CachePageVRAMCur->PageOnPhyAddr, (void *)((uint32_t)compress_buffer + CachePageVRAMCur->sectorOffset), PAGE_SIZE);
-
-                            } else {
-                                printf("FROM SWAP AREA!!\n");
+                            /* Rescue evicted L1 victim into L2 before overwriting its physical slot */
+                            if ((old_va != 0U) && ((old_flags & CACHE_FLAG_PINNED) == 0U)) {
+                                vrom_l2_insert(old_va, (const void *)phy_addr);
+                            }
+                            /* Single direct GPMI DMA 2 KB NAND read into uncached vm_dma_buf */
+                            mtd_ret = MTD_ReadPhyPage(sector_num, 0U, 2048U, vm_dma_buf);
+                            if (mtd_ret == 1) {
+                                memset(vm_dma_buf, 0xFF, 2048U);
+                            }
+                            if (mtd_ret >= 0) {
+                                uint32_t sector_off = rel_offset & 1024U;
+                                memcpy((void *)phy_addr, vm_dma_buf + sector_off, VROM_PAGE_SIZE);
+                                /* Pre-populate unmapped sibling 1 KB half into exclusive L2 */
+                                uint32_t sib_va = page_va ^ 1024U;
+                                if ((sib_va >= VM_ROM_BASE) &&
+                                    ((sib_va - VM_ROM_BASE) < VM_ROM_SIZE) &&
+                                    (vrom_lookup_idx(sib_va) == CACHE_IDX_NONE)) {
+                                    vrom_l2_insert(sib_va, vm_dma_buf + (sector_off ^ 1024U));
+                                }
                             }
                         }
-
-                        mmu_map_page(
-                            CachePageVRAMCur->mapToVirtAddr,
-                            CachePageVRAMCur->PageOnPhyAddr,
-                            AP_READONLY,
-                            VM_CACHE_ENABLE,
-                            VM_BUFFER_ENABLE);
-
-                        if (currentFault.FSR == FSR_DATA_ACCESS_UNMAP_DAB)
-                            mmu_clean_invalidated_dcache(CachePageVRAMCur->mapToVirtAddr, PAGE_SIZE);
-                        if (currentFault.FSR == FSR_DATA_ACCESS_UNMAP_PAB)
-                            mmu_invalidate_icache();
-                        mmu_invalidate_tlb();
-                        // LL_CheckIRQAndTrap();
-                        vTaskResume(currentFault.FaultTask);
-                        g_vm_in_pagefault = false;
-                        break;
-
-                    } break;
-                    default:
-                        printf("VMMGR: Unknown map!\n");
-                        break;
                     }
-                    break;
-
-#else
-                    get_page_and_move_to_tail();
-                    save_cache_page((CachePageInfo_t *)CachePageCur);
-                    if (CachePageCur->mapToVirtAddr) {
-                        mmu_unmap_page(CachePageCur->mapToVirtAddr);
-                    }
-#if USE_TINY_PAGE
-                    CachePageCur->mapToVirtAddr = currentFault.FaultMemAddr & ~(PAGE_SIZE - 1);
-                    CachePageCur->onPart = mapinfo->part;
-                    CachePageCur->onSector = mapinfo->PartStartSector + ((currentFault.FaultMemAddr - mapinfo->VMemStartAddr) & 0xFFFFFC00) / 2048;
-                    CachePageCur->sectorOffset = (currentFault.FaultMemAddr / 1024) % 2 ? 1024 : 0;
-                    CachePageCur->dirty = false;
-#else
-                    CachePageCur->mapToVirtAddr = currentFault.FaultMemAddr & 0xFFFFF000;
-                    CachePageCur->onPart = mapinfo->part;
-                    CachePageCur->onSector = mapinfo->PartStartSector + ((currentFault.FaultMemAddr - mapinfo->VMemStartAddr) & 0xFFFFF000) / 2048;
-                    CachePageCur->dirty = false;
-#endif
-                    int ret = 0;
-
-                    switch (mapinfo->part) {
-                    case MAP_PART_RAWFLASH:
-                        g_page_vrom_fault_cnt++;
-#if USE_TINY_PAGE
-                        ret = MTD_ReadPhyPage(CachePageCur->onSector, CachePageCur->sectorOffset, PAGE_SIZE, (uint8_t *)CachePageCur->PageOnPhyAddr);
-#else
-                        ret = MTD_ReadPhyPage(CachePageCur->onSector, 0, 2048, (uint8_t *)CachePageCur->PageOnPhyAddr);
-                        ret = MTD_ReadPhyPage(CachePageCur->onSector + 1, 0, 2048, (uint8_t *)(CachePageCur->PageOnPhyAddr + 2048));
-#endif
-                        // INFO("rom:%d\n", CachePageCur->onSector );
-                        break;
-                    case MAP_PART_FTL:
-                        g_page_vram_fault_cnt++;
-#if USE_TINY_PAGE
-                        if (pagebuf_last_rd != CachePageCur->onSector) {
-                            ret = FTL_ReadSector(CachePageCur->onSector, 1, (uint8_t *)page_save_rd_buf);
-                        }
-
-                        {
-                            memcpy((uint8_t *)CachePageCur->PageOnPhyAddr, &page_save_rd_buf[CachePageCur->sectorOffset], PAGE_SIZE);
-                            pagebuf_last_rd = CachePageCur->onSector;
-                        }
-
-#else
-                        ret = FTL_ReadSector(CachePageCur->onSector, 2, (uint8_t *)CachePageCur->PageOnPhyAddr);
-#endif
-                        // INFO("ram:%d\n", CachePageCur->onSector );
-                        break;
-
-                    case MAP_PART_SYS: {
-                        void vm_set_irq_num(uint32_t IRQNum, uint32_t r1, uint32_t r2, uint32_t r3);
-                        void vm_jump_irq();
-                        void vm_save_context();
-
-                        vm_save_context();
-                        vm_jump_irq();
-                        vm_set_irq_num(LL_IRQ_MMU, CachePageCur->mapToVirtAddr, 0, 0);
-                    }
-
-                    break;
-                    default:
-                        ret = -1;
-                        break;
-                    }
-
-                    if (ret >= 0) {
-
-                        mmu_map_page(
-                            CachePageCur->mapToVirtAddr,
-                            CachePageCur->PageOnPhyAddr,
-                            AP_READONLY,
-                            VM_CACHE_ENABLE,
-                            VM_BUFFER_ENABLE);
-
-                        if (currentFault.FSR == FSR_DATA_ACCESS_UNMAP_DAB)
-                            mmu_clean_invalidated_dcache(CachePageCur->mapToVirtAddr, PAGE_SIZE);
-                        if (currentFault.FSR == FSR_DATA_ACCESS_UNMAP_PAB)
-                            mmu_invalidate_icache();
-                        mmu_invalidate_tlb();
-
-                        // LL_CheckIRQAndTrap();
-                        vTaskResume(currentFault.FaultTask);
+                    if (mtd_ret < 0) {
+                        VM_ERR("VROM MTD_ReadPhyPage failed: ret=%d, sec=%lu\n",
+                               mtd_ret, (unsigned long)sector_num);
+                        currentFault.FSR = FSR_NAND_IO_ERR;
+                        taskAccessFaultAddr(&currentFault, "NAND read failed.");
                         g_vm_in_pagefault = false;
                         break;
                     }
-                    taskAccessFaultAddr(&currentFault, "Remap Failed.");
+
+                    CachePageInfoVROM[idx].mapToVirtAddr = page_va;
+                    CachePageInfoVROM[idx].flags = ((rel_offset / VROM_PAGE_SIZE) < VROM_PINNED_PAGES)
+                                                       ? CACHE_FLAG_PINNED
+                                                       : 0U;
+                    vrom_set_idx(page_va, idx);
+
+                    mmu_map_page(page_va, phy_addr,
+                                 AP_READONLY, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
+                    vm_post_map_sync(page_va, true);
+
+                    swapping = 0U;
+                    g_vm_in_pagefault = false;
+                    if (currentFault.FaultTask != NULL) {
+                        vTaskResume(currentFault.FaultTask);
+                    }
                     break;
-#endif
                 }
-                taskAccessFaultAddr(&currentFault, "Unknown Map.");
+
+                case MAP_PART_FTL: {
+                    uint32_t page_va = currentFault.FaultMemAddr & ~(uint32_t)(VRAM_PAGE_SIZE - 1U);
+                    uint32_t rel_offset = page_va - mapinfo->VMemStartAddr;
+                    uint32_t sector_num = mapinfo->PartStartSector + (rel_offset / 2048U);
+                    uint32_t sector_off = rel_offset % 2048U;
+
+                    uint8_t existing = vram_lookup_idx(page_va);
+                    if (existing != CACHE_IDX_NONE) {
+                        lru_move_to_tail_idx(CachePageInfoVRAM, &CachePageVRAMHead, &CachePageVRAMTail, existing);
+                        bool is_dirty = (CachePageInfoVRAM[existing].flags & CACHE_FLAG_DIRTY) != 0U;
+                        mmu_map_page(page_va, CACHEVRAM_PAGEn_BASE(existing),
+                                     is_dirty ? AP_SYSRW_USRRW : AP_READONLY,
+                                     VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
+                        /* A duplicate queued fault reuses the same VA/PA. Invalidation
+                         * here could discard dirty data. mmu_map_page refreshes the TLB. */
+                        swapping = 0U;
+                        g_vm_in_pagefault = false;
+                        if (currentFault.FaultTask != NULL) {
+                            vTaskResume(currentFault.FaultTask);
+                        }
+                        break;
+                    }
+
+                    g_page_vram_fault_cnt++;
+                    uint8_t idx = vram_select_evict_idx();
+
+                    bool dcache_cleaned = false;
+                    int save_ret = save_cache_page(idx, &dcache_cleaned);
+                    if (save_ret == -2) {
+                        currentFault.FSR = FSR_ZRAM_OOM;
+                        taskAccessFaultAddr(&currentFault, "ZRAM OUT OF MEMORY");
+                        g_vm_in_pagefault = false;
+                        break;
+                    } else if (save_ret == -3) {
+                        currentFault.FSR = FSR_SWAP_NOTENABLE;
+                        taskAccessFaultAddr(&currentFault, "SWAP NOT ENABLE");
+                        g_vm_in_pagefault = false;
+                        break;
+                    } else if (save_ret == -4) {
+                        currentFault.FSR = FSR_NAND_IO_ERR;
+                        taskAccessFaultAddr(&currentFault, "SWAP NAND IO ERROR");
+                        g_vm_in_pagefault = false;
+                        break;
+                    } else if (save_ret < 0) {
+                        currentFault.FSR = FSR_ZRAM_CORRUPT;
+                        taskAccessFaultAddr(&currentFault, "ZRAM COMPRESSION FAILED");
+                        g_vm_in_pagefault = false;
+                        break;
+                    }
+
+                    uint32_t old_va = CachePageInfoVRAM[idx].mapToVirtAddr;
+                    if (old_va != 0U) {
+                        vram_set_idx(old_va, CACHE_IDX_NONE);
+                    }
+                    vm_evict_unmap_va(old_va, false, dcache_cleaned);
+                    CachePageInfoVRAM[idx].mapToVirtAddr = 0U;
+                    CachePageInfoVRAM[idx].flags = 0U;
+
+                    uint32_t phy_addr = CACHEVRAM_PAGEn_BASE(idx);
+                    uint32_t zram_ind = rel_offset / VRAM_PAGE_SIZE;
+                    bool map_rw = false;
+
+                    if (zram_ind < ZRAM_MAX_PAGES) {
+                        void *zptr = zram_slot_ptr(zram_ind);
+                        if (zptr != NULL) {
+                            uint16_t raw_tag = ZRAMSize_Tab[zram_ind];
+                            uint16_t comp_len = raw_tag & ZRAM_LEN_MASK;
+                            if ((raw_tag & ZRAM_FLAG_RAW) != 0U) {
+                                if (comp_len != VRAM_PAGE_SIZE) {
+                                    currentFault.FSR = FSR_ZRAM_CORRUPT;
+                                    taskAccessFaultAddr(&currentFault, "ZRAM raw size mismatch.");
+                                    g_vm_in_pagefault = false;
+                                    break;
+                                }
+                                memcpy((void *)phy_addr, zptr, VRAM_PAGE_SIZE);
+                            } else {
+#if MEM_COMPRESSION_ALGORITHM == QUICKLZ
+                                size_t out_len = qlz_decompress(
+                                    (const char *)zptr,
+                                    (void *)zram_staging_buf,
+                                    &decomp_state);
+                                if (out_len != VRAM_PAGE_SIZE) {
+                                    VM_ERR("QUICKLZ DECOMP ERR: out=%lu\n", (unsigned long)out_len);
+                                    currentFault.FSR = FSR_ZRAM_CORRUPT;
+                                    taskAccessFaultAddr(&currentFault, "ZRAM decompression failed.");
+                                    g_vm_in_pagefault = false;
+                                    break;
+                                }
+                                memcpy((void *)phy_addr, zram_staging_buf, VRAM_PAGE_SIZE);
+#elif MEM_COMPRESSION_ALGORITHM == MINILZO
+                                lzo_uint out_len = VRAM_PAGE_SIZE;
+                                int lzo_ret = LZO_E_ERROR;
+                                if (comp_len > 0U) {
+                                    lzo_ret = lzo1x_decompress_safe(
+                                        (const lzo_bytep)zptr,
+                                        (lzo_uint)comp_len,
+                                        (lzo_bytep)zram_staging_buf,
+                                        &out_len,
+                                        NULL);
+                                }
+                                if ((lzo_ret != LZO_E_OK) || (out_len != VRAM_PAGE_SIZE)) {
+                                    VM_ERR("DECOMP ERR: ret=%d, in=%u, out=%lu, ind=%lu\n",
+                                           lzo_ret, (unsigned int)comp_len,
+                                           (unsigned long)out_len, (unsigned long)zram_ind);
+                                    currentFault.FSR = FSR_ZRAM_CORRUPT;
+                                    taskAccessFaultAddr(&currentFault, "ZRAM decompression failed.");
+                                    g_vm_in_pagefault = false;
+                                    break;
+                                }
+                                memcpy((void *)phy_addr, zram_staging_buf, VRAM_PAGE_SIZE);
+#else
+                                memcpy((void *)phy_addr, zptr, VRAM_PAGE_SIZE);
+#endif
+                            }
+                        } else {
+                            /* First fault on a fresh zero page: zero-fill and map RW directly */
+                            memset((void *)phy_addr, 0, VRAM_PAGE_SIZE);
+                            map_rw = true;
+                        }
+                    } else {
+                        if (mem_swap_enable) {
+                            int ftl_ret = FTL_ReadSector(sector_num, 1U, vm_dma_buf);
+                            if (ftl_ret != 0) {
+                                VM_ERR("SWAP FTL_ReadSector failed: ret=%d, sec=%lu\n",
+                                       ftl_ret, (unsigned long)sector_num);
+                                currentFault.FSR = FSR_NAND_IO_ERR;
+                                taskAccessFaultAddr(&currentFault, "SWAP NAND READ ERROR");
+                                g_vm_in_pagefault = false;
+                                break;
+                            }
+                            memcpy((uint8_t *)phy_addr, vm_dma_buf + sector_off, VRAM_PAGE_SIZE);
+                        } else {
+                            VM_ERR("SWAP NOT ENABLED for zram_ind=%lu!\n", (unsigned long)zram_ind);
+                            currentFault.FSR = FSR_SWAP_NOTENABLE;
+                            taskAccessFaultAddr(&currentFault, "SWAP NOT ENABLE");
+                            g_vm_in_pagefault = false;
+                            break;
+                        }
+                    }
+
+                    CachePageInfoVRAM[idx].mapToVirtAddr = page_va;
+                    CachePageInfoVRAM[idx].flags = map_rw ? (uint8_t)(CACHE_FLAG_DIRTY | CACHE_FLAG_HOT) : 0U;
+                    vram_set_idx(page_va, idx);
+
+                    mmu_map_page(page_va, phy_addr,
+                                 map_rw ? AP_SYSRW_USRRW : AP_READONLY,
+                                 VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
+                    vm_post_map_sync(page_va, false);
+
+                    swapping = 0U;
+                    g_vm_in_pagefault = false;
+                    if (currentFault.FaultTask != NULL) {
+                        vTaskResume(currentFault.FaultTask);
+                    }
+                    break;
+                }
+
+                default:
+                    VM_ERR("VMMGR: Unknown map partition %d!\n", mapinfo->part);
+                    taskAccessFaultAddr(&currentFault, "Unknown map partition.");
+                    g_vm_in_pagefault = false;
+                    break;
+                }
+#else
+                uint32_t page_va = currentFault.FaultMemAddr & ~(uint32_t)(PAGE_SIZE - 1U);
+                uint32_t rel_offset = page_va - mapinfo->VMemStartAddr;
+                uint32_t sector_num = mapinfo->PartStartSector + (rel_offset / 2048U);
+                uint32_t sector_off = rel_offset % 2048U;
+                CachePageCur = lru_pop_head_to_tail(&CachePageHead, &CachePageTail);
+                if (save_cache_page(CachePageCur) < 0) {
+                    currentFault.FSR = FSR_NAND_IO_ERR;
+                    taskAccessFaultAddr(&currentFault, "Swap save failed.");
+                    g_vm_in_pagefault = false;
+                    break;
+                }
+                vm_evict_unmap_va(CachePageCur->mapToVirtAddr, CachePageCur->onPart == MAP_PART_RAWFLASH, false);
+                CachePageCur->mapToVirtAddr = 0U;
+                CachePageCur->onPart = 0U;
+                CachePageCur->dirty = false;
+
+                int ret = -1;
+                switch (mapinfo->part) {
+                case MAP_PART_RAWFLASH:
+                    g_page_vrom_fault_cnt++;
+#if USE_TINY_PAGE
+                    ret = MTD_ReadPhyPage(sector_num, sector_off, PAGE_SIZE,
+                                          (uint8_t *)CachePageCur->PageOnPhyAddr);
+#else
+                    ret = MTD_ReadPhyPage(sector_num, 0U, 2048U, (uint8_t *)CachePageCur->PageOnPhyAddr);
+                    if (ret >= 0) {
+                        ret = MTD_ReadPhyPage(sector_num + 1U, 0U, 2048U,
+                                              (uint8_t *)(CachePageCur->PageOnPhyAddr + 2048U));
+                    }
+#endif
+                    break;
+
+                case MAP_PART_FTL:
+                    g_page_vram_fault_cnt++;
+#if USE_TINY_PAGE
+                    ret = 0;
+                    if (pagebuf_last_rd != sector_num) {
+                        ret = FTL_ReadSector(sector_num, 1U, page_save_rd_buf);
+                    }
+                    if (ret == 0) {
+                        memcpy((uint8_t *)CachePageCur->PageOnPhyAddr,
+                               &page_save_rd_buf[sector_off], PAGE_SIZE);
+                        pagebuf_last_rd = sector_num;
+                    }
+#else
+                    ret = FTL_ReadSector(sector_num, 2U, (uint8_t *)CachePageCur->PageOnPhyAddr);
+#endif
+                    break;
+
+                default:
+                    ret = -1;
+                    break;
+                }
+
+                if (ret >= 0) {
+                    CachePageCur->mapToVirtAddr = page_va;
+                    CachePageCur->onPart = (uint32_t)mapinfo->part;
+                    CachePageCur->onSector = sector_num;
+                    CachePageCur->sectorOffset = sector_off;
+                    CachePageCur->dirty = false;
+
+                    mmu_map_page(
+                        CachePageCur->mapToVirtAddr,
+                        CachePageCur->PageOnPhyAddr,
+                        AP_READONLY,
+                        VM_CACHE_ENABLE,
+                        VM_BUFFER_ENABLE);
+
+                    vm_post_map_sync(CachePageCur->mapToVirtAddr, mapinfo->part == MAP_PART_RAWFLASH);
+
+                    swapping = 0U;
+                    g_vm_in_pagefault = false;
+                    if (currentFault.FaultTask != NULL) {
+                        vTaskResume(currentFault.FaultTask);
+                    }
+                } else {
+                    currentFault.FSR = FSR_NAND_IO_ERR;
+                    taskAccessFaultAddr(&currentFault, "Remap Failed.");
+                    g_vm_in_pagefault = false;
+                }
+#endif
                 break;
             }
 
             case FSR_DATA_WR_RDONLY: {
-                VM_INFO("Catch WR RO Mem:%s,%08x\n", pcTaskGetName(currentFault.FaultTask), currentFault.FaultMemAddr);
+                VM_INFO("Catch WR RO Mem:%s,%08lx\n",
+                        (currentFault.FaultTask != NULL) ? pcTaskGetName(currentFault.FaultTask) : "NULL",
+                        (unsigned long)currentFault.FaultMemAddr);
+
                 mapinfo = mapList_findVirtAddrInWhichMap(currentFault.FaultMemAddr);
-                if (mapinfo) {
-                    if (mapinfo->perm & PERM_W) {
+                if ((mapinfo != NULL) && ((mapinfo->perm & PERM_W) != 0U)) {
+                    uint32_t page_va = currentFault.FaultMemAddr & ~(uint32_t)(VRAM_PAGE_SIZE - 1U);
 #if SEPARATE_VMM_CACHE
-                        CachePageInfo_t *gotCache = search_vram_cache_page_by_vaddr(currentFault.FaultMemAddr & 0xFFFFFC00);
-                        if (gotCache) {
-                            // INFO("Get:%08x\n", gotCache->mapToVirtAddr);
-                            gotCache->dirty = true;
-                            move_vram_cache_page_to_tail(gotCache);
-                            mmu_unmap_page(gotCache->mapToVirtAddr);
-                            mmu_map_page(gotCache->mapToVirtAddr,
-                                         gotCache->PageOnPhyAddr,
-                                         AP_SYSRW_USRRW, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
-
-                            mmu_clean_invalidated_dcache(gotCache->mapToVirtAddr, PAGE_SIZE);
-
-                            mmu_invalidate_tlb();
-
-                            // LL_CheckIRQAndTrap();
-                            g_page_vram_fault_cnt++;
-                            vTaskResume(currentFault.FaultTask);
-                            g_vm_in_pagefault = false;
-                        } else {
-                            printf("search_vram_cache_page_by_vaddr failed\n");
+                    uint8_t gotIdx = vram_lookup_idx(page_va);
+                    if (gotIdx != CACHE_IDX_NONE) {
+                        /* The resident page becomes authoritative until eviction.
+                         * Release its obsolete backing now, before other dirty pages
+                         * need space. Fresh zero pages already have no backing. */
+                        uint32_t ind = (page_va - VM_RAM_BASE) / VRAM_PAGE_SIZE;
+                        if ((ind < ZRAM_MAX_PAGES) && (ZRAMOffset_Tab[ind] != 0U)) {
+                            zram_lock();
+                            tlsf_free(zram_slot_ptr(ind));
+                            ZRAMOffset_Tab[ind] = 0U;
+                            ZRAMSize_Tab[ind] = 0U;
+                            zram_unlock();
                         }
-#else
+                        CachePageInfoVRAM[gotIdx].flags |= (uint8_t)(CACHE_FLAG_DIRTY | CACHE_FLAG_HOT);
+                        lru_move_to_tail_idx(CachePageInfoVRAM, &CachePageVRAMHead, &CachePageVRAMTail, gotIdx);
+                        /* Same VA->PA upgrade RO->RW: no D-cache clean needed, mmu_map_page drains & inv MVA TLB */
+                        mmu_map_page(page_va, CACHEVRAM_PAGEn_BASE(gotIdx),
+                                     AP_SYSRW_USRRW, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
 
-#if USE_TINY_PAGE
-                        CachePageInfo_t *gotCache = search_cache_page_by_vaddr(currentFault.FaultMemAddr & 0xFFFFFC00);
-#else
-                        CachePageInfo_t *gotCache = search_cache_page_by_vaddr(currentFault.FaultMemAddr & 0xFFFFF000);
-#endif
-                        if (gotCache) {
-                            // INFO("Get:%08x\n", gotCache->mapToVirtAddr);
-                            gotCache->dirty = true;
-                            move_cache_page_to_tail(gotCache);
-                            // mmu_unmap_page(gotCache->mapToVirtAddr);
-                            mmu_map_page(gotCache->mapToVirtAddr,
-                                         gotCache->PageOnPhyAddr,
-                                         AP_SYSRW_USRRW, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
-
-                            mmu_clean_invalidated_dcache(gotCache->mapToVirtAddr, PAGE_SIZE);
-
-                            mmu_invalidate_tlb();
-
-                            // LL_CheckIRQAndTrap();
-                            g_page_vram_fault_cnt++;
+                        g_page_vram_fault_cnt++;
+                        swapping = 0U;
+                        g_vm_in_pagefault = false;
+                        if (currentFault.FaultTask != NULL) {
                             vTaskResume(currentFault.FaultTask);
-                            g_vm_in_pagefault = false;
                         }
-#endif
                     } else {
-                        taskAccessFaultAddr(&currentFault, "Memory can not be written.");
-                        // INFO("Read Only Page!\n");
-                    }
-                }
-                // mmu_dumpMapInfo();
-                // vTaskResume(currentFault.FaultTask);
-                // vTaskSuspend(vmBlockTask);
+#else
+                    CachePageInfo_t *gotCache = lru_search_by_vaddr(CachePageTail, page_va);
+                    if (gotCache != NULL) {
+                        gotCache->dirty = true;
+                        lru_move_node_to_tail(&CachePageHead, &CachePageTail, gotCache);
+                        mmu_map_page(gotCache->mapToVirtAddr,
+                                     gotCache->PageOnPhyAddr,
+                                     AP_SYSRW_USRRW, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
 
-            } break;
-            default:
-                VM_ERR("Unknown Task Fault Reason.\n");
+                        g_page_vram_fault_cnt++;
+                        swapping = 0U;
+                        g_vm_in_pagefault = false;
+                        if (currentFault.FaultTask != NULL) {
+                            vTaskResume(currentFault.FaultTask);
+                        }
+                    } else {
+#endif
+                        VM_ERR("search_vram_cache_page_by_vaddr failed for %08lx\n",
+                               (unsigned long)page_va);
+                        taskAccessFaultAddr(&currentFault, "VRAM cache page not found.");
+                        g_vm_in_pagefault = false;
+                    }
+                } else {
+                    taskAccessFaultAddr(&currentFault, "Memory can not be written.");
+                    g_vm_in_pagefault = false;
+                }
                 break;
             }
-            swapping = 0;
+
+            case FSR_UNDEF_INST:
+                taskAccessFaultAddr(&currentFault, "Undefined instruction.");
+                g_vm_in_pagefault = false;
+                break;
+
+            case FSR_DATA_UNALIGN:
+                taskAccessFaultAddr(&currentFault, "Unaligned data access.");
+                g_vm_in_pagefault = false;
+                break;
+
+            case FSR_UNKNOWN:
+                taskAccessFaultAddr(&currentFault, "Unknown memory fault.");
+                g_vm_in_pagefault = false;
+                break;
+
+            default:
+                VM_ERR("Unknown Task Fault Reason:%08lx\n", (unsigned long)currentFault.FSR);
+                taskAccessFaultAddr(&currentFault, "Unhandled fault reason.");
+                g_vm_in_pagefault = false;
+                break;
+            }
+
+            swapping = 0U;
         }
     }
 }
 
-void vmMgr_init() {
-    PageFaultQueue = xQueueCreate(32, sizeof(pageFaultInfo_t));
+void vmMgr_init(void)
+{
+    PageFaultQueue = xQueueCreate(8, sizeof(pageFaultInfo_t));
+    if (PageFaultQueue == NULL) {
+        VM_ERR("FATAL: PageFaultQueue creation failed!\n");
+    }
+
 #if SEPARATE_VMM_CACHE
-    //cdmp_mem_init(ZRAM, sizeof(ZRAM));
-    //tlsf_pool = tlsf_create_with_pool(ZRAM, sizeof(ZRAM));
-    init_memory_pool(sizeof(ZRAM), ZRAM);
-    memset(ZRAMAddress_Tab, 0, sizeof(ZRAMAddress_Tab));
+    zram_mutex = xSemaphoreCreateMutex();
+    size_t pool_sz = init_memory_pool(sizeof(ZRAM), ZRAM);
+    if (pool_sz == (size_t)-1) {
+        VM_ERR("FATAL: ZRAM TLSF init_memory_pool failed!\n");
+        zram_pool_inited = false;
+    } else {
+        zram_pool_inited = true;
+    }
+    memset(ZRAMOffset_Tab, 0, sizeof(ZRAMOffset_Tab));
+    memset(ZRAMSize_Tab, 0, sizeof(ZRAMSize_Tab));
 #endif
+
     mapListInit();
     mmu_init();
 
     vmMgr_ReleaseAllPage();
 
-    // DisplayPutStr(0, 16 * 1, "Waiting for Flash GC...", 0, 255, 16);
     DisplayFillBox(48, 80, 208, 96, 200);
     DisplayFillBox(50, 82, 206, 94, 255);
-    // DisplayFillBox(32, 32, 224, 64, 128);
-    // DisplayPutStr(60, 42, "Wait for Flash GC ", 255, 128, 16);
-
-    DisplayFillBox(48, 80, 208, 96, 200);
-    DisplayFillBox(50, 82, 206, 94, 255);
-
-    // DisplayFillBox(52, 84, 90, 92, 16);
-    for (int i = 54; i <= 90; ++i)
+    for (int i = 54; i <= 90; ++i) {
         DisplayFillBox(i - 2, 84, i, 92, 72);
-    for (int i = 0; i < FLASH_FTL_DATA_SECTOR; i++) {
-        // FTL_TrimSector(i);
     }
 
-    mapList_AddPartitionMap(MAP_PART_RAWFLASH, PERM_R, VM_ROM_BASE, FLASH_SYSTEM_BLOCK * 64, VM_ROM_SIZE);
+    if (mapList_AddPartitionMap(MAP_PART_RAWFLASH, PERM_R, VM_ROM_BASE, FLASH_SYSTEM_BLOCK * 64U, VM_ROM_SIZE) != 0U) {
+        VM_ERR("FATAL: Failed to register VM_ROM partition map!\n");
+    }
 
 #if (VMRAM_USE_FTL == 1)
-    mapList_AddPartitionMap(MAP_PART_FTL, PERM_R | PERM_W, VM_RAM_BASE, 0, VM_RAM_SIZE);
+    if (mapList_AddPartitionMap(MAP_PART_FTL, PERM_R | PERM_W, VM_RAM_BASE, 0U, VM_RAM_SIZE) != 0U) {
+        VM_ERR("FATAL: Failed to register VM_RAM partition map!\n");
+    }
 #else
     uint32_t paddr = (uint32_t)vm_ram_none_ftl;
     for (uint32_t vaddr = VM_RAM_BASE; vaddr < (VM_RAM_BASE + VM_RAM_SIZE_NONE_FTL); vaddr += PAGE_SIZE) {
@@ -1038,28 +1399,13 @@ void vmMgr_init() {
         paddr += PAGE_SIZE;
     }
     mmu_invalidate_tlb();
-    //
-
 #endif
-
-    // mapList_AddPartitionMap(MAP_PART_SYS, PERM_R | PERM_W, VM_SYS_ROM_BASE, 0, VM_SYS_ROM_SIZE);
-
-    // xTaskCreate(vVmBlockTask, "VM Swap IO Waiting", 12, NULL, 6, &vmBlockTask);
-    // vTaskSuspend(vmBlockTask);
-    /*
-        for (int i = 0; i < NUM_CACHEPAGE_VROM; i++) {
-            INFO("CACHEVROM_PAGEn_BASE:%d,%p\n", i, CACHEVROM_PAGEn_BASE(i));
-        }
-
-        for (int i = 0; i < NUM_CACHEPAGE_VRAM; i++) {
-            INFO("CACHEVRAM_PAGEn_BASE:%d,%p\n", i, CACHEVRAM_PAGEn_BASE(i));
-        }
-        */
 
     INFO("Virtual Memory Enable.\n");
     vmMgrInit = true;
 }
 
-bool vmMgrInited() {
+bool vmMgrInited(void)
+{
     return vmMgrInit;
 }

@@ -10,5 +10,6 @@ void portCLKCtrlInit(void);
 
 
 void CLKCtrlInit(void);
+bool clkctrl_is_slowdown_enabled(void);
 
 #endif

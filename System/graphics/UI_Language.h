@@ -1,39 +1,75 @@
 #pragma once
+
 #include "UI_Chinese.h"
 #include "UI_English.h"
 
-const char *MAIN_WIN_TITLE = MAIN_WIN_TITLE_EN;
-const char *MAIN_WIN_FKEY_BAR = MAIN_WIN_FKEY_BAR_EN;
-const char *MAIN_WIN_FKEY_BAR2 = MAIN_WIN_FKEY_BAR2_EN;
-const char *MAIN_WIN_FKEY_BARFILE = MAIN_WIN_FKEY_BARFILE_EN;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-const char *UI_Yes = "Y";
-const char *UI_No = "N";
+extern const char *UI_APP_TITLE;
 
-const char *UI_TEMPERRATURE = UI_TEMPERRATURE_EN;
-const char *UI_MEMUSE = UI_MEMUSED_EN;
-const char *UI_BATTERY = UI_BATTERY_EN;
-const char *UI_CHARGING = UI_CHARGING_EN;
-const char *UI_TIME = UI_TIME_EN;
+extern const char *UI_TAB_APPS;
+extern const char *UI_TAB_FILES;
+extern const char *UI_TAB_TERM;
+extern const char *UI_TAB_SYS;
+extern const char *UI_TAB_SET;
+extern const char *UI_TAB_INFO;
 
+extern const char *UI_SK_TOP;
+extern const char *UI_SK_PGUP;
+extern const char *UI_SK_PGDN;
+extern const char *UI_SK_BACK;
+extern const char *UI_SK_DONE;
 
-const char *UI_Power_Save_Mode = UI_Power_Save_Mode_EN;
-const char *UI_Enable_Charge = UI_Enable_Charge_EN;
+extern const char *UI_Yes;
+extern const char *UI_No;
 
-const char *UI_LANGUAGE = UI_LANGUAGE_EN;
+extern const char *UI_APPS_SUB_CAS;
 
-const char *UI_Hours    = UI_Hours_EN;
-const char *UI_Minutes  = UI_Minutes_EN;
-const char *UI_Seconds  = UI_Seconds_EN;
+extern const char *UI_FILES_ITEMS;
+extern const char *UI_FILES_EMPTY;
+extern const char *UI_FILES_NO_FS;
+extern const char *UI_FILES_READ_ERR;
+extern const char *UI_FILES_PATH_LONG;
+extern const char *UI_FILES_DELETE_ERR;
+extern const char *UI_FILES_OOM;
+extern const char *UI_DEL_FILE_TITLE;
+extern const char *UI_DEL_DIR_TITLE;
+extern const char *UI_DEL_CONFIRM_HINT;
+extern const char *UI_WAIT_TEXT;
+extern const char *UI_VIEWER_EMPTY;
+extern const char *UI_VIEWER_ERR;
 
-const char *UI_Storage_Space = UI_Storage_Space_EN;
-const char *UI_ONF5Format = UI_ONF5Format_EN;
+extern const char *UI_SYS_RAM;
+extern const char *UI_SYS_ZRAM;
+extern const char *UI_SYS_DISK;
+extern const char *UI_SYS_CPU;
+extern const char *UI_SYS_TEMP;
+extern const char *UI_SYS_BATT;
+extern const char *UI_SYS_HEAP;
 
+extern const char *UI_SET_LANG;
+extern const char *UI_SET_LANG_VAL;
+extern const char *UI_SET_PWR;
+extern const char *UI_SET_PWR_OFF;
+extern const char *UI_SET_PWR_SAVE;
+extern const char *UI_SET_PWR_LOW;
+extern const char *UI_SET_CONTRAST;
+extern const char *UI_SET_AUTOOFF;
+extern const char *UI_SET_SWAP;
+extern const char *UI_SET_SWAP_REBOOT;
+extern const char *UI_SET_AUTO_CAS;
+extern const char *UI_SET_CLOCK;
+extern const char *UI_SET_CHARGE;
+extern const char *UI_SET_LOCKED_OFF;
 
-const char *UI_PhyMem           = UI_PhyMem_EN;     
-const char *UI_Allocate_Mem           = UI_Allocate_Mem_EN;     
-const char *UI_Compression_rate   = UI_Compression_rate_EN;   
+extern const char *UI_SHUTDOWN_MSG;
+extern const char *UI_SYNC_FAIL_MSG;
+extern const char *UI_RETRY_CANCEL;
 
-const char *UI_SRAM_Heap_Pre_Allocated = UI_SRAM_Heap_Pre_Allocated_EN;
-const char *UI_Swap_Heap_Pre_Allocated = UI_Swap_Heap_Pre_Allocated_EN;
-const char *UI_Enable_Mem_Swap = UI_Enable_Mem_Swap_EN;
+extern const char *UI_INFO_PROJECT;
+
+#ifdef __cplusplus
+}
+#endif

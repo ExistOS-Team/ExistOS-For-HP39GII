@@ -574,7 +574,6 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
       char lexer_string[4096]="1";
       giac_yylex_init(&scanner);
       giac_yyset_extra(contextptr,scanner);
-      currently_scanned(contextptr)=lexer_string;
       index_status(contextptr)=0;
       opened_quote(contextptr)=0;
       in_rpn(contextptr)=0;
@@ -585,13 +584,14 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
 	//giac_yyerror(scanner,s.c_str());
 	confirm("Parse_string_too_long","",true);
 	YY_BUFFER_STATE state=giac_yy_scan_string("1",scanner);
+	currently_scanned(contextptr)=state->yy_ch_buf;
 	return state;
       }
       {
 	string s; s.reserve(s_orig.size()+128);
 	s=s_orig;
 #if defined NSPIRE // || defined FXCG
-      for (unsigned i=0;i<s.size()-1;++i){
+      for (unsigned i=0;i+1<s.size();++i){
 	if (s[i]==']' && s[i+1]=='['){
 	  string tmp=s.substr(0,i+1)+string(",");
 	  s=tmp+s.substr(i+1,s.size()-i-1);
@@ -664,15 +664,16 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
 	  *logptr(contextptr) << "Too many ]" << endl;
 	if (np<0)
 	  *logptr(contextptr) << "Too many )" << endl;
-	while (np<0 && i>=0 && s[i-1]==')'){
+	if (i>l) i=l;
+	while (np<0 && i>0 && s[i-1]==')'){
 	  --i;
 	  ++np;
 	}
-	while (nb<0 && i>=0 && s[i-1]==']'){
+	while (nb<0 && i>0 && s[i-1]==']'){
 	  --i;
 	  ++nb;
 	}
-	s=s.substr(0,i);
+	s.resize(i);
 	if (nb>0){
 	  *logptr(contextptr) << "Warning adding " << nb << " ] at end of input" << endl;
 	  s += string(nb,']');
@@ -705,11 +706,11 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
 	  l=m+2;
 	}
       }
-      s=s.substr(0,l);
+      s.resize(l);
       /* if (l && ( (s[l-1]==';') || (s[l-1]==':')))
 	 l--; */
       string ss;
-      ss.reserve(s.size()*1.1);
+      ss.reserve(s.size()+sizeof(" \n ÿ")-1);
       for (int i=0;i<l;++i){
 	if (s[i]=='\\' && s[i+1]=='\n'){
 	  ++i;
@@ -832,10 +833,12 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
       strcpy(lexer_string,ss.c_str());
       }
       YY_BUFFER_STATE state=giac_yy_scan_string(lexer_string,scanner);
+      currently_scanned(contextptr)=state->yy_ch_buf;
       return state;
     }
 
     int delete_lexer_string(YY_BUFFER_STATE & state,yyscan_t & scanner){
+      currently_scanned(giac_yyget_extra(scanner))=0;
       yy_delete_buffer(state,scanner);
       yylex_destroy(scanner);
       return 1;

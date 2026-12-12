@@ -1,32 +1,29 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include "basic_api.h"
 
-#define SYMDEF(x) asm volatile("b " #x);
-
-void symtab_def()
-{
-
-    SYMDEF(api_vram_initialize);
-    SYMDEF(api_vram_get_current);
-    SYMDEF(api_vram_flush);
-    SYMDEF(api_vram_clear);
-    SYMDEF(api_vram_put_char);
-    SYMDEF(api_vram_put_string);
-    SYMDEF(api_vram_set_pixel);
-    SYMDEF(api_vram_draw_HLine);
-    SYMDEF(api_vram_draw_VLine);
-    SYMDEF(api_vram_draw_line);
-    SYMDEF(api_vram_fill_rect);
-    SYMDEF(api_get_key);
-
-
-
-    SYMDEF(snprintf);
-    SYMDEF(remove);
-    SYMDEF(rename);
-    SYMDEF(strrchr);
-    SYMDEF(atof);
-    SYMDEF(strstr);
-    SYMDEF(strcasecmp);
-    SYMDEF(strdup);
-    SYMDEF(system);
-
-}
+/* Retain API/libc symbols in ExistOS.sys symbol table without executable branch stubs */
+static const void * const g_exported_syms[] __attribute__((used)) = {
+    (const void *)api_vram_initialize,
+    (const void *)api_vram_get_current,
+    (const void *)api_vram_flush,
+    (const void *)api_vram_clear,
+    (const void *)api_vram_put_char,
+    (const void *)api_vram_put_string,
+    (const void *)api_vram_set_pixel,
+    (const void *)api_vram_draw_HLine,
+    (const void *)api_vram_draw_VLine,
+    (const void *)api_vram_draw_line,
+    (const void *)api_vram_fill_rect,
+    (const void *)api_get_key,
+    (const void *)snprintf,
+    (const void *)remove,
+    (const void *)rename,
+    (const void *)strrchr,
+    (const void *)atof,
+    (const void *)strstr,
+    (const void *)strcasecmp,
+    (const void *)strdup,
+};

@@ -1,13 +1,13 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "task.h"
-
 #include "timers.h"
 
 #include "SystemConfig.h"
-#include <stdio.h>
-
 #include "debug.h"
 #include "interrupt_up.h"
 #include "portmacro.h"
@@ -16,113 +16,150 @@
 #include "vmMgr.h"
 
 #include "board_up.h"
+#include "keyboard_up.h"
 #include "llapi.h"
 #include "llapi_code.h"
-
 #include "rtc_up.h"
 
-extern volatile void *pxCurrentTCB;
-extern volatile uint32_t ulCriticalNesting;
-uint32_t
-    __attribute__((naked))
-    _get_sp() {
-    asm volatile("mov r0,sp");
-    asm volatile("bx lr");
-}
+_Static_assert(portCONTEXT_FRAME_SIZE == (18U * 4U * 4U),
+               "portCONTEXT_FRAME_SIZE must match 4 x 18-word frames in boot_asm.S");
 
-#define SAVE_CONTEXT()                                                                                                \
-    asm volatile("STMDB   SP, {R0-R14}^"); /*{NESTING_CNT, SPSR, R0-R15 <- } 16*4*/                                   \
-    asm volatile("STR     LR, [SP]");                                                                                 \
-    asm volatile("MRS     R0, SPSR");                                                                                 \
-    asm volatile("STR     R0, [SP, #-64]"); /*{NESTING_CNT, SPSR <-, R0-R15 } 16*4*/                                  \
-    asm volatile("LDR     R0, =ulCriticalNesting");                                                                   \
-    asm volatile("LDR     R0, [R0]");                                                                                 \
-    asm volatile("STR     R0, [SP, #-68]"); /*{NESTING_CNT <-, SPSR, R0-R15 } 16*4*/                                  \
-    asm volatile("SUB     SP, SP, #68");                                                                              \
-    uint32_t *context = (uint32_t *)_get_sp();                                                                        \
-    uint32_t *pRegFram = (uint32_t *)((uint32_t *)pxCurrentTCB)[1];                                                   \
-    memcpy(pRegFram, context, 18 * 4);                                                                                \
-    ((uint32_t *)pxCurrentTCB)[1] = ((uint32_t *)pxCurrentTCB)[1] + 18 * 4; /*Set The Registers frame stack pointer*/ \
-    ((uint32_t *)pxCurrentTCB)[0] = context[13 + 2];                        /*Set the task stack pointer*/
+/*
+ * Exception vector entry stubs (arm_vector_swi, arm_vector_irq, arm_vector_dab,
+ * arm_vector_pab, arm_vector_und, arm_vector_fiq) live in pure ARM assembly in
+ * OSLoader/boot/core/boot_asm.S and invoke the pure C handlers below with
+ * an 8-byte aligned exception stack.
+ *
+ * pRegFram layout (18 words):
+ *   [0]      = ulCriticalNesting
+ *   [1]      = SPSR
+ *   [2..16]  = R0..R14 (USR/SYS)
+ *   [17]     = ret_PC (restored via SUBS PC, LR, #4)
+ */
 
-unsigned int faultAddress;
-volatile unsigned int insAddress;
-unsigned int FSR;
-volatile uint32_t swapping = 0;
-extern bool g_vm_in_pagefault;
-extern TaskHandle_t upSystem;
-extern uint32_t savedBy;
-
-uint32_t _dump_REGS[16];
-void __dumpRegs() __attribute__((naked));
-void __dumpRegs() {
-    __asm volatile("PUSH    {R14}");
-    __asm volatile("LDR     R14, =_dump_REGS");
-    __asm volatile("ADD		R14,R14,#60");
-    __asm volatile("STMDB   R14, {R0-R14}^");
-    __asm volatile("POP     {R14}");
-    __asm volatile("bx      lr");
-}
-
-void printRegs() {
-    for (int i = 0; i < 15; i++) {
-        printf("REG %d:%08lx\n", i, _dump_REGS[i]);
-    }
-    printf("\n");
-}
+uint32_t faultAddress = 0U;
+uint32_t FSR = 0U;
+volatile uint32_t swapping = 0U;
 
 uint32_t vm_temp_storage[16];
-void waitIRQ(int r);
-extern uint32_t g_latest_key_status;
-extern uint32_t g_core_temp, g_batt_volt, g_core_cur_freq_mhz;
-extern bool vm_in_exception, g_chargeEnable;
 
-bool is_pcm_buffer_idle();
-void pcm_buffer_load(void *pcmdat);
+extern TaskHandle_t pSysTask;
+extern volatile uint32_t g_latest_key_status;
+extern volatile int32_t g_core_temp;
+extern volatile uint32_t g_batt_volt;
+extern volatile uint32_t g_core_cur_freq_mhz;
+extern bool g_chargeEnable;
 
-void volatile arm_do_swi(uint32_t SWINum, uint32_t *pRegFram) {
+#ifdef ENABLE_AUIDIOOUT
+bool is_pcm_buffer_idle(void);
+#endif
 
+static void enqueue_llapi_from_swi(uint32_t SWINum, uint32_t *pRegFram)
+{
+    BaseType_t SwitchContext = pdFALSE;
     LLAPI_CallInfo_t currentCall;
-    BaseType_t SwitchContext;
+
+    if (LLAPI_Queue == NULL) {
+        pRegFram[2] = (uint32_t)-1;
+        vTaskSwitchContext();
+        return;
+    }
+
+    currentCall.task = xTaskGetCurrentTaskHandle();
+    currentCall.SWINum = SWINum;
+    currentCall.para0 = pRegFram[0 + 2];
+    currentCall.para1 = pRegFram[1 + 2];
+    currentCall.para2 = pRegFram[2 + 2];
+    currentCall.para3 = pRegFram[3 + 2];
+    currentCall.sp = pRegFram[13 + 2];
+    currentCall.pRet = &pRegFram[0 + 2];
+
+    if (xQueueSendFromISR(LLAPI_Queue, &currentCall, &SwitchContext) != pdTRUE) {
+        pRegFram[2] = (uint32_t)-1;
+    }
+
+    /* Always switch so higher-priority LLAPI_Task handles the call before caller resumes. */
+    vTaskSwitchContext();
+}
+
+void arm_do_swi(uint32_t *pRegFram)
+{
+    uint32_t spsr = pRegFram[1];
+    uint32_t ret_pc = pRegFram[17];
+    uint32_t SWINum;
+
+    /* Decode SWI comment for both ARM (32-bit SWI) and Thumb (16-bit SWI) callers.
+     * arm_vector_swi added +4 to LR_svc:
+     *   - ARM caller:   LR_svc = swi_pc + 4 => ret_pc = swi_pc + 8 => opcode at (ret_pc - 8)
+     *   - Thumb caller: LR_svc = swi_pc + 2 => ret_pc = swi_pc + 6 => opcode at (ret_pc - 6)
+     */
+    if ((spsr & 0x20U) != 0U) {
+        SWINum = (uint32_t)(*((const uint16_t *)(ret_pc - 6U)) & 0x00FFU);
+    } else {
+        SWINum = (*((const uint32_t *)(ret_pc - 8U))) & 0x00FFFFFFU;
+    }
 
     switch (SWINum >> 8) {
-    case 0xEF:
-
+    case 0xEFU:
         switch (SWINum) {
-        case LL_FAST_SWI_GET_STVAL:
-            if (pRegFram[0 + 2] < 16) {
-                pRegFram[0 + 2] = vm_temp_storage[0];
+        case LL_FAST_SWI_GET_STVAL: {
+            uint32_t idx = pRegFram[0 + 2];
+            if (idx < 16U) {
+                pRegFram[0 + 2] = vm_temp_storage[idx];
+            } else {
+                pRegFram[0 + 2] = 0U;
             }
             break;
-        case LL_FAST_SWI_SET_STVAL:
-            if (pRegFram[0 + 2] < 16) {
-                vm_temp_storage[pRegFram[0 + 2]] = pRegFram[1 + 2];
+        }
+
+        case LL_FAST_SWI_SET_STVAL: {
+            uint32_t idx = pRegFram[0 + 2];
+            if (idx < 16U) {
+                vm_temp_storage[idx] = pRegFram[1 + 2];
             }
+            pRegFram[0 + 2] = 0U;
             break;
+        }
 
         case LL_FAST_SWI_GET_TIME_US:
             pRegFram[0 + 2] = portBoardGetTime_us();
             break;
+
         case LL_FAST_SWI_GET_TIME_MS:
             pRegFram[0 + 2] = portBoardGetTime_ms();
             break;
+
         case LL_FAST_SWI_VM_SLEEP_MS:
             vTaskDelayInSWI(pdMS_TO_TICKS(pRegFram[0 + 2]));
+            pRegFram[0 + 2] = 0U;
             vTaskSwitchContext();
             break;
+
         case LL_FAST_SWI_CHECK_KEY:
             pRegFram[0 + 2] = g_latest_key_status;
+            break;
+
+        case LL_FAST_SWI_POP_KEY:
+            pRegFram[0 + 2] = key_vm_fifo_pop();
+            break;
+
+        case LL_FAST_SWI_IS_KEY_DOWN:
+            pRegFram[0 + 2] = key_vm_is_down(pRegFram[0 + 2]) ? 1U : 0U;
             break;
 
         case LL_FAST_SWI_PWR_VOLTAGE:
             pRegFram[0 + 2] = g_batt_volt;
             break;
+
         case LL_FAST_SWI_CORE_TEMP:
-            pRegFram[0 + 2] = g_core_temp;
+            pRegFram[0 + 2] = (uint32_t)g_core_temp;
             break;
 
         case LL_FAST_SWI_SYSTEM_IDLE:
-            waitIRQ(0);
+            /* Delay pSysTask by 1 tick (1 ms) so OSLoader Idle task runs and enters ARM926 WFI safely. */
+            vTaskDelayInSWI(1);
+            pRegFram[0 + 2] = 0U;
+            vTaskSwitchContext();
             break;
 
         case LL_FAST_SWI_CORE_CUR_FREQ:
@@ -130,232 +167,178 @@ void volatile arm_do_swi(uint32_t SWINum, uint32_t *pRegFram) {
             break;
 
         case LL_FAST_SWI_GET_CHARGE_STATUS:
-            pRegFram[0 + 2] = g_chargeEnable;
+            pRegFram[0 + 2] = g_chargeEnable ? 1U : 0U;
             break;
 
         case LL_FAST_SWI_RTC_GET_SEC:
             pRegFram[0 + 2] = rtc_get_seconds();
             break;
+
         case LL_FAST_SWI_RTC_SET_SEC:
             rtc_set_seconds(pRegFram[0 + 2]);
+            pRegFram[0 + 2] = 0U;
             break;
 
         case LL_FAST_SWI_MEM_COMPRATE: {
-            extern float mem_cr;
-            // pRegFram[0 + 2] = *((uint32_t *)&mem_cr);
-            memcpy(&pRegFram[0 + 2], &mem_cr, 4);
+            extern uint32_t mem_cr_bits;
+            pRegFram[0 + 2] = mem_cr_bits;
             break;
         }
 
         case LL_FAST_SWI_MEM_SWAP_SIZE: {
 #if SEPARATE_VMM_CACHE
             extern bool mem_swap_enable;
-            if (mem_swap_enable) {
-                pRegFram[0 + 2] = VM_RAM_SIZE;
-            } else {
-                pRegFram[0 + 2] = 0;
-            }
-
+            pRegFram[0 + 2] = mem_swap_enable ? (uint32_t)VM_RAM_SIZE : 0U;
 #else
-
-            pRegFram[0 + 2] = VM_RAM_SIZE;
+            pRegFram[0 + 2] = (uint32_t)VM_RAM_SIZE;
 #endif
-
             break;
         }
 
         case LL_FAST_SWI_MEM_ENABLE_SWAP: {
 #if SEPARATE_VMM_CACHE
             extern bool mem_swap_enable;
-            mem_swap_enable = pRegFram[0 + 2];
+            mem_swap_enable = (pRegFram[0 + 2] != 0U);
 #endif
+            pRegFram[0 + 2] = 0U;
             break;
         }
 
         case LL_FAST_SWI_PCM_BUFFER_IS_IDLE:
-            pRegFram[0 + 2] = 1;
+            pRegFram[0 + 2] = 1U;
 #ifdef ENABLE_AUIDIOOUT
-            pRegFram[0 + 2] = is_pcm_buffer_idle();
+            pRegFram[0 + 2] = is_pcm_buffer_idle() ? 1U : 0U;
 #endif
             break;
 
         case LL_FAST_SWI_PCM_BUFFER_PLAY:
-
-#ifdef ENABLE_AUIDIOOUT
-            pcm_buffer_load((void *)pRegFram[0 + 2]);
-#endif
+            /* Forward to LLAPI_Task (SYS mode, IRQs enabled) so user pointer validation
+             * via vmMgr_checkUserRangeValid() and 16 KB copy from VM RAM are page-fault safe. */
+            enqueue_llapi_from_swi(SWINum, pRegFram);
             break;
 
         default:
+            pRegFram[0 + 2] = (uint32_t)-1;
             break;
         }
-
         break;
 
-    case 0xAC:
-    case 0:
-    case 0xEE:
-        // vm_in_exception = true;
-        currentCall.task = xTaskGetCurrentTaskHandle();
-        currentCall.SWINum = SWINum;
-        currentCall.para0 = pRegFram[0 + 2];
-        currentCall.para1 = pRegFram[1 + 2];
-        currentCall.para2 = pRegFram[2 + 2];
-        currentCall.para3 = pRegFram[3 + 2];
-        currentCall.sp = pRegFram[13 + 2];
-        currentCall.pRet = &pRegFram[0 + 2];
-        xQueueSendFromISR(LLAPI_Queue, &currentCall, &SwitchContext);
+    case 0xACU:
+    case 0x00U:
+    case 0xEEU:
+        if (!llapi_try_fast_swi_in_svc(SWINum, pRegFram)) {
+            enqueue_llapi_from_swi(SWINum, pRegFram);
+        }
+        break;
+
     default:
+        /* Includes FreeRTOS portYIELD() (SWI 0xECFE) */
         vTaskSwitchContext();
         break;
     }
 }
 
-void volatile arm_vector_swi() __attribute__((naked));
-void volatile arm_vector_swi() {
-    __asm volatile("ADD   LR, LR, #4");
-    SAVE_CONTEXT();
+void arm_do_dab(uint32_t *pRegFram)
+{
+    uint32_t far_val;
+    uint32_t fsr_val;
 
-    uint32_t SWINum = *((uint32_t *)(context[15 + 2] - 8)) & 0x00FFFFFF;
-    arm_do_swi(SWINum, pRegFram);
+    __asm volatile("mrc p15, 0, %0, c6, c0, 0" : "=r"(far_val));
+    __asm volatile("mrc p15, 0, %0, c5, c0, 0" : "=r"(fsr_val));
 
-    asm volatile("ADD     SP, SP, #68");
-    portRESTORE_CONTEXT();
-}
+    faultAddress = far_val;
+    FSR = fsr_val;
 
-volatile uint32_t IRQ_REGS_Frame[18];
-
-void volatile arm_vector_irq() __attribute__((naked));
-void volatile arm_vector_irq() {
-    SAVE_CONTEXT();
-
-    up_isr();
-
-    asm volatile("ADD     SP, SP, #68");
-    portRESTORE_CONTEXT();
-}
-
-void VM_Unconscious(TaskHandle_t task, char *res, uint32_t address);
-
-void volatile arm_vector_und() __attribute__((naked));
-void volatile arm_vector_und() {
-    __asm volatile("SUB   LR, LR, #4");
-    SAVE_CONTEXT();
-
-    printf("ERROR: [%s] Undefind Instruction AT:%08lx\n", pcTaskGetName(xTaskGetCurrentTaskHandle()), pRegFram[2 + 15]);
-
-    printf("NESTING:%ld\nSPSR:%08lx\n", pRegFram[0], pRegFram[1]);
-    for (int i = 2; i < 18; i++) {
-        printf("R%d: %08lx\n", i - 2, pRegFram[i]);
+    if (PageFaultQueue == NULL) {
+        while (1) {
+        }
     }
-
-    VM_Unconscious(NULL, "[UND]", pRegFram[2 + 15]);
-    vTaskSuspend(NULL);
-
-    asm volatile("ADD     SP, SP, #68");
-    portRESTORE_CONTEXT();
-}
-
-void volatile arm_do_dab(uint32_t *context) {
-    __asm volatile("PUSH	{R0}");
-    __asm volatile("mrc p15, 0, r0, c6, c0, 0");
-    __asm volatile("str r0,%0"
-                   : "=m"(faultAddress));
-    __asm volatile("mrc p15, 0, r0, c5, c0, 0");
-    __asm volatile("str r0,%0"
-                   : "=m"(FSR));
-    __asm volatile("POP	{R0}");
 
     pageFaultInfo_t FaultInfo;
     FaultInfo.FaultTask = xTaskGetCurrentTaskHandle();
-    FaultInfo.FaultMemAddr = faultAddress;
+    FaultInfo.FaultMemAddr = far_val;
+    FaultInfo.FaultPC = pRegFram[17] - 4U;
 
-    switch (FSR & 0xF) {
-    case 0x1:
-    case 0x3:
+    switch (fsr_val & 0x0FU) {
+    case 0x1U:
+    case 0x3U:
         FaultInfo.FSR = FSR_DATA_UNALIGN;
         break;
-    case 0x5:
-    case 0x7:
+    case 0x5U:
+    case 0x7U:
         FaultInfo.FSR = FSR_DATA_ACCESS_UNMAP_DAB;
         break;
-    case 0xD:
-    case 0xF:
+    case 0xDU:
+    case 0xFU:
         FaultInfo.FSR = FSR_DATA_WR_RDONLY;
         break;
     default:
         FaultInfo.FSR = FSR_UNKNOWN;
-        printf("TASK [%s] UNKNOWN DAB. AT:%08lx access %08x, FSR:%08x\n", pcTaskGetName(NULL), context[15 + 2], faultAddress, FSR);
         break;
     }
 
-    FAULT_INFO("TASK [%s] DAB. AT:%08x access %08x, FSR:%08x\n", pcTaskGetName(NULL), context[15 + 2], faultAddress, FSR);
+    if (FaultInfo.FaultTask == pSysTask) {
+        g_vm_in_pagefault = true;
+    }
 
-    BaseType_t SwitchContext;
-    g_vm_in_pagefault = true;
-    xQueueSendFromISR(PageFaultQueue, &FaultInfo, &SwitchContext);
-
-    if (SwitchContext) {
+    BaseType_t SwitchContext = pdFALSE;
+    if (xQueueSendFromISR(PageFaultQueue, &FaultInfo, &SwitchContext) == pdTRUE) {
+        if (SwitchContext != pdFALSE) {
+            vTaskSwitchContext();
+        }
+    } else {
+        /* Queue full: yield so vVMMgrSvc can drain pending page faults */
         vTaskSwitchContext();
     }
 }
 
-void volatile arm_vector_dab() __attribute__((naked));
-void volatile arm_vector_dab() {
-
-    __asm volatile("SUB   LR, LR, #4");
-    SAVE_CONTEXT();
-
-    arm_do_dab(context);
-
-    asm volatile("ADD     SP, SP, #68");
-    portRESTORE_CONTEXT();
-}
-
-void volatile arm_do_pab(uint32_t *context) {
+void arm_do_pab(uint32_t *pRegFram)
+{
+    if (PageFaultQueue == NULL) {
+        while (1) {
+        }
+    }
 
     pageFaultInfo_t FaultInfo;
     FaultInfo.FaultTask = xTaskGetCurrentTaskHandle();
-    FaultInfo.FaultMemAddr = context[15 + 2] - 4;
+    FaultInfo.FaultPC = pRegFram[17] - 4U;
+    FaultInfo.FaultMemAddr = FaultInfo.FaultPC;
     FaultInfo.FSR = FSR_DATA_ACCESS_UNMAP_PAB;
 
-    // printf("TASK [%s] PAB. AT:%08x\n", pcTaskGetName(NULL),context[15 + 2] - 4);
-    // printf("TASK [%s] PAB. AT:%08x access %08x, FSR:%08x\n", pcTaskGetName(NULL), DAB_REGS_Frame[16], faultAddress, FSR);
+    if (FaultInfo.FaultTask == pSysTask) {
+        g_vm_in_pagefault = true;
+    }
 
-    BaseType_t SwitchContext;
-    // printf("\n");
-    // printf("TASK [%s] PAB Sent\n", pcTaskGetName(NULL) );
-    // vTaskSuspend(FaultInfo.FaultTask);
-    g_vm_in_pagefault = true;
-    xQueueSendFromISR(PageFaultQueue, &FaultInfo, &SwitchContext);
-    if (SwitchContext) {
+    BaseType_t SwitchContext = pdFALSE;
+    if (xQueueSendFromISR(PageFaultQueue, &FaultInfo, &SwitchContext) == pdTRUE) {
+        if (SwitchContext != pdFALSE) {
+            vTaskSwitchContext();
+        }
+    } else {
         vTaskSwitchContext();
     }
 }
 
-void volatile arm_vector_pab() __attribute__((naked));
-void volatile arm_vector_pab() {
+void arm_do_und(uint32_t *pRegFram)
+{
+    /* Never call printf(), VM_Unconscious(), or vTaskSuspend() from UND exception mode.
+     * Defer fault reporting and task suspension cleanly to vVMMgrSvc via PageFaultQueue. */
+    if (PageFaultQueue == NULL) {
+        while (1) {
+        }
+    }
 
-    SAVE_CONTEXT();
-    arm_do_pab(context);
+    pageFaultInfo_t FaultInfo;
+    FaultInfo.FaultTask = xTaskGetCurrentTaskHandle();
+    FaultInfo.FaultPC = pRegFram[17] - 4U;
+    FaultInfo.FaultMemAddr = FaultInfo.FaultPC;
+    FaultInfo.FSR = FSR_UNDEF_INST;
 
-    asm volatile("ADD     SP, SP, #68");
-    portRESTORE_CONTEXT();
-}
+    if (FaultInfo.FaultTask == pSysTask) {
+        g_vm_in_pagefault = true;
+    }
 
-void volatile arm_vector_fiq() __attribute__((naked));
-void volatile arm_vector_fiq() {
-
-    /*
-    SAVE_CONTEXT();
-
-    up_isr();
-
-    asm volatile("ADD     SP, SP, #68");
-    portRESTORE_CONTEXT();
-*/
-
-    printf("ERROR: FIQ Mode Unsupported.\n");
-    while (1)
-        ;
+    BaseType_t SwitchContext = pdFALSE;
+    (void)xQueueSendFromISR(PageFaultQueue, &FaultInfo, &SwitchContext);
+    vTaskSwitchContext();
 }

@@ -1,21 +1,47 @@
-
+#include "board_up.h"
 #include "keyboard_up.h"
 
 #include "regspinctrl.h"
 
 #include "../debug.h"
 
-uint8_t key_matrix[5][11] = {0};
+#define KBD_COLS (5U)
+#define KBD_ROWS (11U)
+
+#define KBD_COL_BANK1_MASK   ((1U << 22) | (1U << 23) | (1U << 25) | (1U << 26) | (1U << 27))
+/* STMP3770 HW_PINCTRL_PULL1 supports pull-ups on BANK1 pins 22, 25, 26, 27 (pin 23 has no bit) */
+#define KBD_COL_PULL1_MASK   (BM_PINCTRL_PULL1_BANK1_PIN22 | BM_PINCTRL_PULL1_BANK1_PIN25 | \
+                              BM_PINCTRL_PULL1_BANK1_PIN26 | BM_PINCTRL_PULL1_BANK1_PIN27)
+#define KBD_ROW_BANK0_MASK   (1U << 20)
+#define KBD_ROW_BANK1_MASK   (1U << 24)
+#define KBD_ROW_BANK2_MASK   ((1U << 14) | (1U << 8) | (1U << 7) | (1U << 6) | \
+                              (1U << 5) | (1U << 4) | (1U << 3) | (1U << 2))
+#define KBD_KEYON_BANK0_MASK (1U << 14)
+
+volatile uint8_t key_matrix[5][11] = {0};
 uint8_t key_matrix_last[5][11] = {0};
 
-Keys_t ChangedKey = 255;
+static void release_all_row_lines(void) {
+    /* Keep all unselected keypad row lines Hi-Z (input) to prevent push-pull shorts */
+    HW_PINCTRL_DOE0_CLR(KBD_ROW_BANK0_MASK);
+    HW_PINCTRL_DOE1_CLR(KBD_ROW_BANK1_MASK);
+    HW_PINCTRL_DOE2_CLR(KBD_ROW_BANK2_MASK);
+}
 
+static void precharge_col_lines(void) {
+    /* All row lines MUST be Hi-Z before pulsing columns HIGH.
+     * Actively pre-charging columns eliminates slow RC recovery and same-column ghosting
+     * (including BANK1_PIN23 which lacks an internal STMP3770 pull-up) without any
+     * row-to-row push-pull short hazard when multiple keys are held. */
+    HW_PINCTRL_DOUT1_SET(KBD_COL_BANK1_MASK);
+    HW_PINCTRL_DOE1_SET(KBD_COL_BANK1_MASK);
+    portDelayus(2);
+    HW_PINCTRL_DOE1_CLR(KBD_COL_BANK1_MASK);
+}
 
+void portKeyboardGPIOInit(void) {
+    HW_PINCTRL_CTRL_CLR(BM_PINCTRL_CTRL_CLKGATE);
 
-void portKeyboardGPIOInit()
-{
-    unsigned int tmp_DOUT, tmp_DOE;
-    
     BF_CS6(
         PINCTRL_MUXSEL3,
         BANK1_PIN22, 3,
@@ -48,192 +74,156 @@ void portKeyboardGPIOInit()
         PINCTRL_MUXSEL1,
         BANK0_PIN20, 3);
 
-    //col setting
-    tmp_DOUT = BF_RD(PINCTRL_DOUT1, DOUT);
-    tmp_DOE = BF_RD(PINCTRL_DOE1, DOE);
-    tmp_DOUT |= ((1 << 22) | (1 << 23) | (1 << 25) | (1 << 26) | (1 << 27));
-    tmp_DOE &= ~((1 << 22) | (1 << 23) | (1 << 25) | (1 << 26) | (1 << 27));
-    BF_CS1(PINCTRL_DOUT1, DOUT, tmp_DOUT);
-    BF_CS1(PINCTRL_DOE1, DOE, tmp_DOE);
+    /* Column pins: inputs with internal pull-ups enabled where supported */
+    HW_PINCTRL_DOE1_CLR(KBD_COL_BANK1_MASK);
+    HW_PINCTRL_DOUT1_SET(KBD_COL_BANK1_MASK);
+    HW_PINCTRL_PULL1_SET(KBD_COL_PULL1_MASK);
 
-    //row setting
-    tmp_DOUT = BF_RD(PINCTRL_DOUT2, DOUT);
-    tmp_DOE = BF_RD(PINCTRL_DOE2, DOE);
-    tmp_DOUT &= ~((1 << 14) | (1 << 8) | (1 << 7) | (1 << 6) | (1 << 5) | (1 << 4) | (1 << 3) | (1 << 2));
-    tmp_DOE |= ((1 << 14) | (1 << 8) | (1 << 7) | (1 << 6) | (1 << 5) | (1 << 4) | (1 << 3) | (1 << 2));
-    BF_CS1(PINCTRL_DOUT2, DOUT, tmp_DOUT);
-    BF_CS1(PINCTRL_DOE2, DOE, tmp_DOE);
-    BF_CS1(PINCTRL_DOUT2, DOUT, tmp_DOUT);
+    /* Row pins: idle Hi-Z inputs with DOUT pre-cleared to 0 (open-drain style active-low scan) */
+    release_all_row_lines();
+    HW_PINCTRL_DOUT0_CLR(KBD_ROW_BANK0_MASK);
+    HW_PINCTRL_DOUT1_CLR(KBD_ROW_BANK1_MASK);
+    HW_PINCTRL_DOUT2_CLR(KBD_ROW_BANK2_MASK);
 
-    tmp_DOUT = BF_RD(PINCTRL_DOUT1, DOUT);
-    tmp_DOE = BF_RD(PINCTRL_DOE1, DOE);
-    tmp_DOUT &= ~((1 << 24));
-    tmp_DOE |= ((1 << 24));
-    BF_CS1(PINCTRL_DOUT1, DOUT, tmp_DOUT);
-    BF_CS1(PINCTRL_DOE1, DOE, tmp_DOE);
-    BF_CS1(PINCTRL_DOUT1, DOUT, tmp_DOUT);
+    /* Key ON: Bank 0 Pin 14 input */
+    HW_PINCTRL_DOE0_CLR(KBD_KEYON_BANK0_MASK);
+    HW_PINCTRL_DOUT0_SET(KBD_KEYON_BANK0_MASK);
 
-    tmp_DOUT = BF_RD(PINCTRL_DOUT0, DOUT);
-    tmp_DOE = BF_RD(PINCTRL_DOE0, DOE);
-    tmp_DOUT &= ~((1 << 20));
-    tmp_DOE |= ((1 << 20));
-    BF_CS1(PINCTRL_DOUT0, DOUT, tmp_DOUT);
-    BF_CS1(PINCTRL_DOE0, DOE, tmp_DOE);
-    BF_CS1(PINCTRL_DOUT0, DOUT, tmp_DOUT);
-
-    //key ON
-    tmp_DOUT = BF_RD(PINCTRL_DOUT0, DOUT);
-    tmp_DOE = BF_RD(PINCTRL_DOE0, DOE);
-    tmp_DOUT |= ((1 << 14));
-    tmp_DOE &= ~((1 << 14));
-    BF_CS1(PINCTRL_DOUT0, DOUT, tmp_DOUT);
-    BF_CS1(PINCTRL_DOE0, DOE, tmp_DOE);
-    
+    precharge_col_lines();
 }
 
 static void set_row_line(int row_line) {
-    unsigned int tmp_DOUT, tmp_DOE;
+    /* Always release all row lines to Hi-Z and pre-charge columns before driving one row LOW */
+    release_all_row_lines();
+    precharge_col_lines();
 
-    tmp_DOUT = BF_RD(PINCTRL_DOUT2, DOUT);
-    tmp_DOE = BF_RD(PINCTRL_DOE2, DOE);
-    tmp_DOUT |= ((1 << 14) | (1 << 8) | (1 << 7) | (1 << 6) | (1 << 5) | (1 << 4) | (1 << 3) | (1 << 2));
-    tmp_DOE |= ((1 << 14) | (1 << 8) | (1 << 7) | (1 << 6) | (1 << 5) | (1 << 4) | (1 << 3) | (1 << 2));
-    BF_CS1(PINCTRL_DOUT2, DOUT, tmp_DOUT);
-    BF_CS1(PINCTRL_DOE2, DOE, tmp_DOE);
-    BF_CS1(PINCTRL_DOUT2, DOUT, tmp_DOUT);
-
-    tmp_DOUT = BF_RD(PINCTRL_DOUT1, DOUT);
-    tmp_DOE = BF_RD(PINCTRL_DOE1, DOE);
-    tmp_DOUT |= ((1 << 24));
-    tmp_DOE |= ((1 << 24));
-    BF_CS1(PINCTRL_DOUT1, DOUT, tmp_DOUT);
-    BF_CS1(PINCTRL_DOE1, DOE, tmp_DOE);
-    BF_CS1(PINCTRL_DOUT1, DOUT, tmp_DOUT);
-
-    tmp_DOUT = BF_RD(PINCTRL_DOUT0, DOUT);
-    tmp_DOE = BF_RD(PINCTRL_DOE0, DOE);
-    tmp_DOUT |= ((1 << 20));
-    tmp_DOE |= ((1 << 20));
-    BF_CS1(PINCTRL_DOUT0, DOUT, tmp_DOUT);
-    BF_CS1(PINCTRL_DOE0, DOE, tmp_DOE);
-    BF_CS1(PINCTRL_DOUT0, DOUT, tmp_DOUT);
-
+    /* Drive ONLY the selected row LOW (DOUT=0, DOE=1) */
     switch (row_line) {
+    case 0:
+        HW_PINCTRL_DOUT2_CLR(1U << 6);
+        HW_PINCTRL_DOE2_SET(1U << 6);
+        break;
+    case 1:
+        HW_PINCTRL_DOUT2_CLR(1U << 5);
+        HW_PINCTRL_DOE2_SET(1U << 5);
+        break;
+    case 2:
+        HW_PINCTRL_DOUT2_CLR(1U << 4);
+        HW_PINCTRL_DOE2_SET(1U << 4);
+        break;
+    case 3:
+        HW_PINCTRL_DOUT2_CLR(1U << 2);
+        HW_PINCTRL_DOE2_SET(1U << 2);
+        break;
+    case 4:
+        HW_PINCTRL_DOUT2_CLR(1U << 3);
+        HW_PINCTRL_DOE2_SET(1U << 3);
+        break;
     case 5:
-        tmp_DOUT = BF_RD(PINCTRL_DOUT1, DOUT);
-        tmp_DOE = BF_RD(PINCTRL_DOE1, DOE);
-        tmp_DOUT &= ~((1 << 24));
-        tmp_DOE |= ((1 << 24));
-        BF_CS1(PINCTRL_DOUT1, DOUT, tmp_DOUT);
-        BF_CS1(PINCTRL_DOE1, DOE, tmp_DOE);
-        BF_CS1(PINCTRL_DOUT1, DOUT, tmp_DOUT);
+        HW_PINCTRL_DOUT1_CLR(1U << 24);
+        HW_PINCTRL_DOE1_SET(1U << 24);
+        break;
+    case 6:
+        HW_PINCTRL_DOUT2_CLR(1U << 8);
+        HW_PINCTRL_DOE2_SET(1U << 8);
+        break;
+    case 7:
+        HW_PINCTRL_DOUT2_CLR(1U << 7);
+        HW_PINCTRL_DOE2_SET(1U << 7);
         break;
     case 8:
-        tmp_DOUT = BF_RD(PINCTRL_DOUT0, DOUT);
-        tmp_DOE = BF_RD(PINCTRL_DOE0, DOE);
-        tmp_DOUT &= ~((1 << 20));
-        tmp_DOE |= ((1 << 20));
-        BF_CS1(PINCTRL_DOUT0, DOUT, tmp_DOUT);
-        BF_CS1(PINCTRL_DOE0, DOE, tmp_DOE);
-        BF_CS1(PINCTRL_DOUT0, DOUT, tmp_DOUT);
+        HW_PINCTRL_DOUT0_CLR(1U << 20);
+        HW_PINCTRL_DOE0_SET(1U << 20);
+        break;
+    case 9:
+        HW_PINCTRL_DOUT2_CLR(1U << 14);
+        HW_PINCTRL_DOE2_SET(1U << 14);
         break;
     default:
-        tmp_DOUT = BF_RD(PINCTRL_DOUT2, DOUT);
-        tmp_DOE = BF_RD(PINCTRL_DOE2, DOE);
-        switch (row_line) {
-        case 0:
-            tmp_DOUT &= ~((1 << 6));
-            break;
-        case 1:
-            tmp_DOUT &= ~((1 << 5));
-            break;
-        case 2:
-            tmp_DOUT &= ~((1 << 4));
-            break;
-        case 3:
-            tmp_DOUT &= ~((1 << 2));
-            break;
-        case 4:
-            tmp_DOUT &= ~((1 << 3));
-            break;
-        case 6:
-            tmp_DOUT &= ~((1 << 8));
-            break;
-        case 7:
-            tmp_DOUT &= ~((1 << 7));
-            break;
-        case 9:
-            tmp_DOUT &= ~((1 << 14));
-            break;
-        }
-        tmp_DOE |= ((1 << 14) | (1 << 8) | (1 << 7) | (1 << 6) | (1 << 5) | (1 << 4) | (1 << 3) | (1 << 2));
-        BF_CS1(PINCTRL_DOUT2, DOUT, tmp_DOUT);
-        BF_CS1(PINCTRL_DOE2, DOE, tmp_DOE);
-        BF_CS1(PINCTRL_DOUT2, DOUT, tmp_DOUT);
         break;
     }
 }
 
-
-static unsigned int read_col_line(int col_line) {
+static unsigned int read_col_from_din1(uint32_t din1, int col_line) {
     switch (col_line) {
     case 0:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 23) & 1;
+        return (din1 >> 23) & 1U;
     case 1:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 25) & 1;
+        return (din1 >> 25) & 1U;
     case 2:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 27) & 1;
+        return (din1 >> 27) & 1U;
     case 3:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 26) & 1;
+        return (din1 >> 26) & 1U;
     case 4:
-        return (BF_RD(PINCTRL_DIN1, DIN) >> 22) & 1;
+        return (din1 >> 22) & 1U;
     default:
         break;
     }
-    return 0;
+    return 1U;
 }
 
-Keys_t portGetChangedKey()
-{
-    Keys_t ret;
-    if(ChangedKey == 255){
-        return 255;
-    }
-
-    key_matrix_last[ChangedKey % 8][ChangedKey >> 3] = key_matrix[ChangedKey % 8][ChangedKey >> 3]; 
-
-    ret = ChangedKey;
-    ChangedKey = 255;
-    return ret;
-}
-
-bool portIsKeyDown(Keys_t key) 
-{ 
-    return key_matrix[key % 8][key >> 3]; 
-}
-
-void portKeyScan() 
-{
-
-    for (int y = 0; y < 10; y++) {
-        set_row_line(y);
-        for (int x = 0; x < 5; x++) {
-            key_matrix[x][y] = !read_col_line(x);
-            if(key_matrix_last[x][y] != key_matrix[x][y])
-            {   
-                if(ChangedKey == 255)
-                    ChangedKey = (y << 3) + x;
+Keys_t portGetChangedKey(void) {
+    for (uint32_t y = 0U; y < 10U; y++) {
+        for (uint32_t x = 0U; x < KBD_COLS; x++) {
+            uint8_t cur = key_matrix[x][y];
+            if (cur != key_matrix_last[x][y]) {
+                key_matrix_last[x][y] = cur;
+                return (Keys_t)((y << 3) + x);
             }
         }
     }
 
-    key_matrix[0][10] = ((BF_RD(PINCTRL_DIN0, DIN) >> 14) & 1);
-
-    if(key_matrix_last[0][10] != key_matrix[0][10])
-    {
-        if(ChangedKey == 255)
-            ChangedKey = (10 << 3) + 0;
+    uint8_t on_cur = key_matrix[0][10];
+    if (on_cur != key_matrix_last[0][10]) {
+        key_matrix_last[0][10] = on_cur;
+        return (Keys_t)((10U << 3) + 0U);
     }
 
-};
+    return (Keys_t)255;
+}
 
+bool portIsKeyDown(Keys_t key) {
+    uint32_t k = (uint32_t)key;
+    uint32_t col = k % 8U;
+    uint32_t row = k >> 3;
+    if (col >= KBD_COLS || row >= KBD_ROWS) {
+        return false;
+    }
+    return key_matrix[col][row] != 0U;
+}
+
+void portKeyScan(void) {
+    /* Fast-idle check: drive all 10 row lines LOW simultaneously (zero push-pull conflict)
+     * and test if any column pulls LOW. Skips 9/10 row scans when idle (~27 us vs ~270 us). */
+    release_all_row_lines();
+    precharge_col_lines();
+    HW_PINCTRL_DOE0_SET(KBD_ROW_BANK0_MASK);
+    HW_PINCTRL_DOE1_SET(KBD_ROW_BANK1_MASK);
+    HW_PINCTRL_DOE2_SET(KBD_ROW_BANK2_MASK);
+    portDelayus(25);
+    uint32_t idle_din1 = HW_PINCTRL_DIN1_RD();
+
+    if ((idle_din1 & KBD_COL_BANK1_MASK) == KBD_COL_BANK1_MASK) {
+        for (int x = 0; x < 5; x++) {
+            for (int y = 0; y < 10; y++) {
+                key_matrix[x][y] = 0U;
+            }
+        }
+    } else {
+        for (int y = 0; y < 10; y++) {
+            set_row_line(y);
+            portDelayus(25);
+            uint32_t din1 = HW_PINCTRL_DIN1_RD();
+            for (int x = 0; x < 5; x++) {
+                uint8_t pressed = (uint8_t)(!read_col_from_din1(din1, x));
+                key_matrix[x][y] = pressed;
+            }
+        }
+    }
+
+    release_all_row_lines();
+    precharge_col_lines();
+
+    uint8_t on_pressed = (uint8_t)((BF_RD(PINCTRL_DIN0, DIN) >> 14) & 1U);
+    key_matrix[0][10] = on_pressed;
+}

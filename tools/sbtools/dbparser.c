@@ -24,6 +24,7 @@
 #include <ctype.h>
 #include <stdint.h>
 #include <string.h>
+#include <errno.h>
 #include "dbparser.h"
 #include "misc.h"
 
@@ -939,7 +940,7 @@ bool db_generate_file(struct cmd_file_t *file, const char *filename, void *user,
 {
     FILE *f = fopen(filename, "w");
     if(f == NULL)
-        return printf(user, true, GREY, "Cannot open '%s' for writing: %m\n", filename), false;
+        return printf(user, true, GREY, "Cannot open '%s' for writing: %s\n", filename, strerror(errno)), false;
     if(!db_generate_options(f, "constants", file->constant_list))
         goto Lerr;
     if(!db_generate_options(f, "options", file->opt_list))

@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 project(ExistOS-OSLoader VERSION 0.1.0.1)
 
 
-add_link_options(-T ${CMAKE_SOURCE_DIR}/Script/ldr_ld.script -Wl,--gc-sections)
+set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/Script/ldr_ld.script")
 
 SET(CMAKE_EXE_LINKER_FLAGS "-static")
 set(CMAKE_BUILD_TYPE "MinSizeRel") 
@@ -59,52 +59,71 @@ add_subdirectory(HAL)
 add_subdirectory(Scheduler)
 add_subdirectory(VmMgr)
 
-add_executable(rom.elf ${LOADER_SRCS})
+add_executable(rom.elf ${LOADER_SRCS} ./boot/core/boot_asm.S)
+target_link_options(rom.elf PRIVATE "LINKER:-T,${LINKER_SCRIPT}" "LINKER:--gc-sections")
+set_property(TARGET rom.elf APPEND PROPERTY LINK_DEPENDS "${LINKER_SCRIPT}")
+set_source_files_properties(./boot/core/boot_asm.S PROPERTIES COMPILE_OPTIONS "-marm")
+set_source_files_properties(
+    ./msc_disk.c
+    ./stmp37xxNandConf.c
+    ./utilities.c
+    ./boot/core/boot_manager.c
+    ./LowLevelAPI/llapi.c
+    ./boot/services/display_service.c
+    ./boot/services/ftl_service.c
+    ./boot/services/key_service.c
+    ./boot/services/llapi_service.c
+    ./boot/services/mtd_service.c
+    ./boot/services/usb_service.c
+    ./boot/services/vm_service.c
+    PROPERTIES COMPILE_OPTIONS "-mthumb;-mthumb-interwork"
+)
 
-target_compile_options(kernel PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -Os)
-target_compile_options(hal PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb  -Os )
-target_compile_options(drivers PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(display PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(input PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(timer PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(tusb PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(dhara PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(vmmgr PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
-target_compile_options(vmmgr_mmu PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -Os)
+target_compile_options(kernel PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(hal PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(drivers PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(display PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(input PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(timer PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(tusb PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(dhara PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
+target_compile_options(vmmgr PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -O2)
+target_compile_options(vmmgr_mmu PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -O2)
 #target_compile_options(quicklz PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -O3)
-target_compile_options(minilzo PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -O3)
-target_compile_options(tlsf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -Os)
+target_compile_options(minilzo PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -O3)
+target_compile_options(tlsf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -mthumb -mthumb-interwork -ffunction-sections -fdata-sections -Os)
 
 target_link_libraries(
 rom.elf
+-Wl,--start-group
 kernel
-tusb 
+tusb
 hal drivers display input timer
 dhara
-#quicklz
-tlsf
-minilzo
-vmmgr_mmu
 vmmgr
+vmmgr_mmu
+minilzo
+tlsf
+-Wl,--end-group
 -lc_nano -nostartfiles)
 
-set_property(TARGET kernel PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+# LTO disabled on kernel target due to naked/inline-asm context-switch code
+#set_property(TARGET kernel PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 #set_property(TARGET tusb PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 #set_property(TARGET hal PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 #set_property(TARGET hal_hardware PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 #set_property(TARGET dhara PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 
-target_compile_options(rom.elf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -marm -Wall
+target_compile_options(rom.elf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -marm -mthumb-interwork -Wall
 #-O2
 -Os -DNDEBUG
--pipe 
--fdata-sections 
+-pipe
+-fdata-sections
 -ffunction-sections
--fdelete-null-pointer-checks 
--fcommon 
--finline-functions 
+-fno-delete-null-pointer-checks
+-fcommon
+-finline-functions
 -finline-small-functions
-
 )
  
 
@@ -130,20 +149,20 @@ add_custom_target(
   DEPENDS OSLoader.sb
   )
 else()
-if(EXISTS ${CMAKE_SOURCE_DIR}/tools/sbtools/  )
+if(EXISTS ${CMAKE_SOURCE_DIR}/tools/sbtools/elftosb)
 add_custom_target(
   OSLoader.sb ALL
   COMMAND ${CMAKE_SOURCE_DIR}/tools/sbtools/elftosb -z -c ${CMAKE_SOURCE_DIR}/Script/build_fw.bd -o ${CMAKE_CURRENT_BINARY_DIR}/OSLoader.sb ${CMAKE_CURRENT_BINARY_DIR}/rom.bin
   DEPENDS rom.bin
   )
 add_custom_target(
-  flash 
+  flash
   COMMAND ${CMAKE_SOURCE_DIR}/tools/sbtools/sbloader ${CMAKE_CURRENT_BINARY_DIR}/OSLoader.sb -d
   DEPENDS OSLoader.sb
   )
-else(EXISTS ${CMAKE_SOURCE_DIR}/tools/sbtools/elftosb)
-message(FATAL_ERROR "Please build tools/sbtools first")
-endif(EXISTS ${CMAKE_SOURCE_DIR}/tools/sbtools/elftosb)
+else()
+message(WARNING "tools/sbtools/elftosb not found yet; build tools/sbtools to enable OSLoader.sb target")
+endif()
 endif()
 
 add_custom_target(

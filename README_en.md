@@ -1,642 +1,310 @@
- ___This English readme may not be up to date with the [Chinese version](./README.md).___
+# ExistOS for HP 39gII (Gemini + GPT Refactored Edition)
 
-# [ExistOS-For-HP39GII](https://github.com/Repeerc/LibreCalc-For-HP39GII)
+[中文文档 (`README.md`)](./README.md) | [Hardening & Audit Guide (`HARDENING_GUIDE.md`)](./HARDENING_GUIDE.md) | [Architecture Handoff (`HANDOFF.md`)](./HANDOFF.md) | [License (GPL-3.0)](./LICENSE)
 
-An open source HP39GII firmware project
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
+[![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-## Project Overview
+> **Release & Disclosure Notice**: This repository is a deeply refactored, hardened community release forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored, audited, cross-reviewed, and documented with **Gemini + GPT**, and verified on real HP 39gII hardware. It is independently open-sourced under **GNU GPL v3.0**. **When upgrading from stock HP firmware or an older ExistOS build, always flash this release's `OSLoader.sb` first before flashing `ExistOS.sys`.**
 
-[![GPL Licence](https://badges.frapsoft.com/os/gpl/gpl.png?v=103)](https://opensource.org/licenses/GPL-3.0/)
-[![Build Status](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
-
-This firmware project is created by a group of calculator enthusiasts, using libraries such as [FreeRTOS kernel](https://github.com/FreeRTOS/FreeRTOS), [TinyUSB](https://github.com/hathach/tinyusb), [FatFs](http://elm-chan.org/fsw/ff/00index_e.html), [dhara](https://github.com/dlbeer/dhara), [giac](http://www-fourier.ujf-grenoble.fr/~parisse/giac.html), etc. Like-minded friends are more than welcome to try out and improve the code of this project. We'd love to hear your voices!
-
-Refer to the [Install Guide](#only-installing) for installing procedures.
-
-# Note: The following features mainly applies to Build 70 and older versions.
+---
 
 ## Contents
 
-| | User Guide | |
-| :---: | :---: | :---: |
-| [Current Development Status](#current-developping-status) | | [Experimental Fautures](#experimental-features) |
-| | **[Install Guide](#only-installing)** | |
-| For Windows 10/11 | [ExistOS Updater](#for-windows-10--11-existos-updater) | Automated tools for beginers |
-| Win/Linux | [OS Loader & EDB](#for-windows--linux) | |
-| Windows | [Emulator](#emulator) | |
-| | **[Usage](#basic-usage-of-the-firmware)** | |
-| [Setup](#booting-for-the-first-time) | [Shortcuts](#shortcuts) | [Accessing Internal Storage](#accessing-internal-storage) |
-| **[Basic Usage of KhiCAS](#basic-usage-of-khicas)** | [Basic Calculations](#basic-calculations) | [Example 1: Plotting](#example-1-plotting) |
-| | [Example 2: Indefinite Integrals](#example-2-indefinite-integrals) | [Example 3: Definite Integrals](#example-3-definite-integrals) | 
-| | [Example 4: Programming to draw Feigenbaum bifurcation diagrams mapped with Logistic equations](#example-4-programming-to-draw-feigenbaum-bifurcation-diagrams-mapped-with-logistic-equations) | |
-| **[Experimental Features](#about-experimental-features) | [Charging](#charging-not-fully-tested) | [Emu48 39/48 Emulator](#emu48-3948-saturn-emulator) |
-| **[Uninstalling and Flashing Back](#uninstalling-existos-and-flashing-back-to-the-hp-firmware)** | **[Contributors](#contributors)** | **[License](#license)** |
+- [1. Overview & Hardware Target](#1-overview--hardware-target)
+- [2. Key Improvements & Features](#2-key-improvements--features)
+  - [2.1 Native Modern 16-Grayscale CAS Calculator (`Calc`)](#21-native-modern-16-grayscale-cas-calculator-calc)
+  - [2.2 Dual-Function 2D Plotter (`Plot f1/f2`) & Value Table (`NUM`)](#22-dual-function-2d-plotter-plot-f1f2--value-table-num)
+  - [2.3 Modern Grayscale Desktop & Low-Latency Pipeline](#23-modern-grayscale-desktop--low-latency-pipeline)
+  - [2.4 OSLoader Kernel Optimization & Security Hardening](#24-osloader-kernel-optimization--security-hardening)
+- [3. Repository Layout](#3-repository-layout)
+- [4. Download, Installation & Flashing](#4-download-installation--flashing)
+  - [4.1 Safety Prerequisites](#41-safety-prerequisites)
+  - [4.2 First-Time Install from Stock HP Firmware (Linux / Windows)](#42-first-time-install-from-stock-hp-firmware-linux--windows)
+  - [4.3 Upgrading an Existing ExistOS Install](#43-upgrading-an-existing-existos-install)
+  - [4.4 Accessing Internal Storage (USB MSC Data Mode)](#44-accessing-internal-storage-usb-msc-data-mode)
+  - [4.5 Unbricking & Flashing Back to Stock HP Firmware](#45-unbricking--flashing-back-to-stock-hp-firmware)
+- [5. User Guide & Shortcuts](#5-user-guide--shortcuts)
+  - [5.1 Global & Boot Shortcuts](#51-global--boot-shortcuts)
+  - [5.2 Desktop Pages (`F1`–`F6`)](#52-desktop-pages-f1f6)
+  - [5.3 Native `Calc`, 2D Pretty-Print, Plotter & Table Controls](#53-native-calc-2d-pretty-print-plotter--table-controls)
+- [6. Building from Source (Linux / Windows)](#6-building-from-source-linux--windows)
+  - [6.1 Toolchain & Host Dependencies](#61-toolchain--host-dependencies)
+  - [6.2 Linux udev Rules](#62-linux-udev-rules)
+  - [6.3 Building Host Tools & Firmware](#63-building-host-tools--firmware)
+  - [6.4 Binary Verification & Telemetry](#64-binary-verification--telemetry)
+- [7. Experimental Features & Scope Notes](#7-experimental-features--scope-notes)
+- [8. License & Acknowledgments](#8-license--acknowledgments)
 
-| | Developer Guide | |
-| :---: | :---: | :---: |
-| [Current Development Status](#current-developping-status) | | [Experimental Fautures](#experimental-features) |
-| | **[Comiling and Installing](#compiling-and-installing)** | |
-| [Prerequisites](#prerequisites) | [Compiling ExistOS](#compiling-existos) | [Flash firmware](#installing) |
-| | **Code contribution** | |
-| Documents (To do) | [Third-party App developing](#third-party-app-developing) | [Code submision standard](#code-submission-standard) |
-| **[Uninstalling and Flashing Back](#uninstalling-existos-and-flashing-back-to-the-hp-firmware)** | **[Contributors](#contributors)** | **[License](#license)** |
+---
 
-## Current Developping Status
+## 1. Overview & Hardware Target
 
-- [x] Boot
-- [x] Serial debugging
-- [x] LCD driver supporting 256 shades of grey
-- [x] STMP3770 interrupt controller
-- [x] Keyboard driver (GPIO polling)
-- [x] Timer driver
-- [x] Setting CPU frequency
-- [x] Real-time clock
-- [x] USB mass storage device mode
-- [x] USB serial console
-- [x] USB keyboard & mouse emulation
-- [x] USB functions dynamic configuration
-- [x] Flash driver
-- [x] FATFS implementation
-- [x] Multitasking
-- [x] Virtual memory
-- [x] Loading applications
-- [x] Miminal MicroPython implementation
-- [x] Graphical user interface
-- [x] Basic power management
-- [ ] Complete power management
-- [x] Firmware updating independent of stock tools
+ExistOS is an open-source custom firmware (microkernel OSLoader + FreeRTOS-based System) for the **HP 39gII** graphing calculator. Because the STMP3770 has only 512 KB of on-chip SRAM, this release overhauls the MMU/ZRAM/cache/keypad/LCD pipeline, removes the sluggish legacy KhiCAS GUI port and unused UI frameworks, and delivers a responsive, daily-driver native grayscale CAS environment.
 
-### Experimental features
+| Subsystem | Hardware Spec | Configuration in This Release |
+| :--- | :--- | :--- |
+| **SoC / CPU** | STMP3770 (ARM926EJ-S @ 432 MHz mild OC) | `VDDD 1475 mV` / `HCLK 216 MHz`; Seg-0 L2 I/D-Cache in OSLoader; ARM `-O2` hot micro-kernels (`tommath`/RTOS/`CalcPretty`/`evalRpnAt`) + compact Thumb `-Os` `giac_cas` |
+| **On-Chip SRAM** | 512 KB | 308 KB VM pool + 10 KB L2 VROM cache (`128 KB L1 + 10 KB L2 1 KB Fine VROM + 68 KB VRAM + 112 KB ZRAM`) → **`336 KB` on-chip logical RAM** |
+| **NAND Flash** | 128 MB SLC NAND | Dhara FTL + per-page write readback verify + dual-copy boot metadata + single 2 KB direct GPMI DMA with sibling read-ahead |
+| **Display** | 256 × 127 grayscale LCD | Packed 4bpp 16-level grayscale framebuffer (`16,256 B`) + ST7586S single-window ping-pong async DMA |
+| **Keypad** | 49-key hardware matrix | 100 Hz (10 ms) scan + column pre-charge anti-ghosting + 32-slot FIFO + key repeat (`260/55 ms` UI, `260/45 ms` Calc) |
+| **USB** | High-Speed OTG | TinyUSB CDC telemetry + MSC volume (read-only `RO=1` by default; hold `F3` at boot for writable `RO=0` EDB mode) |
 
-- [x] Charging Ni-Mh batteries in the compartment via USB power
-- [x] Running hp39g firmware with Saturn emulator
-- [ ] Running hp48g firmware with Saturn emulator
+---
 
-Current development status is as described above. User interface etc. are still under discussion. You may open an issue to give your opinion.
+## 2. Key Improvements & Features
 
-## Only Installing
+### 2.1 Native Modern 16-Grayscale CAS Calculator (`Calc`)
 
-### For Windows 10 / 11: ExistOS Updater
+Replaces legacy `System/applications/user/khicas/` and `Libs/libkcasgui.libcpp` with native [CalcEngine](./System/applications/user/calc/CalcEngine.cpp), [CalcApp](./System/applications/user/calc/CalcApp.cpp), [CalcPretty](./System/applications/user/calc/CalcPretty.cpp), [CalcCatalog](./System/applications/user/calc/CalcCatalog.cpp), and [CasStubs](./System/applications/user/calc/CasStubs.cpp) directly driving Giac:
 
-Requires:
+- **Async Instant-On & Anti-Fragmentation**: Pressing `ENTER` on `Calc` (or auto-booting into `Calc`) renders the UI in `<30 ms` while `CalcEval` initializes Giac on a dedicated `28 KB` static stack (`g_cas_stack`). `System/CMakeLists.txt` compiles pruned `giac_cas` and ARM `-O2` `tommath_hp39` directly from source (`HP39` builds `input_parser.cc` with `YYINITDEPTH=200`, cutting `giac_yyparse()`'s stack frame from `40.5 KB` down to `~2.4 KB`).
+- **Root-Cause Source Fixes, Radical `rref` Hardening & Semantics**: Fixed directly in `Libs/src/khicas`: `identificateur.cc` emits `"pi"` instead of UTF-8 `"π"`, `global.cc` defaults `python_compat` to `0` (`false`) for caret `^` power output and calculus `int()`, `gen.cc`/`rpn.cc` serialize polar complex values natively as `polar_complex(r,theta)` while eliminating `delete_ref_vecteur()` buffer leaks, and `vecteur.cc`/`sym2poly.cc`/`alg_ext.cc`/`gausspol.cc`/`modfactor.cc`/`subst.cc`/`poly.h` harden radical `rref` against ≥4-root extension overflow crashes, composite-radicand blowups, and async `ON/C` interrupt hazards. Together with `autosimplify("regroup")`, `wrapAutoSimplify()`, post-eval integral simplification, `formatGiacSafe()`, and `calcNormalizeMathUtf8()`, stored expressions preserve lossless `list[...]`/`set[...]`/`poly1[...]`/`oo` round-trip semantics on `CopyR` and `/calc_vars.txt` reload.
+- **Inline & Full-Screen 2D Natural Math Display**: History cards default to adaptive inline 2D rendering with per-card layout caching (`layout_inner_w`) and scratch `PrettyCtx` reuse (toggleable via `F5:Menu` and persisted in config; tall matrices use tightened `2 px` row gaps and expand card height up to `77 px`), supporting integrals `∫` (bounds + `dx`), sums `∑`, products `∏`, limits `lim`, derivatives `d/dx`, n-th roots, fractions, matrices (unwrapped `matrix[...]`), lists/solve tuples (unwrapped `list[...]`), sets (`set[...]`/`set[ ]` → `{}`), polar `∠`, `oo`/`-oo` (`∞`), subscripts/indexing (`poly1[...]`/`a[0]`), absolute values, `e^u`, binomials, Greek symbols, top-level comma sequences, implicit multiplication, and adaptive parentheses. Any long formula opens in a pan-capable full-screen 2D viewer (`Both` / `Res` / `In`, `<Prev` / `Next>`).
+- **125-Command Searchable CAS Catalog (`MATH`)**: Organized into 8 categories (`All`, `Calc`, `Alg`, `Solve`, `Mat`, `Trig`, `Num`, `Stat`) with instant prefix-first letter filtering (no `ALPHA` toggle needed) and cursor-positioned template insertion.
+- **Persistent Variables & History (`VARS`)**: When you exit Calc, it alternates history saves between `/calc_history.txt` and `/calc_history.bak` and variable saves between `/calc_vars.txt` and `/calc_vars.bak`. Calc loads the latest valid snapshot. Press `ON/C` during evaluation to interrupt Giac. The editor supports bracket completion and automatic `ans` chaining within the current CAS session.
 
-- Firmware: Download from [here](https://github.com/ExistOS-Team/ExistOS-For-HP39GII/releases).
-  - Download `OSLoader.sb` and `ExistOS.sys`.
-- ExistOS Updater: Download from [here](https://github.com/ExistOS-Team/ExistOS_Updater_v2/releases).
-  - Only supports Windows 10 / 11.
+Default exact `rref` uses a bounded elimination routine for matrices up to 5×6 with integers and simple square roots. Unsupported inputs and arithmetic overflow fall back to Giac. Implicit plots redraw in the background and can be cancelled with `ON/C`. This build passed ARM emulation and awaits device testing. See the [test results and limitations](HANDOFF.md#27-2026-12-12-性能复核与回归).
 
-Then follow the [instructions](https://github.com/ExistOS-Team/ExistOS_Updater_v2#readme) to flash the firmware.
+History retains up to 255 bytes per result. Copying a result that exceeds the editor’s remaining capacity leaves the input unchanged. The editor holds 191 bytes. Use `ans` for the last valid result. VARS shows names longer than 23 bytes with an ellipsis and blocks insertion or deletion by the shortened name.
 
-### For Windows / Linux
+### 2.2 Dual-Function 2D Plotter (`Plot f1/f2`) & Value Table (`NUM`)
 
-Requires:
+- **Explicit Curves & General Equations**: Plot explicit `y=f(x)` (`f1` solid, `f2` dashed) alongside general/implicit equations `F(x,y)=G(x,y)` (e.g., `x^2+y^2=1`, `sin(x)+cos(y)=0.5`, `y=x+sin(y)`, `x=2`).
+- **`<2 ms` Explicit Sampling + ARM `-O2` Equation Rasterizer**: Pure-C dual-variable RPN bytecode renders explicit curves across 256 columns in `<2 ms`, while general equations use an **ARM `-O2` 2-level Adaptive Marching Squares** rasterizer (`64×24 → 2×2 px`) with midpoint pole-jump rejection and a compact `3,136 B` 1-bit bitmap (falling back cleanly to interruptible Giac 1D/2D sampling when needed).
+- **Plot Analysis & `NUM` Value Table**: Default `1:1` square aspect; switch between `Trace` (`UP/DOWN` switches `f1`/`f2` or implicit curve branches with bisection refinement) and `Pan`, zoom (`+`/`-`), toggle `1:1` / `Auto Y` (`F4`), inspect **Root (`f1 = 0` or `F(x,0) = 0`), Minimum, Maximum, Intersect (`f1 = f2`)**, or press `NUM` for the value table (equations shown as `eq`).
 
-- Firmware: Download from [here](https://github.com/ExistOS-Team/ExistOS-For-HP39GII/releases).
-  - Download `OSLoader.sb` and `ExistOS.sys`.
-- sb_loader: Used to send OSLoader to the RAM of your calculator if you haven't installed it before.
-  - Windows: Download binary file from [here](../../raw/main/tools/sbtools_win/sb_loader.exe).
-  - Linux: Download zip file from [here](../../archive/refs/heads/main.zip) and extract it. Then run the following commands:
-    - Install `crypto++` library. Following the "Install dependencies" section [here](#Prerequisites)
-    - `cd tools/sbtools/`
-    - `make`
-    - Then you will get the executable file `sb_loader`
-- EDB (ExistOS Debug Brige): Used to flash firmwares.
-  - Windows: Download binary file from [here](../../raw/main/tools/edb.exe).
-  - Linux: Download zip file from [here](https://github.com/ExistOS-Team/edb-unix/archive/refs/heads/master.zip) and extract it. Then run the following commands:
-    - `mkdir build`
-    - `cmake -B build`
-    - `cmake --build build`
-    - Then you will get the executable file `edb`
+### 2.3 Modern Grayscale Desktop & Low-Latency Pipeline
 
-Put the mentioned files to a directory.
+- **Packed 4bpp UI Engine**: 16 shades of gray in `16,256 B` framebuffer with 2D dirty-rectangle flushing, compact `4.5 KB .rodata` 12×12 UI Hanzi table ([ui_hanzi12.c](./System/graphics/ui_hanzi12.c)) baseline-aligned with ASCII, unified top/softkey/card/popup vertical alignment, and crisp geometric vector emblems replacing legacy raster `Exist` bitmaps across boot, Info, and shutdown screens.
+- **Unified `F1`–`F6` Workbench**: `Apps` launcher, `Files` explorer with `4 KB` ASCII/GBK16 text previewer, `Term` interactive shell (13 commands + 4-entry history), `Sys` resource dashboard, `Set` scrollable settings with inline clock editor, and `Info` quick-reference screen.
+- **Power & VRAM Efficiency**: TopBar updates only on minute or `0.1V` battery changes; `Calc` cursor blinking updates only the 16-line editor box (~0 idle VRAM page faults); fixed double-WFI idle sleep bug in `OSLoader`.
 
-If you haven't installed ExistOS on your calculator, please go through this to-do list first:
-1. Remove all batteries from your calculator.
-2. Hold `ON/C` key and connect your calculator to computer via USB cable.
-3. Run command `sbloader OSLoader.sb`
-  - Normally your calculator will boot into the OSLoader, and then a message will show up on the screen. There is no need to unplug the USB cable now. Just continue to do the following steps.
-  - ![OSL Boot](Image/1.png)
+### 2.4 OSLoader Kernel Optimization & Security Hardening
 
-If ExistOS has already been installed on your device:
-1. Connect your calculator to computer via USB cable.
-2. Run command `edb -r -f OSLoader.sb 1408 b` to flash the OSLoader.
-  - Your calculator will reboot automatically.
-3. Run command `edb -r -f ExistOS.sys 1984` to flash the System.
-  - Your calculatr will reboot automatically.
-1. Enjoy ExistOS!
-  - If you are in trouble with the installation or anything else, open an issue or join our Discord server to seek for help.
+- **Massive Memory Reclamation**:
+  - Adopted **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` exclusive LRU L2 victim & sibling read-ahead cache** (128 × 1 KB L1 slots with first 16 KB pinned + 10 × 1 KB L2 slots = **138 independent 1 KB code pages in RAM**, single 2 KB direct GPMI DMA pre-populating the sibling half `page_va ^ 1024`), paired with **`68 KB` physical VRAM (Clock second-chance eviction) + `112 KB` ZRAM = `336 KB` on-chip logical RAM**; added O(1) direct page lookup tables, `.cached_bss` 1 KB staging buffer for `-marm -O3` MiniLZO, in-place SVC fast paths for `LL_SWI_ENABLE_IRQ`/`GET_CONTEXT`/`SET_CONTEXT`/`RESTORE_CONTEXT`/`SWI 0`, removed the 10× slowdown trap in `MTD_Task`/`waitIRQ`, fixed the boot `setCPUDivider` clock race, and upgraded 4bpp LCD flushing to single-window ping-pong async DMA.
+  - Added lock-free zero-SWI heap unlock `vTaskResumeAllFast()` (skipping SVC critical sections in ~99.9%+ of `malloc`/`free` calls); compiled pruned `giac_cas` (40 `.cc` modules, excluding 9 unused desktop modules and dead `libgmp.libcpp`) in compact Thumb `-Os` alongside ARM `-O2` `tommath_hp39` (119 `.c` files promoted to Tier 2) and ARM `-O2` hot micro-kernels (`SysIRQ`, FreeRTOS, `newlib_stub`, `CalcPretty`, `CalcEngine::evalRpnAt`, and general-equation Adaptive Marching Squares), with `--stub-group-size=65536` local veneers and first-16 KB pinned VROM clustering (`ExistOS.sys` `~3.52 MiB` / `3,691,988 B`, `-463 KB` smaller than Phase 6), preserving **`~241.7 KB`** contiguous on-chip dynamic heap.
+- **Storage, Flashing & Config Reliability**:
+  - Fixed NAND/GPMI/ECC/Dhara error propagation; added per-page readback verification after flash writes, backup-first dual-copy boot metadata writes, and FTL/FatFs/USB MSC flush error propagation;
+  - EDB MSC volume stays `RO=1` on normal boot unless **`F3`** is held at startup (`USB EDB Maintenance`);
+  - Dual-slot atomic JSON config (`/existos_config.json` & `.bak`) with non-fatal OOM fallbacks and zero-heap `UI_CrashScreen()`.
+- **USB Charging Disabled by Default**: `EXISTOS_ENABLE_USB_CHARGING=OFF` (`CONFIG_ENABLE_USB_CHARGING=0`) prevents accidental charging if alkaline cells are installed, while keeping hardware fault detection and VBUS checks intact when explicitly built `ON`.
 
-## Compiling and Installing
+---
 
-### Prerequisites
+## 3. Repository Layout
 
-Clone the git repo first:
-```bash
-git clone https://github.com/ExistOS-Team/ExistOS-For-HP39GII.git # https
-git clone git@github.com:ExistOS-Team/ExistOS-For-HP39GII.git # ssh
+Dead experiments, redundant archives, broken external submodules, and legacy KhiCAS UI code have been removed so the tree is clean and self-contained:
+
+```text
+ExistOS-For-HP39GII/
+├── .github/workflows/build.yml   # GitHub Actions CI & automated release workflow
+├── CMakeLists.txt                # Root build config (EXISTOS_ENABLE_USB_CHARGING option)
+├── toolchain.cmake               # arm-none-eabi cross-toolchain file
+├── 99-hp39gii.rules              # Linux udev permissions (066f:3770, 03f0:d507, cafe:*)
+├── llapi_code.h                  # OSLoader <-> System SWI / Fast-SWI ABI definitions
+├── HANDOFF.md / HARDENING_GUIDE.md
+├── OSLoader/                     # SRAM microkernel & bootloader (512 KB physical SRAM)
+│   ├── boot/core/                # Pure ARM startup/vectors (boot_asm.S) & boot manager
+│   ├── boot/services/            # Async LLAPI/MTD/FTL/Display/Key/USB/VM FreeRTOS services
+│   ├── drivers/                  # STMP3770 LCDIF, GPIO matrix keypad, GPMI NAND, Power/Clk/RTC/USB
+│   ├── HAL/                      # Hardware abstraction, Dhara FTL, MTD readback verification
+│   ├── VmMgr/                    # ARM926EJ-S MMU, VIVT cache coherency, MiniLZO ZRAM, TLSF
+│   └── LowLevelAPI/              # SWI dispatch & user-range pointer validation
+├── System/                       # Main OS & apps (0x02000000 virtual address space)
+│   ├── core/                     # Pure ARM ISR entry (sys_startup.S), main, VROMLoader, SystemConfig
+│   ├── applications/user/calc/   # Native Calc / Plotter / Pretty-Print / Catalog / CasStubs
+│   ├── graphics/                 # 4bpp dirty-rect display, UICore desktop, 12x12 UI Hanzi font
+│   ├── filesystem/               # FatFs R0.14b + POSIX wrappers (littlefs retained unbuilt)
+│   ├── crush/                    # Crash capture & zero-heap panic screen
+│   └── emu48/, gb/, applications/system/clockman.c  # Legacy unbuilt experimental modules
+├── Script/                       # Linker scripts (ldr_ld.script, sys_ld.script) & build_fw.bd
+├── Libs/                         # Pruned Giac/LibTomMath sources (Libs/src/) & legacy archives
+├── fonts/                        # 16x16 GBK Songti font linker library (fonts_hzk16s.ld)
+├── tools/                        # Host flashing/signing tools (all sources vendored in-tree)
+│   ├── edb-unix/                 # Hardened Linux EDB flasher (GPL-3.0)
+│   ├── sbtools/                  # Hardened elftosb / sbloader / sbtoelf
+│   ├── sys_signer/               # ExistOS.sys symbol hash signer
+│   └── edb.exe, sysigner.exe, sbtools_win/  # Upstream Windows binaries
+└── Image/                        # Hardware recovery, USB MSC, charging & emulator screenshots
 ```
-Then enter the directory:
+
+---
+
+## 4. Download, Installation & Flashing
+
+### 4.1 Safety Prerequisites
+
+1. **Always match `OSLoader.sb` and `ExistOS.sys`**: This release adds new OSLoader VM partitioning and `LL_SWI_DISPLAY_FLUSH_4BPP` / `LL_SWI_DISPLAY_SET_CONTRAST` / `LL_SWI_PWR_RESET` calls. **Flash `OSLoader.sb` first before flashing `ExistOS.sys`.**
+2. **Use the hardened Linux host tools**: Build `tools/edb`, `tools/sbtools/sbloader`, and `tools/sysigner` from this repo (or download them from the [Releases](../../releases) page).
+3. **Read-Only Boot Protection**: Normal boot mounts the EDB volume read-only (`RO=1`). Hold **`F3`** at boot until `USB EDB Maintenance` (`RO=0`) appears before flashing.
+
+### 4.2 First-Time Install from Stock HP Firmware (Linux / Windows)
+
+1. Download `OSLoader.sb` and `ExistOS.sys` from [Releases](../../releases) (Windows users can use `tools/sbtools_win/sb_loader.exe`, `tools/edb.exe`, or [ExistOS Updater v2](https://github.com/ExistOS-Team/ExistOS_Updater_v2/releases)).
+2. **Enter STMP3770 HID Recovery Mode**:
+   - Remove all batteries from the calculator.
+   - **Hold `ON/C`** and plug in the USB cable, then release `ON/C`.
+   - Verify USB device **`066f:3770`** appears (`lsusb` on Linux, "USB Input Device" in Windows Device Manager).
+
+   ![HID Recovery Mode](Image/0.png)
+
+3. **Load `OSLoader.sb` into RAM**:
+   - **Hold `F3`** on the calculator while running:
+     ```bash
+     ./tools/sbtools/sbloader OSLoader.sb -d
+     ```
+     (Windows: `sb_loader.exe -f OSLoader.sb`)
+   - Keep holding `F3` until **`USB EDB Maintenance`** appears (`RO=0`).
+4. **Flash `OSLoader.sb` and `ExistOS.sys` to NAND**:
+   ```bash
+   # Step 1: Hold F3, flash OSLoader.sb (page 1408, mark boot) & reboot
+   ./tools/edb -r -s -f OSLoader.sb 1408 b
+   ```
+   > Keep holding **`F3`** through the reboot until **`USB EDB Maintenance`** returns (`RO=0`), then run:
+   ```bash
+   # Step 2: Flash ExistOS.sys (page 1984) & reboot
+   ./tools/edb -r -s -f ExistOS.sys 1984
+   ```
+5. **First Boot Format**: On a blank/stock flash partition, press **`F2`** when prompted to format FatFs and enter the desktop (`Enter` retries mount; `F6` skips).
+
+### 4.3 Upgrading an Existing ExistOS Install
+
+- **System-only update (same OSLoader generation)**:
+  1. Hold **`F3`** while pressing **`ON + F6`** to reboot into `USB EDB Maintenance` (`RO=0`).
+  2. Run `./tools/edb -r -s -f ExistOS.sys 1984` (~4 seconds with per-page readback verification).
+- **OSLoader + System update**: Follow Step 4 in Section 4.2.
+
+### 4.4 Accessing Internal Storage (USB MSC Data Mode)
+
+1. Hold **`F2`** at power-on / reboot until **`USB MSC Mode`** appears.
+
+   ![USB MSC Mode](Image/38.png)
+
+2. An ~80 MB FAT32 drive mounts on your computer.
+3. **Always safely eject/unmount on your PC first**, then press **`VIEWS`** on the calculator so in-flight writes drain and Dhara FTL syncs cleanly to NAND.
+
+![MSC Drive](Image/39.png)
+![MSC Size](Image/40.png)
+
+### 4.5 Unbricking & Flashing Back to Stock HP Firmware
+
+- **Unbrick anytime**: Remove batteries → hold `ON/C` + plug USB → run `sbloader OSLoader.sb -d` from immutable ROM recovery.
+- **Restore HP Stock Firmware**: Press **`ON + F5`** anywhere to open the Recovery Menu → press **`F2`** (`Erase All Flash`) and confirm (irreversible). After completion, reboot and use the official HP updater on Windows.
+
+---
+
+## 5. User Guide & Shortcuts
+
+### 5.1 Global & Boot Shortcuts
+
+| Key / Combo | Action |
+| :--- | :--- |
+| **`F1`–`F6`** (Desktop) | Jump to `Apps` / `Files` / `Term` / `Sys` / `Set` / `Info` |
+| **`HOME`** | Return to `Apps` desktop (hold at boot to skip Auto-Start `Calc`) |
+| **`VIEWS`** | Back / close popup / exit file viewer or `Plot` (also skips Auto-Start if held at boot) |
+| **`SHIFT + ON`** | Persist config, history & variables, sync flash, and power off |
+| **`ON + [+]` / `ON + [-]`** | Adjust LCD contrast in real time |
+| **`ON + F5`** | OSLoader Maintenance Menu (Erase All Flash / Reboot) |
+| **`ON + F6`** | Hardware forced reboot |
+| **Boot + `F2`** | Enter `USB MSC Mode` data drive |
+| **Boot + `F3`** | Enter writable `USB EDB Maintenance` (`RO=0`) |
+
+### 5.2 Desktop Pages (`F1`–`F6`)
+
+1. **`F1: Apps`**: Hero **`Calc`** card (`ENTER` to launch) + 2×2 quick tiles (`Files`, `Term`, `Sys`, `Set`).
+2. **`F2: Files`**: FatFs browser with `BACKSPACE` parent directory, `F4` delete, and built-in **`4 KB` text previewer** (ASCII & GBK16 Chinese with a truncation indicator). Recursive directory deletion accepts paths up to 255 bytes. The browser reports preview and allocation failures.
+3. **`F3: Term`**: Interactive shell with 4-command `UP/DOWN` history and 13 commands: `help`, `clear`, `ver`, `free`, `sys`, `ps`, `df`, `ls [dir]`, `cat <file>`, `rm <path>`, `sync`, `reboot`, `off`.
+4. **`F4: Sys`**: Live gauges for dynamic `RAM`, physical `ZRAM` (+ compression ratio), `Disk`, CPU MHz, SoC temperature, and battery voltage.
+5. **`F5: Set`**: Scrollable settings (`Language`, `Power Save`, `LCD Contrast 20..110`, `Auto Off`, `Memory Swap`, `Auto Start`, inline `Clock HH:MM:SS` editor, and compile-locked `USB Charge`).
+6. **`F6: Info`**: Version stamp, UTC build timestamp, and quick shortcut reference.
+
+### 5.3 Native `Calc`, 2D Pretty-Print, Plotter & Table Controls
+
+- **Editing & Evaluation**:
+  - Stack-based bracket auto-completion (`([{}])`), `SHIFT` scientific functions (`sqrt`, `asin`/`acos`/`atan`, `exp`, `10^()`, `pi`, `e`, `i`, `!`, `ans`), `ALPHA` letter entry, and auto `ans` continuation.
+  - Press **`ON/C`** during calculation to interrupt Giac immediately.
+- **Editor Softkeys (`F1`–`F6`)**:
+  - `F1: CAS` (10 calculus/algebra templates), `F2: Func` (10 common functions/constants; press `F2` inside popup for Catalog), `F3: S<>D` (also physical `APPS` / `NUM`), `F4: Rad/Deg`, `F5: Menu` (`CAS Catalog`, `Variables (VARS)`, `2D Math View`, `2D Display: ON/OFF`, `Plot f1/f2...`, `Insert ans`, `Clear History`, `Restart CAS`, `Exit to Apps`), `F6: Plot` (also physical `PLOT` key).
+  - **`SHIFT + F4`**: Open full-screen 2D natural math viewer on the latest entry.
+- **Direct Physical Keys**:
+  - **`MATH`**: Searchable **125-command CAS Catalog** (8 categories via `LEFT`/`RIGHT`, direct letter typing filters immediately, `ENTER`/`F5` inserts).
+  - **`VARS`**: **Variable Manager** (`ENTER`/`F1` inserts variable, `BACKSPACE`/`F4` purges variable; saved to the variable snapshots on exit).
+- **History (`UP` from editor)**:
+  - `LEFT`/`RIGHT` pan long expressions/results; `F1` CopyE; `F2` CopyR; `F3` switches saved exact and decimal forms without changing `ans`; **`F4` 2D Full-Screen Viewer** (`arrows` pan, `F2` `Both`/`Res`/`In`, `F3` `S<>D`, `F4`/`F5` `<Prev`/`Next>`); `F5`/`BACKSPACE` Del; `F6`/`ON` Edit.
+- **2D Plotter & `NUM` Table**:
+  - Default `1:1` square aspect (`x:[-6.5,6.5]`, `y:[-2.473,2.473]`) with ARM `-O2` RPN sampling, domain-boundary/asymptote refinement, exact clipping, and Adaptive Marching Squares general-equation plotting: `F1` Trace/Pan (`UP/DOWN` switches `f1`/`f2` or implicit branches in Trace); `F2`/`+` Zoom In; `F3`/`-` Zoom Out; `F4` toggles `Auto` Y <-> `1:1` (`BACKSPACE` resets default `1:1` view); `F5`/`SYMB` edit `f1`/`f2` (`y=f(x)` or general `LHS=RHS`; `F1`/`UP`/`DOWN` switches drafts, `F3` inserts `y`, `F4` inserts `=`, `ENTER` or `F5` applies both); `SHIFT+F4`/`MATH` **Plot Analysis** (`Root`, `Min`, `Max`, `Intersect`, `Value Table`); `NUM` opens **`NUM` Value Table** (`UP/DOWN` scroll, `F1/F2` page, `F3` `x=0`, `LEFT/RIGHT/F4` step; shows `eq` for implicit equations, `~` for interpolated Giac values, and `--` outside the sampled range).
+
+---
+
+## 6. Building from Source (Linux / Windows)
+
+### 6.1 Toolchain & Host Dependencies
+
+- **Recommended Release Toolchain**: `gcc-arm-none-eabi` **10.3-2021.10** ([Linux](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2) · [Windows](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-win32.exe?rev=29bb46cfa0434fbda93abb33c1d480e6&hash=B2C5AAE07841929A0D0BF460896D6E52)), matching prebuilt `Libs/*.libcpp`. **GCC 14.2.1** also passes all 4 matrix builds ([HARDENING_GUIDE.md](./HARDENING_GUIDE.md)).
+- **Linux Host Packages (Debian / Ubuntu)**:
+  ```bash
+  sudo apt-get update
+  sudo apt-get install -y build-essential cmake make pkg-config libcrypto++-dev libusb-1.0-0-dev
+  ```
+
+### 6.2 Linux udev Rules
+
 ```bash
+sudo cp 99-hp39gii.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+### 6.3 Building Host Tools & Firmware
+
+```bash
+git clone https://github.com/1538zhangziye/ExistOS-For-HP39GII.git
 cd ExistOS-For-HP39GII
+
+# 1. Build vendored Linux host tools (no external git submodules required)
+make -C tools/sbtools -j"$(nproc)" && make -C tools/sbtools clean
+cmake -S tools/sys_signer -B /tmp/sys_signer_build && cmake --build /tmp/sys_signer_build -j"$(nproc)"
+cp /tmp/sys_signer_build/sysigner tools/sysigner && rm -rf /tmp/sys_signer_build
+cmake -S tools/edb-unix -B /tmp/edb_build && cmake --build /tmp/edb_build -j"$(nproc)"
+cp /tmp/edb_build/edb tools/edb && rm -rf /tmp/edb_build
+
+# 2. Configure & build firmware (USB charging OFF by default)
+export PATH="/path/to/gcc-arm-none-eabi-10.3-2021.10/bin:$PATH"
+cmake -S . -B build -DEXISTOS_ENABLE_USB_CHARGING=OFF
+cmake --build build -j"$(nproc)"
 ```
-Switch to the root directory of this project first.
 
-Note:
-- `gcc-arm-none-eabi` v10.3 is tested OK. Download binary executable files from [here](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2).
-  - Using other versions of GCC may cause OSLoader to not run.
+### 6.4 Binary Verification & Telemetry
 
-|System|Install|
-|----|----|
-|Windows|Download from [here](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-win32.exe?rev=29bb46cfa0434fbda93abb33c1d480e6&hash=B2C5AAE07841929A0D0BF460896D6E52) and install `gcc-arm-none-eabi`|
-||Do not forget to add directory to the PATH environment variable|
-|Debian & Ubuntu|`apt-get install gcc-arm-none-eabi`|
-|Arch Linux|`pacman -Syu arm-none-eabi-gcc`|
-|Other|Lookup if there are binary packages provided. Or you can build from [source code](https://developer.arm.com/tools-and-software/open-source-software/developer-tools/gnu-toolchain/downloads)|
-||The link above is the new version. You can download the old version (V10.3) from [here](https://developer.arm.com/downloads/-/gnu-rm#panel1a)|
-
-Add `udev` rule:
-|System|Install|
-|----|----|
-|Windows|N/A|
-|Linux|`sudo cp 99-hp39gii.rules /etc/udev/rules.d/`|
-||Then restart `udev` to load the new rule:|
-||`sudo service udev restart`|
-||If commands above didn't work:|
-||`sudo udevadm control --reload-rules`|
-||`sudo udevadm trigger`|
-|Other distros using `udev`|Copy `99-hp39gii.rules` in the project to the directory containing `udev` rules, then restart `udev`|
-
-Install compiler:
-|System|Install|
-|----|----|
-|Windows|Download binary executable of [Ninja](https://github.com/ninja-build/ninja/releases), extract it to a directory and add it your PATH|
-|Debian & Ubuntu|`apt-get install cmake make`|
-|Arch Linux|`pacman -Syu cmake make`|
-
-Install dependencies:
-|System|Install|
-|----|----|
-|Windows|N/A|
-|Debian|`apt-get install libcrypto++-dev libusb-1.0.0-dev`|
-|Ubuntu|`apt-get install libcrypto++6 libcrypto++-dev libusb-1.0.0-dev`|
-|Arch Linux|`pacman -Syu libusb crypto++`|
-|Others|Install libusb 1.0, [libcrypto++](https://cryptopp.com/wiki/Linux#Distribution_Package)|
-||Check installtion with `pkg-config`|
-
-_Tips: `pkg-config` will search for libraries according to `/usr/lib/pkgconfig/*.pc`. If you would like to manually add libraries, please modify `CMakeLists.txt` to correct paths._
-
-Build `sbtool`:
-|System|Install|
-|----|----|
-|Windows|Pre-compiled executable in `tools/`|
-|Linux|`cd tools/sbtools/ && make`|
-||`cp sb_loader ../`|
-||`cp elftosb ../`|
-||`cd ../../`|
-||`cd Libs/src/micropython-master/ports/eoslib/ && make`|
-||`cd ../../../../../`|
-
-Build `EDB`:
-|System|Install|
-|----|----|
-|Windows|Pre-compiled executable in `tools/`|
-|Linux|`cd tools/`|
-||`git clone https://github.com/ExistOS-Team/edb-unix.git`|
-||`cd edb-unix/`|
-||`mkdir build`|
-||`cmake -B build/`|
-||`cmake --build build/`|
-||`cp build/edb ../`|
-||`cd ../../`|
-
-Build sys_signer:
-|System|Install|
-|----|----|
-|Windows|Pre-compiled executable in `tools/`|
-|Linux|`cd tools/sys_signer/`|
-||`mkdir build`|
-||`cmake -B build/`|
-||`cmake --build build/`|
-||`cp build/sys_signer ../`
-||`cd ../../`|
-
-### Compiling ExistOS
-
-Create a new directory to store binary files and caches:
+Expected outputs: `build/OSLoader/OSLoader.sb` (`97,952 B`) and `build/System/ExistOS.sys` (`~3.52 MiB` / `3,691,988 B`):
 ```bash
-mkdir build
-cd build
+./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
+arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|ui_find_hanzi12|RunNativeCalc|IRQ_ISR|SWI_ISR|vTaskResumeAllFast)$"
+arm-none-eabi-objdump -d build/System/sys.elf | grep -A 12 "<_ZN4giac12giac_yyparseEPv>:"
 ```
+Expected: `sbtoelf` passes all CRC/SHA-1/CBC-MAC checks, `__HEAP_START = 0x02017920`, even ARM addresses for `IRQ_ISR`/`SWI_ISR`/`vTaskResumeAllFast`, and `movs r3, #200` in `giac_yyparse`. CDC telemetry outputs at `14400 bps` on `/dev/ttyACM0` (Linux requires `TCSETS2`/`BOTHER` with `DTR=1, RTS=0`).
 
-Preparing to compile:
-|System|Install|Note|
-|----|----|----|
-|Windows|`cmake .. -G Ninja`|Specifies `Ninja` as complier|
-|Linux|`cmake ..`||
+---
 
-Compiling:
-|System|Install|
-|----|----|
-|Windows|`ninja`|
-|Linux|`make`|
+## 7. Experimental Features & Scope Notes
 
-### Installing
+- **USB NiMH Battery Charging (Compile-Time Disabled by Default)**: Stepped down internally to ~1.4V. **Never enable with non-rechargeable alkaline batteries.** Protected with VBUS, fault detection, and `STOP_ILIMIT`, and locked off via `-DEXISTOS_ENABLE_USB_CHARGING=OFF`. Enable only if you exclusively use 1.2V NiMH rechargeable cells and pass `-DEXISTOS_ENABLE_USB_CHARGING=ON` (`Image/41.png`–`43.png`).
 
-#### OSLoader in RAM (temporarily)
+  ![Charging Test](Image/41.png)
 
-Note: Please install drivers for HP39GII on your own.
+- **Windows Emulator**: Compatible with upstream [ExistOS Emulator](https://github.com/ExistOS-Team/ExistOS-Emulator/releases/tag/Latest) (`Image/46.png`).
+- **Disabled Upstream Modules**: `System/emu48`, `System/gb`, `System/applications/system/clockman.c`, and `System/filesystem/littlefs` remain disabled and excluded from active builds.
 
-You can skip this step if the OSLoader has been installed on your device (unless it's bricked.)
+---
 
-OSLoader boots ExistOS and provides low-level APIs and virtual memory service. Run commands below to load the OSLoader temporarily.
+## 8. License & Acknowledgments
 
-Before flashing, power off your calculator completely by removing the batteries, and then plug in USB cable while holding down the `ON/C` key. Then your calculator will enter the flashing mode.
+Distributed under the **[GNU General Public License v3.0](./LICENSE)**.
 
-An HID device named "USB Input Device" with the ID of 066F:3770 will show up in the Device Manager under Windows.
-
-![USBID](Image/0.png)
-
-|System|Install|
-|---|---|
-|Windows|`ninja sb_flash`|
-|Linux|`make sb_flash`|
-
-#### OSLoader
-
-|System|Install|
-|----|----|
-|Windows|`ninja edb_flash_loader`|
-|Linux|`make edb_flash_loader`|
-
-This will flash OSLoader to the calculator.
-
-Your calculator will reboot automatically.
-
-#### ExistOS
-
-|System|Install|
-|----|----|
-|Windows|`ninja edb_flash_sys`|
-|Linux|`make edb_flash_sys`|
-
-This will install ExistOS on your calculator.
-
-Your calculator will reboot automatically.
-
-## Emulator
-
-Experience ExistOS first with ExistOS Emulator for Windows.
-
-![Emulator](Image/46.png)
-
-Download from [here](https://github.com/ExistOS-Team/ExistOS-Emulator/releases/tag/Latest).
-
-### File transfer
-
-After system finishes booting, drag & drop files onto the emulator window to transfer them.
-
-### Updating system
-
-Replace ExistOS.sys directly.
-
-## Basic Usage of the Firmware
-
-### Booting for the first time
-
-During the first boot after the installation you will see the following dialog, prompting you to format the data section of the flash as FAT16. Press `ENTER` to confirm the operation, which usually takes around 30 seconds.
-
-![Sys1](Image/2.png)
-
-This screen indicates a successful formatting attempt. Select OK to enter the main menu.
-
-![Sys1](Image/3.png)
-
-This system only comes with a KhiCAS application for now. Press `←` `→` `↑` `↓` to navigate and `ENTER` to confirm.
-
-![Sys1](Image/4.png)
-
-The Files tab is the file explorer that is capable of viewing jpg pictures, playing mjpeg encoded avi videos and executing .exp ExistOS applications. No other file managing functions are implemented now.
-
-![Sys1](Image/4-1.png)
-
-The Status tab shows system status and related settings.
-
-![Sys1](Image/5.png)
-
-![Sys1](Image/5-1.png)
-
-### Shortcuts
-
-`ON` + `F5`: Enter the maintenance menu
-
-`ON` + `[+]` / `[-]`: Adjust the contrast
-
-### Accessing internal storage
-
-Holding down the `F2` key while booting (or immediately after pressing the `ON/C` key) will bring up the following interface:
-
-![Sys1](Image/38.png)
-
-An 80 MB USB drive, the data section of the onboard flash, will show up on your computer. The `System` directory stores the assets, for example, fonts and pictures (Unused right now). The `xcas` directory stores KhiCAS user scripts, sessions (history) and other datas.
-
-![Sys1](Image/39.png)
-
-![Sys1](Image/40.png)
-
-### Basic usage of KhiCAS
-
-Press `↓` to select the KhiCAS app under the Application tab in the main menu, and press `ENTER` to launch it. A dialog will show up on the first launch, which is for you to choose between Xcas mode `F1` and Python mode `F6`.
-
-![Sys1](Image/6.png)
-
-After the configurations, the current status is shown on the status bar below. The first item is the current time, the second is the mode (Xcas or Python), the third is the filename of the current session.
-
-Use `time(hh, mm)` to set the time.
-
-![Sys1](Image/7.png)
-
-Calculations can be performed after initialization.
-
-Long press the `ON/C` key to clear the history.
-
-Press `SHIFT` + `ON/C` to save the session and quit KhiCAS.
-
-#### Basic calculations
-
-General expressions can be entered in KhiCAS to perform calculations. Calculation of large integers is supported. However for floating point calculation, only single-percision floating point numbers calculation is supported.
-
-![Sys1](Image/8.png)
-
-For an expression entered in linear mode, select View (`F3`) to edit it in the natural textbook editor.
-
-![Sys1](Image/9.png)
-
-![Sys1](Image/10.png)
-
-Press `F1` and `F2` to bring up *could-be* commonly-used commands menu.
-
-![Sys1](Image/11.png)
-
-![Sys1](Image/12.png)
-
-The `cmds` menu (`F4`) lists all available commands in KhiCAS as nested entries, including algebraic, complex, polynominal, probability, plotting, etc., where you can search commands needed. After selecting the command, press `Input` to copy them to the main menu, `ex1` `ex2` to copy built-in examples or `help` to show built-in help.
-
-![Sys1](Image/13.png)
-
-![Sys1](Image/14.png)
-
-#### Example 1: Plotting
-
-Use `plot` command to plot functions. In the plot interface: Press `↑` `↓` `←` `→` to move the canvas, `+``-` to zoom, `*` to auto-zoom and fill the screen, `/` to auto-zoom and keep the scale of the axes equal.
-
-```
-  plot(expression, x)
-  plot(expression, x=[start...end], xstep=step)
-```
-
-![Sys1](Image/15.png)
-![Sys1](Image/16.png)
-
-`plotpolar` command plots in polar coordinate system.
-
-![Sys1](Image/17.png)
-
-![Sys1](Image/18.png)
-
-`plotfield` command draws vector fields.
-
-![Sys1](Image/19.png)
-
-![Sys1](Image/22.png)
-
-![Sys1](Image/20.png)
-
-![Sys1](Image/21.png)
-
-#### Example 2: Indefinite integrals
-
-![Sys1](Image/23.png)
-
-![Sys1](Image/24.png)
-
-![Sys1](Image/25.png)
-
-![Sys1](Image/26.png)
-
-#### Example 3: Definite integrals
-
-![Sys1](Image/36.png)
-
-![Sys1](Image/37.png)
-
-#### Example 4: Programming to draw Feigenbaum bifurcation diagrams mapped with Logistic equations
-
-Two input syntax modes are present in KhiCAS, namely Xcas and Python. With the ability to execute scripts, new functions can be defined via programming. Here we use Python syntax to implement the following bifurcation diagram.
-
-![Sys1](Image/27.png)
-
-Press `File` (F6) in the main menu and select the 6th item to open the script editor.
-
-![Sys1](Image/28.png)
-
-In the editor, the top left corner shows current time, syntax mode, filename and current line/total lines. `F1`~`F3` stores shortcut commands such as symbolic conditionals, loop bodies, function definitions, etc.
-
-![Sys1](Image/29.png)
-
-The script we are using is as follows. First we define two global vectors `r` and `p`, where the result of function `f` iteration will be stored. Then we can plot by calling KhiCAS command `point(r,p)` externally.
-
-```python
-r = []
-p = []
-def f():
-  for u in range(0, 40):
-    x = 0.132456
-    for n in range(1,50):
-      x1 = (u/10)*x*(1-x)
-      x = x1
-      if n > 25:
-        r.append(u/100)
-        p.append(x)
-  return
-```
-
-After editing, the script can be checked and compiled using the Check syntax option in the File menu, and the result will be output to the console.
-
-![Sys1](Image/30.png)
-
-The following figure shows the result of compiling a script with a symbolic error, with a specific indication of the line number. (Compiling Python scripts in Xcas mode also causes error.)
-
-![Sys1](Image/31.png)
-
-The result of a successful compilation is shown below.
-
-![Sys1](Image/32.png)
-
-The function name in the script is called to execute the function written above, and the `point` command is then called to draw the scattered data to the canvas.
-
-![Sys1](Image/33.png)
-
-Final output:
-
-![Sys1](Image/34.png)
-
-![Sys1](Image/35.png)
-
-## About Experimental Features
-
-### Charging (Not fully tested)
-
-ExistOS supports controlling the DC-DC and linear regulators inside the SoC to step-down 5V USB voltage, feeding 1.4V to the battery compartment. Make sure you're using rechargable batteries when using this feature to avoid possible danger.
-
-Usage: Plug in USB cable and switch to the `Status` tab. Scroll to the bottom and tick `Enable Charge` to start charging. The core temperature shown above may rise up to 50℃, since the voltage regulators are integrated in the same chip along with the CPU.
-
-![Sys1](Image/41.png)
-
-The following system status graph was drawn charging one AAAA battery rated 400mAh 1.2V for 6 hours.
-
-![Sys1](Image/42.png)
-
-The following system status graph was drawn discharging one AAAA battery rated 400mAh 1.2V for 2 hours.
-
-![Sys1](Image/43.png)
-
-### Emu48 39/48 Saturn Emulator
-
-This application runs the firmware of HP39/48 calculators by running a Saturn emulator. Right now it only supports loading the HP 39g firmware, leaving quitting the emulator and saving user data unfinished. Optimizations are also not applied yet, so expect a slow speed.
-
-Usage: Put `rom.g39` (1MB) to the root directory of the calculator's internal storage, then start `Emu48` from the main menu.
-
-Reboot: `ON + F6`
-
-Shut down: `ON + F3`
-
-![Sys1](Image/44.png)
-
-![Sys1](Image/45.png)
-
-## Uninstalling ExistOS and Flashing Back to the HP Firmware
-
-You need to erase the whole flash before flashing back to the HP Firmware, otherwise you'll get stuck at the formatting progress when using the official update tool.
-
-How to erase the whole flash:  
-After flashing OSLoader or while ExistOS is running, press `ON`+`F5` to enter the maintenance menu, and then press `F2` to erase the flash. ___This operation cannot be undone.___ When the screen shows "Flash Cleared", connect the calculator to a computer and launch the official update tool under 7 / XP to flash your calculator back to the HP firmware.
-
-## Third-party App Developing
-
-ExistOS APP Demo Repo:
-
-https://github.com/ExistOS-Team/ExistOS-App-demo
-
-## Code Submission Standard
-
-**If you want to contribute to this project, please follow the standards below**
-
-1. Variable
-
-    * Variables are named using lower camel case. For example, `windowHeight`
-    * Function parameter naming is the same as variable.
-    * Don't name using a single letter except for temporary or loop variable. 
-    * It is prefered to add some meaningful prefix. For example, `p` means pointer.
-    * Don't define variable and pointer at the same time on one line, such as `char *p, q;`
-
-2. Function
-
-    * Functions are named using underline. For example, `get_window_width`。
-    * Function names should follow the Verb - object relationship.
-    * It is prefered to add some meaningful prefix. For example, `is` means the type of return value is bool.
-    * Short function can be defined as inline, function parameters and return values should be pointer instead of variable.
-    * Avoid using recursion, consider refactoring to cycling.
-
-3. Constant, macro and hardware-related
-
-    * Constants and macros are named using underline to divide upper-case letters. For example, `MAX_WIDTH`。
-
-4. Custom type
-
-    * Custom type names are named using underline (tentative).
-    * Must use typedef to define a custom type before using struct to define non-single-instance object.
-
-5. Operator and other symbol
-
-    * Unary operators should appress the variable, such as `c++`, `*p`.
-    * Binary operators shold have spaces on both sides, such as `i == 1`, `a += 3`, except for `->`
-    * Ternary are the same as binary, such as `isLeft ? 1 : 0`.
-    * commas should be followed by a space.
-    * Parentheses should be added appropriately where it is not easy to understand.
-
-6. Pseudo-class
-
-    If object-oriented is necessary, you can consider using `typedef struct` as pseudo-class.
-
-    * Pseudo classes should be named by the upper camel case (Pascal) name.
-
-    * For properties inside the class, its name is the same as the general variable.
-
-    * Pseudo-class methods are not saved in pseudo-classes, but are global functions. Methods should be named using underline.
-
-      * Normal method should be named as `ClassName_method_name`, the first parameter should always be a pointer to the instance and be named `this` (even unnecessary).
-
-      * Static method should be named as`ClassName_static_method_name`。
-      * General method named `ClassName_initializer` should be called right after an instance is defined.
-
-7. Coding
-
-    7.1
-
-    ```c
-    if (a == 1) {                          // There should be spaces between keywords and brackets, and spaces between brackets and curly brackets
-        // code here
-    }else{                                 // Use Java style
-        // code here
-    }
-    if (b == 1) return;                    // When there is only one sentence of code in the block, you can leave a blank space without curly braces
-    ```
-
-    7.2
-
-    ```c
-    while (true)
-        ;                                  // When using empty loops, you should wrap the semicolon and indent it
-    ```
-    7.3
-
-    ​	(a) The loop variable of a general for loop is defined in the for loop:
-
-    ```c
-        for (int i = 0; i < l; i++) {
-            // code here
-        }
-    ```
-
-    ​	(b) In cases where circular variables are used externally, an initial value should also be given here:
-
-    ```c
-        int i;
-        for (i = 0; i < l; i++) {
-                // code here
-        }
-        return i;
-    ```
-
-    ​	(c) Do not leave any of the three of for loops empty: ` for ( ; ; ) `, otherwise use the while loop.
-
-    7.4 Don't use assignment where a sentence needs to be judged, such as `if (a = 1), (a = 1) ? a : 0 `.
-
-    7.5 The goto statement should be avoided as much as possible.
-
-    7.6 Switch should be used more than else if.In a switch statement, it is best to have a break/return statement in each case, except when multiple cases share exactly the same piece of code.Care should be taken when using switch traversal and it is best to comment on it.
-
-For VSCode users, `clang-format` extension is available to format the code conveniently.
-
-## Contributors
-
-<a href = "https://github.com/ExistOS-Team/ExistOS-For-HP39GII/graphs/contributors">
-  <img src = "https://contrib.rocks/image?repo=ExistOS-Team/ExistOS-For-HP39GII"/>
-</a>
-
-Special thanks to:
-- [parisseb](https://github.com/parisseb)
-
-## License
-
-[GPL-3.0](./LICENSE)
+### Acknowledgments
+- **Upstream**: [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) contributors
+- **Libraries & Tools**: [Giac / Xcas](http://www-fourier.ujf-grenoble.fr/~parisse/giac.html) ([parisseb](https://github.com/parisseb)), [FreeRTOS](https://github.com/FreeRTOS/FreeRTOS), [TinyUSB](https://github.com/hathach/tinyusb), [FatFs](http://elm-chan.org/fsw/ff/00index_e.html), [dhara](https://github.com/dlbeer/dhara), [MiniLZO](https://www.oberhumer.com/opensource/lzo/), [TLSF](http://www.gii.upv.es/tlsf/), [GMP](https://gmplib.org/), [LibTomMath](https://github.com/libtom/libtommath), and [edb-unix](https://github.com/ExistOS-Team/edb-unix) ([yuuki410](https://github.com/yuuki410))
+- **AI-Assisted Engineering Disclosure**: Architecture overhaul, security hardening, cross-review, unit tests, and hardware verification documentation were developed collaboratively with **Gemini + GPT**.
