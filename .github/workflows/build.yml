@@ -34,7 +34,7 @@ jobs:
           sudo apt-get install -y build-essential cmake make pkg-config libcrypto++-dev libusb-1.0-0-dev
 
       - name: Run host regression tests
-        run: ASAN_OPTIONS=detect_leaks=1 tests/run.sh
+        run: setarch "$(uname -m)" -R tests/run.sh
 
       - name: Build host tools (sbtools, sysigner, edb)
         run: |
