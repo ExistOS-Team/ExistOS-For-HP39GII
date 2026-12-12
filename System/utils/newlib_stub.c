@@ -63,15 +63,6 @@ void *_sbrk_r(struct _reent *pReent, ptrdiff_t incr) {
     uintptr_t onchip_limit = (uintptr_t)RAM_BASE + (uintptr_t)OnChipMemorySize;
     uintptr_t swap_limit = onchip_limit + (uintptr_t)SwapMemorySize;
 
-    /* Never exceed OSLoader's 3 MB VM_RAM ceiling (0x02000000..0x02300000) */
-    uintptr_t vm_ram_ceiling = (uintptr_t)RAM_BASE + (uintptr_t)ll_mem_swap_size();
-    if (vm_ram_ceiling < onchip_limit) {
-        vm_ram_ceiling = onchip_limit;
-    }
-    if (swap_limit > vm_ram_ceiling) {
-        swap_limit = vm_ram_ceiling;
-    }
-
     if (heap == NULL) {
         heap = (uint8_t *)heap_base;
     }
@@ -99,12 +90,18 @@ void *_sbrk_r(struct _reent *pReent, ptrdiff_t incr) {
 
     uintptr_t inc = (uintptr_t)incr;
 
-    if (cur_heap_loc == 0) {
-        if (cur <= onchip_limit && inc <= (onchip_limit - cur)) {
-            heap = (uint8_t *)(cur + inc);
-            return (void *)prev_heap;
-        }
+    if (cur_heap_loc == 0 && cur <= onchip_limit && inc <= (onchip_limit - cur)) {
+        heap = (uint8_t *)(cur + inc);
+        return (void *)prev_heap;
+    }
 
+    /* Query the loader only when crossing into or growing the swap heap.
+     * Normal on-chip growth, shrink and sbrk(0) need no SVC. */
+    uintptr_t ceiling = (uintptr_t)RAM_BASE + (uintptr_t)ll_mem_swap_size();
+    if (ceiling < onchip_limit) ceiling = onchip_limit;
+    if (swap_limit > ceiling) swap_limit = ceiling;
+
+    if (cur_heap_loc == 0) {
         if (MemorySwapEnable && (swap_limit > onchip_limit) && (inc <= (swap_limit - onchip_limit))) {
             prev_heap = (uint8_t *)onchip_limit;
             heap = (uint8_t *)(onchip_limit + inc);

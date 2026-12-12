@@ -1,6 +1,7 @@
 #include "CalcApp.h"
 #include "CalcCatalog.h"
 #include "CalcEngine.h"
+#include "CalcHistory.h"
 #include "CalcPretty.h"
 
 #include "FreeRTOS.h"
@@ -37,9 +38,10 @@ namespace {
 static const int CALC_HIST_MAX            = 20;
 static const int CALC_HIST_VISIBLE        = 3;
 static const size_t CALC_HIST_EXPR_MAX    = CALC_EXPR_MAX;
-static const size_t CALC_HIST_RES_MAX     = 192U;
-static const size_t CALC_HIST_LINE_MAX    = CALC_HIST_EXPR_MAX + CALC_HIST_RES_MAX +
-                                           CALC_CONVERSION_MAX + 2U;
+static const size_t CALC_HIST_RES_MAX     = CALC_OUT_MAX;
+/* E, two tabs, 191 input bytes, 255 result bytes, newline. With an
+ * alternate the two shorter strings and their separator fit in 255 bytes. */
+static const size_t CALC_HIST_LINE_MAX    = CALC_HIST_EXPR_MAX + CALC_HIST_RES_MAX + 2U;
 static const size_t CALC_HIST_FILE_MAX    = CALC_HIST_MAX * CALC_HIST_LINE_MAX + 1U;
 static const CalcStoragePaths CALC_HIST_FILES = {
     "/calc_history.txt", "/calc_history.bak", "/calc_history.tmp"
@@ -212,10 +214,8 @@ struct CalcHistCardLayout {
     CalcPrettyBounds rb;
 };
 
-struct CalcHistEntry {
+struct CalcHistEntry : CalcHistoryText {
     char expr[CALC_HIST_EXPR_MAX];
-    char result[CALC_HIST_RES_MAX];
-    char alternate[CALC_CONVERSION_MAX];
     bool is_error;
     bool is_approx;
     bool layout_valid;
@@ -243,7 +243,7 @@ struct CalcState {
     int shift; /* 0 = off, 1 = one-shot shift */
     int alpha; /* 0 = off, 1 = A..Z, 2 = a..z */
 
-    CalcHistEntry hist[CALC_HIST_MAX];
+    CalcHistory<CalcHistEntry, CALC_HIST_MAX> hist;
     int hist_count;
     int hist_focus;   /* -1 = editor focused, 0..hist_count-1 = browsing */
     int hist_scroll;  /* first visible history index */
@@ -295,7 +295,8 @@ struct CalcState {
     uint8_t plot_compile_queue;
     bool plot_autofit_queued;
     bool plot_trace_mode;
-    int plot_trace_fn; /* 0 = f1, 1 = f2 */
+    int plot_trace_fn;     /* 0 = f1, 1 = f2 */
+    int plot_trace_branch; /* branch selector on multi-valued implicit plots */
     bool plot_editing_fx;
     int plot_edit_slot; /* 0 = f1, 1 = f2 */
     char plot_other_draft[CALC_EXPR_MAX];
@@ -307,7 +308,6 @@ struct CalcState {
     double plot_y_max;
     int trace_px;
     CalcPlotData plot_data[CALC_PLOT_SLOTS];
-    CalcPlotData tmp_plot;
 
     /* NUM Value Table state */
     double table_x0;
@@ -394,7 +394,6 @@ struct CalcState {
           exit_code(CALC_EXIT_HOME),
           running(true),
           dirty_mask(CALC_DIRTY_FULL) {
-        memset(hist, 0, sizeof(hist));
         memset(&editor, 0, sizeof(editor));
         memset(&plot_edit, 0, sizeof(plot_edit));
         memset(pending_expr, 0, sizeof(pending_expr));
@@ -405,7 +404,6 @@ struct CalcState {
         memset(&pretty_bounds, 0, sizeof(pretty_bounds));
         memset(plot_expr, 0, sizeof(plot_expr));
         memset(plot_data, 0, sizeof(plot_data));
-        memset(&tmp_plot, 0, sizeof(tmp_plot));
         memset(toast_msg, 0, sizeof(toast_msg));
         memset(scratch, 0, sizeof(scratch));
         strncpy(plot_expr[0], "sin(x)", sizeof(plot_expr[0]) - 1U);
@@ -536,31 +534,20 @@ static void editorSetText(CalcEditor *ed, const char *text, int vis_chars) {
 
 static bool editorInsert(CalcEditor *ed, const char *text, int cursor_back, int vis_chars) {
     if (ed == NULL || text == NULL) return false;
-    int tlen = (int)strlen(text);
-    if (tlen <= 0) return false;
-
-    int cap = (int)sizeof(ed->buf) - 1;
-    int avail = cap - ed->len;
-    if (avail <= 0) return false;
-    if (tlen > avail) {
-        tlen = avail;
-        cursor_back = 0;
-    }
-
-    if (ed->cursor < 0) ed->cursor = 0;
-    if (ed->cursor > ed->len) ed->cursor = ed->len;
-
-    memmove(&ed->buf[ed->cursor + tlen], &ed->buf[ed->cursor], (size_t)(ed->len - ed->cursor + 1));
-    memcpy(&ed->buf[ed->cursor], text, (size_t)tlen);
-    ed->len += tlen;
-    ed->buf[ed->len] = '\0';
-
-    int new_cur = ed->cursor + tlen - cursor_back;
-    if (new_cur < 0) new_cur = 0;
-    if (new_cur > ed->len) new_cur = ed->len;
-    ed->cursor = new_cur;
+    if (!insertCalcText(ed->buf, sizeof(ed->buf), ed->len, ed->cursor, text, cursor_back))
+        return false;
     editorUpdateScroll(ed, vis_chars);
     return true;
+}
+
+static bool insertEditorResult(CalcState *st, const char *text) {
+    if (editorInsert(&st->editor, text, 0, CALC_ED_VIS_CHARS)) return true;
+    if (st->popup == POPUP_PRETTY) {
+        st->popup = POPUP_NONE;
+        st->dirty_mask = CALC_DIRTY_FULL;
+    }
+    setToast(st, "Result too long for editor");
+    return false;
 }
 
 static bool editorBackspace(CalcEditor *ed, int vis_chars) {
@@ -606,15 +593,17 @@ static void histAppend(CalcState *st, const char *expr, const char *res,
                        const char *alternate, bool is_error, bool is_approx) {
     if (st == NULL || expr == NULL || res == NULL) return;
     if (st->hist_count >= CALC_HIST_MAX) {
-        memmove(&st->hist[0], &st->hist[1],
-                (size_t)(CALC_HIST_MAX - 1) * sizeof(CalcHistEntry));
+        st->hist.erase(0, CALC_HIST_MAX);
+        if (st->popup == POPUP_PRETTY && st->pretty_hist_idx > 0) --st->pretty_hist_idx;
         st->hist_count = CALC_HIST_MAX - 1;
         if (st->hist_focus > 0) st->hist_focus--;
     }
     CalcHistEntry *e = &st->hist[st->hist_count++];
     copyStrSafe(e->expr, sizeof(e->expr), expr);
-    copyStrSafe(e->result, sizeof(e->result), res);
-    copyStrSafe(e->alternate, sizeof(e->alternate), alternate);
+    if (!e->setResult(res, alternate)) {
+        e->setResult("Result too large", NULL);
+        is_error = true;
+    }
     e->is_error = is_error;
     e->is_approx = is_approx;
     e->layout_valid = false;
@@ -706,12 +695,13 @@ static void loadHistory(CalcState *st) {
         size_t line_len = 0U;
         bool overflow = false;
 
-        while (total_read < CALC_HIST_FILE_MAX) {
-            UINT to_read = (UINT)((CALC_HIST_FILE_MAX - total_read < 256U)
-                                      ? (CALC_HIST_FILE_MAX - total_read)
+        const FSIZE_t payload = f_size(fp) - f_tell(fp);
+        while (payload <= CALC_HIST_FILE_MAX && total_read < payload) {
+            UINT to_read = (UINT)((payload - total_read < 256U)
+                                      ? (payload - total_read)
                                       : 256U);
             UINT br = 0U;
-            if (f_read(fp, chunk, to_read, &br) != FR_OK || br == 0U) {
+            if (f_read(fp, chunk, to_read, &br) != FR_OK || br != to_read) {
                 break;
             }
             total_read += br;
@@ -733,7 +723,10 @@ static void loadHistory(CalcState *st) {
                 }
             }
         }
-        if (!overflow && line_len > 0U) {
+        if (total_read != payload) {
+            st->hist_count = 0;
+            setToast(st, "History read failed");
+        } else if (!overflow && line_len > 0U) {
             line[line_len] = '\0';
             parseHistoryLine(st, line);
         }
@@ -770,14 +763,15 @@ static void saveHistory(CalcState *st) {
         char clean_a[CALC_CONVERSION_MAX];
         sanitizeField(clean_e, sizeof(clean_e), e->expr);
         sanitizeField(clean_r, sizeof(clean_r), e->result);
-        sanitizeField(clean_a, sizeof(clean_a), e->alternate);
+        sanitizeField(clean_a, sizeof(clean_a), e->alternate());
 
         char flag = e->is_error ? '!' : (e->is_approx ? 'A' : 'E');
         int n = snprintf(buf + pos, CALC_HIST_FILE_MAX - pos, "%c\t%s\t%s%s%s\n",
                          flag, clean_e, clean_r, clean_a[0] ? "\t" : "", clean_a);
-        if (n <= 0) continue;
-        if (pos + (size_t)n >= CALC_HIST_FILE_MAX) {
-            break;
+        if (n <= 0 || pos + (size_t)n >= CALC_HIST_FILE_MAX) {
+            free(buf);
+            free(fp);
+            return;
         }
         pos += (size_t)n;
     }
@@ -829,13 +823,14 @@ static void applySquareYRange(CalcState *st, double center_y) {
 }
 
 static void ensureSquareCurveVisible(CalcState *st) {
-    if (st == NULL || !st->plot_data[0].valid || st->plot_data[0].count <= 0) return;
+    if (st == NULL || !st->plot_data[0].valid) return;
     const CalcPlotData &d = st->plot_data[0];
+    if (d.is_implicit || d.count <= 0) return;
     double raw_min = 1e30, raw_max = -1e30;
     bool any_visible = false;
     bool any_finite = false;
     for (int i = 0; i < d.count; i++) {
-        double y = (double)d.y[i];
+        double y = (double)d.samples.y[i];
         if (!isfinite(y)) continue;
         any_finite = true;
         if (y >= st->plot_y_min && y <= st->plot_y_max) {
@@ -879,9 +874,19 @@ static void startQueuedPlotCompile(CalcState *st) {
             st->plot_compile_queue &= (uint8_t)~bit;
             continue;
         }
+        // The slot is invalidated on every edit and CAS reset. Reuse only
+        // the program of a previously accepted result at the same angle mode.
+        const bool reuse = st->plot_data[slot].used_fast_rpn &&
+                           st->plot_deg_compiled[slot] == st->deg_mode &&
+                           st->engine.isImplicitPlot(slot) && st->engine.hasFastPlot(slot);
         if (!st->engine.beginPlotCompile(st->plot_expr[slot], st->deg_mode,
-                                         st->plot_x_min, st->plot_x_max, PLOT_W, slot)) return;
+                                         st->plot_x_min, st->plot_x_max,
+                                         st->plot_y_min, st->plot_y_max,
+                                         PLOT_W, slot, reuse)) return;
         st->plot_compile_queue &= (uint8_t)~bit;
+        // A new compilation replaces the engine slot before the UI accepts
+        // its result. A cancelled or superseded job must not revive old metadata.
+        if (!reuse) st->plot_data[slot].used_fast_rpn = false;
         st->plot_pending = true;
         st->plot_pending_slot = slot;
         st->plot_pending_revision = st->plot_revision[slot];
@@ -895,9 +900,16 @@ static void startQueuedPlotCompile(CalcState *st) {
 
 static bool plotSamplesMatchView(const CalcState *st, int slot) {
     const CalcPlotData &data = st->plot_data[slot];
-    return st->plot_active[slot] && data.valid &&
-           st->plot_deg_compiled[slot] == st->deg_mode && !plotSlotPending(st, slot) &&
-           data.x_min == st->plot_x_min && data.x_max == st->plot_x_max;
+    if (!st->plot_active[slot] || !data.valid ||
+        st->plot_deg_compiled[slot] != st->deg_mode || plotSlotPending(st, slot) ||
+        data.x_min != st->plot_x_min || data.x_max != st->plot_x_max) {
+        return false;
+    }
+    if (data.is_implicit &&
+        (data.y_min != st->plot_y_min || data.y_max != st->plot_y_max)) {
+        return false;
+    }
+    return true;
 }
 
 static bool plotRpnReady(const CalcState *st, int slot) {
@@ -913,23 +925,44 @@ static void invalidatePlotSlot(CalcState *st, int slot) {
     st->plot_data[slot].err_msg[0] = '\0';
 }
 
+static bool anyPlotImplicit(const CalcState *st) {
+    if (st == NULL) return false;
+    for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
+        if (st->plot_active[s] && (st->plot_data[s].is_implicit || st->engine.isImplicitPlot(s))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void evalSlotFromRpnOrQueue(CalcState *st, int slot, bool autofit_y) {
+    if (plotRpnReady(st, slot) && !st->engine.isImplicitPlot(slot)) {
+        st->engine.evalPlotFast(st->plot_x_min, st->plot_x_max,
+                                PLOT_W, st->deg_mode, &st->plot_data[slot], slot);
+    } else {
+        queuePlotCompile(st, slot, autofit_y);
+    }
+}
+
 static void resamplePlot(CalcState *st, bool autofit_y) {
     if (st == NULL) return;
     for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
         if (!st->plot_active[s] || plotSamplesMatchView(st, s)) continue;
-        if (plotRpnReady(st, s)) {
-            st->engine.evalPlotFast(st->plot_x_min, st->plot_x_max,
-                                    PLOT_W, st->deg_mode, &st->plot_data[s], s);
-        } else {
-            queuePlotCompile(st, s, autofit_y);
-        }
+        evalSlotFromRpnOrQueue(st, s, autofit_y);
     }
     if (plotSamplesMatchView(st, 0)) {
         if (autofit_y) {
             applyAutoYRange(st, st->plot_data[0].y_min_auto, st->plot_data[0].y_max_auto);
+            for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
+                if (st->plot_active[s] && st->plot_data[s].is_implicit && !plotSamplesMatchView(st, s)) {
+                    evalSlotFromRpnOrQueue(st, s, false);
+                }
+            }
         } else if (st->plot_autocenter_pending && !st->plot_y_fitted) {
             ensureSquareCurveVisible(st);
             st->plot_autocenter_pending = false;
+            if (st->plot_active[1] && st->plot_data[1].is_implicit &&
+                !plotSamplesMatchView(st, 1)) queuePlotCompile(st, 1, false);
         }
     }
     startQueuedPlotCompile(st);
@@ -955,15 +988,92 @@ static bool plotEvalAtX(const CalcState *st, int slot, double x, double *y_out) 
         !(x >= data.x_min && x <= data.x_max)) return false;
     double pos = (x - data.x_min) / (data.x_max - data.x_min) * (data.count - 1);
     int idx = (int)pos;
-    double y = data.y[idx];
+    double y = data.samples.y[idx];
     if (!isfinite(y)) return false;
 
     if (idx < data.count - 1 && pos != idx) {
-        double next = data.y[idx + 1];
+        double next = data.samples.y[idx + 1];
         if (!isfinite(next)) return false;
         y += (pos - idx) * (next - y);
     }
     *y_out = y;
+    return true;
+}
+
+static bool plotGetImplicitTraceY(const CalcState *st, int slot, int px,
+                                    double x, double *y_out) {
+    const CalcPlotData &data = st->plot_data[slot];
+    if (!plotSamplesMatchView(st, slot) || !data.is_implicit || (unsigned)px >= CALC_PLOT_IMPL_W) {
+        return false;
+    }
+
+    const uint8_t *bits = data.implicit_bits;
+    double run_mid_py[12];
+    int run_cnt = 0;
+    int py = 0;
+    while (py < CALC_PLOT_IMPL_H && run_cnt < 12) {
+        while (py < CALC_PLOT_IMPL_H && !calcPlotImplTestBit(bits, px, py)) {
+            py++;
+        }
+        if (py >= CALC_PLOT_IMPL_H) break;
+        int start_py = py;
+        while (py < CALC_PLOT_IMPL_H && calcPlotImplTestBit(bits, px, py)) {
+            py++;
+        }
+        run_mid_py[run_cnt++] = 0.5 * (double)(start_py + py - 1);
+    }
+
+    if (run_cnt == 0) return false;
+    int idx = st->plot_trace_branch % run_cnt;
+    if (idx < 0) idx += run_cnt;
+
+    double y_span = st->plot_y_max - st->plot_y_min;
+    if (!(y_span > 0.0)) return false;
+    double dy_px = y_span / (double)(CALC_PLOT_IMPL_H - 1);
+    double y_center = st->plot_y_max - run_mid_py[idx] * dy_px;
+
+    if (plotRpnReady(st, slot) && st->engine.isImplicitPlot(slot)) {
+        double y0 = y_center - 2.0 * dy_px;
+        double y1 = y_center + 2.0 * dy_px;
+        const int steps = 16;
+        double step = (y1 - y0) / (double)steps;
+        double prev_y = y0, prev_f = 0.0;
+        bool prev_ok = false;
+        double best_y = y_center, best_abs_f = 1e300;
+        for (int s = 0; s <= steps; s++) {
+            double cy = y0 + step * (double)s;
+            double cf = 0.0;
+            if (!st->engine.evalImplicitPointFast(x, cy, st->deg_mode, &cf, slot)) {
+                prev_ok = false;
+                continue;
+            }
+            if (fabs(cf) < best_abs_f) {
+                best_abs_f = fabs(cf);
+                best_y = cy;
+            }
+            if (prev_ok && (cf == 0.0 || (cf < 0.0) != (prev_f < 0.0))) {
+                double a = prev_y, fa = prev_f;
+                double b = cy;
+                for (int it = 0; it < 16; it++) {
+                    double m = 0.5 * (a + b);
+                    double fm = 0.0;
+                    if (!st->engine.evalImplicitPointFast(x, m, st->deg_mode, &fm, slot)) break;
+                    if (fm == 0.0) { a = b = m; break; }
+                    if ((fa < 0.0) != (fm < 0.0)) { b = m; }
+                    else { a = m; fa = fm; }
+                }
+                *y_out = 0.5 * (a + b);
+                return true;
+            }
+            prev_y = cy;
+            prev_f = cf;
+            prev_ok = true;
+        }
+        *y_out = best_y;
+        return true;
+    }
+
+    *y_out = y_center;
     return true;
 }
 
@@ -973,7 +1083,11 @@ static bool plotGetTracePoint(const CalcState *st, double *x_out, double *y_out)
 
     int fn = (st->plot_trace_fn == 1 && st->plot_active[1]) ? 1 : 0;
     double y = NAN;
-    if (!plotEvalAtX(st, fn, x, &y)) {
+    if (st->plot_data[fn].is_implicit) {
+        if (!plotGetImplicitTraceY(st, fn, st->trace_px, x, &y)) {
+            y = NAN;
+        }
+    } else if (!plotEvalAtX(st, fn, x, &y)) {
         y = NAN;
     }
     if (y_out != NULL) *y_out = y;
@@ -1010,9 +1124,11 @@ static void runPlotAnalysis(CalcState *st, int action) {
         if (st->plot_pending || st->plot_compile_queue != 0U || st->engine.isBusy()) {
             setToast(st, "Wait for calculation");
         } else if (!st->plot_active[0] || !st->plot_data[0].valid) {
-            setToast(st, "Set f1(x) first");
+            setToast(st, "Set f1 first");
         } else if (intersection && (!st->plot_active[1] || !st->plot_data[1].valid)) {
-            setToast(st, "Set f2(x) via [F5] first");
+            setToast(st, "Set f2 via [F5] first");
+        } else if (intersection && (st->plot_data[0].is_implicit || st->plot_data[1].is_implicit)) {
+            setToast(st, "Use explicit y=f(x)");
         } else if (st->plot_deg_compiled[0] != st->deg_mode ||
                    (intersection && st->plot_deg_compiled[1] != st->deg_mode)) {
             setToast(st, "Wait for plot");
@@ -1024,6 +1140,12 @@ static void runPlotAnalysis(CalcState *st, int action) {
                 setToast(st, "CAS unavailable");
             }
         }
+        st->dirty_mask = CALC_DIRTY_FULL;
+        return;
+    }
+
+    if (st->plot_data[0].is_implicit || st->engine.isImplicitPlot(0)) {
+        setToast(st, "Use explicit y=f(x)");
         st->dirty_mask = CALC_DIRTY_FULL;
         return;
     }
@@ -1218,6 +1340,12 @@ drawPoleBranch(UI_Display *disp, const CalcEngine &engine, int slot, bool deg_mo
     }
 }
 
+static bool containsPlotVar(const char *s) {
+    if (s == NULL) return false;
+    return strchr(s, 'x') != NULL || strchr(s, 'X') != NULL ||
+           strchr(s, 'y') != NULL || strchr(s, 'Y') != NULL;
+}
+
 static void enterPlotMode(CalcState *st) {
     if (st == NULL) return;
     st->popup = POPUP_NONE;
@@ -1225,26 +1353,28 @@ static void enterPlotMode(CalcState *st) {
     st->mode = MODE_PLOT;
     st->plot_editing_fx = false;
     st->plot_trace_mode = true;
+    st->plot_trace_branch = 0;
 
     bool expr_changed = false;
-    /* If user typed an expression in Calc editor, offer to plot it immediately;
-     * otherwise auto-pick the most recent history expression/result containing 'x'. */
+    /* If user typed an expression or general equation in Calc editor, plot it immediately;
+     * otherwise auto-pick the most recent history expression/result containing 'x' or 'y'. */
     const char *candidate = NULL;
     if (st->editor.len > 0) {
         const char *s = st->editor.buf;
         while (*s == ' ') s++;
-        if (*s != '\0' && strchr(s, '=') == NULL) {
+        if (*s != '\0' && strstr(s, ":=") == NULL && strchr(s, '[') == NULL) {
             candidate = s;
         }
     } else if (st->hist_count > 0) {
         const CalcHistEntry &last = st->hist[st->hist_count - 1];
         if (!last.is_error && last.result[0] != '\0' &&
-            (strchr(last.result, 'x') != NULL || strchr(last.result, 'X') != NULL) &&
-            strchr(last.result, '=') == NULL && strchr(last.result, '[') == NULL) {
+            strlen(last.result) < CALC_EXPR_MAX && containsPlotVar(last.result) &&
+            strstr(last.result, ":=") == NULL && strchr(last.result, '[') == NULL) {
             candidate = last.result;
         } else if (!last.is_error && last.expr[0] != '\0' &&
-                   (strchr(last.expr, 'x') != NULL || strchr(last.expr, 'X') != NULL) &&
-                   strchr(last.expr, '=') == NULL) {
+                   containsPlotVar(last.expr) &&
+                   strstr(last.expr, ":=") == NULL && strchr(last.expr, '[') == NULL &&
+                   strchr(last.expr, ',') == NULL) {
             candidate = last.expr;
         }
     }
@@ -1348,17 +1478,12 @@ static void handleToggleSD(CalcState *st) {
     }
 
     CalcHistEntry &entry = st->hist[idx];
-    if (entry.is_error || entry.alternate[0] == '\0' ||
-        strlen(entry.result) >= sizeof(entry.alternate)) {
+    if (entry.is_error || !entry.toggle()) {
         setToast(st, "No saved conversion");
         st->dirty_mask |= CALC_DIRTY_HIST;
         return;
     }
 
-    char previous[CALC_CONVERSION_MAX];
-    copyStrSafe(previous, sizeof(previous), entry.result);
-    copyStrSafe(entry.result, sizeof(entry.result), entry.alternate);
-    copyStrSafe(entry.alternate, sizeof(entry.alternate), previous);
     entry.is_approx = !entry.is_approx;
     entry.layout_valid = false;
     entry.layout_inner_w = 0;
@@ -1523,7 +1648,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st) {
         int info_w = rx - info_x - 3;
         if (info_w > 12) {
             if (st->plot_editing_fx) {
-                snprintf(st->scratch, sizeof(st->scratch), "Edit f%d(x)", st->plot_edit_slot + 1);
+                snprintf(st->scratch, sizeof(st->scratch), "Edit f%d", st->plot_edit_slot + 1);
                 disp->draw_text_clipped(info_x, 3, info_w, 8, UI_COL_PILL_BG, -1, st->scratch);
             } else if (st->plot_trace_mode) {
                 double tx = 0.0, ty = NAN;
@@ -1573,8 +1698,8 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st) {
         } else if (st->plot_editing_fx) {
             labels[0] = (st->plot_edit_slot == 0) ? "->f2" : "->f1";
             labels[1] = "Clr";
-            labels[2] = "x";
-            labels[3] = "^";
+            labels[2] = "y";
+            labels[3] = "=";
             labels[4] = L("Plot", "\xBB\xE6\xCD\xBC");
             labels[5] = L("Back", "\xB7\xB5\xBB\xD8");
             active_idx = 4;
@@ -1712,7 +1837,20 @@ static void measureHistCard(CalcHistEntry *e, int inner_w, CalcHistCardLayout *o
     out->top_h = 10;
     out->res_h = 13;
 
-    if (calcPrettyHasRichMath(e->expr) &&
+    if (!e->is_error && calcPrettyHasRichMath(e->result)) {
+        if (calcPrettyMeasure(e->result, false, &out->rb) && out->rb.ok && out->rb.height <= 38) {
+            out->res_is_2d = true;
+            out->res_small = false;
+        } else if (calcPrettyMeasure(e->result, true, &out->rb) && out->rb.ok) {
+            out->res_is_2d = true;
+            out->res_small = true;
+        }
+    }
+
+    /* For tall 2D outputs (e.g. 3x3/4x4 matrices), keep top input compact 1-line text
+     * so maximum vertical room inside the 77px history area goes to the matrix itself. */
+    bool tall_result = out->res_is_2d && out->rb.height > 34;
+    if (!tall_result && calcPrettyHasRichMath(e->expr) &&
         calcPrettyMeasure(e->expr, true, &out->eb) &&
         out->eb.ok && out->eb.height <= 26 && out->eb.width <= inner_w - 8) {
         out->top_is_2d = true;
@@ -1720,27 +1858,19 @@ static void measureHistCard(CalcHistEntry *e, int inner_w, CalcHistCardLayout *o
         if (out->top_h < 10) out->top_h = 10;
     }
 
-    if (!e->is_error && calcPrettyHasRichMath(e->result)) {
-        if (calcPrettyMeasure(e->result, false, &out->rb) && out->rb.ok && out->rb.height <= 38) {
-            out->res_is_2d = true;
-            out->res_small = false;
-            out->res_h = out->rb.height + 2;
-            if (out->res_h < 13) out->res_h = 13;
-            out->res_clipped = (out->rb.width > inner_w - 14);
-        } else if (calcPrettyMeasure(e->result, true, &out->rb) && out->rb.ok) {
-            out->res_is_2d = true;
-            out->res_small = true;
-            int h = out->rb.height + 2;
-            if (h < 13) h = 13;
-            if (h > 44) h = 44;
-            out->res_h = h;
-            out->res_clipped = (out->rb.height > 44 || out->rb.width > inner_w - 14);
-        }
+    if (out->res_is_2d) {
+        int max_res_h = 77 - out->top_h - 4;
+        if (max_res_h < 13) max_res_h = 13;
+        int h = out->rb.height + 2;
+        if (h < 13) h = 13;
+        if (h > max_res_h) h = max_res_h;
+        out->res_h = h;
+        out->res_clipped = (out->rb.height + 2 > max_res_h || out->rb.width > inner_w - 14);
     }
 
     int ch = out->top_h + out->res_h + 4;
     if (ch < 25) ch = 25;
-    if (ch > 74) ch = 74;
+    if (ch > 77) ch = 77;
     out->card_h = ch;
 
     e->layout = *out;
@@ -1987,6 +2117,10 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st) {
                             disp->draw_char_ascii(card_x + card_w - 7, res_y + lay.res_h / 2 - 4, '>', 8, UI_COL_MUTED, UI_COL_SURFACE);
                         }
                     }
+                }
+                if (lay.rb.height + 2 > lay.res_h) {
+                    disp->draw_char_ascii(card_x + card_w - 7, res_y + lay.res_h - 8, 'v', 8, UI_COL_MUTED,
+                                          focused ? UI_COL_SURFACE : UI_COL_WHITE);
                 }
             } else {
                 drawHistPlainResult(disp, st, *e, focused, card_x, card_w, res_y);
@@ -2363,14 +2497,50 @@ drawPlotCanvas(UI_Display *disp, CalcState *st) {
 
         /* Function curves: f2 (dashed muted) drawn under f1 (solid 2px black) */
         for (int pass = 1; pass >= 0; pass--) {
-            if (!plotSamplesMatchView(st, pass) || st->plot_data[pass].count <= 0) {
+            if (!plotSamplesMatchView(st, pass)) {
                 continue;
             }
             const CalcPlotData &pdata = st->plot_data[pass];
-            int cnt = pdata.count;
-            if (cnt > PLOT_W) cnt = PLOT_W;
             uint8_t col = (pass == 0) ? UI_COL_BLACK : UI_COL_MUTED;
             bool thick = (pass == 0);
+
+            if (pdata.is_implicit) {
+                const int stride = CALC_PLOT_IMPL_W / 8;
+                for (int py = 0; py < CALC_PLOT_IMPL_H; py++) {
+                    const uint8_t *row = pdata.implicit_bits + py * stride;
+                    for (int w = 0; w < (CALC_PLOT_IMPL_W / 32); w++) {
+                        uint32_t mask;
+                        memcpy(&mask, row + w * sizeof(mask), sizeof(mask));
+                        if (mask == 0U) continue;
+                        int base_x = w * 32;
+                        while (mask != 0U) {
+                            int b = __builtin_ctz(mask);
+                            mask &= (mask - 1U);
+                            int px = base_x + b;
+                            int scr_x = PLOT_X0 + px;
+                            int scr_y = PLOT_Y0 + py;
+                            disp->draw_point((uint32_t)scr_x, (uint32_t)scr_y, col);
+                            if (thick) {
+                                if (calcPlotImplTestBit(pdata.implicit_bits, px + 1, py) ||
+                                    calcPlotImplTestBit(pdata.implicit_bits, px - 1, py)) {
+                                    int ny = (py + 1 < CALC_PLOT_IMPL_H) ? (scr_y + 1) : (scr_y - 1);
+                                    disp->draw_point((uint32_t)scr_x, (uint32_t)ny, col);
+                                } else {
+                                    int nx = (px + 1 < PLOT_W) ? (scr_x + 1) : (scr_x - 1);
+                                    disp->draw_point((uint32_t)nx, (uint32_t)scr_y, col);
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (pdata.count <= 0) {
+                continue;
+            }
+            int cnt = pdata.count;
+            if (cnt > PLOT_W) cnt = PLOT_W;
             bool rpn_ok = plotRpnReady(st, pass);
             double dx_col = (cnt > 1) ? ((pdata.x_max - pdata.x_min) / (double)(cnt - 1)) : 0.0;
 
@@ -2380,7 +2550,7 @@ drawPlotCanvas(UI_Display *disp, CalcState *st) {
 
             for (int px = 0; px < cnt; px++) {
                 double cur_x = pdata.x_min + dx_col * (double)px;
-                double cur_y = (double)pdata.y[px];
+                double cur_y = (double)pdata.samples.y[px];
                 bool cur_ok = isfinite(cur_y);
 
                 if (cur_ok) {
@@ -2450,8 +2620,8 @@ drawPlotCanvas(UI_Display *disp, CalcState *st) {
             if (ecnt > CALC_PLOT_MAX_EDGES) ecnt = CALC_PLOT_MAX_EDGES;
             for (int e = 0; e < ecnt; e++) {
                 drawClippedMathSegment(disp,
-                                       pdata.edges[e].x0, pdata.edges[e].y0,
-                                       pdata.edges[e].x1, pdata.edges[e].y1,
+                                       pdata.samples.edges[e].x0, pdata.samples.edges[e].y0,
+                                       pdata.samples.edges[e].x1, pdata.samples.edges[e].y1,
                                        x_min, x_max, y_min, y_max,
                                        x_scale, y_scale, col, thick);
             }
@@ -2562,7 +2732,7 @@ drawPlotCanvas(UI_Display *disp, CalcState *st) {
         disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
         disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
         disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
-        snprintf(st->scratch, sizeof(st->scratch), "Plot f%d(x) =   (UP/DN: f1/f2)",
+        snprintf(st->scratch, sizeof(st->scratch), "Plot f%d =/expr (UP/DN: f1/f2)",
                  st->plot_edit_slot + 1);
         disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, st->scratch);
 
@@ -2586,6 +2756,10 @@ drawPlotCanvas(UI_Display *disp, CalcState *st) {
 static void formatTableValue(const CalcState *st, int slot, double x, char *buf, size_t cap) {
     if (plotSlotPending(st, slot)) {
         copyStrSafe(buf, cap, "...");
+        return;
+    }
+    if (st->plot_data[slot].is_implicit || st->engine.isImplicitPlot(slot)) {
+        copyStrSafe(buf, cap, "eq");
         return;
     }
     double y;
@@ -2663,7 +2837,9 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         if (mask & CALC_DIRTY_TOP) {
             drawTopBar(disp, st);
         }
-        if (mask & CALC_DIRTY_HIST) {
+        // A full-screen formula pan only changes the opaque popup. The
+        // narrow history margins remain intact until the next full redraw.
+        if ((mask & CALC_DIRTY_HIST) && !(mask == CALC_DIRTY_HIST && st->popup == POPUP_PRETTY)) {
             drawCalcHistory(disp, st);
         }
         if (mask & CALC_DIRTY_ED) {
@@ -2818,7 +2994,7 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
         }
         if (ins != NULL) {
             st->shift = 0;
-            editorInsert(ed, ins, back, vis_chars);
+            if (!editorInsert(ed, ins, back, vis_chars)) setToast(st, "Editor full");
             return true;
         }
         return false;
@@ -2859,7 +3035,7 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
     if (auto_ans && allow_auto_ans && ed->len == 0 && st->engine.hasAnswer()) {
         editorInsert(ed, "ans", 0, vis_chars);
     }
-    editorInsert(ed, ins, back, vis_chars);
+    if (!editorInsert(ed, ins, back, vis_chars)) setToast(st, "Editor full");
     return true;
 }
 
@@ -2875,7 +3051,8 @@ static void applyTemplatePopup(CalcState *st, int idx) {
 
     st->popup = POPUP_NONE;
     st->hist_focus = -1;
-    editorInsert(&st->editor, items[idx].text, items[idx].cursor_back, CALC_ED_VIS_CHARS);
+    if (!editorInsert(&st->editor, items[idx].text, items[idx].cursor_back, CALC_ED_VIS_CHARS))
+        setToast(st, "Editor full");
     resetCursorBlink(st);
     st->dirty_mask = CALC_DIRTY_FULL;
 }
@@ -3019,7 +3196,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
         } else if (key == KEY_F1 || key == KEY_ENTER) {
             if (st->pretty_hist_idx >= 0 && st->pretty_hist_idx < st->hist_count &&
                 !st->hist[st->pretty_hist_idx].is_error) {
-                editorInsert(&st->editor, st->hist[st->pretty_hist_idx].result, 0, CALC_ED_VIS_CHARS);
+                if (!insertEditorResult(st, st->hist[st->pretty_hist_idx].result)) return;
             }
             st->popup = POPUP_NONE;
             st->hist_focus = -1;
@@ -3036,6 +3213,15 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
 
     if (st->popup == POPUP_VARS) {
         const int vis = 5;
+        if ((key == KEY_ENTER || key == KEY_F1 || key == KEY_BACKSPACE || key == KEY_F4) &&
+            st->popup_sel >= 0 && st->popup_sel < st->vars_list.count &&
+            st->vars_list.items[st->popup_sel].truncated_name) {
+            // A displayed prefix can name a different, shorter CAS variable.
+            st->popup = POPUP_NONE;
+            setToast(st, "Name too long for VARS");
+            st->dirty_mask = CALC_DIRTY_FULL;
+            return;
+        }
         if (key == KEY_UP && st->vars_list.count > 0) {
             if (st->popup_sel > 0) st->popup_sel--;
             if (st->popup_sel < st->vars_scroll) st->vars_scroll = st->popup_sel;
@@ -3046,7 +3232,8 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             st->dirty_mask |= CALC_DIRTY_HIST;
         } else if ((key == KEY_ENTER || key == KEY_F1) &&
                    st->vars_list.count > 0 && st->popup_sel < st->vars_list.count) {
-            editorInsert(&st->editor, st->vars_list.items[st->popup_sel].name, 0, CALC_ED_VIS_CHARS);
+            if (!editorInsert(&st->editor, st->vars_list.items[st->popup_sel].name, 0, CALC_ED_VIS_CHARS))
+                setToast(st, "Editor full");
             st->popup = POPUP_NONE;
             st->hist_focus = -1;
             resetCursorBlink(st);
@@ -3101,7 +3288,8 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             st->popup = POPUP_NONE;
             st->hist_focus = -1;
             if (e != NULL) {
-                editorInsert(&st->editor, e->tmpl, e->cursor_back, CALC_ED_VIS_CHARS);
+                if (!editorInsert(&st->editor, e->tmpl, e->cursor_back, CALC_ED_VIS_CHARS))
+                    setToast(st, "Editor full");
             }
             resetCursorBlink(st);
             st->dirty_mask = CALC_DIRTY_FULL;
@@ -3261,19 +3449,20 @@ static void handlePlotKey(CalcState *st, uint32_t key) {
             return;
         }
         if (key == KEY_F3) {
-            editorInsert(&st->plot_edit, "x", 0, 36);
+            editorInsert(&st->plot_edit, "y", 0, 36);
             resetCursorBlink(st);
             st->dirty_mask = CALC_DIRTY_FULL;
             return;
         }
         if (key == KEY_F4) {
-            editorInsert(&st->plot_edit, "^", 0, 36);
+            editorInsert(&st->plot_edit, "=", 0, 36);
             resetCursorBlink(st);
             st->dirty_mask = CALC_DIRTY_FULL;
             return;
         }
         if ((key == KEY_ENTER && st->shift == 0) || key == KEY_F5) {
             st->plot_editing_fx = false;
+            st->plot_trace_branch = 0;
             for (int slot = 0; slot < CALC_PLOT_SLOTS; ++slot) {
                 const char *s = slot == st->plot_edit_slot ? st->plot_edit.buf : st->plot_other_draft;
                 while (*s == ' ') ++s;
@@ -3294,8 +3483,7 @@ static void handlePlotKey(CalcState *st, uint32_t key) {
                     st->plot_trace_fn = 0;
                 }
             }
-            startQueuedPlotCompile(st);
-            st->dirty_mask = CALC_DIRTY_FULL;
+            resamplePlot(st, false);
             return;
         }
         if (handleEditorKey(st, &st->plot_edit, 36, key, false)) {
@@ -3342,13 +3530,21 @@ static void handlePlotKey(CalcState *st, uint32_t key) {
             applySquareYRange(st, cy);
             st->plot_autocenter_pending = false;
             ensureSquareCurveVisible(st);
-            st->dirty_mask = CALC_DIRTY_FULL;
+            if (anyPlotImplicit(st)) {
+                resamplePlot(st, false);
+            } else {
+                st->dirty_mask = CALC_DIRTY_FULL;
+            }
         } else {
             st->plot_y_fitted = true;
             st->plot_autocenter_pending = false;
             if (plotSamplesMatchView(st, 0)) {
                 applyAutoYRange(st, st->plot_data[0].y_min_auto, st->plot_data[0].y_max_auto);
-                st->dirty_mask = CALC_DIRTY_FULL;
+                if (anyPlotImplicit(st)) {
+                    resamplePlot(st, false);
+                } else {
+                    st->dirty_mask = CALC_DIRTY_FULL;
+                }
             } else {
                 resamplePlot(st, true);
             }
@@ -3421,27 +3617,21 @@ static void handlePlotKey(CalcState *st, uint32_t key) {
         }
         break;
 
-    case KEY_UP: {
-        if (!shifted && st->plot_trace_mode && st->plot_active[1] && st->plot_data[1].valid) {
-            st->plot_trace_fn = 1 - st->plot_trace_fn;
-        } else {
-            double dy = 0.15 * (st->plot_y_max - st->plot_y_min);
-            st->plot_y_min += dy;
-            st->plot_y_max += dy;
-            st->plot_y_fitted = false;
-        }
-        st->dirty_mask = CALC_DIRTY_FULL;
-        break;
-    }
-
+    case KEY_UP:
     case KEY_DOWN: {
         if (!shifted && st->plot_trace_mode && st->plot_active[1] && st->plot_data[1].valid) {
             st->plot_trace_fn = 1 - st->plot_trace_fn;
+        } else if (!shifted && st->plot_trace_mode && st->plot_data[0].is_implicit) {
+            st->plot_trace_branch += (key == KEY_UP) ? -1 : 1;
         } else {
             double dy = 0.15 * (st->plot_y_max - st->plot_y_min);
-            st->plot_y_min -= dy;
-            st->plot_y_max -= dy;
+            st->plot_y_min += (key == KEY_UP) ? dy : -dy;
+            st->plot_y_max += (key == KEY_UP) ? dy : -dy;
             st->plot_y_fitted = false;
+            if (anyPlotImplicit(st)) {
+                resamplePlot(st, false);
+                break;
+            }
         }
         st->dirty_mask = CALC_DIRTY_FULL;
         break;
@@ -3513,7 +3703,7 @@ static void handleHistoryBrowseKey(CalcState *st, uint32_t key) {
 
     case KEY_F2: /* CopyR */
         if (!st->hist[st->hist_focus].is_error) {
-            editorInsert(&st->editor, st->hist[st->hist_focus].result, 0, CALC_ED_VIS_CHARS);
+            if (!insertEditorResult(st, st->hist[st->hist_focus].result)) return;
         }
         st->hist_focus = -1;
         st->hist_hscroll = 0;
@@ -3535,8 +3725,7 @@ static void handleHistoryBrowseKey(CalcState *st, uint32_t key) {
     case KEY_BACKSPACE: {
         int idx = st->hist_focus;
         if (idx >= 0 && idx < st->hist_count) {
-            memmove(&st->hist[idx], &st->hist[idx + 1],
-                    (size_t)(st->hist_count - idx - 1) * sizeof(CalcHistEntry));
+            st->hist.erase(idx, st->hist_count);
             st->hist_count--;
             st->history_dirty = true;
             st->hist_hscroll = 0;
@@ -3565,7 +3754,7 @@ static void handleHistoryBrowseKey(CalcState *st, uint32_t key) {
         if (shifted) {
             st->shift = 0;
             if (!st->hist[st->hist_focus].is_error) {
-                editorInsert(&st->editor, st->hist[st->hist_focus].result, 0, CALC_ED_VIS_CHARS);
+                if (!insertEditorResult(st, st->hist[st->hist_focus].result)) return;
             }
         } else {
             editorSetText(&st->editor, st->hist[st->hist_focus].expr, CALC_ED_VIS_CHARS);
@@ -3894,25 +4083,34 @@ static void pollEngineResults(CalcState *st) {
         st->dirty_mask |= CALC_DIRTY_HIST;
     }
 
-    if (st->engine.takePlotResult(&st->tmp_plot)) {
+    if (const CalcPlotData *result = st->engine.takePlotResult()) {
         st->plot_pending = false;
-        int slot = (st->tmp_plot.slot >= 0 && st->tmp_plot.slot < CALC_PLOT_SLOTS) ? st->tmp_plot.slot : 0;
+        int slot = (result->slot >= 0 && result->slot < CALC_PLOT_SLOTS) ? result->slot : 0;
         if (st->plot_active[slot] && !plotSlotPending(st, slot) &&
             st->plot_pending_revision == st->plot_revision[slot]) {
-            if (st->tmp_plot.aborted) {
+            if (result->aborted) {
                 setToast(st, "Plot cancelled");
             } else if (st->plot_pending_deg == st->deg_mode &&
-                       st->tmp_plot.x_min == st->plot_x_min && st->tmp_plot.x_max == st->plot_x_max) {
-                st->plot_data[slot] = st->tmp_plot;
+                       result->x_min == st->plot_x_min && result->x_max == st->plot_x_max &&
+                       (!result->is_implicit ||
+                        (result->y_min == st->plot_y_min && result->y_max == st->plot_y_max))) {
+                st->plot_data[slot] = *result;
                 st->plot_deg_compiled[slot] = st->plot_pending_deg;
                 if (slot == 0 && st->plot_data[0].valid) {
                     if (st->plot_autofit_pending) {
+                        st->plot_autofit_pending = false;
                         applyAutoYRange(st, st->plot_data[0].y_min_auto, st->plot_data[0].y_max_auto);
+                        if (anyPlotImplicit(st)) resamplePlot(st, false);
                     } else if (st->plot_autocenter_pending && !st->plot_y_fitted) {
                         ensureSquareCurveVisible(st);
                         st->plot_autocenter_pending = false;
+                        if (st->plot_active[1] && st->plot_data[1].is_implicit &&
+                            !plotSamplesMatchView(st, 1)) queuePlotCompile(st, 1, false);
                     }
                 }
+            } else if (st->plot_pending_deg == st->deg_mode) {
+                /* Viewport changed while compiling (e.g. vertical pan on implicit plot) */
+                queuePlotCompile(st, slot, st->plot_autofit_pending);
             }
         }
         refreshIndicators(st, false);

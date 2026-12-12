@@ -9,7 +9,7 @@
 /*
  * Lightweight 2D natural math pretty-printer for ExistOS native Calc.
  * Parses a Giac expression/result string into a bounded 192-node AST
- * (transiently heap-allocated on demand, 0 B static RAM) and renders stacked
+ * (single on-demand heap arena with a one-expression layout cache) and renders stacked
  * fractions, superscripts, subscripts, square & n-th roots, integrals,
  * summations, products, limits, derivatives, binomials, sets, vectors,
  * matrices, and Greek/math symbols onto UI_Display with pan & alignment.
@@ -49,7 +49,8 @@ void calcPrettyRender(UI_Display *disp, const char *expr,
                       int pan_x, int pan_y,
                       CalcPrettyBounds *out_bounds);
 
-/* Releases the cached scratch parser/layout arena when exiting Calc. */
+/* UI task only. The arena retains a copy of the last successful expression
+ * when it fits alongside its nodes. Release it when exiting Calc. */
 void calcPrettyReleaseCache(void);
 
 /* Formats a Giac result string for clean 1D/fallback/VARS display (strips

@@ -1,5 +1,6 @@
 #include "CalcEngine.h"
 #include "CalcPlotRoot.h"
+#include "CalcPlotRpn.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -50,258 +51,7 @@ static const CalcStoragePaths CALC_VARS_FILES = {
 };
 static const size_t CALC_VARS_FILE_MAX = 4096U;
 
-/* ============================================================================
- * Fast Pure-C Double RPN Bytecode Compiler & Evaluator for 2D Plotting
- * ============================================================================ */
-
-enum RpnOp : uint8_t {
-    OP_CONST = 1,
-    OP_VAR_X,
-    OP_ADD,
-    OP_SUB,
-    OP_MUL,
-    OP_DIV,
-    OP_POW,
-    OP_NEG,
-    OP_SIN,
-    OP_COS,
-    OP_TAN,
-    OP_ASIN,
-    OP_ACOS,
-    OP_ATAN,
-    OP_SINH,
-    OP_COSH,
-    OP_TANH,
-    OP_EXP,
-    OP_LN,
-    OP_LOG10,
-    OP_SQRT,
-    OP_ABS,
-    OP_FLOOR,
-    OP_CEIL,
-    OP_SIGN
-};
-
 namespace {
-
-struct RpnCompiler {
-    const char *p;
-    uint8_t *out_op;
-    double *out_val;
-    int max_ops;
-    int len;
-    bool err;
-
-    void skipWs() {
-        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
-            p++;
-        }
-    }
-
-    bool emit(uint8_t op, double val = 0.0) {
-        if (err || len >= max_ops) {
-            err = true;
-            return false;
-        }
-        out_op[len] = op;
-        out_val[len] = val;
-        len++;
-        return true;
-    }
-
-    bool parseAll() {
-        skipWs();
-        if (*p == '\0') {
-            err = true;
-            return false;
-        }
-        parseExpr();
-        skipWs();
-        if (*p != '\0') {
-            err = true;
-        }
-        return !err && (len > 0);
-    }
-
-    void parseExpr() {
-        parseTerm();
-        while (!err) {
-            skipWs();
-            if (*p == '+') {
-                p++;
-                parseTerm();
-                emit(OP_ADD);
-            } else if (*p == '-') {
-                p++;
-                parseTerm();
-                emit(OP_SUB);
-            } else {
-                break;
-            }
-        }
-    }
-
-    static bool startsImplicitMul(char c) {
-        return (c == '(') || (c == '.') ||
-               (c >= '0' && c <= '9') ||
-               (c >= 'a' && c <= 'z') ||
-               (c >= 'A' && c <= 'Z') ||
-               (c == '_');
-    }
-
-    void parseTerm() {
-        parseUnary();
-        while (!err) {
-            skipWs();
-            if (*p == '*') {
-                p++;
-                parseUnary();
-                emit(OP_MUL);
-            } else if (*p == '/') {
-                p++;
-                parseUnary();
-                emit(OP_DIV);
-            } else if (startsImplicitMul(*p)) {
-                /* Support implicit multiplication such as 2x, 2(x+1), x sin(x) */
-                parseUnary();
-                emit(OP_MUL);
-            } else {
-                break;
-            }
-        }
-    }
-
-    void parseUnary() {
-        skipWs();
-        if (*p == '+') {
-            p++;
-            parseUnary();
-        } else if (*p == '-') {
-            p++;
-            parseUnary();
-            emit(OP_NEG);
-        } else {
-            parsePower();
-        }
-    }
-
-    void parsePower() {
-        parsePrimary();
-        skipWs();
-        if (!err && (*p == '^' || (p[0] == '*' && p[1] == '*'))) {
-            p += (*p == '^') ? 1 : 2;
-            /* Right-associative power, allowing unary sign in exponent (e.g. 2^-x) */
-            parseUnary();
-            emit(OP_POW);
-        }
-    }
-
-    static bool matchIdent(const char *id, size_t n, const char *lit) {
-        size_t m = strlen(lit);
-        if (n != m) return false;
-        for (size_t i = 0; i < n; i++) {
-            if (tolower((unsigned char)id[i]) != tolower((unsigned char)lit[i])) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    void parsePrimary() {
-        skipWs();
-        if (err) return;
-
-        if (*p == '(') {
-            p++;
-            parseExpr();
-            skipWs();
-            if (*p != ')') {
-                err = true;
-                return;
-            }
-            p++;
-            return;
-        }
-
-        if ((*p >= '0' && *p <= '9') || *p == '.') {
-            char *endp = NULL;
-            double v = strtod(p, &endp);
-            if (endp == p || !std::isfinite(v)) {
-                err = true;
-                return;
-            }
-            p = endp;
-            emit(OP_CONST, v);
-            return;
-        }
-
-        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_') {
-            const char *start = p;
-            while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                   (*p >= '0' && *p <= '9') || *p == '_') {
-                p++;
-            }
-            size_t idlen = (size_t)(p - start);
-            skipWs();
-
-            /* Function call */
-            if (*p == '(') {
-                uint8_t fn = 0;
-                if (matchIdent(start, idlen, "sin")) fn = OP_SIN;
-                else if (matchIdent(start, idlen, "cos")) fn = OP_COS;
-                else if (matchIdent(start, idlen, "tan")) fn = OP_TAN;
-                else if (matchIdent(start, idlen, "asin") || matchIdent(start, idlen, "arcsin")) fn = OP_ASIN;
-                else if (matchIdent(start, idlen, "acos") || matchIdent(start, idlen, "arccos")) fn = OP_ACOS;
-                else if (matchIdent(start, idlen, "atan") || matchIdent(start, idlen, "arctan")) fn = OP_ATAN;
-                else if (matchIdent(start, idlen, "sinh")) fn = OP_SINH;
-                else if (matchIdent(start, idlen, "cosh")) fn = OP_COSH;
-                else if (matchIdent(start, idlen, "tanh")) fn = OP_TANH;
-                else if (matchIdent(start, idlen, "exp")) fn = OP_EXP;
-                else if (matchIdent(start, idlen, "ln") || matchIdent(start, idlen, "log")) fn = OP_LN;
-                else if (matchIdent(start, idlen, "log10")) fn = OP_LOG10;
-                else if (matchIdent(start, idlen, "sqrt")) fn = OP_SQRT;
-                else if (matchIdent(start, idlen, "abs") || matchIdent(start, idlen, "fabs")) fn = OP_ABS;
-                else if (matchIdent(start, idlen, "floor")) fn = OP_FLOOR;
-                else if (matchIdent(start, idlen, "ceil")) fn = OP_CEIL;
-                else if (matchIdent(start, idlen, "sign")) fn = OP_SIGN;
-                else {
-                    err = true;
-                    return;
-                }
-
-                p++; /* consume '(' */
-                parseExpr();
-                skipWs();
-                if (*p != ')') {
-                    err = true;
-                    return;
-                }
-                p++; /* consume ')' */
-                emit(fn);
-                return;
-            }
-
-            /* Variable or known constant */
-            if (matchIdent(start, idlen, "x")) {
-                emit(OP_VAR_X);
-                return;
-            }
-            if (matchIdent(start, idlen, "pi")) {
-                emit(OP_CONST, M_PI);
-                return;
-            }
-            if (matchIdent(start, idlen, "e")) {
-                emit(OP_CONST, M_E);
-                return;
-            }
-
-            err = true;
-            return;
-        }
-
-        err = true;
-    }
-};
 
 static bool containsPolarComplex(const giac::gen &g, int depth) {
     if (depth > 16) return false;
@@ -499,6 +249,8 @@ CalcEngine::CalcEngine()
       m_req_slot(0),
       m_req_xmin(-6.5),
       m_req_xmax(6.5),
+      m_req_ymin(-2.5),
+      m_req_ymax(2.5),
       m_req_samples(256),
       m_root_near(0.0) {
     memset(m_req_expr, 0, sizeof(m_req_expr));
@@ -508,6 +260,7 @@ CalcEngine::CalcEngine()
     memset(&m_vars_res, 0, sizeof(m_vars_res));
     for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
         m_rpn_valid[s] = false;
+        m_rpn_is_implicit[s] = false;
         m_rpn_len[s] = 0;
     }
     memset(m_rpn_op, 0, sizeof(m_rpn_op));
@@ -611,7 +364,7 @@ void CalcEngine::abortCurrent() {
 }
 
 bool CalcEngine::beginEval(const char *expr, bool approx_mode, bool deg_mode) {
-    if (!m_running || !m_ready || m_busy || expr == NULL || expr[0] == '\0') {
+    if (!m_running || !m_ready || m_eval_ready || m_busy || expr == NULL || expr[0] == '\0') {
         return false;
     }
 
@@ -644,8 +397,10 @@ bool CalcEngine::takeEvalResult(CalcEvalResult *out) {
 }
 
 bool CalcEngine::beginPlotCompile(const char *expr, bool deg_mode,
-                                  double x_min, double x_max, int samples, int slot) {
-    if (!m_running || !m_ready || m_busy || expr == NULL || expr[0] == '\0') {
+                                  double x_min, double x_max,
+                                  double y_min, double y_max,
+                                  int samples, int slot, bool reuse_implicit) {
+    if (!m_running || !m_ready || m_plot_ready || m_busy || expr == NULL || expr[0] == '\0') {
         return false;
     }
     if (slot < 0 || slot >= CALC_PLOT_SLOTS) slot = 0;
@@ -656,6 +411,10 @@ bool CalcEngine::beginPlotCompile(const char *expr, bool deg_mode,
         x_min = -6.5;
         x_max = 6.5;
     }
+    if (y_max <= y_min) {
+        y_min = -2.5;
+        y_max = 2.5;
+    }
 
     strncpy(m_req_expr, expr, CALC_EXPR_MAX - 1U);
     m_req_expr[CALC_EXPR_MAX - 1U] = '\0';
@@ -663,11 +422,14 @@ bool CalcEngine::beginPlotCompile(const char *expr, bool deg_mode,
     m_req_slot = slot;
     m_req_xmin = x_min;
     m_req_xmax = x_max;
+    m_req_ymin = y_min;
+    m_req_ymax = y_max;
     m_req_samples = samples;
     m_plot_ready = false;
     m_aborted = false;
     m_busy = true;
-    m_cmd = CMD_PLOT;
+    m_cmd = reuse_implicit && hasFastPlot(slot) && isImplicitPlot(slot)
+                ? CMD_RESAMPLE_IMPLICIT : CMD_PLOT;
 
     giac::ctrl_c = false;
     giac::interrupted = false;
@@ -677,20 +439,16 @@ bool CalcEngine::beginPlotCompile(const char *expr, bool deg_mode,
     return true;
 }
 
-bool CalcEngine::takePlotResult(CalcPlotData *out) {
-    if (!m_plot_ready) {
-        return false;
-    }
-    if (out != NULL) {
-        *out = m_plot_res;
-    }
+const CalcPlotData *CalcEngine::takePlotResult() {
+    if (!m_plot_ready) return NULL;
+    __asm volatile("" ::: "memory");
     m_plot_ready = false;
-    return true;
+    return &m_plot_res;
 }
 
 bool CalcEngine::beginPlotRoot(bool intersection, bool deg_mode, double x_min, double x_max,
                                double near_x) {
-    if (!m_running || !m_ready || m_busy || !(x_max > x_min)) {
+    if (!m_running || !m_ready || m_root_ready || m_busy || !(x_max > x_min)) {
         return false;
     }
 
@@ -716,7 +474,7 @@ bool CalcEngine::takePlotRoot(CalcRootResult *out) {
 }
 
 bool CalcEngine::beginListVars() {
-    if (!m_running || !m_ready || m_busy) {
+    if (!m_running || !m_ready || m_vars_ready || m_busy) {
         return false;
     }
     m_vars_ready = false;
@@ -739,7 +497,7 @@ bool CalcEngine::takeVarsList(CalcVarList *out) {
 }
 
 bool CalcEngine::beginPurgeVar(const char *name) {
-    if (!m_running || !m_ready || m_busy || name == NULL || name[0] == '\0') {
+    if (!m_running || !m_ready || m_purge_ready || m_busy || name == NULL || name[0] == '\0') {
         return false;
     }
     strncpy(m_req_expr, name, CALC_EXPR_MAX - 1U);
@@ -761,7 +519,7 @@ bool CalcEngine::takePurgeDone() {
 }
 
 bool CalcEngine::beginReset() {
-    if (!m_running || !m_ready || m_busy) {
+    if (!m_running || !m_ready || m_reset_ready || m_busy) {
         return false;
     }
     m_reset_ready = false;
@@ -848,6 +606,9 @@ void CalcEngine::workerLoop() {
             m_vars_dirty = true;
         } else if (cmd == CMD_PLOT) {
             runPlotJob(plot_expressions[m_req_slot]);
+        } else if (cmd == CMD_RESAMPLE_IMPLICIT) {
+            evalImplicitPlotFast(m_req_xmin, m_req_xmax, m_req_ymin, m_req_ymax,
+                                 m_req_deg, &m_plot_res, m_req_slot);
         } else if (cmd == CMD_PLOT_ROOT) {
             runPlotRootJob(plot_expressions);
         } else if (cmd == CMD_LIST_VARS) {
@@ -867,16 +628,37 @@ void CalcEngine::workerLoop() {
             contextptr = fresh;
             configureCasContext(fresh);
             for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
-                m_rpn_valid[s] = false;
-                m_rpn_len[s] = 0;
+                clearPlotSlot(s);
             }
             m_vars_dirty = true;
             giac::ctrl_c = false;
             giac::interrupted = false;
             giac::kbd_interrupted = false;
-            m_busy = false;
-            m_reset_ready = true;
         }
+
+        if (cmd == CMD_PLOT || cmd == CMD_RESAMPLE_IMPLICIT) {
+            if (m_aborted) {
+                m_plot_res.aborted = true;
+                m_plot_res.valid = false;
+            }
+            giac::ctrl_c = giac::interrupted = giac::kbd_interrupted = false;
+        }
+
+        // Publish only after all job-local Giac objects have been destroyed.
+        // The UI must never see an idle worker with a result still unpublished.
+        taskENTER_CRITICAL();
+        switch (cmd) {
+        case CMD_EVAL: m_eval_ready = true; break;
+        case CMD_PLOT:
+        case CMD_RESAMPLE_IMPLICIT: m_plot_ready = true; break;
+        case CMD_PLOT_ROOT: m_root_ready = true; break;
+        case CMD_LIST_VARS: m_vars_ready = true; break;
+        case CMD_PURGE_VAR: m_purge_ready = true; break;
+        case CMD_RESET: m_reset_ready = true; break;
+        default: break;
+        }
+        m_busy = false;
+        taskEXIT_CRITICAL();
     }
 
     giac::ctrl_c = false;
@@ -907,6 +689,9 @@ void CalcEngine::runListVarsJob() {
             CalcVarItem *item = &m_vars_res.items[m_vars_res.count++];
             strncpy(item->name, nm, sizeof(item->name) - 1U);
             item->name[sizeof(item->name) - 1U] = '\0';
+            item->truncated_name = strlen(nm) >= sizeof(item->name);
+            if (item->truncated_name)
+                memcpy(item->name + sizeof(item->name) - 4, "...", 4);
 
             int te = giac::taille(it->second, 128);
             if (te > 128) {
@@ -918,8 +703,6 @@ void CalcEngine::runListVarsJob() {
         }
     }
 
-    m_busy = false;
-    m_vars_ready = true;
 }
 
 void CalcEngine::runPurgeVarJob() {
@@ -928,8 +711,6 @@ void CalcEngine::runPurgeVarJob() {
         (void)giac::_purge(giac::identificateur(m_req_expr), ctx);
         m_vars_dirty = true;
     }
-    m_busy = false;
-    m_purge_ready = true;
 }
 
 void CalcEngine::loadVarsFromDisk() {
@@ -946,7 +727,9 @@ void CalcEngine::loadVarsFromDisk() {
 
     if (calcStorageOpen(fp, CALC_VARS_FILES, CALC_VARS_FILE_MAX)) {
         UINT br = 0U;
-        if (f_read(fp, buf, (UINT)CALC_VARS_FILE_MAX, &br) == FR_OK && br > 0U) {
+        const FSIZE_t remaining = f_size(fp) - f_tell(fp);
+        if (remaining <= CALC_VARS_FILE_MAX &&
+            f_read(fp, buf, (UINT)remaining, &br) == FR_OK && br == remaining && br > 0U) {
             buf[br] = '\0';
             char *p = buf;
             int loaded = 0;
@@ -1016,7 +799,10 @@ void CalcEngine::saveVarsToDisk() {
         }
         int n = snprintf(buf + pos, CALC_VARS_FILE_MAX - pos, "%s\t%s\n", nm, clean);
         if (n <= 0 || pos + (size_t)n >= CALC_VARS_FILE_MAX) {
-            break;
+            // Do not replace a complete snapshot with a partial prefix.
+            free(buf);
+            free(fp);
+            return;
         }
         pos += (size_t)n;
         saved++;
@@ -1098,8 +884,6 @@ void CalcEngine::runEvalJob() {
     if (ctx == NULL) {
         m_eval_res.status = CALC_ERR_MEMORY;
         strncpy(m_eval_res.output, "CAS unavailable", CALC_OUT_MAX - 1U);
-        m_busy = false;
-        m_eval_ready = true;
         return;
     }
 
@@ -1110,7 +894,7 @@ void CalcEngine::runEvalJob() {
     uint32_t t0 = ll_get_time_ms();
 
     giac::gen g(expandBareAns(m_req_expr), ctx);
-    bool syntax_err = (giac::first_error_line(ctx) != 0) && giac::is_undef(g);
+    bool syntax_err = giac::first_error_line(ctx) != 0;
 
     if (m_aborted || giac::ctrl_c || giac::interrupted) {
         m_eval_res.status = CALC_ERR_ABORTED;
@@ -1216,13 +1000,13 @@ void CalcEngine::runEvalJob() {
     giac::ctrl_c = false;
     giac::interrupted = false;
     giac::kbd_interrupted = false;
-    m_busy = false;
-    m_eval_ready = true;
 }
 
-bool CalcEngine::compileRpn(int slot, const char *expr) {
+bool CalcEngine::compileRpn(int slot, const char *expr, bool allow_y) {
     if (slot < 0 || slot >= CALC_PLOT_SLOTS) return false;
     m_rpn_valid[slot] = false;
+    // Giac fallback still needs this flag to substitute y=0 during root finding.
+    m_rpn_is_implicit[slot] = allow_y;
     __asm volatile("" ::: "memory");
     m_rpn_len[slot] = 0;
     if (expr == NULL || expr[0] == '\0') {
@@ -1236,6 +1020,7 @@ bool CalcEngine::compileRpn(int slot, const char *expr) {
     comp.max_ops = RPN_MAX_OPS;
     comp.len = 0;
     comp.err = false;
+    comp.allow_y = allow_y;
 
     if (!comp.parseAll()) {
         return false;
@@ -1247,263 +1032,59 @@ bool CalcEngine::compileRpn(int slot, const char *expr) {
     return true;
 }
 
-static __attribute__((noinline, target("arm"), optimize("O2"))) bool
-evalRpnProgram(const uint8_t *ops, const double *vals, int len,
-               double x, bool deg_mode, double *y_out) {
-    double stk[48];
-    int sp = 0;
-    const double d2r = M_PI / 180.0;
-    const double r2d = 180.0 / M_PI;
-
-    for (int i = 0; i < len; i++) {
-        uint8_t op = ops[i];
-        switch (op) {
-        case OP_CONST:
-            if (sp >= 48) return false;
-            stk[sp++] = vals[i];
-            break;
-        case OP_VAR_X:
-            if (sp >= 48) return false;
-            stk[sp++] = x;
-            break;
-        case OP_ADD:
-            if (sp < 2) return false;
-            stk[sp - 2] = stk[sp - 2] + stk[sp - 1];
-            sp--;
-            break;
-        case OP_SUB:
-            if (sp < 2) return false;
-            stk[sp - 2] = stk[sp - 2] - stk[sp - 1];
-            sp--;
-            break;
-        case OP_MUL:
-            if (sp < 2) return false;
-            stk[sp - 2] = stk[sp - 2] * stk[sp - 1];
-            sp--;
-            break;
-        case OP_DIV:
-            if (sp < 2) return false;
-            if (stk[sp - 1] == 0.0) return false;
-            stk[sp - 2] = stk[sp - 2] / stk[sp - 1];
-            sp--;
-            break;
-        case OP_POW: {
-            if (sp < 2) return false;
-            double base = stk[sp - 2];
-            double expo = stk[sp - 1];
-            double r;
-            if (expo == 2.0) {
-                r = base * base;
-            } else if (expo == 3.0) {
-                r = base * base * base;
-            } else if (expo == 0.5 && base >= 0.0) {
-                r = sqrt(base);
-            } else if (expo == -1.0) {
-                if (base == 0.0) return false;
-                r = 1.0 / base;
-            } else if (expo >= -8.0 && expo <= 8.0 && floor(expo) == expo) {
-                int ie = (int)expo;
-                int ae = (ie < 0) ? -ie : ie;
-                double acc = 1.0, b = base;
-                while (ae > 0) {
-                    if (ae & 1) acc *= b;
-                    b *= b;
-                    ae >>= 1;
-                }
-                if (ie < 0) {
-                    if (acc == 0.0) return false;
-                    r = 1.0 / acc;
-                } else {
-                    r = acc;
-                }
-            } else {
-                r = pow(base, expo);
-            }
-            if (!std::isfinite(r)) return false;
-            stk[sp - 2] = r;
-            sp--;
-            break;
-        }
-        case OP_NEG:
-            if (sp < 1) return false;
-            stk[sp - 1] = -stk[sp - 1];
-            break;
-        case OP_SIN:
-            if (sp < 1) return false;
-            stk[sp - 1] = sin(deg_mode ? (stk[sp - 1] * d2r) : stk[sp - 1]);
-            break;
-        case OP_COS:
-            if (sp < 1) return false;
-            stk[sp - 1] = cos(deg_mode ? (stk[sp - 1] * d2r) : stk[sp - 1]);
-            break;
-        case OP_TAN: {
-            if (sp < 1) return false;
-            double a = deg_mode ? (stk[sp - 1] * d2r) : stk[sp - 1];
-            double c = cos(a);
-            if (fabs(c) < 1e-12) return false;
-            stk[sp - 1] = sin(a) / c;
-            break;
-        }
-        case OP_ASIN: {
-            if (sp < 1) return false;
-            if (stk[sp - 1] < -1.0 || stk[sp - 1] > 1.0) return false;
-            double r = asin(stk[sp - 1]);
-            stk[sp - 1] = deg_mode ? (r * r2d) : r;
-            break;
-        }
-        case OP_ACOS: {
-            if (sp < 1) return false;
-            if (stk[sp - 1] < -1.0 || stk[sp - 1] > 1.0) return false;
-            double r = acos(stk[sp - 1]);
-            stk[sp - 1] = deg_mode ? (r * r2d) : r;
-            break;
-        }
-        case OP_ATAN: {
-            if (sp < 1) return false;
-            double r = atan(stk[sp - 1]);
-            stk[sp - 1] = deg_mode ? (r * r2d) : r;
-            break;
-        }
-        case OP_SINH:
-            if (sp < 1) return false;
-            stk[sp - 1] = sinh(stk[sp - 1]);
-            break;
-        case OP_COSH:
-            if (sp < 1) return false;
-            stk[sp - 1] = cosh(stk[sp - 1]);
-            break;
-        case OP_TANH:
-            if (sp < 1) return false;
-            stk[sp - 1] = tanh(stk[sp - 1]);
-            break;
-        case OP_EXP:
-            if (sp < 1) return false;
-            stk[sp - 1] = exp(stk[sp - 1]);
-            break;
-        case OP_LN:
-            if (sp < 1 || stk[sp - 1] <= 0.0) return false;
-            stk[sp - 1] = log(stk[sp - 1]);
-            break;
-        case OP_LOG10:
-            if (sp < 1 || stk[sp - 1] <= 0.0) return false;
-            stk[sp - 1] = log10(stk[sp - 1]);
-            break;
-        case OP_SQRT:
-            if (sp < 1 || stk[sp - 1] < 0.0) return false;
-            stk[sp - 1] = sqrt(stk[sp - 1]);
-            break;
-        case OP_ABS:
-            if (sp < 1) return false;
-            stk[sp - 1] = fabs(stk[sp - 1]);
-            break;
-        case OP_FLOOR:
-            if (sp < 1) return false;
-            stk[sp - 1] = floor(stk[sp - 1]);
-            break;
-        case OP_CEIL:
-            if (sp < 1) return false;
-            stk[sp - 1] = ceil(stk[sp - 1]);
-            break;
-        case OP_SIGN:
-            if (sp < 1) return false;
-            stk[sp - 1] = (stk[sp - 1] > 0.0) ? 1.0 : ((stk[sp - 1] < 0.0) ? -1.0 : 0.0);
-            break;
-        default:
-            return false;
-        }
-    }
-
-    if (sp != 1 || !std::isfinite(stk[0])) {
-        return false;
-    }
-    *y_out = stk[0];
-    return true;
-}
-
 bool __attribute__((target("arm"), optimize("O2")))
 CalcEngine::evalRpnAt(int slot, double x, bool deg_mode, double *y_out) const {
     if (slot < 0 || slot >= CALC_PLOT_SLOTS ||
-        !m_rpn_valid[slot] || m_rpn_len[slot] <= 0 || y_out == NULL) {
+        !m_rpn_valid[slot] || m_rpn_is_implicit[slot] ||
+        m_rpn_len[slot] <= 0 || y_out == NULL) {
         return false;
     }
 
     return evalRpnProgram(m_rpn_op[slot], m_rpn_val[slot], m_rpn_len[slot],
-                          x, deg_mode, y_out);
+                          x, 0.0, deg_mode, y_out);
 }
 
 bool __attribute__((target("arm"), optimize("O2")))
 CalcEngine::evalPlotPointFast(double x, bool deg_mode, double *y_out, int slot) const {
-    if (slot < 0 || slot >= CALC_PLOT_SLOTS ||
-        !m_rpn_valid[slot] || m_rpn_len[slot] <= 0 || y_out == NULL) {
-        return false;
-    }
-    return evalRpnProgram(m_rpn_op[slot], m_rpn_val[slot], m_rpn_len[slot],
-                          x, deg_mode, y_out);
+    return evalRpnAt(slot, x, deg_mode, y_out);
 }
 
-static void __attribute__((target("arm"), optimize("O2")))
-refineRpnPlotEdges(const uint8_t *ops, const double *vals, int len,
-                   double x_min, double dx, int samples, bool deg_mode,
-                   CalcPlotData *out) {
-    out->edge_count = 0;
-    for (int i = 0; i < samples - 1; i++) {
-        bool ok_a = std::isfinite(out->y[i]);
-        bool ok_b = std::isfinite(out->y[i + 1]);
-        if (ok_a == ok_b) continue;
-        if (out->edge_count >= CALC_PLOT_MAX_EDGES) break;
-
-        double x_good = x_min + dx * (double)(ok_a ? i : (i + 1));
-        double x_bad  = x_min + dx * (double)(ok_a ? (i + 1) : i);
-        double y_start = (double)(ok_a ? out->y[i] : out->y[i + 1]);
-        (void)evalRpnProgram(ops, vals, len, x_good, deg_mode, &y_start);
-
-        double x_start = x_good;
-        double y_good  = y_start;
-        double step_dy = 0.0;
-
-        /* Stage 1: 14 bisections shrink domain boundary uncertainty by 1/16384 px */
-        for (int k = 0; k < 14; k++) {
-            double xm = 0.5 * (x_good + x_bad);
-            double ym = 0.0;
-            if (evalRpnProgram(ops, vals, len, xm, deg_mode, &ym) && fabs(ym) < 1e30) {
-                step_dy = ym - y_good;
-                x_good = xm;
-                y_good = ym;
-            } else {
-                x_bad = xm;
-            }
-        }
-
-        /* Stage 2: continue halving on diverging domain asymptotes (e.g. ln(x), 1/sqrt(x))
-         * while bounded curves like sqrt(1-x^2) have decaying step_dy and stop above. */
-        if (fabs(y_good - y_start) > 0.5 && fabs(step_dy) > 0.08 && fabs(y_good) < 1e4) {
-            for (int k = 0; k < 44; k++) {
-                double xm = 0.5 * (x_good + x_bad);
-                if (xm == x_good || xm == x_bad) break;
-                double ym = 0.0;
-                if (evalRpnProgram(ops, vals, len, xm, deg_mode, &ym) && fabs(ym) < 1e4) {
-                    step_dy = ym - y_good;
-                    x_good = xm;
-                    y_good = ym;
-                    if (fabs(step_dy) <= 0.05) break;
-                } else {
-                    x_bad = xm;
-                }
-            }
-        }
-
-        CalcPlotEdge &e = out->edges[out->edge_count++];
-        e.x0 = x_start;
-        e.y0 = y_start;
-        e.x1 = x_good;
-        e.y1 = y_good;
+bool __attribute__((target("arm"), optimize("O2")))
+CalcEngine::evalImplicitPointFast(double x, double y, bool deg_mode,
+                                  double *f_out, int slot) const {
+    if (slot < 0 || slot >= CALC_PLOT_SLOTS ||
+        !m_rpn_valid[slot] || !m_rpn_is_implicit[slot] ||
+        m_rpn_len[slot] <= 0 || f_out == NULL) {
+        return false;
     }
+
+    return evalRpnProgram(m_rpn_op[slot], m_rpn_val[slot], m_rpn_len[slot],
+                          x, y, deg_mode, f_out);
+}
+
+bool __attribute__((target("arm"), optimize("O2")))
+CalcEngine::evalImplicitPlotFast(double x_min, double x_max, double y_min, double y_max,
+                                 bool deg_mode, CalcPlotData *out, int slot) const {
+    if (slot < 0 || slot >= CALC_PLOT_SLOTS ||
+        !m_rpn_valid[slot] || !m_rpn_is_implicit[slot] ||
+        m_rpn_len[slot] <= 0 || out == NULL) {
+        return false;
+    }
+    if (x_max <= x_min) { x_min = -6.5; x_max = 6.5; }
+    if (y_max <= y_min) { y_min = -2.5; y_max = 2.5; }
+
+    out->slot = slot;
+    out->used_fast_rpn = true;
+    CalcRpnImplEvalFn evalFn{m_rpn_op[slot], m_rpn_val[slot], m_rpn_len[slot], deg_mode};
+    auto cancelled = [&]() { return m_aborted || m_stop_requested; };
+    return rasterizeRpnField(evalFn, cancelled, x_min, x_max, y_min, y_max, out);
 }
 
 bool __attribute__((target("arm"), optimize("O2")))
 CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
                               CalcPlotData *out, int slot) const {
-    if (slot < 0 || slot >= CALC_PLOT_SLOTS || !m_rpn_valid[slot] || out == NULL) {
+    if (slot < 0 || slot >= CALC_PLOT_SLOTS || !m_rpn_valid[slot] ||
+        m_rpn_is_implicit[slot] || out == NULL) {
         return false;
     }
     if (samples < 16) samples = 16;
@@ -1518,6 +1099,7 @@ CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
     out->x_max = x_max;
     out->count = samples;
     out->used_fast_rpn = true;
+    out->is_implicit = false;
     out->aborted = false;
     out->edge_count = 0;
     out->err_msg[0] = '\0';
@@ -1533,12 +1115,12 @@ CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
     for (int i = 0; i < samples; i++) {
         double xv = x_min + dx * (double)i;
         double yv = 0.0;
-        bool ok = evalRpnProgram(ops, vals, len, xv, deg_mode, &yv) && fabs(yv) < 1e30;
+        bool ok = evalRpnProgram(ops, vals, len, xv, 0.0, deg_mode, &yv) && fabs(yv) < 1e30;
         if (ok) {
-            out->y[i] = (float)yv;
+            out->samples.y[i] = (float)yv;
             finite_cnt++;
         } else {
-            out->y[i] = NAN;
+            out->samples.y[i] = NAN;
         }
         if (i > 0 && ok != prev_ok) {
             any_transition = true;
@@ -1550,7 +1132,7 @@ CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
         refineRpnPlotEdges(ops, vals, len, x_min, dx, samples, deg_mode, out);
     }
 
-    computeAutoYRange(out->y, samples, &out->y_min_auto, &out->y_max_auto);
+    computeAutoYRange(*out);
     out->valid = (finite_cnt > 0);
     if (!out->valid) {
         strncpy(out->err_msg, "No real points in range", sizeof(out->err_msg) - 1U);
@@ -1566,17 +1148,36 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
     m_plot_res.slot = slot;
     m_plot_res.x_min = m_req_xmin;
     m_plot_res.x_max = m_req_xmax;
+    m_plot_res.y_min = m_req_ymin;
+    m_plot_res.y_max = m_req_ymax;
     m_plot_res.count = m_req_samples;
-    for (int i = 0; i < CALC_PLOT_MAX_SAMPLES; i++) {
-        m_plot_res.y[i] = NAN;
-    }
     m_rpn_valid[slot] = false;
+    m_rpn_is_implicit[slot] = false;
     m_rpn_len[slot] = 0;
+
+    char work_expr[CALC_EXPR_MAX + 5];
+    bool is_implicit = false;
+    if (!preparePlotEquation(m_req_expr, work_expr, sizeof(work_expr), &is_implicit)) {
+        strncpy(m_plot_res.err_msg, "Syntax error", sizeof(m_plot_res.err_msg) - 1U);
+        return;
+    }
+    m_plot_res.is_implicit = is_implicit;
+    m_rpn_is_implicit[slot] = is_implicit;
+
+    /* Fast path: pure-C RPN compilation directly avoids Giac overhead and prevents
+     * any stored CAS variables x/y from shadowing plot variables. */
+    if (compileRpn(slot, work_expr, is_implicit)) {
+        if (is_implicit) {
+            evalImplicitPlotFast(m_req_xmin, m_req_xmax, m_req_ymin, m_req_ymax,
+                                 m_req_deg, &m_plot_res, slot);
+        } else {
+            evalPlotFast(m_req_xmin, m_req_xmax, m_req_samples, m_req_deg, &m_plot_res, slot);
+        }
+        return;
+    }
 
     if (ctx == NULL) {
         strncpy(m_plot_res.err_msg, "CAS unavailable", sizeof(m_plot_res.err_msg) - 1U);
-        m_busy = false;
-        m_plot_ready = true;
         return;
     }
 
@@ -1584,25 +1185,11 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
     giac::approx_mode(false, ctx);
     giac::first_error_line(0, ctx);
 
-    /* Strip leading "y=" or "f(x)=" if user typed an equation */
-    const char *raw_expr = m_req_expr;
-    while (*raw_expr == ' ') raw_expr++;
-    if ((raw_expr[0] == 'y' || raw_expr[0] == 'Y') && raw_expr[1] == '=') {
-        raw_expr += 2;
-    } else if (strncmp(raw_expr, "f(x)=", 5) == 0 || strncmp(raw_expr, "F(x)=", 5) == 0) {
-        raw_expr += 5;
-    }
-
-    /* Fast path check: if raw_expr already compiles to RPN and references no CAS commands,
-     * still evaluate symbolically once so diff(...), user vars, or simplify work seamlessly. */
-    giac::gen g(expandBareAns(raw_expr), ctx);
-    bool syntax_err = (giac::first_error_line(ctx) != 0) && giac::is_undef(g);
+    giac::gen g(expandBareAns(work_expr), ctx);
+    bool syntax_err = giac::first_error_line(ctx) != 0;
 
     if (syntax_err) {
-        strncpy(m_plot_res.simplified_expr, raw_expr, CALC_EXPR_MAX - 1U);
         strncpy(m_plot_res.err_msg, "Syntax error", sizeof(m_plot_res.err_msg) - 1U);
-        m_busy = false;
-        m_plot_ready = true;
         return;
     }
 
@@ -1612,108 +1199,142 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
         m_plot_res.aborted = true;
         strncpy(m_plot_res.err_msg, "Interrupted", sizeof(m_plot_res.err_msg) - 1U);
         giac::ctrl_c = giac::interrupted = giac::kbd_interrupted = false;
-        m_busy = false;
-        m_plot_ready = true;
         return;
     }
 
     expression = ge;
-    std::string simp_str = (!giac::is_undef(ge)) ? ge.print(ctx) : std::string(raw_expr);
-    sanitizeText(simp_str, m_plot_res.simplified_expr, CALC_EXPR_MAX);
+    std::string simp_str = (!giac::is_undef(ge)) ? ge.print(ctx) : std::string(work_expr);
+    sanitizeText(simp_str, work_expr, sizeof(work_expr));
 
-    /* Try compiling simplified expression into fast pure-C RPN (< 2 ms per 256-px redraw!) */
-    if (compileRpn(slot, m_plot_res.simplified_expr) || compileRpn(slot, raw_expr)) {
-        evalPlotFast(m_req_xmin, m_req_xmax, m_req_samples, m_req_deg, &m_plot_res, slot);
-        m_busy = false;
-        m_plot_ready = true;
+    /* Retry fast RPN compile after Giac resolved symbolic commands / user variables */
+    if (compileRpn(slot, work_expr, is_implicit)) {
+        if (is_implicit) {
+            evalImplicitPlotFast(m_req_xmin, m_req_xmax, m_req_ymin, m_req_ymax,
+                                 m_req_deg, &m_plot_res, slot);
+        } else {
+            evalPlotFast(m_req_xmin, m_req_xmax, m_req_samples, m_req_deg, &m_plot_res, slot);
+        }
         return;
     }
 
-    /* Fallback: sample 64 points with Giac evalf_double(subst(ge, x, xv)) and interpolate */
-    const int coarse_n = 64;
-    float coarse_y[coarse_n];
     giac::identificateur x_id("x");
-    double dx_c = (m_req_xmax - m_req_xmin) / (double)(coarse_n - 1);
-    int finite_cnt = 0;
-
-    for (int i = 0; i < coarse_n; i++) {
-        if (m_aborted || giac::ctrl_c || giac::interrupted) {
-            m_plot_res.aborted = true;
+    if (is_implicit) {
+        giac::identificateur y_id("y");
+        giac::vecteur vars(2);
+        vars[0] = x_id;
+        vars[1] = y_id;
+        giac::vecteur vals(2);
+        auto evalGiac2D = [&](double xv, double yv, double *f_out) -> bool {
+            if (m_aborted || giac::ctrl_c || giac::interrupted) return false;
+            vals[0] = giac::gen(xv);
+            vals[1] = giac::gen(yv);
+            giac::gen sub = giac::subst(ge, vars, vals, false, ctx);
+            giac::gen val = giac::evalf_double(sub, 1, ctx);
+            if (val.type == giac::_DOUBLE_ && std::isfinite(val._DOUBLE_val)) {
+                *f_out = val._DOUBLE_val;
+                return true;
+            }
+            if (val.type == giac::_INT_) {
+                *f_out = (double)val.val;
+                return true;
+            }
+            return false;
+        };
+        auto checkAbort = [&]() -> bool {
+            return m_aborted || giac::ctrl_c || giac::interrupted;
+        };
+        rasterizeImplicitField(evalGiac2D, checkAbort,
+                               m_req_xmin, m_req_xmax, m_req_ymin, m_req_ymax,
+                               32, 12, &m_plot_res);
+        if (m_plot_res.aborted) {
             strncpy(m_plot_res.err_msg, "Interrupted", sizeof(m_plot_res.err_msg) - 1U);
-            break;
+        } else if (!m_plot_res.valid) {
+            strncpy(m_plot_res.err_msg, "Cannot plot equation", sizeof(m_plot_res.err_msg) - 1U);
         }
-        double xv = m_req_xmin + dx_c * (double)i;
-        giac::gen sub = giac::subst(ge, x_id, giac::gen(xv), false, ctx);
-        giac::gen val = giac::evalf_double(sub, 1, ctx);
-        if (val.type == giac::_DOUBLE_) {
-            double yv = val._DOUBLE_val;
-            if (std::isfinite(yv) && fabs(yv) < 1e30) {
-                coarse_y[i] = (float)yv;
-                finite_cnt++;
-                continue;
+    } else {
+        /* Fallback: sample 64 points with Giac evalf_double(subst(ge, x, xv)) and interpolate */
+        const int coarse_n = 64;
+        float coarse_y[coarse_n];
+        double dx_c = (m_req_xmax - m_req_xmin) / (double)(coarse_n - 1);
+        int finite_cnt = 0;
+
+        for (int i = 0; i < coarse_n; i++) {
+            if (m_aborted || giac::ctrl_c || giac::interrupted) {
+                m_plot_res.aborted = true;
+                strncpy(m_plot_res.err_msg, "Interrupted", sizeof(m_plot_res.err_msg) - 1U);
+                break;
             }
-        }
-        coarse_y[i] = NAN;
-    }
-
-    if (!m_plot_res.aborted) {
-        int out_n = m_req_samples;
-        for (int i = 0; i < out_n; i++) {
-            float pos = ((float)i * (float)(coarse_n - 1)) / (float)(out_n - 1);
-            int idx = (int)pos;
-            float frac = pos - (float)idx;
-            if (idx >= coarse_n - 1) {
-                m_plot_res.y[i] = coarse_y[coarse_n - 1];
-            } else if (std::isfinite(coarse_y[idx]) && std::isfinite(coarse_y[idx + 1])) {
-                m_plot_res.y[i] = coarse_y[idx] + frac * (coarse_y[idx + 1] - coarse_y[idx]);
-            } else {
-                m_plot_res.y[i] = NAN;
-            }
-        }
-        for (int i = 0; i < coarse_n - 1; i++) {
-            bool ok_a = std::isfinite(coarse_y[i]);
-            bool ok_b = std::isfinite(coarse_y[i + 1]);
-            if (ok_a == ok_b || m_plot_res.edge_count >= CALC_PLOT_MAX_EDGES) continue;
-            if (m_aborted || giac::ctrl_c || giac::interrupted) break;
-
-            double x_good = m_req_xmin + dx_c * (double)(ok_a ? i : (i + 1));
-            double x_bad  = m_req_xmin + dx_c * (double)(ok_a ? (i + 1) : i);
-            double x_start = x_good;
-            double y_start = (double)(ok_a ? coarse_y[i] : coarse_y[i + 1]);
-            double y_good = y_start;
-
-            for (int k = 0; k < 8; k++) {
-                if (m_aborted || giac::ctrl_c || giac::interrupted) break;
-                double xm = 0.5 * (x_good + x_bad);
-                giac::gen sub = giac::subst(ge, x_id, giac::gen(xm), false, ctx);
-                giac::gen val = giac::evalf_double(sub, 1, ctx);
-                if (val.type == giac::_DOUBLE_ &&
-                    std::isfinite(val._DOUBLE_val) && fabs(val._DOUBLE_val) < 1e30) {
-                    x_good = xm;
-                    y_good = val._DOUBLE_val;
-                } else {
-                    x_bad = xm;
+            double xv = m_req_xmin + dx_c * (double)i;
+            giac::gen sub = giac::subst(ge, x_id, giac::gen(xv), false, ctx);
+            giac::gen val = giac::evalf_double(sub, 1, ctx);
+            if (val.type == giac::_DOUBLE_) {
+                double yv = val._DOUBLE_val;
+                if (std::isfinite(yv) && fabs(yv) < 1e30) {
+                    coarse_y[i] = (float)yv;
+                    finite_cnt++;
+                    continue;
                 }
             }
-
-            CalcPlotEdge &e = m_plot_res.edges[m_plot_res.edge_count++];
-            e.x0 = x_start;
-            e.y0 = y_start;
-            e.x1 = x_good;
-            e.y1 = y_good;
+            coarse_y[i] = NAN;
         }
-        computeAutoYRange(m_plot_res.y, out_n, &m_plot_res.y_min_auto, &m_plot_res.y_max_auto);
-        m_plot_res.valid = (finite_cnt > 0);
-        if (!m_plot_res.valid) {
-            strncpy(m_plot_res.err_msg, "Cannot plot expression", sizeof(m_plot_res.err_msg) - 1U);
+
+        if (!m_plot_res.aborted) {
+            int out_n = m_req_samples;
+            for (int i = 0; i < out_n; i++) {
+                float pos = ((float)i * (float)(coarse_n - 1)) / (float)(out_n - 1);
+                int idx = (int)pos;
+                float frac = pos - (float)idx;
+                if (idx >= coarse_n - 1) {
+                    m_plot_res.samples.y[i] = coarse_y[coarse_n - 1];
+                } else if (std::isfinite(coarse_y[idx]) && std::isfinite(coarse_y[idx + 1])) {
+                    m_plot_res.samples.y[i] = coarse_y[idx] + frac * (coarse_y[idx + 1] - coarse_y[idx]);
+                } else {
+                    m_plot_res.samples.y[i] = NAN;
+                }
+            }
+            for (int i = 0; i < coarse_n - 1; i++) {
+                bool ok_a = std::isfinite(coarse_y[i]);
+                bool ok_b = std::isfinite(coarse_y[i + 1]);
+                if (ok_a == ok_b || m_plot_res.edge_count >= CALC_PLOT_MAX_EDGES) continue;
+                if (m_aborted || giac::ctrl_c || giac::interrupted) break;
+
+                double x_good = m_req_xmin + dx_c * (double)(ok_a ? i : (i + 1));
+                double x_bad  = m_req_xmin + dx_c * (double)(ok_a ? (i + 1) : i);
+                double x_start = x_good;
+                double y_start = (double)(ok_a ? coarse_y[i] : coarse_y[i + 1]);
+                double y_good = y_start;
+
+                for (int k = 0; k < 8; k++) {
+                    if (m_aborted || giac::ctrl_c || giac::interrupted) break;
+                    double xm = 0.5 * (x_good + x_bad);
+                    giac::gen sub = giac::subst(ge, x_id, giac::gen(xm), false, ctx);
+                    giac::gen val = giac::evalf_double(sub, 1, ctx);
+                    if (val.type == giac::_DOUBLE_ &&
+                        std::isfinite(val._DOUBLE_val) && fabs(val._DOUBLE_val) < 1e30) {
+                        x_good = xm;
+                        y_good = val._DOUBLE_val;
+                    } else {
+                        x_bad = xm;
+                    }
+                }
+
+                CalcPlotEdge &e = m_plot_res.samples.edges[m_plot_res.edge_count++];
+                e.x0 = x_start;
+                e.y0 = y_start;
+                e.x1 = x_good;
+                e.y1 = y_good;
+            }
+            computeAutoYRange(m_plot_res);
+            m_plot_res.valid = (finite_cnt > 0);
+            if (!m_plot_res.valid) {
+                strncpy(m_plot_res.err_msg, "Cannot plot expression", sizeof(m_plot_res.err_msg) - 1U);
+            }
         }
     }
 
     giac::ctrl_c = false;
     giac::interrupted = false;
     giac::kbd_interrupted = false;
-    m_busy = false;
-    m_plot_ready = true;
 }
 
 void CalcEngine::runPlotRootJob(const giac::gen *expressions) {
@@ -1723,12 +1344,22 @@ void CalcEngine::runPlotRootJob(const giac::gen *expressions) {
     if (ctx != NULL) {
         giac::angle_radian(!m_req_deg, ctx);
         giac::identificateur x_id("x");
-        auto eval = [&](int slot, double x, double &y) -> bool {
+        giac::identificateur y_id("y");
+        auto eval = [&](int slot, double x, double &y, bool &is_impl_slot) -> bool {
             if (m_aborted || giac::ctrl_c || giac::interrupted) return false;
-            if (hasFastPlot(slot)) return evalPlotPointFast(x, m_req_deg, &y, slot);
+            if (hasFastPlot(slot)) {
+                is_impl_slot = isImplicitPlot(slot);
+                if (is_impl_slot) {
+                    return evalImplicitPointFast(x, 0.0, m_req_deg, &y, slot);
+                }
+                return evalPlotPointFast(x, m_req_deg, &y, slot);
+            }
             if (giac::is_undef(expressions[slot])) return false;
 
             giac::gen sub = giac::subst(expressions[slot], x_id, giac::gen(x), false, ctx);
+            if (is_impl_slot) {
+                sub = giac::subst(sub, y_id, giac::gen(0.0), false, ctx);
+            }
             giac::gen val = giac::evalf_double(sub, 1, ctx);
             if (val.type == giac::_DOUBLE_) y = val._DOUBLE_val;
             else if (val.type == giac::_INT_) y = val.val;
@@ -1736,9 +1367,16 @@ void CalcEngine::runPlotRootJob(const giac::gen *expressions) {
             return std::isfinite(y);
         };
         auto sample = [&](CalcRootPoint &point) -> bool {
-            if (!eval(0, point.x, point.y)) return false;
+            bool impl0 = isImplicitPlot(0);
+            if (!eval(0, point.x, point.y, impl0)) return false;
+            if (impl0 && !intersection) {
+                point.residual = point.y;
+                point.y = 0.0;
+                return std::isfinite(point.residual);
+            }
             double y2 = 0.0;
-            if (intersection && !eval(1, point.x, y2)) return false;
+            bool impl1 = isImplicitPlot(1);
+            if (intersection && !eval(1, point.x, y2, impl1)) return false;
             point.residual = point.y - y2;
             return std::isfinite(point.residual);
         };
@@ -1751,66 +1389,34 @@ void CalcEngine::runPlotRootJob(const giac::gen *expressions) {
     }
     m_root_res.aborted = m_aborted || giac::ctrl_c || giac::interrupted;
     giac::ctrl_c = giac::interrupted = giac::kbd_interrupted = false;
-    m_busy = false;
-    m_root_ready = true;
 }
 
-void CalcEngine::computeAutoYRange(const float *y, int count,
-                                   float *out_ymin, float *out_ymax) {
-    if (out_ymin == NULL || out_ymax == NULL) return;
-    if (y == NULL || count <= 0) {
-        *out_ymin = -5.0f;
-        *out_ymax = 5.0f;
-        return;
-    }
-
-    int max_n = (count < CALC_PLOT_MAX_SAMPLES) ? count : CALC_PLOT_MAX_SAMPLES;
-    float *vals = static_cast<float *>(malloc((size_t)max_n * sizeof(float)));
-    if (vals == NULL) {
-        /* Fallback: O(1)-space min/max scan without allocating on caller stack */
-        float lo = 1e12f, hi = -1e12f;
-        int n = 0;
-        for (int i = 0; i < max_n; i++) {
-            if (std::isfinite(y[i]) && fabsf(y[i]) < 1e12f) {
-                if (y[i] < lo) lo = y[i];
-                if (y[i] > hi) hi = y[i];
-                n++;
-            }
-        }
-        if (n == 0) {
-            *out_ymin = -5.0f;
-            *out_ymax = 5.0f;
-        } else {
-            float span = hi - lo;
-            if (span < 1e-4f) {
-                float mid = 0.5f * (lo + hi);
-                lo = mid - 2.0f;
-                hi = mid + 2.0f;
-            } else {
-                lo -= span * 0.15f;
-                hi += span * 0.15f;
-            }
-            *out_ymin = (lo < -1e6f) ? -1e6f : lo;
-            *out_ymax = (hi > 1e6f) ? 1e6f : hi;
-        }
-        return;
-    }
-
+void CalcEngine::computeAutoYRange(CalcPlotData &data) {
+    const int max_n = std::min(data.count, CALC_PLOT_MAX_SAMPLES);
+    const float *y = data.samples.y;
+    float *vals = data.samples.sorted;
+    bool ascending = true, descending = true;
     int n = 0;
     for (int i = 0; i < max_n; i++) {
         if (std::isfinite(y[i]) && fabsf(y[i]) < 1e12f) {
+            if (n > 0) {
+                ascending &= vals[n - 1] <= y[i];
+                descending &= vals[n - 1] >= y[i];
+            }
             vals[n++] = y[i];
         }
     }
 
     if (n == 0) {
-        free(vals);
-        *out_ymin = -5.0f;
-        *out_ymax = 5.0f;
+        data.y_min_auto = -5.0f;
+        data.y_max_auto = 5.0f;
         return;
     }
 
-    std::sort(vals, vals + n);
+    if (!ascending) {
+        if (descending) std::reverse(vals, vals + n);
+        else std::sort(vals, vals + n);
+    }
 
     float raw_min = vals[0];
     float raw_max = vals[n - 1];
@@ -1841,9 +1447,16 @@ void CalcEngine::computeAutoYRange(const float *y, int count,
         hi += pad;
     }
 
-    if (lo < -1e6f) lo = -1e6f;
-    if (hi > 1e6f) hi = 1e6f;
-    free(vals);
-    *out_ymin = lo;
-    *out_ymax = hi;
+    // Clipping a range wholly outside ±1e6 used to invert the viewport.
+    if (lo < 1e6f && hi > -1e6f) {
+        if (lo < -1e6f) lo = -1e6f;
+        if (hi > 1e6f) hi = 1e6f;
+    }
+    if (!(hi > lo)) {
+        const float pad = std::max(2.0f, fabsf(lo) * 1e-5f);
+        lo -= pad;
+        hi += pad;
+    }
+    data.y_min_auto = lo;
+    data.y_max_auto = hi;
 }

@@ -71,7 +71,7 @@ namespace giac {
     int lexsorted_degree() const{ 
       if (!dim)
 	return 0;
-      if (coord.empty())
+      if (coord.empty() || !coord.front().index.size())
 	return 0;
       else
 	return coord.front().index.front(); 
@@ -989,6 +989,12 @@ namespace giac {
     }
 #endif
     for ( ;(rdeg=r.lexsorted_degree()) >=bdeg;){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+	return false;
+      int prev_rdeg=rdeg;
       it=r.coord.begin();
       itend=r.coord.end();
       // compute 2 terms of the quotient in one iteration,
@@ -1041,6 +1047,8 @@ namespace giac {
 #endif
       if (r.coord.empty())
 	return true;
+      if (r.lexsorted_degree()>=prev_rdeg)
+	return false;
     }
     if (exactquo) return r.coord.empty();
     return true;
@@ -1235,19 +1243,31 @@ namespace giac {
     }
     T b=other.coord.front().value;
     while (a_max >= b_max){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+	return false;
       // errors should be trapped here and false returned if error occured
       T q=rdiv(rem.coord.front().value,b);
+      if (ctrl_c || interrupted || is_undef(q))
+	return false;
       if (!allowrational){
 	if ( has_denominator(q) || 
 	     (!is_zero(q*b - rem.coord.front().value)) )
 	  return false;
       }
       // end error trapping
-      quo.coord.push_back(monomial<T>(q,a_max-b_max));
-      const tensor<T> & temp=other.shift(a_max-b_max,q);
+      index_m diff(a_max-b_max);
+      quo.coord.push_back(monomial<T>(q,diff));
+      const tensor<T> & temp=other.shift(diff,q);
+      index_m prev_max(a_max);
       rem.TSub(temp,rem); // rem = rem-temp;
-      if (rem.coord.size())
+      if (rem.coord.size()){
 	a_max=rem.coord.front().index;
+	if (a_max == prev_max)
+	  return false;
+      }
       else
 	break;
     }
@@ -1269,6 +1289,11 @@ namespace giac {
     index_m ishift(dim);
     tensor<T> b0(Tfirstcoeff(other));
     for (int i=m;i>=n;--i){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+	return false;
 #if defined NSPIRE || defined(FXCG)
       a=a*b0;
       quo=quo*b0;
@@ -1883,9 +1908,16 @@ namespace giac {
     // divide r and ur by their common Tlgcd
     // a <- b, b <- r/Tlgcd, ua <- ub and ub<- ur/Tlgcd
     for (;;){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted){
+	u.coord.clear(); v.coord.clear(); d.coord.clear();
+	return;
+      }
       int n=b.lexsorted_degree();
       // int m=a.lexsorted_degree();
-      if (!n){ // b is cst !=0 hence is the gcd, ub is valid
+      if (!n || b.coord.empty()){ // b is cst !=0 hence is the gcd, ub is valid
 	break;
       }
       // int ddeg=m-n;
@@ -2130,17 +2162,31 @@ namespace giac {
   // T must be a 0 characteristic field
   template<class T>
   std::vector< facteur< tensor<T> > > Tsqff_char0(const tensor<T> &p ){
+    std::vector< facteur< tensor<T> > > v;
+#ifdef TIMEOUT
+    control_c();
+#endif
+    if (ctrl_c || interrupted)
+      return v;
     tensor<T> y(p.derivative()),w(p);
     tensor<T> c(simplify(w,y));
+    if (ctrl_c || interrupted)
+      return v;
     // p=p_1*p_2^2*...*p_n^n, c=gcd(p,p')=p_2*...*p_n^(n-1), 
     // w=p/c=pi_i p_i, y=p'/c=sum_{i>=1} ip_i'*pi_{j!=i} p_j
     y.TSub(w.derivative(),y); // y=y-w.derivative(); // y= sum_{i>=2} (i-1) p_i' * pi_{j!=i} p_j
-    std::vector< facteur< tensor<T> > > v;
     int k=1; // multiplicity counter
     while(!y.coord.empty()){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+	return v;
       // y=sum_{i>=k+1} (i-k) p_i' * pi_{j!=i, j>=k} p_j
       const tensor<T> & g=simplify(w,y);
-      if (!Tis_one(g))
+      if (ctrl_c || interrupted)
+	return v;
+      if (!g.coord.empty() && !Tis_one(g))
 	v.push_back(facteur< tensor<T> >(g,k));
       // this push p_k, now w=pi_{i>=k+1} p_i and 
       // y=sum_{i>=k+1} (i-k) p_i' * pi_{j!=i, j>=k+1} p_j
@@ -2148,7 +2194,7 @@ namespace giac {
       // y=sum_{i>=k+1} (i-(k+1)) p_i' * pi_{j!=i, j>=k+1} p_j
       k++;
     }
-    if (!Tis_one(w))
+    if (!w.coord.empty() && !Tis_one(w))
       v.push_back(facteur< tensor<T> >(w,k));
     return std::vector< facteur< tensor<T> > > (v);
   }

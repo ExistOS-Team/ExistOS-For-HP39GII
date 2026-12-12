@@ -36,6 +36,7 @@ using namespace std;
 #endif
 #define __USE_ISOC9X 1
 #include <stdexcept>
+#include <new>
 #include <ctype.h>
 #include <math.h>
 #include <list>
@@ -109,220 +110,7 @@ namespace giac {
 #endif
 
 #ifdef ALLOCSMALL
-
-  // 32 bytes structure: 4096/32=128 slots of memory
-  // ALLOCA  constants must be multiples of 2*32
-  const int ALLOC16=8*32; // symbolic
-  const int ALLOC24=16*32; // complex, identificateur, mpz_t
-  // #define ALLOC32 3*32 // not used
-  // unsigned os_python_heap=0x88068000; // free memory area, used by Python heap
-  #define ALLOC48 8*32 // eqw, comment this line if memory crash in eqw
-  static unsigned int freeslot24[ALLOC24/32]={
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff,0xffffffff, 0xffffffff, 
-  };
-  static unsigned int freeslot16[ALLOC16/32]={
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    //0xffffffff, 0xffffffff
-  };
-#ifdef ALLOC32
-  static unsigned int freeslot32[ALLOC32/32]={
-    0xffffffff, 0xffffffff, 0xffffffff,
-    //0xffffffff,0xffffffff, 0xffffffff,0xffffffff, 0xffffffff,
-    //0xffffffff, 0xffffffff
-  };
-  eight_int * tab32;
-#endif
-#ifdef ALLOC48
-  static unsigned int freeslot48[ALLOC48/32]={
-    0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff,0xffffffff, 0xffffffff,
-  };
-  // static twelve_int tab48[ALLOC48];
-  twelve_int * tab48=0;
-#endif
-
-#if 0 // alloc in static area
-  static six_int tab24[ALLOC24];
-  static four_int tab16[ALLOC16];
-#else // alloc in main.cc
-  four_int * tab16=0;
-  six_int * tab24=0;
-#endif
-  
-  
-  unsigned freeslotpos(unsigned n){
-    unsigned r=1;
-    if ( (n<<16)==0 ){ 
-      r+= 16;
-      n>>=16;
-    }
-    if ( (n<<24)==0 ) {
-      r+= 8; 
-      n>>=8;
-    }
-    if ( (n<<28)==0 ) {
-      r+= 4;
-      n>>=4;
-    }
-    if ( (n<<30)==0 ) {
-      r+= 2;
-      n>>=2;
-    }
-    r -= n&1;
-    return r;
-  }
-  
-  static void* allocfast(size_t size){
-    int i,pos;
-    if (tab24 && size==24){ 
-      for (i=0;i<ALLOC24/32;){
-        if (!(freeslot24[i] || freeslot24[i+1])){
-          i+=2;
-          continue;
-        }
-        if (freeslot24[i]){
-          pos=freeslotpos(freeslot24[i]);
-          freeslot24[i] &= ~(1<<pos);
-          return (void *) (tab24+i*32+pos);
-        }
-        i++;
-        pos=freeslotpos(freeslot24[i]);
-        freeslot24[i] &= ~(1<<pos);
-        return (void *) (tab24+i*32+pos);
-      }
-    }
-    if (tab16 && size==16){ 
-      for (i=0;i<ALLOC16/32;){
-	if (!(freeslot16[i] || freeslot16[i+1])){
-	  i+=2;
-	  continue;
-	}
-	if (freeslot16[i]){
-	  pos=freeslotpos(freeslot16[i]);
-	  freeslot16[i] &= ~(1<<pos);
-	  return (void *) (tab16+i*32+pos);
-	}
-	++i;
-	pos=freeslotpos(freeslot16[i]);
-	freeslot16[i] &= ~(1<<pos);
-	return (void *) (tab16+i*32+pos);
-      }
-    }
-#ifdef ALLOC32
-    if (tab32 && size==32){ 
-      for (i=0;i<ALLOC32/32;){
-	if (!(freeslot32[i] || freeslot32[i+1])){
-	  i+=2;
-	  continue;
-	}
-	if (freeslot32[i]){
-	  pos=freeslotpos(freeslot32[i]);
-	  freeslot32[i] &= ~(1<<pos);
-	  return (void *) (tab32+i*32+pos);
-	}
-	++i;
-	pos=freeslotpos(freeslot32[i]);
-	freeslot32[i] &= ~(1<<pos);
-	return (void *) (tab32+i*32+pos);
-      }
-    }
-#endif
-#ifdef ALLOC48
-    if (tab48 && size==48){ 
-      for (i=0;i<ALLOC48/32;){
-	if (!(freeslot48[i] || freeslot48[i+1])){
-	  i+=2;
-	  continue;
-	}
-	if (freeslot48[i]){
-	  pos=freeslotpos(freeslot48[i]);
-	  freeslot48[i] &= ~(1<<pos);
-	  return (void *) (tab48+i*32+pos);
-	}
-	++i;
-	pos=freeslotpos(freeslot48[i]);
-	freeslot48[i] &= ~(1<<pos);
-	return (void *) (tab48+i*32+pos);
-      }
-    }
-#endif
-    void * p =  malloc(size);  
-#ifndef NO_STDEXCEPT
-    if(!p) {
-      std::bad_alloc ba;
-      throw ba;
-    }
-#endif
-    return p;
-  }  
-  
-  static void deletefast(void* obj){
-    if ( ((size_t)obj >= (size_t) &tab24[0]) &&
-	 ((size_t)obj < (size_t) &tab24[ALLOC24]) ){
-      int pos= ((size_t)obj -((size_t) &tab24[0]))/sizeof(six_int);
-      freeslot24[pos/32] |= (1 << (pos%32)); 
-      return;
-    }
-    if ( ((size_t)obj>=(size_t) &tab16[0] ) &&
-	 ((size_t)obj<(size_t) &tab16[ALLOC16] ) ){
-      * (unsigned *) obj= 0;
-      int pos= ((size_t)obj -((size_t) &tab16[0]))/sizeof(four_int);
-      freeslot16[pos/32] |= (1 << (pos%32)); 
-      return;
-    }
-#ifdef ALLOC48
-    if ( ((size_t)obj>=(size_t) &tab48[0] ) &&
-	 ((size_t)obj<(size_t) &tab48[ALLOC48] ) ){
-      * (unsigned *) obj= 0;
-      int pos= ((size_t)obj -((size_t) &tab48[0]))/sizeof(twelve_int);
-      freeslot48[pos/32] |= (1 << (pos%32)); 
-      return;
-    }
-#endif
-#ifdef ALLOC32
-    if ( ((size_t)obj>=(size_t) &tab32[0]) &&
-	 ((size_t)obj<(size_t) &tab32[ALLOC32]) ){
-      int pos= ((size_t)obj -((size_t) &tab32[0]))/sizeof(eight_int);
-      freeslot32[pos/32] |= (1 << (pos%32));
-      return;
-    }
-#endif
-    free(obj);
-  }
-  unsigned hamdist(unsigned val){
-    size_t res=0;
-    if (!val) return res;
-    for (int i=0;i<32;++i){
-      res += ((val >>i) & 1); 
-    }
-    return res;
-  }
-
-  size_t freeslotmem(){
-    size_t res=0;
-    for (int i=0;i<ALLOC16/32;++i){
-      res += 16*hamdist(freeslot16[i]);
-    }
-    for (int i=0;i<ALLOC24/32;++i){
-      res += 24*hamdist(freeslot24[i]);
-    }
-#ifdef ALLOC32
-    for (int i=0;i<ALLOC32/32;++i){
-      res += 32*hamdist(freeslot32[i]);
-    }
-#endif
-#ifdef ALLOC48
-    for (int i=0;i<ALLOC48/32;++i){
-      res += 48*hamdist(freeslot48[i]);
-    }
-#endif
-    return res;
-  }
+#include "gen_slab.h"
 #else // ALLOCSMALL
   size_t freeslotmem(){
     return 0;
@@ -360,7 +148,7 @@ namespace giac {
   }
 #else
   void delete_ref_vecteur(ref_vecteur * ptr){
-    ptr->v.clear();
+    ptr->~ref_vecteur();
     deletefast(ptr);
   }
 #endif
@@ -946,15 +734,7 @@ namespace giac {
 #else
   ref_vecteur * new_ref_vecteur(const vecteur & v){
     ref_vecteur * ptr=(ref_vecteur *) allocfast(sizeof(ref_vecteur));
-    ptr->ref_count=1;
-    *(unsigned *)&ptr->v=0;
-    *((unsigned *)&ptr->v+1)=0;
-    *((unsigned *)&ptr->v+2)=0;
-    *((unsigned *)&ptr->v+3)=0;
-    *((unsigned *)&ptr->v+4)=0;
-    *((unsigned *)&ptr->v+5)=0;
-    *((unsigned *)&ptr->v+6)=0;
-    ptr->v=v;
+    new (ptr) ref_vecteur(v);
     return ptr;
   }
 #endif
@@ -10770,6 +10550,8 @@ namespace giac {
       divvecteur(*(a._EXTptr->_VECTptr),aa,ua);
       const vecteur & uv=*((a._EXTptr+1)->_VECTptr);
       egcd(ua,uv,0,u,v,dd); 
+      if (dd.empty() || ctrl_c || interrupted)
+	return res;
       // u and v are not used but we can't use gcd here because we want to
       // "factor" dd=extension(ua,uv)*extension(u,uv)
       gen dd0(dd.front());
@@ -12153,7 +11935,15 @@ namespace giac {
 	}
 	s=news;
       }
-      s=python2xcas(s,contextptr);
+#ifdef HP39
+      // Single-line native expressions without a Python introducer or
+      // slice/comment syntax pass through python2xcas unchanged.
+      if (python_compat(contextptr) || s.empty() || s[0]=='_' ||
+          s.compare(0,4,"def ")==0 || s.compare(0,7,"import ")==0 ||
+          s.compare(0,4,"from")==0 ||
+          s.find_first_of(":#@\n\r\"'")!=string::npos)
+#endif
+        s=python2xcas(s,contextptr);
       if (s.empty()){
 	parsed_gen(undef,contextptr);
 	return 1;
@@ -12179,12 +11969,23 @@ namespace giac {
 #endif
       void * scanner;
       YY_BUFFER_STATE state=set_lexer_string(s,scanner,contextptr);
-      if (xcas_mode(contextptr)==0 && try_parse_i(contextptr))
-	i_sqrt_minus1(0,contextptr);
+      bool check_i=xcas_mode(contextptr)==0 && try_parse_i(contextptr);
+#ifdef HP39
+      // Do not traverse the entire parsed tree looking for the imaginary
+      // unit on inputs without an i. Preserve the full check for UTF-8.
+      if (check_i){
+        check_i=false;
+        for (size_t k=0;k<s.size();++k){
+          unsigned char ch=s[k];
+          if (ch=='i' || ch=='I' || ch>=128){ check_i=true; break; }
+        }
+      }
+#endif
+      if (check_i) i_sqrt_minus1(0,contextptr);
       res=giac_yyparse(scanner);
       delete_lexer_string(state,scanner);
       // if xcas_mode(contextptr)<=0 scan for i:=something, if not present replace i by sqrt(-1)
-      if (xcas_mode(contextptr)==0 && try_parse_i(contextptr)){
+      if (check_i){
 	const gen& p = parsed_gen(contextptr);
 	if (1) { // p.type==_SYMB || p.type==_VECT){
 	  vecteur v(rlvarx(p,i__IDNT_e));
@@ -12197,6 +11998,7 @@ namespace giac {
 		continue;
 	      if (contains(args._VECTptr->front(),i__IDNT_e)){
 		*logptr(contextptr) << gettext("Warning, i is usually sqrt(-1), I'm using a symbolic variable instead but you should check your input") << '\n';
+		i_sqrt_minus1(isqrt,contextptr);
 		return res;
 	      }
 	    }
@@ -12208,6 +12010,7 @@ namespace giac {
 		continue;
 	      if (contains(args._VECTptr->front(),i__IDNT_e)){
 		*logptr(contextptr) << gettext("Warning, i is usually sqrt(-1), I'm using a symbolic variable instead but you should check your input") << '\n';
+		i_sqrt_minus1(isqrt,contextptr);
 		return res;
 	      }
 	    }
@@ -12390,19 +12193,13 @@ namespace giac {
 
   gen::gen(const string & s,GIAC_CONTEXT){
     subtype=0;
-    string ss(s);
-    /*
-      string::iterator it=ss.begin(),itend=ss.end();
-      for (;it!=itend;++it)
-      if (*it=='\\')
-      *it=' ';
-      */
     type=_INT_;
-    if (s==string(s.size(),' ')){
+    if (s.find_first_not_of(' ')==string::npos){
       *this=undef;
       return;
     }
     if (protected_giac_yyparse(s,*this,contextptr)){
+      string ss(s);
       if (ss.empty())
 	ss="""""";
       if (ss[0]!='"')

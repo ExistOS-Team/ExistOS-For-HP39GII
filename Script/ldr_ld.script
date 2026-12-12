@@ -7,12 +7,19 @@ MEMORY
 	SRAM (rwx) : ORIGIN = 0x00000000, LENGTH = 512K
 }
 
+/* Raw images use section load addresses. Device access is set by the MMU. */
+PHDRS
+{
+	code PT_LOAD FLAGS(5);
+	ram PT_LOAD FLAGS(6);
+}
+
 SECTIONS
 {
 	.init.text : AT(0x0000)
 	{
 		KEEP(*(.init))
-	} >SRAM
+	} >SRAM :code
 
 	.init.data :
 	{
@@ -52,7 +59,7 @@ SECTIONS
 	{
 		*(.data .data.* .gnu.linkonce.d.*)
 		. = ALIGN(8);
-	} >SRAM
+	} >SRAM :ram
 
 	__data_end__ = .;
 
@@ -71,7 +78,7 @@ SECTIONS
 		__cached_bss_end__ = .;
 		. = ALIGN(8);
 		__bss_end = .;
-	} >SRAM
+	} >SRAM :ram
 
 	. = ALIGN(8);
 	__HEAP_START = .;

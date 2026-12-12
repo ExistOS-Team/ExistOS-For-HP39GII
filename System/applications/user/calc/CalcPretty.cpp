@@ -133,6 +133,43 @@ struct PrettyCtx {
     int count;
     int depth;
     bool err;
+    bool measured_small;
+    int16_t cached_root;
+
+    int layout(const char *expr, bool small) {
+        if (cached_root >= 0 && strcmp(expr, src) == 0) {
+            if (small != measured_small) {
+                measure(cached_root, small);
+                measured_small = small;
+            }
+            return cached_root;
+        }
+
+        cached_root = -1;
+        // Leave room for operators and decorations in int16_t pixel widths.
+        // Calc history entries currently hold at most 255 bytes.
+        size_t len = strlen(expr);
+        if (len > 4096U) return -1;
+        src = p = expr;
+        count = depth = 0;
+        err = false;
+        int root = parseAll();
+        p = NULL;
+        if (root < 0) return -1;
+        measure(root, small);
+
+        // The parser is finished. Keep an exact, NUL-terminated copy in
+        // unused arena bytes. alloc() resets each node before its next use.
+        size_t used = count * sizeof(PrettyNode);
+        if (len < sizeof(nodes) - used) {
+            char *key = reinterpret_cast<char *>(&nodes) + used;
+            memcpy(key, expr, len + 1);
+            src = key;
+            cached_root = (int16_t)root;
+            measured_small = small;
+        }
+        return root;
+    }
 
     int alloc(NodeKind k) {
         if (err || count >= PRETTY_MAX_NODES) {
@@ -186,9 +223,8 @@ struct PrettyCtx {
         return id;
     }
 
-    bool isSimpleAtom(int id) const {
-        if (id < 0) return true;
-        uint8_t k = nodes[id].kind;
+    static bool isSimpleAtom(const PrettyNode &node) {
+        uint8_t k = node.kind;
         return (k == NK_TEXT || k == NK_LIT || k == NK_SYM || k == NK_PAREN ||
                 k == NK_ABS || k == NK_SQRT || k == NK_POW || k == NK_SUB ||
                 k == NK_FUNC || k == NK_CALL || k == NK_INDEX);
@@ -281,6 +317,9 @@ struct PrettyCtx {
             switch (nd.kind) {
             case NK_FUNC: case NK_LIST: case NK_SET: case NK_MATRIX:
                 list = nd.a;
+                break;
+            case NK_DIFF:
+                if (nd.a < 0 || nd.b < 0) return false;
                 break;
             case NK_CALL:
                 list = nd.b;
@@ -1229,17 +1268,17 @@ struct PrettyCtx {
                     if (nodes[e].h > rh) rh = nodes[e].h;
                 }
                 if (ci > ncols) ncols = ci;
-                if (nrows > 0) tot_h += 3;
                 tot_h += rh;
                 nrows++;
             }
+            if (nrows > 1) tot_h += (nrows - 1) * (nrows >= 3 ? 2 : 3);
             int tot_w = 10;
             for (int ci = 0; ci < ncols; ci++) {
                 if (ci > 0) tot_w += 6;
                 tot_w += col_w[ci];
             }
             nd.w = (int16_t)tot_w;
-            nd.h = (int16_t)(tot_h + 4);
+            nd.h = (int16_t)(tot_h + ((nrows >= 3) ? 2 : 4));
             nd.base = (int16_t)(nd.h / 2 + 3);
             break;
         }
@@ -1353,7 +1392,7 @@ struct PrettyCtx {
             int frac_base = num_h + 2 + bar_above_base;
             int frac_below = (num_h + 5 + den_h) - frac_base;
 
-            bool need_p = !isSimpleAtom(nd.a);
+            bool need_p = !isSimpleAtom(nodes[nd.a]);
             int body_w = nodes[nd.a].w + (need_p ? 8 : 0);
             int body_base = nodes[nd.a].base + (need_p ? 1 : 0);
             int body_below = (nodes[nd.a].h - nodes[nd.a].base) + (need_p ? 1 : 0);
@@ -1716,14 +1755,16 @@ struct PrettyCtx {
 
         case NK_MATRIX: {
             int col_w[PRETTY_MATRIX_COLUMNS] = {0};
-            for (int r = nd.a; r >= 0; r = nodes[r].next) {
+            int nrows = 0;
+            for (int r = nd.a; r >= 0; r = nodes[r].next, nrows++) {
                 int ci = 0;
                 for (int e = nodes[r].a; e >= 0; e = nodes[e].next, ci++) {
                     if (nodes[e].w > col_w[ci]) col_w[ci] = nodes[e].w;
                 }
             }
+            int row_gap = (nrows >= 3) ? 2 : 3;
             drawBracket(disp, x, top_y, nd.h, false, col);
-            int ry = top_y + 2;
+            int ry = top_y + ((nrows >= 3) ? 1 : 2);
             for (int r = nd.a; r >= 0; r = nodes[r].next) {
                 int rh = 0, rbase = 0;
                 for (int e = nodes[r].a; e >= 0; e = nodes[e].next) {
@@ -1737,7 +1778,7 @@ struct PrettyCtx {
                     draw(disp, e, ex, ry + rbase, true, col);
                     cx += col_w[ci] + 6;
                 }
-                ry += rh + 3;
+                ry += rh + row_gap;
             }
             drawBracket(disp, x + nd.w - 3, top_y, nd.h, true, col);
             break;
@@ -1861,7 +1902,7 @@ struct PrettyCtx {
 
             /* Body */
             int bx = x + frac_w + 2;
-            bool need_p = !isSimpleAtom(nd.a);
+            bool need_p = !isSimpleAtom(nodes[nd.a]);
             if (need_p) {
                 int ph = nodes[nd.a].h + 2;
                 int py = baseline_y - nodes[nd.a].base - 1;
@@ -1895,18 +1936,18 @@ static bool s_scratch_in_use = false;
 
 static PrettyCtx *acquirePrettyCtx(bool *out_owned) {
     *out_owned = false;
-    if (!s_scratch_in_use) {
-        if (s_scratch_ctx == NULL) {
-            s_scratch_ctx = (PrettyCtx *)malloc(sizeof(PrettyCtx));
-        }
-        if (s_scratch_ctx != NULL) {
-            s_scratch_in_use = true;
-            return s_scratch_ctx;
-        }
+    if (!s_scratch_in_use && s_scratch_ctx != NULL) {
+        s_scratch_in_use = true;
+        return s_scratch_ctx;
     }
     PrettyCtx *ctx = (PrettyCtx *)malloc(sizeof(PrettyCtx));
-    if (ctx != NULL) {
+    if (ctx == NULL) return NULL;
+    ctx->cached_root = -1;
+    if (s_scratch_in_use) {
         *out_owned = true;
+    } else {
+        s_scratch_ctx = ctx;
+        s_scratch_in_use = true;
     }
     return ctx;
 }
@@ -1916,6 +1957,7 @@ static void releasePrettyCtx(PrettyCtx *ctx, bool owned) {
     if (owned) {
         free(ctx);
     } else if (ctx == s_scratch_ctx) {
+        if (ctx->cached_root < 0) ctx->src = NULL;
         s_scratch_in_use = false;
     }
 }
@@ -1982,25 +2024,15 @@ bool calcPrettyMeasure(const char *expr, bool small_root, CalcPrettyBounds *out_
     PrettyCtx *ctx = acquirePrettyCtx(&owned);
     if (ctx == NULL) return false;
 
-    ctx->src = expr;
-    ctx->p = expr;
-    ctx->count = 0;
-    ctx->depth = 0;
-    ctx->err = false;
-
-    int root = ctx->parseAll();
-    bool ok = (root >= 0 && !ctx->err);
-    if (ok) {
-        ctx->measure(root, small_root);
-        if (out_bounds != NULL) {
-            out_bounds->width = ctx->nodes[root].w;
-            out_bounds->height = ctx->nodes[root].h;
-            out_bounds->baseline = ctx->nodes[root].base;
-            out_bounds->ok = true;
-        }
+    int root = ctx->layout(expr, small_root);
+    if (root >= 0 && out_bounds != NULL) {
+        out_bounds->width = ctx->nodes[root].w;
+        out_bounds->height = ctx->nodes[root].h;
+        out_bounds->baseline = ctx->nodes[root].base;
+        out_bounds->ok = true;
     }
     releasePrettyCtx(ctx, owned);
-    return ok;
+    return root >= 0;
 }
 
 void calcPrettyRenderEx(UI_Display *disp, const char *expr,
@@ -2030,17 +2062,10 @@ void calcPrettyRenderEx(UI_Display *disp, const char *expr,
         return;
     }
 
-    ctx->src = expr;
-    ctx->p = expr;
-    ctx->count = 0;
-    ctx->depth = 0;
-    ctx->err = false;
-
-    int root = ctx->parseAll();
+    int root = ctx->layout(expr, small_root);
     disp->setClip(vx, vy, vx + vw - 1, vy + vh - 1);
 
-    if (root >= 0 && !ctx->err) {
-        ctx->measure(root, small_root);
+    if (root >= 0) {
         int rw = ctx->nodes[root].w;
         int rh = ctx->nodes[root].h;
         int rb = ctx->nodes[root].base;

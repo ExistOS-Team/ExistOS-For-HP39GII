@@ -1558,6 +1558,11 @@ namespace giac {
     alg_extoutden.push_back(1);
     ++it;
     for (;it!=itend;++it){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+        return vecteur(1,gensizeerr(gettext("Interrupted")));
       if (it->type!=_EXT)
 	continue;
       curext=*(it->_EXTptr+1);
@@ -2044,7 +2049,7 @@ namespace giac {
     }
     if (res->v.size()==1){
       gen tmp=res->v.front();
-      delete res;
+      delete_ref_vecteur(res);
       return tmp;
     }
     if (increasing_power(contextptr)) 

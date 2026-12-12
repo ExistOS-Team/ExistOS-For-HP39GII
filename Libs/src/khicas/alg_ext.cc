@@ -630,6 +630,11 @@ namespace giac {
     matrice m;
     m.reserve(na*nb);
     for (k=k_init;;++k){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+        return gensizeerr(gettext("Interrupted"));
       polynome p(2);
       p.coord.push_back(monomial<gen>(1,2));
       polynome q(2),tmpq(2),tmpr(2);
@@ -642,6 +647,11 @@ namespace giac {
       m.clear();
       vecteur ligne;
       for (int j=0;j<=na*nb;++j){
+#ifdef TIMEOUT
+        control_c();
+#endif
+        if (ctrl_c || interrupted)
+          return gensizeerr(gettext("Interrupted"));
 	if (!polynome2vecteur(p,na,nb,ligne))
 	  return gensizeerr(gettext("alg_ext.cc/polynome2vecteur"));
 	// ligne.push_back(pow(theta,j));
@@ -911,6 +921,11 @@ namespace giac {
     factorization f;
     gen an,extra_div;
     ext_factor(p,algebraic_EXTension(a__VECT,a__VECT),an,p_content,f,false,extra_div);
+#ifdef TIMEOUT
+    control_c();
+#endif
+    if (ctrl_c || interrupted)
+      return gensizeerr(gettext("Interrupted"));
     // now choose in the factorization which factor is relevant for b
     // this is done by approximation if possible
     // or by choosing the factor of lowest degree
@@ -1019,11 +1034,19 @@ namespace giac {
 	    break;
 	  }
 	}
-	if (!deep_emb) 
-	  racines=proot(gen2vecteur(evalf(polynome2poly1(pb),1,contextptr)));
+	if (!deep_emb) {
+	  gen ev=evalf(polynome2poly1(pb),1,contextptr);
+	  if (ctrl_c || interrupted || ev.type!=_VECT || is_undef(ev))
+	    return gensizeerr(gettext("Interrupted"));
+	  racines=proot(*ev._VECTptr);
+	}
       }
-      else
-	racines=proot(*evalf(b__VECT,1,contextptr)._VECTptr); // evalf to avoid recursion if computing exact roots of b__VECT
+      else {
+	gen ev=evalf(b__VECT,1,contextptr); // evalf to avoid recursion if computing exact roots of b__VECT
+	if (ctrl_c || interrupted || ev.type!=_VECT || is_undef(ev))
+	  return gensizeerr(gettext("Interrupted"));
+	racines=proot(*ev._VECTptr);
+      }
       if (is_undef(racines)) return gensizeerr(contextptr);
       // racines= list of approx roots if b__VECT is numeric
       // empty if not numeric
@@ -1035,6 +1058,11 @@ namespace giac {
       double min_abs=0,racine_max_d=evalf_double(abs(racine_max,contextptr),1,contextptr)._DOUBLE_val;
       int ndig=14;
       while (!trouve){
+#ifdef TIMEOUT
+	control_c();
+#endif
+	if (ctrl_c || interrupted)
+	  return gensizeerr(gettext("Interrupted"));
 	for (;f_it!=f_itend;++f_it){
 	  vecteur vtmp(polynome2poly1(f_it->fact));
 	  gen tmp;

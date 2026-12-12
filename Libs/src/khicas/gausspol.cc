@@ -2204,6 +2204,11 @@ namespace giac {
       v.clear();
       if (!pp.coord.empty())
 	v.push_back(pp.coord.front().value);
+      return;
+    }
+    if (pp.coord.empty()){
+      v.clear();
+      return;
     }
     if (var!=1){
       polynome p(pp);
@@ -2697,6 +2702,13 @@ namespace giac {
   // compute S_{e-1}
   void ducos_e1(const polynome & A,const polynome & Sd1,const polynome & Se,const polynome & sd,polynome & res){
     int d=A.lexsorted_degree(),e=Sd1.lexsorted_degree(),dim=A.dim;
+#ifdef TIMEOUT
+    control_c();
+#endif
+    if (ctrl_c || interrupted || d<=e || dim<=0 || A.coord.empty() || Sd1.coord.empty() || Se.coord.empty()){
+      res.coord.clear();
+      return;
+    }
     if (debug_infolevel>1)
       CERR << CLOCK()*1e-6 << "cducos_e1 begin d=" << d << '\n';
     polynome cd1(Tfirstcoeff(Sd1)),se(Tfirstcoeff(Se));
@@ -2714,11 +2726,22 @@ namespace giac {
     sh[0]=e;
     Hv.push_back(se.shift(sh)-Se);
     for (int j=e+1;j<d;++j){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted){
+	res.coord.clear();
+	return;
+      }
       polynome XHj1(Hv.back());
       sh[0]=1; XHj1=XHj1.shift(sh); // X*H_{j-1}
       polynome piXHj1(A.dim);
-      if (XHj1.lexsorted_degree()-e>=0)
-	piXHj1=XHj1.Tcoeffs() [XHj1.lexsorted_degree()-e].untrunc1();
+      if (XHj1.lexsorted_degree()-e>=0){
+	vector<polynome> xcoeffs(XHj1.Tcoeffs());
+	size_t idx=(size_t)(XHj1.lexsorted_degree()-e);
+	if (idx<xcoeffs.size())
+	  piXHj1=xcoeffs[idx].untrunc1();
+      }
       XHj1=XHj1-(piXHj1*Sd1)/cd1;
       Hv.push_back(XHj1);
     }
@@ -2732,6 +2755,7 @@ namespace giac {
     if (debug_infolevel>1)
       CERR << CLOCK()*1e-6 << " ducos_e1 D begin" << '\n';
     for (int j=e-1;j>=0;--j){
+      if ((size_t)(j+1)>Av.size()) { res.coord.clear(); return; }
       sh[0]=j;
 #if 0
       D.append((Av[Av.size()-1-j]*se.trunc1()).untrunc1().shift(sh));
@@ -2742,6 +2766,7 @@ namespace giac {
     if (debug_infolevel>1)
       CERR << CLOCK()*1e-6 << " ducos_e1 D j=e " << e << "<" << d << '\n';
     for (int j=e;j<d;++j){
+      if ((size_t)(j+1)>Av.size() || (size_t)j>=Hv.size()) { res.coord.clear(); return; }
       D = D + Av[Av.size()-1-j].untrunc1()*Hv[j];
     }
     if (debug_infolevel>1)
@@ -2902,12 +2927,26 @@ namespace giac {
       return;
     }
     polynome sd(pow(Tfirstcoeff(Q),d-e)), A(Q),B(P.dim),quo(P.dim),tmp(P.dim);
-    P.TPseudoDivRem(-Q,quo,B,tmp);
+    if (!P.TPseudoDivRem(-Q,quo,B,tmp) || ctrl_c || interrupted){
+      C.coord.clear();
+      return;
+    }
     for (unsigned step=0;;++step){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted){
+	C.coord.clear();
+	return;
+      }
       d=A.lexsorted_degree(),e=B.lexsorted_degree();
       if (B.coord.empty()){
 	C=B;
 	return ;
+      }
+      if (d<=e){
+	C.coord.clear();
+	return;
       }
       int delta=d-e;
       if (delta>1){
@@ -2924,6 +2963,10 @@ namespace giac {
 	return;
       }
       ducos_e1(A,B,C,sd,B);
+      if (ctrl_c || interrupted || C.coord.empty()){
+	C.coord.clear();
+	return;
+      }
       A.coord.swap(C.coord); // A=C;
       sd=Tfirstcoeff(A);
     }
@@ -2948,6 +2991,10 @@ namespace giac {
       }
       // try gcd only if it is fast (integer coefficients for example)
       g=gcd(p,q);
+      if (ctrl_c || interrupted || (!g.coord.empty() && g.coord.front().value.type==_STRNG)){
+	C.coord.clear();
+	return;
+      }
       if (g.lexsorted_degree()){
 	C.coord.clear();
 	return;
@@ -5056,6 +5103,14 @@ namespace giac {
   }
 
   void simplify(polynome & p,polynome & q,polynome & p_gcd){
+#ifdef TIMEOUT
+    control_c();
+#endif
+    if (ctrl_c || interrupted) {
+      interrupted = true; ctrl_c=false;
+      p_gcd=polynome(monomial<gen>(gensizeerr(gettext("Stopped by user interruption.")),p.dim));
+      return;
+    }
     if (is_one(q)){
       p_gcd=q;
       return;
@@ -5219,6 +5274,15 @@ namespace giac {
   }
 
   void egcd(const polynome &p1, const polynome & p2, polynome & u,polynome & v,polynome & d){
+#ifdef TIMEOUT
+    control_c();
+#endif
+    if (ctrl_c || interrupted) {
+      interrupted = true; ctrl_c=false;
+      u.coord.clear(); v.coord.clear();
+      d=monomial<gen>(gensizeerr(gettext("Stopped by user interruption.")),p1.dim);
+      return;
+    }
     if (p1.lexsorted_degree()==0){
       d=p1;
       u.coord.clear();
@@ -5240,6 +5304,10 @@ namespace giac {
     if (try_hensel_egcd(p1,p2,u,v,d))
       return;
     polynome g=gcd(p1,p2);
+    if (ctrl_c || interrupted || g.coord.empty() || g.coord.front().value.type==_STRNG){
+      u.coord.clear(); v.coord.clear(); d=g;
+      return;
+    }
     if (g.lexsorted_degree()){
       egcd(p1/g,p2/g,u,v,d);
       d=g*d;
@@ -5401,6 +5469,8 @@ namespace giac {
       return;
     }
     egcdlgcd(p1,p2,u,v,d);
+    if (d.coord.empty())
+      return;
     if (is_positive(-d.coord.front().value,context0)){
       d=-d; u=-u; v=-v;
     }
@@ -6519,11 +6589,14 @@ namespace giac {
 
   factorization sqff(const polynome &p ){
     factorization f=Tsqff_char0<gen>(p);
+    if (ctrl_c || interrupted)
+      return f;
     // take care of cst coefficients
     if (!p.coord.empty()){
       gen p0=p.coord.front().value,p1(1);
       for (unsigned i=0;i<f.size();++i){
-	p1=p1*pow(f[i].fact.coord.front().value,f[i].mult,context0);
+	if (!f[i].fact.coord.empty())
+	  p1=p1*pow(f[i].fact.coord.front().value,f[i].mult,context0);
       }
       p0=p0/p1;
       if (!is_one(p0)){
@@ -6549,6 +6622,8 @@ namespace giac {
       sqff_f=sqff(pp);
 #endif
     f.clear();
+    if (ctrl_c || interrupted)
+      return false;
     if (pp.dim!=1){
       f=sqff_f;
       return true;
@@ -7344,6 +7419,14 @@ namespace giac {
     // a <- b, b <- r/(g*h^ddeg), ua <- ub and ub<- ur/(g*h^ddeg)
     // g <- b0, h <- b0^(m-n) * h / h^ddeg
     for (;;){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted || b.coord.empty()){
+	if (b.coord.empty()) break;
+	u.coord.clear(); v.coord.clear(); d.coord.clear();
+	return;
+      }
       int n=b.lexsorted_degree();
       int m=a.lexsorted_degree();
       if (!n){ // b is cst !=0 hence is the gcd, ub is valid
@@ -7379,12 +7462,14 @@ namespace giac {
     // COUT << ub << '\n';
     if (genswapped){
       (b-ub*pp2).TDivRem1(pp1,ua,r,true); // must allow rational for ext coeffs
+      if (ctrl_c || interrupted){ u.coord.clear(); v.coord.clear(); d.coord.clear(); return; }
       ua *= cp2; // ua=ua*cp2;
       ub *= cp1; // ub=ub*cp1;
       b *= cp1; b *= cp2; // b=b*cp1*cp2;
     }
     else {
       (b-ub*pp1).TDivRem1(pp2,ua,r,true);
+      if (ctrl_c || interrupted){ u.coord.clear(); v.coord.clear(); d.coord.clear(); return; }
       ua *= cp1; // ua=ua*cp1;
       ub *= cp2; // ub=ub*cp2;
       b *= cp1; b *= cp2; // b=b*cp1*cp2;
@@ -7392,8 +7477,10 @@ namespace giac {
     // final simplifications
     q.coord.clear();
     Tlgcd(b,q); // q=Tlgcd(b);
+    if (ctrl_c || interrupted){ u.coord.clear(); v.coord.clear(); d.coord.clear(); return; }
     Tlgcd(ua,q);
     Tlgcd(ub,q);
+    if (ctrl_c || interrupted){ u.coord.clear(); v.coord.clear(); d.coord.clear(); return; }
     b.TDivRem1(q,d,r,true);  // d=b/Tlgcd
     if (genswapped){
       ub.TDivRem1(q,v,r,true); // v=ub/Tlgcd

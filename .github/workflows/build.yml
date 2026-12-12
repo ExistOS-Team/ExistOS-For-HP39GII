@@ -33,6 +33,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake make pkg-config libcrypto++-dev libusb-1.0-0-dev
 
+      - name: Run host regression tests
+        run: ASAN_OPTIONS=detect_leaks=1 tests/run.sh
+
       - name: Build host tools (sbtools, sysigner, edb)
         run: |
           make -C tools/sbtools -j"$(nproc)"
@@ -63,6 +66,8 @@ jobs:
       - name: Verify firmware outputs
         run: |
           ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
+          arm-none-eabi-readelf -lW build/OSLoader/rom.elf build/System/sys.elf |
+            awk '$1 == "LOAD" { if (/RWE/) exit 1; ++n } END { if (!n) exit 1 }'
           arm-none-eabi-objdump -d build/System/sys.elf | grep -A 12 "<_ZN4giac12giac_yyparseEPv>:" | grep "#200"
 
       - name: Upload Build Outputs

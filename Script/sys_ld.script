@@ -6,12 +6,20 @@
  */
 MEMORY
 {
-  vmRAM    (rwx) : ORIGIN = 0x02007000, LENGTH = 368K
+  vmRAM    (rwx) : ORIGIN = 0x02007000, LENGTH = 308K
   vmROM    (rx ) : ORIGIN = 0x00100000, LENGTH = 4M
 }
 
 OUTPUT_ARCH(arm)
 ENTRY(_init)
+
+/* Raw images use section load addresses. Device access is set by the MMU. */
+PHDRS
+{
+	code PT_LOAD FLAGS(5);
+	ram PT_LOAD FLAGS(6);
+	zero PT_LOAD FLAGS(6);
+}
 
 SECTIONS
 {
@@ -19,7 +27,7 @@ SECTIONS
 	.init.text :
 	{
 		KEEP(*(.init))
-	} >vmROM
+	} >vmROM :code
 
 	.sysinfo.data :
 	{
@@ -66,6 +74,17 @@ SECTIONS
 		*(.glue_7 .glue_7t)
 		*(.vfp11_veneer .v4_bx)
 
+		/* Hot Giac value operations cross translation units, including weak
+		 * copies in CalcEngine. Collect them before object-wide selectors.
+		 * Keep the much larger arithmetic/lexer bodies out of this group. */
+		*(.text._ZN4giac3genD* .text._ZN4giac3genC?ERKS0_ .text._ZN4giac3genaSERKS0_*)
+		*(.text._ZN4giac*delete* .text._ZN4giacL9allocfast* .text._ZN4giac*new_ref_*)
+		*(.text._ZN4giac9control_c* .text.back_key_pressed)
+		*(.text._ZNK4giac18unary_function_ptr* .text._ZNK4giac3gen17is_symb_of_sommet*)
+		*(.text._ZN4giac*is_exactly_zero* .text._ZN4giac*is_undef* .text._ZN4giac*is_one*)
+		*(.text._ZN4giac*equalposcomp* .text._ZN4giac*addtolvar* .text._ZN4giac4lvar*)
+		*(.text._ZNKSt8imvectorIN4giac3genEE* .text._ZNSt8imvectorIN4giac3genEE*)
+
 		/* Tier 2 (hot UI, Calc, 2D typesetter, ARM -O2 tommath, C/math/C++ runtime) */
 		*UICore.cpp.obj(.text .text.*)
 		*CalcApp.cpp.obj(.text .text.*)
@@ -101,6 +120,19 @@ SECTIONS
 	.rodata :
 	{
 		. = ALIGN(4);
+		/* Frequently dereferenced operator pointers and their backing aliases. */
+		*(.rodata._ZN4giac*at_plusE .rodata._ZN4giac*at_prodE .rodata._ZN4giac*at_powE)
+		*(.rodata._ZN4giac*at_negE .rodata._ZN4giac*at_invE .rodata._ZN4giac*at_programE)
+		*(.rodata._ZN4giac*at_sqrtE .rodata._ZN4giac*at_stoE .rodata._ZN4giac*at_equalE)
+		*(.rodata._ZN4giac*plus_one* .rodata._ZN4giac*minus_one* .rodata._ZN4giac*undefE)
+		*(.rodata._ZN4giac*at_expE .rodata._ZN4giac*at_lnE .rodata._ZN4giac*at_absE)
+		*(.rodata._ZN4giac*at_sinE .rodata._ZN4giac*at_cosE .rodata._ZN4giac*at_tanE)
+		*(.rodata._ZN4giac*at_integrateE .rodata._ZN4giac*at_intE .rodata._ZN4giac*at_diffE)
+		*(.rodata._ZN4giac*at_ofE .rodata._ZN4giac*at_quoteE .rodata._ZN4giac*at_ansE)
+		*(.rodata._ZN4giac*at_pointE .rodata._ZN4giac*at_pntE .rodata._ZN4giac*at_normalE)
+		*(.rodata._ZN4giac*at_regroupE .rodata._ZN4giac*at_simplifyE .rodata._ZN4giac*at_factorE)
+		*(.rodata._ZN4giac*at_expandE .rodata._ZN4giac*at_solveE .rodata._ZN4giac*at_limitE)
+		*(.rodata._ZN4giac*zeroE .rodata._ZN4giac*cst_pi* .rodata._ZN4giac*ref_x38* .rodata._ZN4giac*sqrt*_symb*)
 		*vgafont.c.obj(.rodata .rodata.*)
 		*ui_hanzi12.c.obj(.rodata .rodata.*)
 		*CalcPretty.cpp.obj(.rodata .rodata.*)
@@ -132,12 +164,12 @@ SECTIONS
 		CONSTRUCTORS
 		. = ALIGN(4);
 		__data_end = .;
-	} >vmRAM AT >vmROM
+	} >vmRAM AT >vmROM :ram
 
 	__init_data = LOADADDR(.data);
 
 	. = ALIGN(8);
-	.bss (NOLOAD) :
+	.bss (NOLOAD) : AT(ADDR(.bss))
 	{
 		. = ALIGN(8);
 		_sbss = .;
@@ -145,19 +177,19 @@ SECTIONS
 		*(COMMON)
 		. = ALIGN(8);
 		_ebss = .;
-	} > vmRAM
+	} > vmRAM :zero
 
 	. = ALIGN(8);
-	.sys_stack (NOLOAD) :
+	.sys_stack (NOLOAD) : AT(ADDR(.sys_stack))
 	{
 		. = . + 0x1000;
 		. = ALIGN(8);
 		SYSTEM_STACK = .;
-	} > vmRAM
+	} > vmRAM :zero
 
-	.heap (NOLOAD) :
+	.heap (NOLOAD) : AT(ADDR(.heap))
 	{
 		. = ALIGN(16);
 		__HEAP_START = .;
-	} > vmRAM
+	} > vmRAM :zero
 }

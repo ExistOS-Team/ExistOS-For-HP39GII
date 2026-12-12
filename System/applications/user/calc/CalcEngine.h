@@ -9,6 +9,9 @@
 #define CALC_CONVERSION_MAX    64U
 #define CALC_PLOT_MAX_SAMPLES  256
 #define CALC_PLOT_MAX_EDGES    12
+#define CALC_PLOT_IMPL_W       256
+#define CALC_PLOT_IMPL_H       98
+#define CALC_PLOT_IMPL_BYTES   ((CALC_PLOT_IMPL_W / 8) * CALC_PLOT_IMPL_H) /* 3136 B (1 bit/px) */
 #define CALC_VAR_MAX           24
 #define CALC_PLOT_SLOTS        2
 
@@ -36,22 +39,44 @@ struct CalcEvalResult {
     bool is_approx;
 };
 
+struct CalcPlotSamples {
+    float y[CALC_PLOT_MAX_SAMPLES];
+    CalcPlotEdge edges[CALC_PLOT_MAX_EDGES];
+    float sorted[CALC_PLOT_MAX_SAMPLES]; // Auto-Y scratch, fits inside the bitmap footprint
+};
+
 struct CalcPlotData {
     int slot;
     bool valid;
     bool used_fast_rpn;
+    bool is_implicit;
     bool aborted;
-    char simplified_expr[CALC_EXPR_MAX];
     char err_msg[64];
     double x_min;
     double x_max;
+    double y_min;
+    double y_max;
     int count;
-    float y[CALC_PLOT_MAX_SAMPLES];
     int edge_count;
-    CalcPlotEdge edges[CALC_PLOT_MAX_EDGES];
     float y_min_auto;
     float y_max_auto;
+    // Only one representation is live. is_implicit selects the bitmap.
+    union {
+        CalcPlotSamples samples;
+        uint8_t implicit_bits[CALC_PLOT_IMPL_BYTES];
+    };
 };
+
+static inline bool calcPlotImplTestBit(const uint8_t *bits, int px, int py) {
+    return (unsigned)px < CALC_PLOT_IMPL_W && (unsigned)py < CALC_PLOT_IMPL_H &&
+           (bits[py * (CALC_PLOT_IMPL_W / 8) + (px >> 3)] & (1U << (px & 7))) != 0U;
+}
+
+static inline void calcPlotImplSetBit(uint8_t *bits, int px, int py) {
+    if ((unsigned)px < CALC_PLOT_IMPL_W && (unsigned)py < CALC_PLOT_IMPL_H) {
+        bits[py * (CALC_PLOT_IMPL_W / 8) + (px >> 3)] |= (uint8_t)(1U << (px & 7));
+    }
+}
 
 struct CalcRootResult {
     bool intersection;
@@ -64,6 +89,7 @@ struct CalcRootResult {
 struct CalcVarItem {
     char name[24];
     char preview[48];
+    bool truncated_name;
 };
 
 struct CalcVarList {
@@ -85,10 +111,9 @@ namespace giac { class gen; }
  * polls isBusy() / takeEvalResult() / takePlotResult(), and can call abortCurrent()
  * at any time (e.g. on KEY_ON) to interrupt runaway symbolic evaluations.
  *
- * For 2D plotting, Giac symbolically simplifies f(x) once and compiles it into a
- * compact pure-C double RPN program so pan, zoom, and trace re-sample 256 columns
- * in < 2 ms without waking the CAS worker. Exotic CAS functions automatically
- * fall back to Giac evaluation inside the worker task.
+ * Explicit RPN plots re-sample synchronously. Implicit rasterization, including
+ * pan/zoom, runs on the larger worker stack and polls for cancellation.
+ * Unsupported operations fall back to Giac inside the worker task.
  */
 class CalcEngine {
 public:
@@ -108,8 +133,11 @@ public:
 
     /* Async 2D plot compile & initial sampling (slot 0 = f1, slot 1 = f2) */
     bool beginPlotCompile(const char *expr, bool deg_mode,
-                          double x_min, double x_max, int samples, int slot = 0);
-    bool takePlotResult(CalcPlotData *out);
+                          double x_min, double x_max,
+                          double y_min, double y_max,
+                          int samples, int slot = 0, bool reuse_implicit = false);
+    // Borrowed by the UI until it submits the next plot request.
+    const CalcPlotData *takePlotResult();
     bool beginPlotRoot(bool intersection, bool deg_mode, double x_min, double x_max, double near_x);
     bool takePlotRoot(CalcRootResult *out);
 
@@ -118,15 +146,21 @@ public:
     bool hasFastPlot(int slot = 0) const {
         return (slot >= 0 && slot < CALC_PLOT_SLOTS) ? m_rpn_valid[slot] : false;
     }
+    bool isImplicitPlot(int slot = 0) const {
+        return (slot >= 0 && slot < CALC_PLOT_SLOTS) ? m_rpn_is_implicit[slot] : false;
+    }
     void clearPlotSlot(int slot) {
         if (slot >= 0 && slot < CALC_PLOT_SLOTS) {
             m_rpn_valid[slot] = false;
+            m_rpn_is_implicit[slot] = false;
             m_rpn_len[slot] = 0;
         }
     }
     bool evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
                       CalcPlotData *out, int slot = 0) const;
     bool evalPlotPointFast(double x, bool deg_mode, double *y_out, int slot = 0) const;
+    bool evalImplicitPointFast(double x, double y, bool deg_mode,
+                               double *f_out, int slot = 0) const;
 
     /* Async VARS inspection & purge */
     bool beginListVars();
@@ -141,15 +175,15 @@ public:
     /* Thread-safe immediate cancellation of running Giac evaluation */
     void abortCurrent();
 
-    /* Helper: compute robust auto Y-range from sample array */
-    static void computeAutoYRange(const float *y, int count,
-                                  float *out_ymin, float *out_ymax);
-
 private:
+    static void computeAutoYRange(CalcPlotData &data);
+    bool evalImplicitPlotFast(double x_min, double x_max, double y_min, double y_max,
+                              bool deg_mode, CalcPlotData *out, int slot = 0) const;
     enum WorkerCmd {
         CMD_NONE = 0,
         CMD_EVAL,
         CMD_PLOT,
+        CMD_RESAMPLE_IMPLICIT,
         CMD_PLOT_ROOT,
         CMD_RESET,
         CMD_LIST_VARS,
@@ -167,7 +201,7 @@ private:
     void runPurgeVarJob();
     void loadVarsFromDisk();
     void saveVarsToDisk();
-    bool compileRpn(int slot, const char *expr);
+    bool compileRpn(int slot, const char *expr, bool allow_y = false);
     bool evalRpnAt(int slot, double x, bool deg_mode, double *y_out) const;
 
     void *m_task_handle;
@@ -197,6 +231,8 @@ private:
     int m_req_slot;
     double m_req_xmin;
     double m_req_xmax;
+    double m_req_ymin;
+    double m_req_ymax;
     int m_req_samples;
     double m_root_near;
 
@@ -208,6 +244,7 @@ private:
 
     /* Fast RPN programs for instant 2D pan/zoom/trace (2 slots: f1, f2) */
     volatile bool m_rpn_valid[CALC_PLOT_SLOTS];
+    volatile bool m_rpn_is_implicit[CALC_PLOT_SLOTS];
     int m_rpn_len[CALC_PLOT_SLOTS];
     uint8_t m_rpn_op[CALC_PLOT_SLOTS][RPN_MAX_OPS];
     double m_rpn_val[CALC_PLOT_SLOTS][RPN_MAX_OPS];

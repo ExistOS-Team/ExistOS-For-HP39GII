@@ -63,7 +63,8 @@
         __attribute__((section(".vm_nocache_bss"), aligned(4096)));
     uint8_t *CachePageVROM = &CachePageTotal[0];
     uint8_t *CachePageVRAM = &CachePageTotal[NUM_CACHEPAGE_VROM * VROM_PAGE_SIZE];
-    static uint8_t vrom_dma_buf[2048U] __attribute__((aligned(32)));
+    /* The single pager waits for each MTD/FTL request before reusing this uncached sector. */
+    static uint8_t vm_dma_buf[2048U] __attribute__((aligned(32)));
 
     uint8_t ZRAM[ZRAM_SIZE] __attribute__((section(".cached_bss"), aligned(8)));
     static uint16_t ZRAMOffset_Tab[ZRAM_MAX_PAGES] __attribute__((section(".cached_bss")));
@@ -543,8 +544,7 @@ static void vm_post_map_sync(uint32_t va, bool is_vrom)
     if (is_vrom) {
         mmu_invalidate_icache_range(va, page_sz);
     }
-    mmu_drain_buffer();
-    mmu_invalidate_tlb_mva(va);
+    mmu_drain_buffer(); /* mmu_map_page already invalidated this translation. */
 }
 
 #if SEPARATE_VMM_CACHE
@@ -657,14 +657,6 @@ static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
         memcpy(zram_staging_buf, (const void *)phy_addr, VRAM_PAGE_SIZE);
 
         if (page_is_all_zero(zram_staging_buf)) {
-            zram_lock();
-            void *old_ptr = zram_slot_ptr(ind);
-            if (old_ptr != NULL) {
-                tlsf_free(old_ptr);
-                ZRAMOffset_Tab[ind] = 0U;
-                ZRAMSize_Tab[ind] = 0U;
-            }
-            zram_unlock();
             cache_page->flags &= (uint8_t)~CACHE_FLAG_DIRTY;
             return 0;
         }
@@ -718,12 +710,6 @@ static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
         record_comp_rate((uint32_t)store_len);
 
         zram_lock();
-        void *old_ptr = zram_slot_ptr(ind);
-        if (old_ptr != NULL) {
-            tlsf_free(old_ptr);
-            ZRAMOffset_Tab[ind] = 0U;
-            ZRAMSize_Tab[ind] = 0U;
-        }
         void *new_ptr = tlsf_malloc(store_len);
         if (new_ptr != NULL) {
             ZRAMOffset_Tab[ind] = zram_ptr_to_slot(new_ptr);
@@ -745,23 +731,15 @@ static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
 
         uint32_t on_sector = rel / 2048U;
         uint32_t sector_off = rel % 2048U;
-        /* Use non-cacheable OSLoader heap bounce buffer for GPMI/FTL DMA safety */
-        uint8_t *swap_buf = (uint8_t *)pvPortMalloc(2048U);
-        if (swap_buf == NULL) {
-            return -4;
-        }
-
-        int ftl_ret = FTL_ReadSector(on_sector, 1U, swap_buf);
+        int ftl_ret = FTL_ReadSector(on_sector, 1U, vm_dma_buf);
         if (ftl_ret != 0) {
-            vPortFree(swap_buf);
             VM_ERR("SWAP FTL_ReadSector failed: ret=%d, sec=%lu\n", ftl_ret, (unsigned long)on_sector);
             return -4;
         }
 
-        memcpy(swap_buf + sector_off, (const uint8_t *)phy_addr, PAGE_SIZE);
+        memcpy(vm_dma_buf + sector_off, (const uint8_t *)phy_addr, PAGE_SIZE);
 
-        ftl_ret = FTL_WriteSector(on_sector, 1U, swap_buf);
-        vPortFree(swap_buf);
+        ftl_ret = FTL_WriteSector(on_sector, 1U, vm_dma_buf);
         if (ftl_ret != 0) {
             VM_ERR("SWAP FTL_WriteSector failed: ret=%d, sec=%lu\n", ftl_ret, (unsigned long)on_sector);
             return -4;
@@ -915,24 +893,9 @@ void vmMgr_task(void)
                 }
 #endif
 
-                if (!vmMgr_CheckAddrVaild(currentFault.FaultMemAddr)) {
-                    taskAccessFaultAddr(&currentFault, "Area is not mapped.");
-                    if (currentFault.FSR == FSR_DATA_ACCESS_UNMAP_PAB) {
-                        printf("PAB\n");
-                    } else {
-                        printf("DAB\n");
-                    }
-                    g_vm_in_pagefault = false;
-                    break;
-                }
-
-                VM_INFO("Catch UnMap Mem:%s,%08lx\n",
-                        (currentFault.FaultTask != NULL) ? pcTaskGetName(currentFault.FaultTask) : "NULL",
-                        (unsigned long)currentFault.FaultMemAddr);
-
                 mapinfo = mapList_findVirtAddrInWhichMap(currentFault.FaultMemAddr);
                 if (mapinfo == NULL) {
-                    taskAccessFaultAddr(&currentFault, "Unknown Map.");
+                    taskAccessFaultAddr(&currentFault, "Area is not mapped.");
                     g_vm_in_pagefault = false;
                     break;
                 }
@@ -949,7 +912,7 @@ void vmMgr_task(void)
                         lru_move_to_tail_idx(CachePageInfoVROM, &CachePageVROMHead, &CachePageVROMTail, existing);
                         mmu_map_page(page_va, CACHEVROM_PAGEn_BASE(existing),
                                      AP_READONLY, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
-                        vm_post_map_sync(page_va, true);
+
                         swapping = 0U;
                         g_vm_in_pagefault = false;
                         if (currentFault.FaultTask != NULL) {
@@ -1006,20 +969,20 @@ void vmMgr_task(void)
                             if ((old_va != 0U) && ((old_flags & CACHE_FLAG_PINNED) == 0U)) {
                                 vrom_l2_insert(old_va, (const void *)phy_addr);
                             }
-                            /* Single direct GPMI DMA 2 KB NAND read into uncached vrom_dma_buf */
-                            mtd_ret = MTD_ReadPhyPage(sector_num, 0U, 2048U, vrom_dma_buf);
+                            /* Single direct GPMI DMA 2 KB NAND read into uncached vm_dma_buf */
+                            mtd_ret = MTD_ReadPhyPage(sector_num, 0U, 2048U, vm_dma_buf);
                             if (mtd_ret == 1) {
-                                memset(vrom_dma_buf, 0xFF, 2048U);
+                                memset(vm_dma_buf, 0xFF, 2048U);
                             }
                             if (mtd_ret >= 0) {
                                 uint32_t sector_off = rel_offset & 1024U;
-                                memcpy((void *)phy_addr, vrom_dma_buf + sector_off, VROM_PAGE_SIZE);
+                                memcpy((void *)phy_addr, vm_dma_buf + sector_off, VROM_PAGE_SIZE);
                                 /* Pre-populate unmapped sibling 1 KB half into exclusive L2 */
                                 uint32_t sib_va = page_va ^ 1024U;
                                 if ((sib_va >= VM_ROM_BASE) &&
                                     ((sib_va - VM_ROM_BASE) < VM_ROM_SIZE) &&
                                     (vrom_lookup_idx(sib_va) == CACHE_IDX_NONE)) {
-                                    vrom_l2_insert(sib_va, vrom_dma_buf + (sector_off ^ 1024U));
+                                    vrom_l2_insert(sib_va, vm_dma_buf + (sector_off ^ 1024U));
                                 }
                             }
                         }
@@ -1064,7 +1027,8 @@ void vmMgr_task(void)
                         mmu_map_page(page_va, CACHEVRAM_PAGEn_BASE(existing),
                                      is_dirty ? AP_SYSRW_USRRW : AP_READONLY,
                                      VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
-                        vm_post_map_sync(page_va, false);
+                        /* A duplicate queued fault reuses the same VA/PA. Invalidation
+                         * here could discard dirty data. mmu_map_page refreshes the TLB. */
                         swapping = 0U;
                         g_vm_in_pagefault = false;
                         if (currentFault.FaultTask != NULL) {
@@ -1171,16 +1135,8 @@ void vmMgr_task(void)
                         }
                     } else {
                         if (mem_swap_enable) {
-                            uint8_t *swap_buf = (uint8_t *)pvPortMalloc(2048U);
-                            if (swap_buf == NULL) {
-                                currentFault.FSR = FSR_NAND_IO_ERR;
-                                taskAccessFaultAddr(&currentFault, "SWAP OOM");
-                                g_vm_in_pagefault = false;
-                                break;
-                            }
-                            int ftl_ret = FTL_ReadSector(sector_num, 1U, swap_buf);
+                            int ftl_ret = FTL_ReadSector(sector_num, 1U, vm_dma_buf);
                             if (ftl_ret != 0) {
-                                vPortFree(swap_buf);
                                 VM_ERR("SWAP FTL_ReadSector failed: ret=%d, sec=%lu\n",
                                        ftl_ret, (unsigned long)sector_num);
                                 currentFault.FSR = FSR_NAND_IO_ERR;
@@ -1188,8 +1144,7 @@ void vmMgr_task(void)
                                 g_vm_in_pagefault = false;
                                 break;
                             }
-                            memcpy((uint8_t *)phy_addr, swap_buf + sector_off, VRAM_PAGE_SIZE);
-                            vPortFree(swap_buf);
+                            memcpy((uint8_t *)phy_addr, vm_dma_buf + sector_off, VRAM_PAGE_SIZE);
                         } else {
                             VM_ERR("SWAP NOT ENABLED for zram_ind=%lu!\n", (unsigned long)zram_ind);
                             currentFault.FSR = FSR_SWAP_NOTENABLE;
@@ -1318,6 +1273,17 @@ void vmMgr_task(void)
 #if SEPARATE_VMM_CACHE
                     uint8_t gotIdx = vram_lookup_idx(page_va);
                     if (gotIdx != CACHE_IDX_NONE) {
+                        /* The resident page becomes authoritative until eviction.
+                         * Release its obsolete backing now, before other dirty pages
+                         * need space. Fresh zero pages already have no backing. */
+                        uint32_t ind = (page_va - VM_RAM_BASE) / VRAM_PAGE_SIZE;
+                        if ((ind < ZRAM_MAX_PAGES) && (ZRAMOffset_Tab[ind] != 0U)) {
+                            zram_lock();
+                            tlsf_free(zram_slot_ptr(ind));
+                            ZRAMOffset_Tab[ind] = 0U;
+                            ZRAMSize_Tab[ind] = 0U;
+                            zram_unlock();
+                        }
                         CachePageInfoVRAM[gotIdx].flags |= (uint8_t)(CACHE_FLAG_DIRTY | CACHE_FLAG_HOT);
                         lru_move_to_tail_idx(CachePageInfoVRAM, &CachePageVRAMHead, &CachePageVRAMTail, gotIdx);
                         /* Same VA->PA upgrade RO->RW: no D-cache clean needed, mmu_map_page drains & inv MVA TLB */

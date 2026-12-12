@@ -60,16 +60,20 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 彻底移除旧版 `System/applications/user/khicas/` 与 `Libs/libkcasgui.libcpp`，以原生 [CalcEngine](./System/applications/user/calc/CalcEngine.cpp) + [CalcApp](./System/applications/user/calc/CalcApp.cpp) + [CalcPretty](./System/applications/user/calc/CalcPretty.cpp) + [CalcCatalog](./System/applications/user/calc/CalcCatalog.cpp) + [CasStubs](./System/applications/user/calc/CasStubs.cpp) 替代，直连 Giac 符号引擎：
 
 - **异步秒开与防碎片架构**：主界面按下 `ENTER`（或开机自启）`<30 ms` 即显示编辑界面，后台 `CalcEval` 线程在专用 `28 KB` 静态栈 `g_cas_stack` 上完成 Giac 初始化；`CMakeLists.txt` 直接从源码编译裁剪后的 `giac_cas` 与 ARM `-O2` `tommath_hp39`（生效 `input_parser.cc` `YYINITDEPTH=200`，将 `giac_yyparse` 栈帧由 `40.5 KB` 降至 `~2.4 KB`）。
-- **源码级输出修正与语义安全**：直接从 `Libs/src/khicas` 源码层修复 `identificateur.cc`（`HP39` 下输出 `"pi"` 而非 UTF-8 `"π"`）、`global.cc`（默认 `python_compat(0)`，输出标准幂 `^` 与积分语法）、`gen.cc`/`rpn.cc`（极坐标复数输出原生 `polar_complex(r,theta)`）；上层再配合 `autosimplify("regroup")`、`wrapAutoSimplify()`、`at_int` 定积分精确后化简及 `formatGiacSafe()`/`calcNormalizeMathUtf8()` 保持 `list[...]`/`set[...]`/`poly1[...]`/`oo` 回传 `CopyR` 与变量重载语义完整。
-- **默认行内 2D 自然数学排版 + 全屏 2D 查看器**：历史卡片默认以自适应 2D 数学公式呈现并按条目缓存卡片布局与复用解析 arena（可在 `F5:Menu` 切换 2D/1D 并写入配置），支持积分 `∫`（含上下限与 `dx`）、求和 `∑`、连乘 `∏`、极限 `lim`、微分 `d/dx`、n 次根号、分式、矩阵（含无前缀 `matrix[...]`）、列表/求解元组（无前缀 `list[...]`）、集合（`set[...]`/`set[ ]` → `{}`）、极坐标复数 `∠`、`oo`/`-oo`（`∞`）、下标/索引（`poly1[...]`/`a[0]`）、绝对值、`e^u`、二项式、希腊符号、顶层逗号序列 `,`、隐式乘法与自适应括号；长公式可开全屏 2D 查看器上下左右平移，并在 `Both`/`Res`/`In` 与上一条/下一条历史间切换。
+- **源码级输出修正、根号矩阵加固与语义安全**：直接从 `Libs/src/khicas` 源码层修复 `identificateur.cc`（`HP39` 下输出 `"pi"` 而非 UTF-8 `"π"`）、`global.cc`（默认 `python_compat(0)`，输出标准幂 `^` 与积分语法）、`gen.cc`/`rpn.cc`（极坐标复数输出原生 `polar_complex(r,theta)`）、并根治 `delete_ref_vecteur()` 动态数组永久泄漏、超限根号矩阵 `rref` 空指针崩溃与全链路 `ON/C` 异步中断防护；上层再配合 `autosimplify("regroup")`、`wrapAutoSimplify()`、`at_int` 定积分精确后化简及 `formatGiacSafe()`/`calcNormalizeMathUtf8()` 保持 `list[...]`/`set[...]`/`poly1[...]`/`oo` 回传 `CopyR` 与变量重载语义完整。
+- **默认行内 2D 自然数学排版 + 全屏 2D 查看器**：历史卡片默认以自适应 2D 数学公式呈现并按条目缓存卡片布局与复用解析 arena（可在 `F5:Menu` 切换 2D/1D 并写入配置；高 2D 矩阵自动收紧行距并扩展历史结果区至 `63 px`），支持积分 `∫`（含上下限与 `dx`）、求和 `∑`、连乘 `∏`、极限 `lim`、微分 `d/dx`、n 次根号、分式、矩阵（含无前缀 `matrix[...]`）、列表/求解元组（无前缀 `list[...]`）、集合（`set[...]`/`set[ ]` → `{}`）、极坐标复数 `∠`、`oo`/`-oo`（`∞`）、下标/索引（`poly1[...]`/`a[0]`）、绝对值、`e^u`、二项式、希腊符号、顶层逗号序列 `,`、隐式乘法与自适应括号；长公式可开全屏 2D 查看器上下左右平移，并在 `Both`/`Res`/`In` 与上一条/下一条历史间切换。
 - **125 条可搜索 CAS 目录 (`MATH`)**：按 8 大分类（`All` / `Calc` / `Alg` / `Solve` / `Mat` / `Trig` / `Num` / `Stat`）组织，支持直接键入字母实时前缀过滤与光标自动落位插入。
 - **变量与历史跨会话持久化 (`VARS`)**：退出 Calc 时，历史交替保存至 `/calc_history.txt` 和 `/calc_history.bak`，变量交替保存至 `/calc_vars.txt` 和 `/calc_vars.bak`。启动时自动选择最新的有效记录。计算中按 `ON/C` 可中断 Giac。输入支持 `([{}])` 栈式括号补全与当前 CAS 会话内的 `ans` 续算。
 
+默认精确 `rref` 对至多 5×6 的整数与简单平方根矩阵尝试专用消元，遇到不支持的项或中间值超界自动回退至 Giac。隐式曲线在后台重绘，可按 `ON/C` 取消。详见 [本轮测试与限制](HANDOFF.md#27-2026-12-12-性能复核与回归)。当前构建已通过 ARM 模拟，尚未真机验收。
+
+历史可保留 255 字节的结果。若复制后会超过编辑框的 191 字节上限，系统会提示并保留原输入。最新有效结果仍可用 `ans` 续算。超过 23 字节的变量名在 VARS 中显示省略号，为避免误操作，不能通过该条目插入或删除。
+
 ### 2.2 双函数 2D 绘图器 (`Plot f1/f2`) 与数值表格 (`NUM`)
 
-- **双曲线同图对比**：支持同时绘制 `f1(x)`（实线）与 `f2(x)`（虚线）。
-- **亚 2 ms 快速采样引擎**：先由 Giac 符号化简再编译为纯 C 递归下降 RPN 字节码采样，`256` 点全屏刷新低于 `2 ms`；特殊函数自动回退 Giac 精确求值，配备抗渐近线自适应 Y 轴缩放。
-- **交互追踪与图形分析**：支持 `Trace`（实时光标坐标读数）/ `Pan` 平移 / 缩放 / `Auto Y`；按 `MATH` 或 `SHIFT+F4` 可对曲线执行 **求根 (`f1 = 0`)、极小值、极大值、交点 (`f1 = f2`)** 数值求解，并可按 `NUM` 进入步长可调（`0.1`、`0.25`、`0.5`、`1`、`pi/4`、`pi/2`）的 **`NUM` 函数值表格**。
+- **显式函数 + 通用方程同图绘制**：同时支持显式 `y=f(x)`（`f1` 实线、`f2` 虚线）与一般隐式方程 `F(x,y)=G(x,y)`（如 `x^2+y^2=1`、`sin(x)+cos(y)=0.5`、`y=x+sin(y)`、`x=2`）。
+- **亚 2 ms 显式采样与 ARM `-O2` 通用方程光栅化**：显式表达式编译为纯 C 双变量 RPN 字节码并在 `256` 列 `<2 ms` 完成采样；一般方程由 **ARM `-O2` 二级自适应 Marching Squares（`64×24 → 2×2 px`）**配合边中点极点跳变过滤流式光栅化为 `3,136 B` 紧凑位图，不支持指令自动回退 Giac 1D/2D 精确求值（可随时 `ON/C` 中断）。
+- **交互追踪与图形分析**：默认 `1:1` 等比例坐标系；支持 `Trace`（`UP/DOWN` 切换 `f1`/`f2` 或隐式方程多分支，并二分精修坐标）/ `Pan` 平移 / 缩放 / `Auto Y`；按 `MATH` 或 `SHIFT+F4` 可对曲线执行 **求根 (`f1=0` / `F(x,0)=0`)、极小值、极大值、交点 (`f1 = f2`)** 数值求解，并可按 `NUM` 进入 **`NUM` 函数值表格**（通用方程标为 `eq`）。
 
 ### 2.3 现代灰阶桌面与低延迟输入/显示管线
 
@@ -81,7 +85,7 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 
 - **内存空间大幅释放**：
   - `OSLoader` 采用 **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` 独占 LRU L2 Victim/预取缓存**（128 × 1 KB L1 槽位含首 16 KB 固定钉住 + 10 × 1 KB L2 缓存，单次 2 KB 直接 GPMI DMA 预取同页另一半，共 **138 个独立 1 KB 代码页**驻留片上，杜绝分散 CAS 调用图抖动），搭配 **`68 KB` 物理 VRAM（Clock 二手机会置换）+ `112 KB` ZRAM = `336 KB` 片上逻辑 RAM**；配备 O(1) 页映射查找表、`.cached_bss` 1 KB 缓存中转 MiniLZO（`-marm -O3`）、SVC 原位快路径（`LL_SWI_ENABLE_IRQ`/`GET_CONTEXT`/`SET_CONTEXT`/`RESTORE_CONTEXT`/`SWI 0`）、无 10× 降频陷阱的 `MTD_Task`/`waitIRQ`、启动时钟竞态修复与 ST7586S 单窗口双缓冲乒乓异步 DMA。
-  - `System` 新增零 SWI 堆解锁快路径 `vTaskResumeAllFast()`（~99.9%+ `malloc`/`free` 零 SVC 开销）；直接从源码裁剪重编紧凑 Thumb `-Os` `giac_cas`（裁除 9 个非计算器模块并断链 `libgmp.libcpp`）与全 ARM `-O2` `tommath_hp39`（119 `.c` 提升至 Tier 2），对 `SysIRQ`/FreeRTOS/`newlib_stub`/`CalcPretty`/`CalcEngine::evalRpnAt` 启用 ARM `-O2`，启用 `--stub-group-size=65536` 本地跳板与首 16 KB 钉住聚类（`ExistOS.sys` 约 **`3.49 MiB` (`3,658,332 B`)**，较 Phase 6 缩减 **-497 KB**，保留 **`~241.7 KB` 片上连续动态堆**）。
+  - `System` 新增零 SWI 堆解锁快路径 `vTaskResumeAllFast()`（~99.9%+ `malloc`/`free` 零 SVC 开销）；直接从源码裁剪重编紧凑 Thumb `-Os` `giac_cas`（裁除 9 个非计算器模块并断链 `libgmp.libcpp`）与全 ARM `-O2` `tommath_hp39`（119 `.c` 提升至 Tier 2），对 `SysIRQ`/FreeRTOS/`newlib_stub`/`CalcPretty`/`CalcEngine::evalRpnAt`（含通用方程自适应 Marching Squares）启用 ARM `-O2`，启用 `--stub-group-size=65536` 本地跳板与首 16 KB 钉住聚类（`ExistOS.sys` 约 **`3.52 MiB` (`3,691,988 B`)**，较 Phase 6 缩减 **-463 KB**，保留 **`~241.7 KB`** 片上连续动态堆）。
 - **全链路存储与刷写保护**：
   - 修复 NAND/GPMI/ECC/Dhara 三层错误屏蔽与 DMA 同步问题；固件写入逐页回读比对，引导元数据先写备份再写主副本，并传播刷盘失败至 FatFs / USB MSC；
   - 默认 Bootloader 将 EDB 卷锁定为只读 `RO=1`，只有开机持续按住 `F3` 进入 `USB EDB Maintenance` 才解锁 `RO=0`；
@@ -240,7 +244,7 @@ ExistOS-For-HP39GII/
    - `Power Save`（`Save` 省电 / `Low` 低功耗 / `Off` 全速）
    - `LCD Contrast`（`20`–`110`，实时生效）
    - `Auto Off`（`Off` / `5m` / `10m` / `15m` 自动关机）
-   - `Memory Swap`（开关可选 1 MB Flash 虚拟内存交换，开启后重启生效）
+   - `Memory Swap`（可选 Flash 交换，虚拟 RAM 总上限 1 MiB，开启后重启生效）
    - `Auto Start`（`Calc` 开机直进计算器 / `Off` 开机停在桌面）
    - `Clock`（按 `ENTER` 进入内联时/分/秒编辑，`F1/F2` 或上下调节）
    - `USB Charge`（默认编译锁定关闭，仅显式启用宏编译后显示开关）
@@ -259,7 +263,7 @@ ExistOS-For-HP39GII/
   - `F3: S<>D`（也可直接按物理 **`APPS`** 或 **`NUM`** 键，切换精确与近似求值模式）
   - `F4: Rad/Deg`（弧度/角度切换，状态持久化）
   - `F5: Menu`（9 项功能菜单：`CAS 目录`、`变量 (VARS)`、`2D 公式`、切换行内 `2D 公式: 开/关`、`绘图 f1/f2...`、`插入 ans`、`清除历史`、`重启 CAS`、`返回桌面`）
-  - `F6: Plot`（也可直接按物理 **`PLOT`** 键，自动载入编辑栏或最近含 `x` 的结果绘图）
+  - `F6: Plot`（也可直接按物理 **`PLOT`** 键，自动载入编辑栏或最近含 `x`/`y` 的算式与方程绘图）
   - **`SHIFT + F4`**：直接全屏 2D 自然排版查看最近一条结果
 - **目录与变量直达物理键**：
   - **`MATH`**：打开 **125 条可搜索 CAS 目录**（`LEFT`/`RIGHT` 或 `F1`/`F2` 切 8 个分类，直打字母实时筛选，`ENTER`/`F5` 插入模板）
@@ -267,11 +271,11 @@ ExistOS-For-HP39GII/
 - **历史浏览 (`UP` 从编辑栏进入)**：
   - `LEFT`/`RIGHT` 横向滚动长算式或结果；`F1` 复制原算式；`F2` 复制结果；`F3` 切换已缓存的精确值和小数，保留 `ans`；**`F4` 打开全屏 2D 自然排版查看器**；`F5`/`BACKSPACE` 删除该条；`F6`/`ON` 返回编辑栏。
   - **全屏 2D 查看器内**：方向键上下左右平移公式，`F1` 复制文本，`F2` 循环切换 `Both` / `Res` / `In`，`F3` (`S<>D`) 转换精确/近似值，`F4`/`F5` 切换上一条/下一条历史，`F6`/`VIEWS` 关闭。
-- **2D 绘图 (`Plot f1/f2`) 与函数表格 (`NUM`)**（默认 1:1 等比例坐标系 + ARM `-O2` 裁剪、定义域端点与渐近线分支绘制）：
-  - `F1` 切换 `Trace`（光标沿曲线追踪，`UP/DOWN` 切换 `f1`/`f2`）与 `Pan`（平移画布）
+- **2D 绘图 (`Plot f1/f2`) 与函数表格 (`NUM`)**（默认 1:1 等比例坐标系 + ARM `-O2` 裁剪、定义域端点/渐近线分支绘制及自适应 Marching Squares 通用方程光栅化）：
+  - `F1` 切换 `Trace`（光标沿曲线追踪，`UP/DOWN` 切换 `f1`/`f2` 或隐式方程多分支）与 `Pan`（平移画布）
   - `F2` / `+` 放大，`F3` / `-` 缩小
   - `F4` 在 **1:1 等比例**（`y:[-2.473,2.473]`）与 **`Auto` 自适应 Y 轴**间切换；`BACKSPACE` 一键重置回默认 `x:[-6.5,6.5]` 1:1 视窗
-  - `F5` / `SYMB` 编辑 `f1(x)` 与 `f2(x)`（编辑时按 `F1` 或 `UP/DOWN` 在 `f1`/`f2` 草稿间切换。`ENTER` 或 `F5` 一起应用，关闭编辑器会丢弃未应用的草稿）
+  - `F5` / `SYMB` 编辑 `f1` 与 `f2`（支持 `y=f(x)` 与一般方程 `LHS=RHS`；编辑时按 `F1` 或 `UP/DOWN` 切换草稿，`F3` 键入 `y`、`F4` 键入 `=`，`ENTER` 或 `F5` 一起应用）
   - `SHIFT + F4` / `MATH` 打开 **Plot Analysis**：`1. Root (f1=0)`、`2. Minimum (f1)`、`3. Maximum (f1)`、`4. Intersect (f1=f2)`、`5. Value Table (NUM)`
   - `NUM` 直达 **`NUM` 函数值表格**（`UP/DOWN` 滚动、`F1/F2` 翻页、`F3` 重置 `x=0`、`LEFT/RIGHT/F4` 切换步长、`F5/F6/PLOT` 返回绘图）。Giac 插值标为 `~`，采样范围之外显示 `--`。
 
@@ -328,14 +332,14 @@ cmake --build build
 
 ### 6.4 构建校验与遥测调试
 
-正常编译产物位于 `build/OSLoader/OSLoader.sb`（`98,304 B`）与 `build/System/ExistOS.sys`（约 `3.49 MiB` / `3,658,332 B`），可用下列命令核验固件完整性：
+正常编译产物位于 `build/OSLoader/OSLoader.sb`（`97,952 B`）与 `build/System/ExistOS.sys`（约 `3.52 MiB` / `3,691,988 B`），可用下列命令核验固件完整性：
 
 ```bash
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
 arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|ui_find_hanzi12|RunNativeCalc|IRQ_ISR|SWI_ISR|vTaskResumeAllFast)$"
 arm-none-eabi-objdump -d build/System/sys.elf | grep -A 12 "<_ZN4giac12giac_yyparseEPv>:"
 ```
-- 预期输出：`sbtoelf` 校验全部 `Ok`；`__HEAP_START = 0x02017910`（`336 KB` 逻辑 RAM 内片上连续动态堆 `~241.7 KB`）；`IRQ_ISR`/`SWI_ISR`/`vTaskResumeAllFast` 为偶数 ARM 地址；`giac_yyparse` 含 `movs r3, #200`。
+- 预期输出：`sbtoelf` 校验全部 `Ok`；`__HEAP_START = 0x02017920`（`336 KB` 逻辑 RAM 内片上连续动态堆 `~241.7 KB`）；`IRQ_ISR`/`SWI_ISR`/`vTaskResumeAllFast` 为偶数 ARM 地址；`giac_yyparse` 含 `movs r3, #200`。
 - 若需实时查看 OSLoader 任务水位、ZRAM 压缩率与 NAND ECC 统计，可通过 USB CDC 串口（`14400 bps`，Linux 下用 `TCSETS2` 置 `BOTHER 14400` 并开启 `DTR=1, RTS=0`）连接 `/dev/ttyACM0`。
 
 ---

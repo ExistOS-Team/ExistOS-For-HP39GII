@@ -252,16 +252,17 @@ static __inline__ bhdr_t *process_area(void *area, size_t size);
 static __inline__ void *get_new_area(size_t * size);
 #endif
 
-static u32_t __attribute__((target("arm"), noinline)) tlsf_clz32(u32_t x)
+#if defined(__arm__)
+__attribute__((target("arm"), noinline))
+#endif
+static u32_t tlsf_clz32(u32_t x)
 {
-    u32_t r;
-    __asm volatile("clz %0, %1" : "=r"(r) : "r"(x));
-    return r;
+    return (u32_t)__builtin_clz(x);
 }
 
 static __inline__ int ls_bit(int i)
 {
-    u32_t x = (u32_t)i & (u32_t)(-i);
+    u32_t x = (u32_t)i & (0U - (u32_t)i);
     return (x == 0U) ? -1 : (31 - (int)tlsf_clz32(x));
 }
 
@@ -273,12 +274,12 @@ static __inline__ int ms_bit(int i)
 
 static __inline__ void set_bit(int nr, u32_t * addr)
 {
-    addr[nr >> 5] |= 1 << (nr & 0x1f);
+    addr[nr >> 5] |= 1U << (nr & 0x1f);
 }
 
 static __inline__ void clear_bit(int nr, u32_t * addr)
 {
-    addr[nr >> 5] &= ~(1 << (nr & 0x1f));
+    addr[nr >> 5] &= ~(1U << (nr & 0x1f));
 }
 
 static __inline__ void MAPPING_SEARCH(size_t * _r, int *_fl, int *_sl)
@@ -316,14 +317,14 @@ static __inline__ void MAPPING_INSERT(size_t _r, int *_fl, int *_sl)
 
 static __inline__ bhdr_t *FIND_SUITABLE_BLOCK(tlsf_t * _tlsf, int *_fl, int *_sl)
 {
-    u32_t _tmp = _tlsf->sl_bitmap[*_fl] & (~0 << *_sl);
+    u32_t _tmp = _tlsf->sl_bitmap[*_fl] & (~0U << *_sl);
     bhdr_t *_b = NULL;
 
     if (_tmp) {
         *_sl = ls_bit(_tmp);
         _b = _tlsf->matrix[*_fl][*_sl];
     } else {
-        *_fl = ls_bit(_tlsf->fl_bitmap & (~0 << (*_fl + 1)));
+        *_fl = ls_bit(_tlsf->fl_bitmap & (~0U << (*_fl + 1)));
         if (*_fl > 0) {         /* likely */
             *_sl = ls_bit(_tlsf->sl_bitmap[*_fl]);
             _b = _tlsf->matrix[*_fl][*_sl];
