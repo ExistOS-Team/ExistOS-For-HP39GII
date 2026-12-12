@@ -8,7 +8,7 @@ echo 'typedef void *SemaphoreHandle_t;' > "$tmp/FreeRTOS.h"
 touch "$tmp/task.h" "$tmp/queue.h" "$tmp/semphr.h"
 calc=System/applications/user/calc
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
-"${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+"${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$tmp" -ISystem -I"$calc" tests/storage/storage.cpp "$calc/CalcStorage.cpp" -o "$tmp/test"
 "$tmp/test"
