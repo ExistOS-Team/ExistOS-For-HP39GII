@@ -1,4 +1,6 @@
 #include <cassert>
+#include <algorithm>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -21,6 +23,13 @@ struct UI_Display {
         record(4, x, y, c); record(4, a, b, c);
     }
     void draw_rect(int x, int y, int, int, int, int c) { record(5, x, y, c); }
+    void draw_math_glyph(int x, int y, const uint8_t *rows, int w, int h, uint8_t c) {
+        assert((w==6 || w==7) && (h==8 || h==10));
+        for (int r=0;r<h;++r) {
+            assert(!(rows[r] & (255U>>w)));
+            for (int i=0;i<w;++i) if (rows[r]&(128U>>i)) draw_point(x+i,y+r,c);
+        }
+    }
     void draw_char_ascii(int x, int y, char ch, int size, int c, int) {
         record(size, x, y, c);
         chars += ch;
@@ -31,7 +40,12 @@ struct UI_Display {
     }
     void draw_text_clipped(int, int, int, int, int, int, const char *) { assert(false); }
 };
+#include <stdlib.h>
+static bool deny_arena = false;
+static void *arena_alloc(size_t n) { return deny_arena ? nullptr : malloc(n); }
+#define malloc arena_alloc
 #include "../../System/applications/user/calc/CalcPretty.cpp"
+#undef malloc
 
 static UI_Display render(const char *s, bool small, int pan, bool valid = true) {
     UI_Display d;
@@ -50,7 +64,39 @@ static std::string list(int n) {
     return s + "]";
 }
 
+static void glyphRows() {
+    const char *spellings[] = {"oo","infinity","inf","∞"};
+    for (auto expr:spellings) {
+        assert(calcPrettyHasRichMath(expr));
+        for (bool small:{false,true}) {
+            CalcPrettyBounds b;
+            assert(calcPrettyMeasure(expr,small,&b) && b.width==7);
+        }
+    }
+    assert(!calcPrettyHasRichMath("info") && !calcPrettyHasRichMath("infinite"));
+    // Prove there are no set bits outside the measured horizontal advance,
+    // and each eight-row window keeps all ink except beta's compact redraw.
+    static_assert(sizeof(kSymGlyphs)/sizeof(*kSymGlyphs)==SYM_COUNT,"glyph table");
+    for (int i=0;i<SYM_COUNT;++i) {
+        const auto &g=kSymGlyphs[i];
+        const int w=symbolWidth(i);
+        assert(w==(i==SYM_INF ? 7 : 6) && g[0]==0);
+        for (uint8_t v:g) assert(!(v & (255U>>w)));
+        if (g[1] && i!=SYM_BETA) assert(!g[9]);
+        for (bool small:{false,true}) {
+            UI_Display display;
+            display.setClip(0,0,w-1,small?7:11);
+            s_scratch_ctx->drawSymGlyph(&display,0,small?6:9,i,small,0);
+            assert(display.trace);
+            display.resetClip();
+        }
+    }
+    assert(kSmallBeta[0] && kSmallBeta[7] && kSymGlyphs[SYM_MU][9]);
+    puts("PASS math glyphs: 20 masks at both sizes, all infinity spellings and side bearings");
+}
+
 int main() {
+    glyphRows();
     CalcPrettyBounds b;
     const char *formula = "sqrt(x^2+1)+sum(a/k,k=1..n)";
     char *copy = new char[strlen(formula) + 1];
@@ -117,4 +163,54 @@ int main() {
     calcPrettyReleaseCache();
     calcPrettyReleaseCache();
     assert(!s_scratch_ctx);
+
+    // Even if the AST cannot be allocated, plain output has real dimensions
+    // and can be panned. Do not switch to an unscrollable ellipsis.
+    deny_arena = true;
+    const std::string digits(210,'7');
+    UI_Display plain;
+    calcPrettyRenderEx(&plain,digits.c_str(),0,0,236,54,0,0,
+                       PRETTY_ALIGN_CENTER,false,4,&b);
+    assert(!plain.clipped && !b.ok && b.width==1260 && b.height==12);
+    UI_Display end;
+    calcPrettyRenderEx(&end,digits.c_str(),0,0,236,54,1032,0,
+                       PRETTY_ALIGN_CENTER,false,4,&b);
+    assert(!end.clipped && end.trace!=plain.trace && !s_scratch_ctx);
+    deny_arena = false;
+
+    // Shared baseline is the union, not just max(height). For each pair,
+    // measure both cells independently, then check both matrix rows.
+    int pairs=0;
+    const char *terms[]={"1","x^2","1/2","(1/2)/3","1/(2/3)",
+                        "x^(y^2)","surd(x,3)","logb(a,1/3)","1/(b^2)"};
+    for (const char *left:terms) for (const char *right:terms) {
+        CalcPrettyBounds l,r;
+        assert(calcPrettyMeasure(left,true,&l) && calcPrettyMeasure(right,true,&r));
+        int rh=std::max(l.baseline,r.baseline)+
+               std::max(l.height-l.baseline,r.height-r.baseline);
+        const std::string row=std::string("[")+left+","+right+"]";
+        const auto matrix="["+row+","+row+"]";
+        for (bool small:{true,false}) {
+            assert(calcPrettyMeasure(matrix.c_str(),small,&b));
+            assert(b.height==rh*2+3+4);
+            auto &arena=*s_scratch_ctx;
+            const PrettyNode &m=arena.nodes[arena.cached_root];
+            assert(m.kind==NK_MATRIX);
+            for (int i=m.a; i>=0; i=arena.nodes[i].next) {
+                assert(arena.nodes[i].h==rh);
+                assert(arena.nodes[i].base==std::max(l.baseline,r.baseline));
+            }
+            ++pairs;
+        }
+    }
+    assert(calcPrettyMeasure("surd(x,3)",true,&b) && b.height>=8+6);
+    assert(calcPrettyMeasure("logb(x,1/3)",true,&b));
+    auto &arena=*s_scratch_ctx;
+    const auto &call=arena.nodes[arena.cached_root];
+    assert(call.kind==NK_CALL);
+    const auto &subscript=arena.nodes[call.a];
+    assert(subscript.kind==NK_SUB &&
+           subscript.base+2>=arena.nodes[subscript.b].base);
+    printf("PASS %d mixed-baseline matrix pairs, root, subscript and low memory\n",pairs);
+    calcPrettyReleaseCache();
 }

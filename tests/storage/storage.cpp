@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -103,25 +104,111 @@ static bool save(const string &data) {
     return calcStorageSave(&f, paths, data.data(), data.size(), 4096);
 }
 
-static void expect(const string &data) {
+static CalcLoadStatus stream(string &data) {
     FIL f{};
-    assert(calcStorageOpen(&f, paths, 4096));
-    assert(disk.at(f.clust).substr(f.fptr) == data);
-    assert(f_close(&f) == FR_OK);
+    char buffer[1024];
+    auto consume = [](void *user, const char *p, size_t size) {
+        auto &text = *static_cast<string *>(user);
+        if (p) text.append(p, size);
+        else text.clear();
+    };
+    CalcStorageReader reader{buffer, sizeof(buffer), &data, consume};
+    auto status = calcStorageStream(&f, paths, 4096, reader);
     assert(!handles);
+    return status;
+}
+
+static void expect(const string &data) {
+    string text;
+    assert(stream(text) == CalcLoadStatus::Loaded && text == data);
 }
 
 static void expectBuffered(const string &data) {
     FIL f{};
-    char buffer[4096];
+    char *buffer = nullptr;
     size_t size = 999;
-    assert(calcStorageLoad(&f, paths, buffer, sizeof(buffer), size));
-    assert(size == data.size() && !memcmp(data.data(), buffer, size) && !handles);
+    assert(calcStorageLoad(&f, paths, buffer, 4096, size) == CalcLoadStatus::Loaded);
+    assert(size == data.size() && !memcmp(data.data(), buffer, size) && !buffer[size] && !handles);
+    free(buffer);
+}
+
+static void expectUnavailable(CalcLoadStatus expected = CalcLoadStatus::Failed) {
+    FIL f{};
+    char *buffer = nullptr;
+    size_t size = 999;
+    assert(calcStorageLoad(&f, paths, buffer, 4096, size) == expected);
+    assert(!buffer && !size && !handles);
+}
+
+static bool batchSave(const string &payload) {
+    FIL file{};
+    unsigned char scratch[1026]{};
+    scratch[0]=scratch[1025]=0x5a;
+    bool ok=calcStorageSave(&file,paths,payload.data(),payload.size(),4096,
+                            (char *)scratch+1,1024);
+    assert(!handles && scratch[0]==0x5a && scratch[1025]==0x5a);
+    return ok;
+}
+
+static void batches() {
+    // Exercise every CRC byte, tails on either side of a block boundary,
+    // and the exact 1024-byte comparison path used at Calc teardown.
+    string data(4096,0);
+    for (size_t i=0;i<data.size();++i) data[i]=(char)(i*73U+47U);
+    for (int n:{0,1,2,3,4,127,128,129,1023,1024,1025,2047,2048,2049,4095,4096}) {
+        const string part=data.substr(0,n);
+        reset();
+        disk.clear();
+        assert(batchSave(part) && disk.at('p')==snapshot(1,part));
+        reset();
+        assert(batchSave(part) && !creates && reads==1+(n+1023U)/1024U);
+    }
+    string changed=data;
+    changed.back()^=1;
+    for (bool reverse:{false,true}) {
+        const char active=reverse?'a':'p', dest=reverse?'p':'a';
+        const std::map<char,string> before{{active,snapshot(UINT32_MAX,data)},
+                                          {dest,snapshot(UINT32_MAX-1,changed)}};
+        disk=before;
+        reset();
+        assert(batchSave(changed) && reads==6 && creates==1 && disk.at(dest)==snapshot(0,changed));
+        const int n=calls;
+        expect(changed);
+        for (int i=1;i<=n;++i) {
+            disk=before;
+            reset(i);
+            assert(!batchSave(changed) && disk.at(active)==before.at(active));
+            if (!creates) assert(disk==before);
+        }
+        for (int i:{2,4,5,6,7,8}) {
+            disk=before;
+            reset(i);
+            shortRead=true;
+            assert(!batchSave(changed) && !creates && disk==before);
+        }
+        for (size_t cut:{0,1,24,25,26,1048,1049,2073,4120}) {
+            disk=before;
+            reset();
+            writeBudget=cut;
+            assert(!batchSave(changed) && disk.at(active)==before.at(active));
+            expect(data);
+        }
+    }
+    reset();
+    disk.clear();
+    puts("PASS batched storage: byte CRC, slot wrap, short reads, tears and I/O failures");
 }
 
 int main() {
-    FIL f{};
-    assert(!calcStorageOpen(&f, paths, 4096));
+    batches();
+    string provisional;
+    assert(stream(provisional) == CalcLoadStatus::Missing);
+    expectUnavailable(CalcLoadStatus::Missing);
+    for (int i=1; i<=3; ++i) {
+        reset(i);
+        expectUnavailable(); // one inaccessible path is not a new installation
+    }
+    reset();
     disk['t'] = "legacy temporary";
     expect(disk.at('t'));
     expectBuffered(disk.at('t'));
@@ -138,14 +225,21 @@ int main() {
         disk = {{active, snapshot(0, current)}, {inactive, snapshot(UINT32_MAX, old)}};
         reset();
         expect(current);
-        printf("open %c: %zu opens, %zu reads, %zu bytes\n", active, opens, reads, bytes);
-        assert(opens == 2 && bytes == 4146);
+        printf("stream %c: %zu opens, %zu reads, %zu bytes\n", active, opens, reads, bytes);
+        assert(opens == 2 && bytes == 4146 && reads == 6);
         reset();
         expectBuffered(current);
         assert(opens == 2 && reads == 3 && bytes == 4146);
         reset(5);
         shortRead = true;
-        expectBuffered(old);
+        expectUnavailable();  // metadata is inconclusive: no writable fallback
+        reset();
+        expectBuffered(current);
+        const int loadCalls = calls;
+        for (int i=1; i<=loadCalls; ++i) {
+            reset(i);
+            expectUnavailable();
+        }
         reset();
         assert(save(current) && !creates && bytes == 4146);
         reset();
@@ -168,28 +262,32 @@ int main() {
     }
 
     disk = {{'p', snapshot(1, old)}, {'a', snapshot(2, current)}};
-    reset(5); // First payload read of the alternate slot fails.
-    expect(old);
-    reset(2); // Primary header read fails.
-    expect(current);
     reset();
     expect(current);
-    const int seekCall = calls - 1; // Last call in expect() is the caller's close.
-    reset(seekCall);
-    assert(!calcStorageOpen(&f, paths, 4096));
+    const int streamCalls = calls;
+    for (int i = 1; i <= streamCalls; ++i) {
+        reset(i);
+        assert(stream(provisional) == CalcLoadStatus::Failed);
+    }
+    reset(6);
+    shortRead = true;
+    assert(stream(provisional) == CalcLoadStatus::Failed);
     reset();
     disk.at('a')[14] = '3'; // Syntactically valid generation, stale CRC.
     expect(old);
     disk.at('a')[14] = 'g';
     expect(old);
     disk.at('p') = "#Calc1 ";
-    assert(!calcStorageOpen(&f, paths, 4096));
+    assert(stream(provisional) == CalcLoadStatus::Failed);
     disk.at('p') = snapshot(3, old + "x");
-    assert(!calcStorageOpen(&f, paths, 4096));
+    assert(stream(provisional) == CalcLoadStatus::Failed);
 
-    char buffer[4096];
-    size_t size = 123;
-    assert(!calcStorageLoad(&f, paths, buffer, sizeof(buffer), size) && !size && !handles);
+    expectUnavailable();
+    disk = {{'p', "#Calc1 "}};
+    expectUnavailable();
+    disk = {{'a', snapshot(2, "bad")}};
+    disk['a'].back() ^= 1;
+    expectUnavailable();
 
     const string next(300, 'z');
     for (bool corrupt : {false, true}) {

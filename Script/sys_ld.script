@@ -96,13 +96,35 @@ SECTIONS
 		*(.text._ZN4giac*equalposcomp* .text._ZN4giac*addtolvar* .text._ZN4giac4lvar*)
 		*(.text._ZNKSt8imvectorIN4giac3genEE* .text._ZNSt8imvectorIN4giac3genEE*)
 
-		/* Tier 2 (hot UI, Calc, 2D typesetter, ARM -O2 tommath, C/math/C++ runtime) */
-		*UICore.cpp.obj(.text .text.*)
-		*CalcApp.cpp.obj(.text .text.*)
-		*CalcPretty.cpp.obj(.text .text.*)
+		/* Group nano allocator entry points, string helpers and small
+		 * Giac wrappers before broad object matches. VROM locality only;
+		 * no extra pinned pages or writable RAM. See tests/arm/vrom.py. */
+		. = ALIGN(1024);
+		*(.text._Znwj .text._ZdlPv .text._ZdlPvj .text.malloc .text.free .text._malloc_r .text._free_r)
+		*libc_nano.a:*strcmp.o(.text .text.*)
+		*libc_nano.a:*strlen.o(.text .text.*)
+		*(.text.memcpy .text.memcmp .text.memmove)
+		*(.text._ZN4giac15dbgprint_vectorINS_3genEEC2Ej .text._ZN4giac14makenewvecteur*)
+		*(.text._ZN4giac7is_zeroERKNS_3genE* .text._ZN4giacneERKNS_3genES2_ .text._ZN4giacplERKNS_3genES2_)
+		*(.text._ZN4giac3genC?ERKNS_9Tfraction* .text._ZN4giac5has_iERKNS_3genE)
+		/* Short scalar tests, conversions and allocation helpers frequently
+		 * faulted on separate pages in the --algebra workload. */
+		*(.text._ZN4giac12is_minus_oneERKNS_3genE .text._ZN4giac10gen_sort_f*)
+		*(.text._ZN4giac3genC2Ex .text._ZN4giac17opaque_double_valEPKv .text._ZN4giac3gcdEii)
+		*(.text.memset .text.calloc .text._Znaj .text._ZSt8nextpow2i)
+		*(.text._ZN4giac6has_opERKNS_3genERKNS_18unary_function_ptrE .text._ZNK4giac3gen5evalfEiPKNS_7contextE)
+
+		/* Tier 2: start the Calc worker on a VROM page and LibTomMath
+		 * on a fresh 2 KiB NAND read, isolating the core numeric path. */
+		. = ALIGN(1024);
 		*CalcEngine.cpp.obj(.text .text.*)
 		*CasStubs.cpp.obj(.text .text.*)
-		*ui_hanzi12.c.obj(.text .text.*)
+
+		/* Keep the expanded integer printer with CalcEngine. Its digit
+		 * conversion loop should not shift the following arithmetic/parser
+		 * cluster within every 2 KiB sector. Replay both VROM suites. */
+		*(.text.mp_toradix)
+		. = ALIGN(2048);
 		*libtommath_hp39.a:*(.text .text.*)
 		*libm.a:*(.text .text.*)
 		*libc_nano.a:*(.text .text.*)
@@ -124,6 +146,11 @@ SECTIONS
 		*index.cc.obj(.text .text.*)
 		*usual.cc.obj(.text .text.*)
 
+		/* Keep UI hot code together but after the math core: future menu
+		 * edits should not shift every Giac function. Replay all workloads. */
+		*UICore.cpp.obj(.text .text.*)
+		*CalcApp.cpp.obj(.text .text.*)
+		*CalcPretty.cpp.obj(.text .text.*)
 		*(.text .text.* .gnu.linkonce.t.*)
 	} >vmROM
 
@@ -157,14 +184,11 @@ SECTIONS
 		*(.rodata._ZN4giac*at_expandE .rodata._ZN4giac*at_solveE .rodata._ZN4giac*at_limitE)
 		*(.rodata._ZN4giac*zeroE .rodata._ZN4giac*cst_pi* .rodata._ZN4giac*ref_x38* .rodata._ZN4giac*sqrt*_symb*)
 		*vgafont.c.obj(.rodata .rodata.*)
-		*ui_hanzi12.c.obj(.rodata .rodata.*)
+
 		*CalcPretty.cpp.obj(.rodata .rodata.*)
 		*CalcCatalog.cpp.obj(.rodata .rodata.*)
 		*(.rodata .rodata.* .gnu.linkonce.r.*)
 		. = ALIGN(4);
-		fonts_hzk_start = .;
-		INCLUDE "fonts_hzk16s.ld"
-		fonts_hzk_end = .;
 	} >vmROM
 
 	.ARM.extab :

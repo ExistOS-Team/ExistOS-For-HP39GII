@@ -2,7 +2,6 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include "UI_Config.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,7 +17,6 @@ extern "C" {
 #define AUTO_START_CALC         1
 
 // 配置项默认值
-#define DEFAULT_LANGUAGE        UI_LANG_EN
 #define DEFAULT_POWER_SAVE      'S'  // ' ' = off, 'S' = save (WFI + idle clock), 'L' = low power
 #define DEFAULT_ENABLE_CHARGE   false
 #define DEFAULT_ENABLE_MEM_SWAP false
@@ -31,12 +29,13 @@ extern "C" {
 
 // System configuration structure
 typedef struct {
-    int language;           // Language (0=EN, 1=CN)
     char power_save;        // Power save mode (' ' = off, 'S' = save, 'L' = low)
     bool enable_charge;     // USB charging enable (locked false when CONFIG_ENABLE_USB_CHARGING==0)
     bool charging;          // Runtime charging state (not persisted)
     bool enable_mem_swap;   // Enable memory swap
     bool mem_swap;          // Runtime memory swap status
+    uint8_t calc_digits;    // 0 follows Giac (default 12), or a fixed display cap
+    bool calc_scientific;   // Force scientific notation for scalar decimal results
     int auto_start;         // Boot auto-start mode (AUTO_START_OFF / AUTO_START_CALC)
     int contrast;           // LCD contrast (20..110)
     int auto_off_min;       // Auto power-off timeout in minutes (0=Off, 5, 10, 15)
@@ -55,8 +54,6 @@ void config_reset_to_default(void);
 SystemConfig *config_get(void);
 
 // Config accessors
-int config_get_language(void);
-void config_set_language(int lang);
 char config_get_power_save(void);
 void config_set_power_save(char mode);
 bool config_get_enable_charge(void);
@@ -75,6 +72,9 @@ bool config_get_calc_deg(void);
 void config_set_calc_deg(bool deg);
 bool config_get_calc_approx(void);
 void config_set_calc_approx(bool approx);
+uint8_t config_get_calc_digits(void);
+bool config_get_calc_scientific(void);
+void config_set_calc_display(uint8_t digits, bool scientific);
 bool config_get_calc_pretty(void);
 void config_set_calc_pretty(bool pretty);
 

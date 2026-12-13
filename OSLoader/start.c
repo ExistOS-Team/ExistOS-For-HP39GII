@@ -34,6 +34,7 @@
 #include "regsdigctl.h"
 #include "regspinctrl.h"
 #include "regspower.h"
+#include "regsrtc.h"
 
 #include "boot/core/boot_manager.h"
 #include "boot/services/services.h"
@@ -164,7 +165,10 @@ void __attribute__((target("thumb"))) printTaskList(void)
            (unsigned int)portIsKeyDown(KEY_F3),
            (unsigned int)portIsKeyDown(KEY_ON),
            (unsigned long)HW_PINCTRL_DIN1_RD());
-    printf("RTC:%lu\n", (unsigned long)rtc_get_seconds());
+    printf("RTC:%lu STAT:%08lx P0:%08lx\n",
+           (unsigned long)rtc_get_seconds(),
+           (unsigned long)HW_RTC_STAT_RD(),
+           (unsigned long)HW_RTC_PERSISTENT0_RD());
 
     uint32_t sum = 0U;
     for (int i = 0; i < 16; i++) {

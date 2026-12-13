@@ -8,15 +8,28 @@ static_assert(sizeof(CalcHistoryText) == 256, "history RAM budget");
 
 int main() {
     CalcHistoryText value;
+    auto v=CalcHistoryText::View::Original;
     std::string max(255, '9'), shortText(63, 'x');
     assert(value.setResult(max.c_str(), "1"));
-    assert(!strcmp(value.result, max.c_str()) && !*value.alternate() && !value.toggle());
+    assert(!strcmp(value.result, max.c_str()) && !*value.alternate() && !value.toggle(v));
     assert(!value.setResult((max + "1").c_str(), ""));
     assert(value.setResult(shortText.c_str(), "1/3"));
-    assert(value.toggle() && !strcmp(value.result, "1/3"));
-    assert(value.toggle() && !strcmp(value.result, shortText.c_str()));
-    assert(value.setResult((shortText + "x").c_str(), "1/3") && !value.toggle());
-    assert(value.setResult("x", nullptr) && !value.toggle());
+    assert(value.toggle(v) && !strcmp(value.shown(v), "1/3"));
+    assert(!strcmp(value.result, shortText.c_str()) && !strcmp(value.alternate(), "1/3"));
+    assert(value.toggle(v) && !strcmp(value.shown(v), shortText.c_str()));
+    auto old=CalcHistoryText::View::Archived;
+    assert(!value.toggle(old) && !strcmp(value.shown(old), shortText.c_str()));
+    assert(value.setResult((shortText + "x").c_str(), "1/3") && !value.toggle(v));
+    assert(value.setResult("x", nullptr) && !value.toggle(v));
+
+    std::string left(60,'A'), right(194,'B');
+    assert(value.setResult(left.c_str(), right.c_str(), true));
+    assert(!strcmp(value.alternate(), right.c_str()) && value.toggle(v) && value.toggle(v));
+    assert(value.setResult(left.c_str(), (right+"!").c_str(), true));
+    assert(!*value.alternate() && !value.toggle(v));
+    assert(value.setResult(max.c_str(), "x", true) && !*value.alternate());
+    assert(value.setResult("1/3","0.333") && !strcmp(value.alternate(),"0.333"));
+    assert(value.setResult("x","",true) && !*value.alternate());
 
     CalcHistory<int, 20> entries;
     std::deque<int> model;

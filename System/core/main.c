@@ -152,6 +152,15 @@ bool SystemAcquireCasStack(StackType_t **out_stack, uint32_t *out_words, StaticT
     return true;
 }
 
+// Nonblocking scratch for Calc history, only after the worker has
+// been synchronously deleted. Python and Calc use this same lease.
+// No TCB or suspended task may coexist with a successful borrow.
+void *SystemTryBorrowCasBuffer(size_t bytes) {
+    if (!bytes || bytes > sizeof(g_cas_stack) ||
+        !SystemAcquireCasStack(NULL, NULL, NULL)) return NULL;
+    return (uint8_t *)g_cas_stack + sizeof(g_cas_stack) - bytes;
+}
+
 void SystemReleaseCasStack(void) {
     taskENTER_CRITICAL();
     g_cas_stack_busy = false;

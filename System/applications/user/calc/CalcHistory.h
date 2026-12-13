@@ -3,36 +3,42 @@
 #include "CalcEngine.h"
 #include <string.h>
 
-// The engine offers S<>D only when both representations fit in 64 bytes.
-// Use the tail for that second string only then. All other results can use
-// the full 256 bytes without growing the 20-entry history.
+// Store two NUL-terminated strings back-to-back. Scalar alternates keep
+// their original 63-byte-per-field policy. opt34 used the remaining card
+// for a live matrix; opt35 reads that view from the Eval mailbox instead.
+// The old packing limit is still exercised in the host ABI regression.
 struct CalcHistoryText {
     static_assert(2 * CALC_CONVERSION_MAX <= CALC_OUT_MAX, "overlapping representations");
     char result[CALC_OUT_MAX];
 
-    bool setResult(const char *text, const char *other) {
+    bool setResult(const char *text, const char *other, bool live_matrix=false) {
         size_t n = strlen(text);
         if (n >= sizeof(result)) return false;
         memcpy(result, text, n + 1);
-        if (n < CALC_CONVERSION_MAX) {
-            char *alt = result + CALC_CONVERSION_MAX;
+        if (n + 1 < sizeof(result)) {
+            char *alt = result + n + 1;
             size_t len = other ? strlen(other) : 0;
-            if (len && len < CALC_CONVERSION_MAX) memcpy(alt, other, len + 1);
+            if (len && len < sizeof(result)-n-1 &&
+                (live_matrix || (n < CALC_CONVERSION_MAX && len < CALC_CONVERSION_MAX)))
+                memcpy(alt, other, len + 1);
             else alt[0] = '\0';
         }
         return true;
     }
 
     const char *alternate() const {
-        return strlen(result) < CALC_CONVERSION_MAX ? result + CALC_CONVERSION_MAX : "";
+        const size_t next = strlen(result) + 1;
+        return next < sizeof(result) ? result + next : "";
     }
 
-    bool toggle() {
-        const char *alt = alternate();
-        if (!*alt) return false;
-        char old[CALC_CONVERSION_MAX];
-        memcpy(old, result, strlen(result) + 1);
-        return setResult(alt, old);
+    // An ephemeral view, never a swap of the serialized fields. Restored
+    // history and retired results cannot become the current answer again.
+    enum class View : uint8_t { Archived, Original, Other };
+    const char *shown(View v) const { return v==View::Other ? alternate() : result; }
+    bool toggle(View &v) const {
+        if (v==View::Archived || !*alternate()) return false;
+        v=v==View::Original ? View::Other : View::Original;
+        return true;
     }
 };
 

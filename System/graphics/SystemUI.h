@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 
 #define LCD_PIX_W   256
 #define LCD_PIX_H   127
@@ -20,6 +21,8 @@ void SystemUIRefresh(void);
 void SystemUISuspend(void);
 void SystemUIResume(void);
 void SystemUICheckSuspendPoint(void);
+/* Called only by the existing UI task while a Calc result is in flight. */
+void SystemDrawCalcHome(int key, bool cancelling);
 
 void UI_Task(void *arg);
 

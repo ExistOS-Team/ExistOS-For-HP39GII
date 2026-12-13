@@ -210,19 +210,20 @@ target_compile_options(calc_engine PRIVATE
 
 list(APPEND SYS_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcApp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/surface/SurfaceApp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/python/PythonApp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcCatalog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPretty.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcStorage.cpp
 )
 
+add_subdirectory(third_party/micropython)
 add_executable(sys.elf ${SYS_SRCS} $<TARGET_OBJECTS:calc_engine>)
 
 set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/Script/sys_ld.script")
-set(FONT_DIR "${CMAKE_SOURCE_DIR}/fonts")
 target_link_options(sys.elf PRIVATE
     --specs=nano.specs
     -nostartfiles
-    "LINKER:-L,${FONT_DIR}"
     "LINKER:-T,${LINKER_SCRIPT}"
     "LINKER:--gc-sections"
     "LINKER:--stub-group-size=65536"
@@ -230,7 +231,7 @@ target_link_options(sys.elf PRIVATE
     "LINKER:-u,_printf_float"
     "LINKER:-u,_scanf_float")
 set_property(TARGET sys.elf APPEND PROPERTY LINK_DEPENDS
-    "${LINKER_SCRIPT}" "${FONT_DIR}/fonts_hzk16s.ld")
+    "${LINKER_SCRIPT}")
 
 # Keep ARM-mode assembly / 16-bit SWI / CPSR-access files in ARM mode
 set_source_files_properties(
@@ -276,6 +277,7 @@ target_link_libraries(sys.elf
     -Wl,--start-group
     giac_cas
     tommath_hp39
+    micropython_hp39
     -lstdc++_nano
     -lc_nano
     -lm

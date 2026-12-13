@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define CALC_EXPR_MAX          192U
 #define CALC_OUT_MAX           256U
@@ -32,16 +33,26 @@ enum CalcStatus {
     CALC_ERR_RESULT_TOO_LARGE
 };
 
+// The current Eval mailbox alone holds extended views. Scalar history
+// still stores at most CALC_CONVERSION_MAX bytes per representation.
+constexpr unsigned CALC_PREVIEW_FLAT=0xa0; // + count 1..24; distinct from 8x8
+enum class MatrixPreview : uint8_t {
+    None, Ready, NoExact, Shape, Unsupported, TooLong, Range, NoChange
+};
+
 struct CalcEvalResult {
     CalcStatus status;
     char output[CALC_OUT_MAX];
-    char alternate[CALC_CONVERSION_MAX];
+    char alternate[CALC_OUT_MAX];
     uint32_t elapsed_ms;
     bool is_approx;
+    MatrixPreview matrix;
+    uint8_t matrix_digits; // significant-digit cap of a rounded matrix view
+    uint8_t matrix_shape; // rows:cols nibbles, CALC_PREVIEW_FLAT+n or 0 for scalar
 };
+static_assert(sizeof(CalcEvalResult)==524, "one extended live preview");
 
 #include <stdlib.h>
-#include <string.h>
 
 struct CalcPlotSamples {
     float y[CALC_PLOT_MAX_SAMPLES];
@@ -149,13 +160,23 @@ static inline void calcPlotImplSetBit(uint8_t *bits, int px, int py) {
     }
 }
 
+enum CalcPlotAction : uint8_t {
+    PLOT_ROOT, PLOT_MINIMUM, PLOT_MAXIMUM, PLOT_INTERSECTION, PLOT_SLOPE, PLOT_INTEGRAL
+};
+enum CalcIntegralStatus : uint8_t {
+    INTEGRAL_OK, INTEGRAL_DOMAIN, INTEGRAL_UNSTABLE, INTEGRAL_UNSUPPORTED
+};
+
 struct CalcRootResult {
-    bool intersection;
+    CalcPlotAction action;
     bool found;
     bool aborted;
+    CalcIntegralStatus integral_status;
     double x;
     double y;
+    union { double slope; double integral; };
 };
+static_assert(sizeof(CalcRootResult) == 32, "Keep the plot reply mailbox unchanged");
 
 struct CalcVarItem {
     char name[24];
@@ -169,9 +190,12 @@ struct CalcVarList {
 };
 
 /* Normalizes Giac UTF-8 math output (π, θ, ∞, ∠, 𝐢, ±, −, √, ≤, ≥, ≠, ×, ·, →, ², ³)
- * into clean canonical ASCII safe for GBK UI rendering, CopyR, CalcPretty, and disk. */
+ * into clean canonical ASCII safe for ASCII UI rendering, CopyR, CalcPretty, and disk. */
 void calcNormalizeMathUtf8(const char *src, char *dst, size_t cap, bool *truncated_out = NULL);
 bool calcEvalSimpleNumeric(const char *expr, bool deg_mode, double *out_val);
+// Pure evaluator shared with the independent surface app. No Giac session.
+bool calcEvalRpnXY(const uint8_t *ops, const uint8_t *args, const double *constants, int len,
+                   double x, double y, double *out);
 
 namespace giac { class gen; }
 
@@ -198,10 +222,23 @@ public:
     bool isReady() const { return m_ready; }
     bool isBusy() const { return m_busy; }
     bool hasAnswer() const { return m_has_answer; }
+    bool varsReadFailed() const { return m_vars_read_failed; }
+    // After stop() has joined the worker only.
+    bool varsUnsavedAfterStop() const { return m_vars_dirty; }
 
     /* Async symbolic / numeric evaluation */
+    // Capture the UI preference before submit. A Modes key while the
+    // worker is busy can only change the display of a future result.
+    void setNumberDisplay(uint8_t digits, bool scientific) {
+        if (m_busy) return;
+        m_display_digits = digits;
+        m_scientific = scientific;
+    }
     bool beginEval(const char *expr, bool approx_mode, bool deg_mode);
     bool takeEvalResult(CalcEvalResult *out);
+    // Published answer stays valid until the next successful beginEval.
+    // No plot, catalog, or storage job reuses the evaluation mailbox.
+    const char *matrixView() const { return m_eval_res.alternate; }
 
     /* Async 2D plot compile & initial sampling (slot 0 = f1, slot 1 = f2) */
     bool beginPlotCompile(const char *expr, bool deg_mode,
@@ -213,6 +250,13 @@ public:
     bool beginPlotRoot(bool intersection, bool deg_mode, double x_min, double x_max, double near_x);
     bool beginPlotRootForSlots(bool intersection, int slot1, int slot2, bool deg_mode,
                                double x_min, double x_max, double near_x);
+    bool beginPlotMeasure(CalcPlotAction action, int slot, bool deg_mode,
+                          double x_min, double x_max, double near_x);
+    CalcRootResult measureFastPlot(CalcPlotAction action, const CalcPlotData &data,
+                                   bool deg_mode, double near_x) const;
+    // Only explicit, bounded programs, while idle on the UI or from the worker.
+    bool tryDirectRoot(bool intersection, int first, int second, bool degrees,
+                       double lo, double hi, double near_x, CalcRootResult &out) const;
     bool takePlotRoot(CalcRootResult *out);
 
     /* Fast synchronous re-sample / trace using compiled RPN (returns false if
@@ -258,7 +302,6 @@ public:
 
 private:
     bool canSubmit() const;
-    static void computeAutoYRange(CalcPlotData &data, float *sort_scratch);
     bool evalImplicitPlotFast(double x_min, double x_max, double y_min, double y_max,
                               bool deg_mode, CalcPlotData *out, int slot = 0) const;
     enum WorkerCmd {
@@ -280,12 +323,15 @@ private:
     void workerLoop();
     void runEvalJob();
     void runPlotJob(giac::gen &expression);
+    bool startPlotAction(CalcPlotAction action, int slot1, int slot2, bool deg_mode,
+                         double x_min, double x_max, double near_x);
     void runPlotRootJob(const giac::gen *expressions);
     void runGridJob();
+    void runStatsJob();
     void runListVarsJob();
     void runPurgeVarJob();
     void loadVarsFromDisk();
-    bool saveVarsToDisk();
+    CalcGridError saveVarsToDisk(bool grid_commit = false);
     bool compileRpn(int slot, const char *expr, bool allow_y = false);
     bool evalRpnAt(int slot, double x, bool deg_mode, double *y_out) const;
 
@@ -307,8 +353,11 @@ private:
     volatile bool m_grid_ready;
     volatile bool m_vars_ready;
     volatile bool m_purge_ready;
+    uint8_t m_display_digits = 0;
+    bool m_scientific = false;
     volatile int m_cmd;
     bool m_vars_dirty;
+    volatile bool m_vars_read_failed = false;
 
     /* Request parameters (written by UI while !m_busy, read by worker) */
     char m_req_expr[CALC_EXPR_MAX];

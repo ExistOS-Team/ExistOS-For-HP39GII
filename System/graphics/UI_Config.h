@@ -2,9 +2,6 @@
 
 #include "keyboard_gii39.h"
 
-#define UI_LANG_EN      0
-#define UI_LANG_CN      1
-
 /* Key event states used by UICore */
 #define KEY_TRIG            0
 #define KEY_LONG_PRESS      1

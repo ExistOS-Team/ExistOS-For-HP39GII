@@ -276,16 +276,18 @@ static void RTC_Init(void)
 {
     uint32_t timeout = BOARD_SFTRST_TIMEOUT_ITERS;
 
+    /* Never pulse SFTRST=1 on a running RTC block; only release reset & clock gate
+     * so battery-backed HW_RTC_SECONDS and PERSISTENT0..5 survive power cycles. */
     BF_CLR(RTC_CTRL, SFTRST);
-    BF_CLR(RTC_CTRL, CLKGATE);
-
-    BF_SET(RTC_CTRL, SFTRST);
-    while ((BF_RD(RTC_CTRL, CLKGATE) == 0U) && (--timeout > 0U)) {
+    while ((BF_RD(RTC_CTRL, SFTRST) != 0U) && (--timeout > 0U)) {
         ;
     }
 
-    BF_CLR(RTC_CTRL, SFTRST);
+    timeout = BOARD_SFTRST_TIMEOUT_ITERS;
     BF_CLR(RTC_CTRL, CLKGATE);
+    while ((BF_RD(RTC_CTRL, CLKGATE) != 0U) && (--timeout > 0U)) {
+        ;
+    }
 }
 
 void portBoardReset(void)

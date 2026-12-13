@@ -28,5 +28,3 @@ Makefile text eol=lf
 *.bin binary
 *.sb binary
 *.sys binary
-fonts/fonts_hzk16h binary
-fonts/fonts_hzk16s binary

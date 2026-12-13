@@ -5504,6 +5504,11 @@ namespace giac {
       return linear_apply(e,x,remains_to_sum,0,contextptr,inner_sum); 
   }
   
+  static bool shortSumSpan(int a,int b,int limit){
+    const longlong delta=longlong(b)-a;
+    return delta<limit && -delta<limit;
+  }
+
   // discrete antiderivative evaluated
   gen sum_loop(const gen & e,const gen & x,int i,int j,GIAC_CONTEXT){
     gen f(e),res;
@@ -5514,13 +5519,15 @@ namespace giac {
       f=-e;
     }
     for (;i<=j;++i){
+      if (ctrl_c || interrupted) return undef;
       res=res+subst(f,x,i,false,contextptr).eval(eval_level(contextptr),contextptr);
+      if (i==j) break;
     }
     return res;
   }
 
   gen sum(const gen & e,const gen & x,const gen & a,const gen &b,GIAC_CONTEXT){
-    if ( (a.type==_INT_) && (b.type==_INT_) && (absint(b.val-a.val)<100) )
+    if ( (a.type==_INT_) && (b.type==_INT_) && (shortSumSpan(a.val,b.val,100)) )
       return sum_loop(e,x,a.val,b.val,contextptr);
     gen res;
     if ( sumab(e,x,a,b,res,true,contextptr) )
@@ -5540,7 +5547,7 @@ namespace giac {
     res=tmp1-tmp2;
     if (is_zero(remains_to_sum))
       return res;
-    if ( (a.type==_INT_) && (b.type==_INT_) && (absint(b.val-a.val)<max_sum_add(contextptr)) )
+    if ( (a.type==_INT_) && (b.type==_INT_) && (shortSumSpan(a.val,b.val,max_sum_add(contextptr))) )
       return res+sum_loop(remains_to_sum,x,a.val,b.val,contextptr);
     return symbolic(at_sum,gen(makevecteur(e,x,a,b),_SEQ__VECT));
   }
@@ -5658,8 +5665,12 @@ namespace giac {
     // is not done inside arguments.
     // Example Ya:=desolve([y'+x*y=0,y(0)=a]); seq(plot(Ya),a,1,3); 
     gen debut=v[2],fin=v[3];
-    if (is_greater(abs(fin-debut),LIST_SIZE_LIMIT,contextptr))
+    if (is_greater(abs(fin-debut),LIST_SIZE_LIMIT,contextptr)){
+#ifdef HP39
+      if (type==2) return gendimerr("sum: list limit");
+#endif
       return gendimerr(contextptr);
+    }
     vecteur res;
     if (is_strictly_greater(debut,fin,contextptr)){
       if (is_positive(step,contextptr))
@@ -5846,6 +5857,161 @@ namespace giac {
     return res;
   }
 
+#ifdef HP39
+  // Match the quoted Giac tree, not rendered text. No eval of the body,
+  // user bindings, side effects, plots or strings in these shortcuts.
+  static int hpIndexPower(const gen & f,const gen & x){
+    if (f.type==_IDNT && f==x) return 1;
+    if (!f.is_symb_of_sommet(at_pow) && !f.is_symb_of_sommet(at_prod)) return 0;
+    const gen & leaf=f._SYMBptr->feuille;
+    if (leaf.type!=_VECT || leaf._VECTptr->size()!=2) return 0;
+    const vecteur & a=*leaf._VECTptr;
+    if (a[0].type!=_IDNT || a[0]!=x) return 0;
+    if (f.is_symb_of_sommet(at_prod)) return a[1].type==_IDNT && a[1]==x ? 2 : 0;
+    return a[1].type==_INT_ && !a[1].subtype ? a[1].val : 0;
+  }
+
+  static gen hpPowerPrefix(longlong n,int p){
+    // n is an int32 endpoint, or the lower endpoint minus one.
+    // n*(n+1) fits in signed 64 bits. Promote before higher powers.
+    const gen t(n*(n+1)/2);
+    if (p==1) return t;
+    if (p==2) return iquo(t*gen(2*n+1),3);
+    return t*t;
+  }
+
+  static bool hpBound(const gen & a,int & n){
+    if (a.type==_INT_ && !a.subtype){ n=a.val; return true; }
+    // 1e3 and 1000.0 denote the same endpoint as 1000. Check the
+    // range before the cast and never round fractional bounds.
+    if (a.type!=_DOUBLE_) return false;
+    const double d=a._DOUBLE_val;
+    if (!(d>=-2147483648. && d<=2147483647.)) return false;
+    n=int(d);
+    return d==n;
+  }
+
+  // A flat sum of at most eight literal integer monomials, not a
+  // simplifier. In particular never cancel a pole, a call or a binding.
+  static bool hpPolynomial(const gen & f,const gen & x,int lo,int hi,gen & out){
+    const gen *terms=&f;
+    unsigned size=1;
+    if (f.is_symb_of_sommet(at_plus)){
+      const gen & list=f._SYMBptr->feuille;
+      if (list.type!=_VECT || list._VECTptr->empty() || list._VECTptr->size()>8) return false;
+      terms=&list._VECTptr->front();
+      size=list._VECTptr->size();
+    }
+    longlong c[4]={0,0,0,0};
+    for (unsigned j=0;j<size;++j){
+      const bool neg=terms[j].is_symb_of_sommet(at_neg);
+      const gen & term=neg ? terms[j]._SYMBptr->feuille : terms[j];
+      int power=hpIndexPower(term,x);
+      longlong factor=1;
+      if (term.type==_INT_ && !term.subtype){
+        power=0;
+        factor=term.val;
+      } else {
+        if (!power && term.is_symb_of_sommet(at_prod)){
+          const gen & leaf=term._SYMBptr->feuille;
+          if (leaf.type!=_VECT || leaf._VECTptr->size()!=2) return false;
+          const vecteur & a=*leaf._VECTptr;
+          const int k=a[0].type==_INT_ ? 0 : 1;
+          if (a[k].type!=_INT_ || a[k].subtype) return false;
+          factor=a[k].val;
+          power=hpIndexPower(a[1-k],x);
+        }
+        if (power<1 || power>3) return false;
+      }
+      c[power]+=neg ? -factor : factor;
+    }
+    for (int p=0;p<=3;++p){
+      if (!c[p]) continue;
+      gen sum=p ? hpPowerPrefix(hi,p)-hpPowerPrefix(longlong(lo)-1,p) : gen(longlong(hi)-lo+1);
+      out=out+(c[p]==1 ? sum : sum*gen(c[p]));
+    }
+    return true;
+  }
+
+  static bool hpFiniteSum(const vecteur & v,gen & out,GIAC_CONTEXT){
+    const gen & f=v[0], & x=v[1];
+    int lo,hi;
+    if (x.type!=_IDNT || x.subtype || !hpBound(v[2],lo) || !hpBound(v[3],hi) || hi<lo)
+      return false;
+    const char *id=x._IDNTptr->id_name;
+    if (!id || *id<'a' || *id>'z' || id[1] || *id=='e' || *id=='i') return false;
+    const longlong count=longlong(hi)-lo+1;
+    const bool dec=approx_mode(contextptr);
+    if (hpPolynomial(f,x,lo,hi,out)){
+      if (dec) out=evalf(out,1,contextptr);
+      return true;
+    }
+    const int p=hpIndexPower(f,x);
+
+    // Stream only demonstrably real unary sums in DEC. Leave reversed
+    // ranges, singularities, symbolic powers and custom steps to Giac.
+    enum Kind { Sine, Cosine, Root, Inverse, InverseSquare };
+    Kind kind;
+    if (f.is_symb_of_sommet(at_division)){
+      const gen & leaf=f._SYMBptr->feuille;
+      if (leaf.type!=_VECT || leaf._VECTptr->size()!=2) return false;
+      const vecteur & a=*leaf._VECTptr;
+      if (a[0].type!=_INT_ || a[0].subtype || a[0].val!=1) return false;
+      const int q=hpIndexPower(a[1],x);
+      if (q!=1 && q!=2) return false;
+      kind=q==1 ? Inverse : InverseSquare;
+    } else if (p==-1 || p==-2) {
+      kind=p==-1 ? Inverse : InverseSquare;
+    } else {
+      if (f.type!=_SYMB || f._SYMBptr->feuille.type!=_IDNT || f._SYMBptr->feuille!=x)
+        return false;
+      if (f.is_symb_of_sommet(at_sin)) kind=Sine;
+      else if (f.is_symb_of_sommet(at_cos)) kind=Cosine;
+      else if (f.is_symb_of_sommet(at_sqrt)) kind=Root;
+      else return false;
+    }
+    if ((kind==Root && lo<0) || (kind>=Inverse && lo<=0 && hi>=0)) return false;
+    const bool degrees=angle_degree(contextptr);
+    if (kind<=Cosine && !degrees && !angle_radian(contextptr)) return false;
+    // Larger symbolic ranges can have closed forms. Do not disable them,
+    // and never raise the global allocation bound used by seq/product.
+    const int maxTerms=10000;
+    if (!dec || count>maxTerms){
+      if (count>LIST_SIZE_LIMIT && count<=max_sum_add(contextptr)){
+        out=gendimerr(count<=maxTerms ? "sum: try DEC" : "sum: DEC limit 10000");
+        return true;
+      }
+      return false;
+    }
+    double total=0, correction=0;
+    for (int i=lo;;++i){
+      if (ctrl_c || interrupted){ out=undef; return true; }
+      const double d=i;
+      double term;
+      if (kind==Root) term=std::sqrt(d);
+      else if (kind==Inverse) term=1.0/d;
+      else if (kind==InverseSquare) term=1.0/(d*d);
+      else if (!degrees) term=kind==Sine ? std::sin(d) : std::cos(d);
+      else {
+        // Reduce integral degrees first. Quadrants cancel exactly, even
+        // when the original angle is very large and represented near INT_MAX.
+        int a=(i%360+360+(kind==Cosine ? 90 : 0))%360;
+        int r=a%180;
+        if (r>90) r=180-r;
+        term=std::sin(r*0.01745329251994329577);
+        if (a>=180) term=-term;
+      }
+      // Neumaier summation, with a single conversion to packed gen at end.
+      const double next=total+term;
+      correction+=std::fabs(total)>=std::fabs(term) ? (total-next)+term : (term-next)+total;
+      total=next;
+      if (i==hi) break; // don't increment INT_MAX
+    }
+    out=gen(total+correction);
+    return true;
+  }
+#endif
+
   gen _sum(const gen & args,GIAC_CONTEXT) {
     if ( args.type==_STRNG && args.subtype==-1) return  args;
     if (args.type==_VECT && args.subtype!=_SEQ__VECT)
@@ -5857,6 +6023,12 @@ namespace giac {
       v[1]=eval(v[1],1,contextptr);
     maple_sum_product_unquote(v,contextptr);
     int s=int(v.size());
+#ifdef HP39
+    if (s==4){
+      gen result;
+      if (hpFiniteSum(v,result,contextptr)) return result;
+    }
+#endif
     if (is_zero(ratnormal(v[0],contextptr)))
       return 0;
     if (!adjust_int_sum_arg(v,s))
@@ -5912,7 +6084,7 @@ namespace giac {
 	return zero;
       bool numeval=(!is_integer(v[2]) && v[2].type!=_FRAC) || (!is_integer(v[3]) && v[3].type!=_FRAC) || approx_mode(contextptr);
       if (is_integral(v[2])){
-	while (is_exactly_zero(subst(v[0],v[1],v[2],false,contextptr))){
+	while (!ctrl_c && !interrupted && is_exactly_zero(subst(v[0],v[1],v[2],false,contextptr))){
 	  if (v[2]==v[3])
 	    return 0;
 	  v[2]+=1;
@@ -5924,7 +6096,7 @@ namespace giac {
 	    v[2]=_ceil(v[2],contextptr);
       }
       if (is_integral(v[3])){
-	while (is_exactly_zero(subst(v[0],v[1],v[3],false,contextptr))){
+	while (!ctrl_c && !interrupted && is_exactly_zero(subst(v[0],v[1],v[3],false,contextptr))){
 	  if (v[2]==v[3])
 	    return 0;
 	  v[3]-=1;
@@ -5935,6 +6107,7 @@ namespace giac {
 	if (has_evalf(v[3],tmp,1,contextptr))
 	    v[3]=_floor(v[3],contextptr);
       }
+      if (ctrl_c || interrupted) return undef;
       if (is_zero(v[2]-v[3]-1))
 	return zero;
       if (is_positive(v[2]-v[3]-1,contextptr))
@@ -5943,7 +6116,7 @@ namespace giac {
 	gen tmp=quotesubst(v[0],v[1],-v[1],contextptr);
 	return _sum(gen(makevecteur(tmp,v[1],-v[3],(numeval?evalf_double(-v[2],1,contextptr):-v[2])),args.subtype),contextptr);
       }
-      if (v[2].type==_INT_ && v[3].type==_INT_ && absint(v[3].val-v[2].val)<max_sum_add(contextptr)){
+      if (v[2].type==_INT_ && v[3].type==_INT_ && shortSumSpan(v[2].val,v[3].val,max_sum_add(contextptr))){
 	gen res=seqprod(v,2,contextptr);
 	return (numeval || has_num_coeff(res))?evalf(res,1,contextptr):ratnormal(res,contextptr);
       }

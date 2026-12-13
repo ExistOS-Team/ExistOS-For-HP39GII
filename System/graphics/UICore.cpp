@@ -15,7 +15,7 @@
 
 #include "UICore.h"
 #include "UI_Config.h"
-#include "UI_Language.h"
+#include "UI_English.h"
 #include "UI_build_stamp.h"
 #include "SystemConfig.h"
 #include "crush/CrashLog.h"
@@ -23,6 +23,8 @@
 #include "SystemFs.h"
 #include "timestamp.h"
 #include "applications/user/calc/CalcApp.h"
+#include "applications/user/surface/SurfaceApp.h"
+#include "applications/user/python/PythonApp.h"
 
 #ifndef CONFIG_ENABLE_USB_CHARGING
 #define CONFIG_ENABLE_USB_CHARGING 0
@@ -31,70 +33,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* Single definition of UI language string pointers (declared extern in UI_Language.h) */
-const char *UI_APP_TITLE        = UI_APP_TITLE_EN;
-
-const char *UI_TAB_APPS         = UI_TAB_APPS_EN;
-const char *UI_TAB_FILES        = UI_TAB_FILES_EN;
-const char *UI_TAB_TERM         = UI_TAB_TERM_EN;
-const char *UI_TAB_SYS          = UI_TAB_SYS_EN;
-const char *UI_TAB_SET          = UI_TAB_SET_EN;
-const char *UI_TAB_INFO         = UI_TAB_INFO_EN;
-
-const char *UI_SK_TOP           = UI_SK_TOP_EN;
-const char *UI_SK_PGUP          = UI_SK_PGUP_EN;
-const char *UI_SK_PGDN          = UI_SK_PGDN_EN;
-const char *UI_SK_BACK          = UI_SK_BACK_EN;
-const char *UI_SK_DONE          = UI_SK_DONE_EN;
-
-const char *UI_Yes              = UI_YES_EN;
-const char *UI_No               = UI_NO_EN;
-
-const char *UI_APPS_SUB_CAS     = UI_APPS_SUB_CAS_EN;
-
-const char *UI_FILES_ITEMS      = UI_FILES_ITEMS_EN;
-const char *UI_FILES_EMPTY      = UI_FILES_EMPTY_EN;
-const char *UI_FILES_NO_FS      = UI_FILES_NO_FS_EN;
-const char *UI_FILES_READ_ERR    = UI_FILES_READ_ERR_EN;
-const char *UI_FILES_PATH_LONG   = UI_FILES_PATH_LONG_EN;
-const char *UI_FILES_DELETE_ERR  = UI_FILES_DELETE_ERR_EN;
-const char *UI_FILES_OOM         = UI_FILES_OOM_EN;
-const char *UI_DEL_FILE_TITLE   = UI_DEL_FILE_TITLE_EN;
-const char *UI_DEL_DIR_TITLE    = UI_DEL_DIR_TITLE_EN;
-const char *UI_DEL_CONFIRM_HINT = UI_DEL_CONFIRM_HINT_EN;
-const char *UI_WAIT_TEXT        = UI_WAIT_TEXT_EN;
-const char *UI_VIEWER_EMPTY     = UI_VIEWER_EMPTY_EN;
-const char *UI_VIEWER_ERR       = UI_VIEWER_ERR_EN;
-
-const char *UI_SYS_RAM          = UI_SYS_RAM_EN;
-const char *UI_SYS_ZRAM         = UI_SYS_ZRAM_EN;
-const char *UI_SYS_DISK         = UI_SYS_DISK_EN;
-const char *UI_SYS_CPU          = UI_SYS_CPU_EN;
-const char *UI_SYS_TEMP         = UI_SYS_TEMP_EN;
-const char *UI_SYS_BATT         = UI_SYS_BATT_EN;
-const char *UI_SYS_HEAP         = UI_SYS_HEAP_EN;
-
-const char *UI_SET_LANG         = UI_SET_LANG_EN;
-const char *UI_SET_LANG_VAL     = UI_SET_LANG_VAL_EN;
-const char *UI_SET_PWR          = UI_SET_PWR_EN;
-const char *UI_SET_PWR_OFF      = UI_SET_PWR_OFF_EN;
-const char *UI_SET_PWR_SAVE     = UI_SET_PWR_SAVE_EN;
-const char *UI_SET_PWR_LOW      = UI_SET_PWR_LOW_EN;
-const char *UI_SET_CONTRAST     = UI_SET_CONTRAST_EN;
-const char *UI_SET_AUTOOFF      = UI_SET_AUTOOFF_EN;
-const char *UI_SET_SWAP         = UI_SET_SWAP_EN;
-const char *UI_SET_SWAP_REBOOT  = UI_SET_SWAP_REBOOT_EN;
-const char *UI_SET_AUTO_CAS     = UI_SET_AUTO_CAS_EN;
-const char *UI_SET_CLOCK        = UI_SET_CLOCK_EN;
-const char *UI_SET_CHARGE       = UI_SET_CHARGE_EN;
-const char *UI_SET_LOCKED_OFF   = UI_SET_LOCKED_OFF_EN;
-
-const char *UI_SHUTDOWN_MSG     = UI_SHUTDOWN_MSG_EN;
-const char *UI_SYNC_FAIL_MSG    = UI_SYNC_FAIL_MSG_EN;
-const char *UI_RETRY_CANCEL     = UI_RETRY_CANCEL_EN;
-
-const char *UI_INFO_PROJECT     = UI_INFO_PROJECT_EN;
 
 extern void enableMemSwap(bool enable);
 extern bool isSwapHeapActive(void);
@@ -124,7 +62,10 @@ enum UIPage {
 #define VIEWER_MAX_BYTES     (4096U)
 #define VIEWER_COLS          (40U)
 #define VIEWER_VISIBLE_LINES (11U)
-#define SET_ITEM_COUNT       (8)
+enum SettingRow {
+    SET_POWER, SET_CONTRAST, SET_AUTO_OFF, SET_MEM_SWAP,
+    SET_AUTO_START, SET_CLOCK, SET_USB_CHARGE, SET_ITEM_COUNT
+};
 #define SET_VISIBLE_ROWS     (5)
 
 UI_Display *uidisp = NULL;
@@ -133,7 +74,7 @@ volatile bool UIForceRefresh = false;
 
 static int curPage = PAGE_APPS;
 static int lastDesktopPage = PAGE_INFO; /* VIEWS target on Apps */
-static int home_sel = 0; /* 0=Calc hero, 1=Files, 2=Term, 3=Sys, 4=Set */
+static int home_sel = 0; /* row-major: Calc, Files, Term / 3D, Python, Set */
 static int set_sel = 0;
 static int set_scroll = 0;
 static bool clock_edit_mode = false;
@@ -209,7 +150,6 @@ static uint32_t viewer_line_count = 0U;
 static uint32_t viewer_top = 0U;
 static char viewer_name[64];
 static const char *viewer_error = NULL;
-static bool viewer_has_gbk = false;
 
 /* Forward declarations */
 void UI_Suspend(void);
@@ -231,79 +171,8 @@ static void closeFileViewer(void);
 static void openFileManager(void);
 static void switchPage(int newPage, bool redraw = true);
 static void performShutdown(void);
+static void clearDesktopModifiers(void);
 static void UI_keyScanner(void *arg);
-
-/* ============================================================================
- * Language Selection
- * ============================================================================ */
-
-#define SET_LANG(lang)                                       \
-    UI_APP_TITLE        = UI_APP_TITLE_##lang;               \
-    UI_TAB_APPS         = UI_TAB_APPS_##lang;                \
-    UI_TAB_FILES        = UI_TAB_FILES_##lang;               \
-    UI_TAB_TERM         = UI_TAB_TERM_##lang;                \
-    UI_TAB_SYS          = UI_TAB_SYS_##lang;                 \
-    UI_TAB_SET          = UI_TAB_SET_##lang;                 \
-    UI_TAB_INFO         = UI_TAB_INFO_##lang;                \
-    UI_SK_TOP           = UI_SK_TOP_##lang;                  \
-    UI_SK_PGUP          = UI_SK_PGUP_##lang;                 \
-    UI_SK_PGDN          = UI_SK_PGDN_##lang;                 \
-    UI_SK_BACK          = UI_SK_BACK_##lang;                 \
-    UI_SK_DONE          = UI_SK_DONE_##lang;                 \
-    UI_Yes              = UI_YES_##lang;                     \
-    UI_No               = UI_NO_##lang;                      \
-    UI_APPS_SUB_CAS     = UI_APPS_SUB_CAS_##lang;            \
-    UI_FILES_ITEMS      = UI_FILES_ITEMS_##lang;             \
-    UI_FILES_EMPTY      = UI_FILES_EMPTY_##lang;             \
-    UI_FILES_NO_FS      = UI_FILES_NO_FS_##lang;             \
-    UI_FILES_READ_ERR   = UI_FILES_READ_ERR_##lang;        \
-    UI_FILES_PATH_LONG  = UI_FILES_PATH_LONG_##lang;       \
-    UI_FILES_DELETE_ERR = UI_FILES_DELETE_ERR_##lang;      \
-    UI_FILES_OOM        = UI_FILES_OOM_##lang;             \
-    UI_DEL_FILE_TITLE   = UI_DEL_FILE_TITLE_##lang;          \
-    UI_DEL_DIR_TITLE    = UI_DEL_DIR_TITLE_##lang;           \
-    UI_DEL_CONFIRM_HINT = UI_DEL_CONFIRM_HINT_##lang;        \
-    UI_WAIT_TEXT        = UI_WAIT_TEXT_##lang;               \
-    UI_VIEWER_EMPTY     = UI_VIEWER_EMPTY_##lang;            \
-    UI_VIEWER_ERR       = UI_VIEWER_ERR_##lang;              \
-    UI_SYS_RAM          = UI_SYS_RAM_##lang;                 \
-    UI_SYS_ZRAM         = UI_SYS_ZRAM_##lang;                \
-    UI_SYS_DISK         = UI_SYS_DISK_##lang;                \
-    UI_SYS_CPU          = UI_SYS_CPU_##lang;                 \
-    UI_SYS_TEMP         = UI_SYS_TEMP_##lang;                \
-    UI_SYS_BATT         = UI_SYS_BATT_##lang;                \
-    UI_SYS_HEAP         = UI_SYS_HEAP_##lang;                \
-    UI_SET_LANG         = UI_SET_LANG_##lang;                \
-    UI_SET_LANG_VAL     = UI_SET_LANG_VAL_##lang;            \
-    UI_SET_PWR          = UI_SET_PWR_##lang;                 \
-    UI_SET_PWR_OFF      = UI_SET_PWR_OFF_##lang;             \
-    UI_SET_PWR_SAVE     = UI_SET_PWR_SAVE_##lang;            \
-    UI_SET_PWR_LOW      = UI_SET_PWR_LOW_##lang;             \
-    UI_SET_CONTRAST     = UI_SET_CONTRAST_##lang;            \
-    UI_SET_AUTOOFF      = UI_SET_AUTOOFF_##lang;             \
-    UI_SET_SWAP         = UI_SET_SWAP_##lang;                \
-    UI_SET_SWAP_REBOOT  = UI_SET_SWAP_REBOOT_##lang;         \
-    UI_SET_AUTO_CAS     = UI_SET_AUTO_CAS_##lang;            \
-    UI_SET_CLOCK        = UI_SET_CLOCK_##lang;               \
-    UI_SET_CHARGE       = UI_SET_CHARGE_##lang;              \
-    UI_SET_LOCKED_OFF   = UI_SET_LOCKED_OFF_##lang;          \
-    UI_SHUTDOWN_MSG     = UI_SHUTDOWN_MSG_##lang;            \
-    UI_SYNC_FAIL_MSG    = UI_SYNC_FAIL_MSG_##lang;           \
-    UI_RETRY_CANCEL     = UI_RETRY_CANCEL_##lang;            \
-    UI_INFO_PROJECT     = UI_INFO_PROJECT_##lang;
-
-static void UI_ApplyLang(int lang) {
-    if (lang == UI_LANG_CN) {
-        SET_LANG(CN)
-    } else {
-        SET_LANG(EN)
-    }
-}
-
-void UI_SetLang(int lang) {
-    config_set_language(lang);
-    UI_ApplyLang(lang);
-}
 
 /* ============================================================================
  * Utility Helpers
@@ -570,10 +439,29 @@ static const char *desktopTitle(int page) {
     }
 }
 
-static const char *activeTopTitle(void) {
+/* Escape only the display copy. FatFs always receives the original bytes. */
+static const char *displayFilePath(const char *path, char (&out)[48]) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t len = 0;
+    while (*path != '\0' && len < sizeof(out) - 4U) {
+        const unsigned char ch = (unsigned char)*path++;
+        if (ch >= 0x20U && ch <= 0x7EU && ch != '\\') {
+            out[len++] = (char)ch;
+        } else {
+            out[len++] = '\\';
+            out[len++] = 'x';
+            out[len++] = hex[ch >> 4];
+            out[len++] = hex[ch & 15U];
+        }
+    }
+    out[len] = '\0';
+    return out;
+}
+
+static const char *activeTopTitle(char (&escaped)[48]) {
     if (curPage == PAGE_FILES) {
-        if (viewer_active && viewer_name[0] != '\0') return viewer_name;
-        return (fm_path_buf != NULL && fm_path_buf[0] != '\0') ? fm_path_buf : "/";
+        const char *path = (viewer_active && viewer_name[0] != '\0') ? viewer_name : fm_path_buf;
+        return displayFilePath((path != NULL && *path != '\0') ? path : "/", escaped);
     }
     return desktopTitle(curPage);
 }
@@ -626,7 +514,9 @@ static void drawTopBar(void) {
     /* Left title clipped cleanly before status cluster (y=0 aligns 12px font with 8px status) */
     int max_title_w = rx - 10;
     if (max_title_w > 16) {
-        uidisp->draw_text_clipped(5, UI_TOPBAR_Y, max_title_w, 12, UI_COL_WHITE, -1, activeTopTitle());
+        char escaped[48];
+        uidisp->draw_text_clipped(5, UI_TOPBAR_Y, max_title_w, 12, UI_COL_WHITE, -1,
+                                  activeTopTitle(escaped));
         if (curPage == PAGE_APPS) {
             int x = 5 + uidisp->measure_text_px(UI_TAB_APPS, 12) + 12;
             const char *target = desktopTitle(lastDesktopPage);
@@ -720,11 +610,8 @@ static void drawMicroIcon(int cx, int cy, int tile_idx, uint8_t col) {
         uidisp->draw_point((uint32_t)(x + 3), (uint32_t)(y + 7), col);
         uidisp->draw_hline(x + 7, x + 10, y + 7, col);
         break;
-    case 3: /* System bar-chart (Sys) */
-        uidisp->draw_round_rect(x, y, 14, 11, col, -1);
-        uidisp->draw_rect(x + 2, y + 5, 2, 4, -1, col);
-        uidisp->draw_rect(x + 6, y + 3, 2, 6, -1, col);
-        uidisp->draw_rect(x + 10, y + 2, 2, 7, -1, col);
+    case 3: /* Python launcher; F4 is still the system dashboard. */
+        uidisp->draw_text_raw(cx-9, cy-4, 8, col, -1, "[2]");
         break;
     case 4: /* Settings sliders (Set) */
         uidisp->draw_hline(x, x + 13, y + 3, col);
@@ -737,75 +624,42 @@ static void drawMicroIcon(int cx, int cy, int tile_idx, uint8_t col) {
     }
 }
 
-static void drawCalcHeroGraphic(int x, int y, int w, int h) {
-    /* Clean modern grayscale mini-graph + f(x) emblem */
-    uidisp->draw_round_rect(x, y, w, h, UI_COL_BORDER, UI_COL_SURFACE);
-    int cx = x + w / 2;
-    int cy = y + h / 2 + 2;
-    /* Subtle coordinate axes */
-    uidisp->draw_hline(x + 6, x + w - 7, cy, UI_COL_BORDER);
-    uidisp->draw_vline(cx, y + 6, y + h - 5, UI_COL_BORDER);
-
-    /* Crisp precomputed sine-wave path across 68 px (no libm needed) */
-    static const int8_t wave_dy[17] = {
-        0, -5, -10, -13, -14, -13, -10, -5, 0,
-        5, 10, 13, 14, 13, 10, 5, 0
-    };
-    int x_start = x + 10;
-    int step = 4;
-    for (int i = 0; i < 16; i++) {
-        int px0 = x_start + i * step;
-        int py0 = cy + wave_dy[i];
-        int px1 = x_start + (i + 1) * step;
-        int py1 = cy + wave_dy[i + 1];
-        uidisp->draw_line((uint32_t)px0, (uint32_t)py0, (uint32_t)px1, (uint32_t)py1, UI_COL_INK);
-        uidisp->draw_line((uint32_t)px0, (uint32_t)(py0 + 1), (uint32_t)px1, (uint32_t)(py1 + 1), UI_COL_INK);
+// Large tiles for Calc and 3D. The Python shortcut is on the right.
+static void drawAppTile(int y, bool surface) {
+    const bool selected = home_sel == (surface ? 3 : 0);
+    const int fg = selected ? UI_COL_WHITE : UI_COL_INK;
+    uidisp->draw_round_rect(6, y, 120, 40, selected ? UI_COL_INK : UI_COL_BORDER,
+                            selected ? UI_COL_INK : UI_COL_SURFACE);
+    if (surface) {
+        // Isometric saddle, drawn without loading the surface engine.
+        for (int i=-2; i<=2; ++i) {
+            for (int j=-2; j<=1; ++j) {
+                int x=29+4*(i-j), h=y+19+2*(i+j);
+                int a=i*i-j*j, b=a-2*j-1;
+                uidisp->draw_line(x,h+a,x-4,h+2+b,fg);
+                uidisp->draw_line(58-x,h-a,62-x,h+2-b,fg);
+            }
+        }
+    } else {
+        static const int8_t wave[] = {0,-5,-9,-11,-9,-5,0,5,9,11,9,5,0};
+        uidisp->draw_hline(11, 47, y+19, UI_COL_BORDER);
+        uidisp->draw_vline(29, y+6, y+32, UI_COL_BORDER);
+        for (int i=0; i<12; ++i)
+            uidisp->draw_line(11+3*i, y+19+wave[i], 14+3*i, y+19+wave[i+1], fg);
     }
-
-    /* Ringed trace dot near first peak */
-    int tx = x_start + 4 * step;
-    int ty = cy + wave_dy[4];
-    uidisp->draw_round_rect(tx - 2, ty - 2, 5, 5, UI_COL_INK, UI_COL_WHITE);
-    uidisp->draw_point((uint32_t)tx, (uint32_t)ty, UI_COL_INK);
-
-    /* Corner label "f(x)" */
-    uidisp->draw_text_raw(x + 5, y + 3, 8, UI_COL_MUTED, -1, "f(x)");
+    uidisp->draw_text_raw(54, y+6, 12, fg, -1, surface ? "3D Plot" : "Calc");
+    uidisp->draw_text_raw(54, y+23, 8, selected ? UI_COL_SURFACE : UI_COL_MUTED,
+                          -1, surface ? "[3] z=f(x,y)" : "[APPS] CAS");
 }
 
 static void drawPageApps(void) {
     uidisp->beginFrame();
     uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
+    drawAppTile(20, false);
+    drawAppTile(65, true);
 
-    /* Left Hero Card: Native Modern Calc — x=6..125 (w=120), y=20..104 (h=85) */
-    const int hx = 6, hy = 20, hw = 120, hh = 85;
-    bool hero_focus = (home_sel == 0);
-    if (hero_focus) {
-        uidisp->draw_round_rect(hx, hy, hw, hh, UI_COL_INK, UI_COL_WHITE);
-        uidisp->draw_rect(hx + 1, hy + 1, hw - 2, hh - 2, UI_COL_INK, -1);
-    } else {
-        uidisp->draw_round_rect(hx, hy, hw, hh, UI_COL_BORDER, UI_COL_WHITE);
-    }
-
-    /* Modern vector function-curve emblem */
-    drawCalcHeroGraphic(hx + 17, hy + 6, 86, 42);
-
-    /* Title & Subtitle */
-    uidisp->draw_text_centered(hx + 4, hy + 48, hw - 8, 12, UI_COL_INK, -1, "Calc");
-    uidisp->draw_text_centered(hx + 4, hy + 62, hw - 8, 8, UI_COL_MUTED, -1, UI_APPS_SUB_CAS);
-
-    /* HOME always launches Calc, even when another tile has focus. */
-    const int px = hx + (hw - 56) / 2;
-    const int py = hy + 72;
-    if (hero_focus) {
-        uidisp->draw_round_rect(px, py, 56, 11, UI_COL_INK, UI_COL_INK);
-        uidisp->draw_text_centered(px, py + 2, 56, 8, UI_COL_WHITE, -1, "[HOME]");
-    } else {
-        uidisp->draw_round_rect(px, py, 56, 11, UI_COL_BORDER, UI_COL_PILL_BG);
-        uidisp->draw_text_centered(px, py + 2, 56, 8, UI_COL_MUTED, -1, "[HOME]");
-    }
-
-    /* Right 2x2 Quick Tiles (uniform 6px gutters): Files, Term, Sys, Set */
-    const char *tile_labels[4] = { UI_TAB_FILES, UI_TAB_TERM, UI_TAB_SYS, UI_TAB_SET };
+    /* Right 2x2 Quick Tiles (uniform 6px gutters): Files, Term, Python, Set */
+    const char *tile_labels[4] = { UI_TAB_FILES, UI_TAB_TERM, "Python", UI_TAB_SET };
     const int tx_col[2] = { 132, 194 };
     const int ty_row[2] = { 20, 65 };
     const int tw = 56, th = 40;
@@ -813,7 +667,7 @@ static void drawPageApps(void) {
     for (int t = 0; t < 4; t++) {
         int tx = tx_col[t & 1];
         int ty = ty_row[t >> 1];
-        bool focused = (home_sel == t + 1);
+        bool focused = (home_sel == (t < 2 ? t + 1 : t + 2));
         uint8_t fg = focused ? UI_COL_WHITE : UI_COL_TEXT;
 
         if (focused) {
@@ -828,6 +682,34 @@ static void drawPageApps(void) {
         uidisp->resetClip();
     }
 
+    uidisp->endFrame();
+}
+
+static bool moveHomeFocus(int key) {
+    int before=home_sel;
+    switch (key) {
+    case KEY_RIGHT: if (home_sel%3!=2) ++home_sel; break;
+    case KEY_LEFT:  if (home_sel%3!=0) --home_sel; break;
+    case KEY_UP:    if (home_sel>=3) home_sel-=3; break;
+    case KEY_DOWN:  if (home_sel<3) home_sel+=3; break;
+    case KEY_HOME:  home_sel=0; break;
+    }
+    return before!=home_sel;
+}
+
+void SystemDrawCalcHome(int key, bool cancelling) {
+    // Same desktop and selection, same FIFO consumer. No second app,
+    // config writes, file operations or recursion into keyMsg while busy.
+    if (uidisp==NULL || !uidisp->hasBuffer()) return;
+    moveHomeFocus(key);
+    uidisp->beginFrame();
+    uidisp->draw_rect(0,0,256,14,-1,UI_COL_INK);
+    uidisp->draw_text_raw(5,3,8,UI_COL_WHITE,-1,
+        cancelling ? "Calc: cancelling..." : "Calc running   |   APPS: resume");
+    drawPageApps();
+    uidisp->draw_rect(0,112,256,15,-1,UI_COL_SURFACE);
+    uidisp->draw_text_centered(0,116,256,8,UI_COL_INK,-1,
+        cancelling ? "Please wait" : "ON: cancel  |  Open apps when done");
     uidisp->endFrame();
 }
 
@@ -861,7 +743,6 @@ static void closeFileViewer(void) {
     viewer_line_count = 0U;
     viewer_top = 0U;
     viewer_name[0] = '\0';
-    viewer_has_gbk = false;
 }
 
 static void freeFileManager(void) {
@@ -963,7 +844,7 @@ static void openFileManager(void) {
 
 static uint32_t viewerVisibleLines(void) {
     bool truncated = (viewer_file_size > VIEWER_MAX_BYTES);
-    uint32_t line_h = viewer_has_gbk ? 16U : 8U;
+    constexpr uint32_t line_h = 8U;
     uint32_t avail_h = truncated ? (UI_CONTENT_H - 14U) : (UI_CONTENT_H - 6U);
     uint32_t vis = avail_h / line_h;
     return (vis > 0U) ? vis : 1U;
@@ -984,17 +865,6 @@ static uint32_t viewerAdvanceLine(uint32_t pos) {
         if (ch == '\n') {
             pos++;
             break;
-        }
-        if (viewer_has_gbk && ch >= 0xA1U && ch <= 0xFEU && pos + 1U < viewer_len) {
-            unsigned char lo = (unsigned char)viewer_buf[pos + 1U];
-            if (lo >= 0xA1U && lo <= 0xFEU) {
-                if (px > 0U && px + 16U > max_px) {
-                    break;
-                }
-                pos += 2U;
-                px += 16U;
-                continue;
-            }
         }
         if (px > 0U && px + 6U > max_px) {
             break;
@@ -1077,14 +947,6 @@ static void openFileViewer(const char *full_path, const char *display_name) {
 
     viewer_len = (uint32_t)bytes_read;
     viewer_buf[viewer_len] = '\0';
-    for (uint32_t i = 0U; i + 1U < viewer_len; i++) {
-        unsigned char b0 = (unsigned char)viewer_buf[i];
-        unsigned char b1 = (unsigned char)viewer_buf[i + 1U];
-        if (b0 >= 0xA1U && b0 <= 0xFEU && b1 >= 0xA1U && b1 <= 0xFEU) {
-            viewer_has_gbk = true;
-            break;
-        }
-    }
     if (!viewerBuildLineIndex()) {
         free(viewer_buf);
         viewer_buf = NULL;
@@ -1109,7 +971,7 @@ static void drawPageViewer(void) {
     }
 
     bool truncated = (viewer_file_size > VIEWER_MAX_BYTES);
-    uint32_t line_h = viewer_has_gbk ? 16U : 8U;
+    constexpr uint32_t line_h = 8U;
     uint32_t vis_lines = viewerVisibleLines();
 
     const int start_y = UI_CONTENT_Y + 3;
@@ -1126,22 +988,12 @@ static void drawPageViewer(void) {
         for (uint32_t p = ofs; p < end && x < max_x; p++) {
             unsigned char ch = (unsigned char)viewer_buf[p];
             if (ch == '\r' || ch == '\n') break;
-            if (viewer_has_gbk && ch >= 0xA1U && ch <= 0xFEU && p + 1U < end) {
-                unsigned char lo = (unsigned char)viewer_buf[p + 1U];
-                if (lo >= 0xA1U && lo <= 0xFEU) {
-                    if (x + 16 > max_x) break;
-                    uidisp->draw_char_GBK16(x, y, (uint16_t)((ch << 8) | lo), UI_COL_TEXT, -1);
-                    x += 16;
-                    p++;
-                    continue;
-                }
-            }
             if (ch == '\t') {
                 ch = ' ';
             } else if (ch < 0x20U || ch > 0x7EU) {
                 ch = '.';
             }
-            uidisp->draw_char_ascii(x, viewer_has_gbk ? (y + 4) : y, (char)ch, 8, UI_COL_TEXT, -1);
+            uidisp->draw_char_ascii(x, y, (char)ch, 8, UI_COL_TEXT, -1);
             x += 6;
         }
     }
@@ -1186,8 +1038,9 @@ static void drawPageFiles(void) {
         if (fm_count > 0U && fm_notice != NULL) {
             uidisp->draw_text_clipped(5, UI_CONTENT_Y + 1, max_path_w, 12, UI_COL_TEXT, -1, fm_notice);
         } else {
-            const char *path_disp = (fm_path_buf != NULL) ? fm_path_buf : "/";
-            uidisp->draw_text_clipped(5, UI_CONTENT_Y + 3, max_path_w, 8, UI_COL_TEXT, -1, path_disp);
+            char escaped[48];
+            uidisp->draw_text_clipped(5, UI_CONTENT_Y + 3, max_path_w, 8, UI_COL_TEXT, -1,
+                                      displayFilePath(fm_path_buf != NULL ? fm_path_buf : "/", escaped));
         }
     }
     uidisp->resetClip();
@@ -1243,7 +1096,9 @@ static void drawPageFiles(void) {
         int max_nw = name_right - name_x;
         if (max_nw > 12 && e.name != NULL) {
             uidisp->setClip(name_x, ry, name_right, ry + 15);
-            uidisp->draw_text_clipped(name_x, ry + 1, max_nw, 12, fg, -1, e.name);
+            char escaped[48];
+            uidisp->draw_text_clipped(name_x, ry + 1, max_nw, 12, fg, -1,
+                                      displayFilePath(e.name, escaped));
             uidisp->resetClip();
         }
     }
@@ -1305,6 +1160,24 @@ static bool fmAppendPath(const char *name, size_t path_len, bool directory) {
     return true;
 }
 
+static int openPython(const char *path) {
+    clearDesktopModifiers();
+    drainKeyFifo();
+    int ret=RunPythonApp(uidisp,path);
+    drainKeyFifo();
+    refreshIndicator();
+    return ret;
+}
+
+static void finishPython(int ret) {
+    home_sel=0;
+    if (ret==PY_CALC) launchCalc();
+    else if (ret==PY_HOME) switchPage(PAGE_APPS);
+    else if (ret==PY_SHUTDOWN) performShutdown();
+    else if (ret==PY_FILES) switchPage(PAGE_FILES);
+    else renderFullUI();
+}
+
 static void fmActivateSelected(void) {
     if (fm_count == 0U && fm_notice != NULL) {
         if (fm_path_buf == NULL) {
@@ -1331,6 +1204,14 @@ static void fmActivateSelected(void) {
         refreshDir();
     } else {
         fm_notice = NULL;
+        if (IsPythonFile(entry.name)) {
+            // Preview only. Restore the path before a page switch can
+            // release the file manager buffers, including on an OOM exit.
+            int ret=openPython(fm_path_buf);
+            fm_path_buf[path_len]='\0';
+            finishPython(ret);
+            return;
+        }
         openFileViewer(fm_path_buf, entry.name);
         fm_path_buf[path_len] = '\0';
     }
@@ -1353,7 +1234,8 @@ static void fmDeleteSelected(void) {
     }
 
     const char *title = entry.is_dir ? UI_DEL_DIR_TITLE : UI_DEL_FILE_TITLE;
-    UI_Modal::drawCard(uidisp, title, entry.name, UI_DEL_CONFIRM_HINT);
+    char escaped[48];
+    UI_Modal::drawCard(uidisp, title, displayFilePath(entry.name, escaped), UI_DEL_CONFIRM_HINT);
     if (waitModalKey() != KEY_ENTER) {
         fm_path_buf[path_len] = '\0';
         renderFullUI();
@@ -1738,7 +1620,6 @@ static void drawPageSet(void) {
     if (uidisp == NULL || !uidisp->hasBuffer()) return;
 
     const char *row_labels[SET_ITEM_COUNT] = {
-        UI_SET_LANG,
         UI_SET_PWR,
         UI_SET_CONTRAST,
         UI_SET_AUTOOFF,
@@ -1778,12 +1659,7 @@ static void drawPageSet(void) {
         /* Right control/value */
         uidisp->setClip(126, ry, 4 + row_w - 2, ry + 16);
         switch (idx) {
-        case 0: { /* Language */
-            int vw = uidisp->measure_text_px(UI_SET_LANG_VAL, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, UI_SET_LANG_VAL);
-            break;
-        }
-        case 1: { /* Power Save */
+        case SET_POWER: { /* Power Save */
             char ps = config_get_power_save();
             const char *ps_val = (ps == 'S') ? UI_SET_PWR_SAVE :
                                  ((ps == 'L') ? UI_SET_PWR_LOW : UI_SET_PWR_OFF);
@@ -1791,14 +1667,14 @@ static void drawPageSet(void) {
             uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, ps_val);
             break;
         }
-        case 2: { /* LCD Contrast */
+        case SET_CONTRAST: { /* LCD Contrast */
             char cbuf[12];
             snprintf(cbuf, sizeof(cbuf), "%u", (unsigned)config_get_contrast());
             int vw = uidisp->measure_text_px(cbuf, 12);
             uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, cbuf);
             break;
         }
-        case 3: { /* Auto Off */
+        case SET_AUTO_OFF: { /* Auto Off */
             uint8_t mins = config_get_auto_off_min();
             char abuf[12];
             if (mins == 0U) {
@@ -1810,7 +1686,7 @@ static void drawPageSet(void) {
             uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, abuf);
             break;
         }
-        case 4: { /* Memory Swap */
+        case SET_MEM_SWAP: { /* Memory Swap */
             uidisp->draw_toggle(rx_end - 22, ry + 3, MemorySwapEnable, focused);
             bool show_reboot = false;
             if (MemorySwapEnable && !config_get_enable_mem_swap()) {
@@ -1825,14 +1701,14 @@ static void drawPageSet(void) {
             }
             break;
         }
-        case 5: { /* Auto Start: Off / Calc */
+        case SET_AUTO_START: { /* Auto Start: Off / Calc */
             int am = config_get_auto_start();
             const char *am_val = (am == AUTO_START_CALC) ? "Calc" : UI_SET_PWR_OFF;
             int vw = uidisp->measure_text_px(am_val, 12);
             uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, am_val);
             break;
         }
-        case 6: { /* Clock (normal or inline edit mode) */
+        case SET_CLOCK: { /* Clock (normal or inline edit mode) */
             uint32_t sec = ll_rtc_get_sec();
             char hh[4], mm[4], ss[4];
             snprintf(hh, sizeof(hh), "%02lu", (unsigned long)((sec / 3600U) % 24U));
@@ -1858,25 +1734,20 @@ static void drawPageSet(void) {
             }
             break;
         }
-        case 7: /* USB Charge */
+        case SET_USB_CHARGE: /* USB Charge */
 #if CONFIG_ENABLE_USB_CHARGING
             uidisp->draw_toggle(rx_end - 22, ry + 3, config_get_enable_charge(), focused);
 #else
         {
-            if ((unsigned char)UI_SET_LOCKED_OFF[0] >= 0x80U) {
-                int lw = uidisp->measure_text_px(UI_SET_LOCKED_OFF, 12);
-                uidisp->draw_text_raw(rx_end - lw, ry + 2, 12, muted, -1, UI_SET_LOCKED_OFF);
+            int lw = uidisp->measure_text_px(UI_SET_LOCKED_OFF, 8);
+            int pw = lw + 8;
+            int px = rx_end - pw;
+            if (focused) {
+                uidisp->draw_round_rect(px, ry + 2, pw, 13, UI_COL_BORDER, UI_COL_INK);
+                uidisp->draw_text_raw(px + 4, ry + 5, 8, UI_COL_BORDER, -1, UI_SET_LOCKED_OFF);
             } else {
-                int lw = uidisp->measure_text_px(UI_SET_LOCKED_OFF, 8);
-                int pw = lw + 8;
-                int px = rx_end - pw;
-                if (focused) {
-                    uidisp->draw_round_rect(px, ry + 2, pw, 13, UI_COL_BORDER, UI_COL_INK);
-                    uidisp->draw_text_raw(px + 4, ry + 5, 8, UI_COL_BORDER, -1, UI_SET_LOCKED_OFF);
-                } else {
-                    uidisp->draw_round_rect(px, ry + 2, pw, 13, UI_COL_BORDER, UI_COL_SURFACE);
-                    uidisp->draw_text_raw(px + 4, ry + 5, 8, UI_COL_MUTED, -1, UI_SET_LOCKED_OFF);
-                }
+                uidisp->draw_round_rect(px, ry + 2, pw, 13, UI_COL_BORDER, UI_COL_SURFACE);
+                uidisp->draw_text_raw(px + 4, ry + 5, 8, UI_COL_MUTED, -1, UI_SET_LOCKED_OFF);
             }
             break;
         }
@@ -1955,7 +1826,7 @@ static void drawPageInfo(void) {
         const char *d2;
     };
     static const KeyHint hints[] = {
-        { "HOME",    "Calc",     "APPS",    "Apps"     },
+        { "HOME",    "Menu",     "APPS",    "Calc"     },
         { "VIEWS",   "Back/Last","F1-F6",   "Tabs"     },
         { "SH+ON",   "Off",      "ON++/-",  "Contrast" },
         { "ON+F5",   "Recovery", "ON+F6",   "Reboot"   },
@@ -2095,13 +1966,7 @@ static void performShutdown(void) {
 static void handleSettingsAdjust(int dir) {
     /* dir: +1 (ENTER/RIGHT), -1 (LEFT) */
     switch (set_sel) {
-    case 0: { /* Language */
-        int next_lang = (config_get_language() == UI_LANG_EN) ? UI_LANG_CN : UI_LANG_EN;
-        UI_SetLang(next_lang);
-        renderFullUI();
-        break;
-    }
-    case 1: { /* Power Save */
+    case SET_POWER: { /* Power Save */
         char ps = config_get_power_save();
         char next_ps = ' ';
         if (dir >= 0) {
@@ -2114,7 +1979,7 @@ static void handleSettingsAdjust(int dir) {
         renderFullUI();
         break;
     }
-    case 2: { /* LCD Contrast (20..110 step 5, live preview) */
+    case SET_CONTRAST: { /* LCD Contrast (20..110 step 5, live preview) */
         int cur = (int)config_get_contrast();
         int next = cur + (dir >= 0 ? 5 : -5);
         if (next < 20) next = 20;
@@ -2124,7 +1989,7 @@ static void handleSettingsAdjust(int dir) {
         drawPageSet();
         break;
     }
-    case 3: { /* Auto Off: 0 / 5 / 10 / 15 min */
+    case SET_AUTO_OFF: { /* Auto Off: 0 / 5 / 10 / 15 min */
         static const uint8_t kAutoOffSteps[4] = { 0, 5, 10, 15 };
         uint8_t cur = config_get_auto_off_min();
         int idx = 0;
@@ -2136,7 +2001,7 @@ static void handleSettingsAdjust(int dir) {
         drawPageSet();
         break;
     }
-    case 4: { /* Memory Swap */
+    case SET_MEM_SWAP: { /* Memory Swap */
         if (!MemorySwapEnable) {
             enableMemSwap(true);
             config_set_enable_mem_swap(true);
@@ -2153,13 +2018,13 @@ static void handleSettingsAdjust(int dir) {
         renderFullUI();
         break;
     }
-    case 5: { /* Auto Start: Off / Calc */
+    case SET_AUTO_START: { /* Auto Start: Off / Calc */
         int am = config_get_auto_start();
         config_set_auto_start((am == AUTO_START_CALC) ? AUTO_START_OFF : AUTO_START_CALC);
         drawPageSet();
         break;
     }
-    case 6: { /* Clock -> enter inline field edit */
+    case SET_CLOCK: { /* Clock -> enter inline field edit */
         clock_edit_mode = true;
         clock_edit_field = 0;
         uidisp->beginFrame();
@@ -2168,7 +2033,7 @@ static void handleSettingsAdjust(int dir) {
         uidisp->endFrame();
         break;
     }
-    case 7: { /* USB Charge */
+    case SET_USB_CHARGE: { /* USB Charge */
 #if CONFIG_ENABLE_USB_CHARGING
         if (config_get_enable_charge()) {
             config_set_enable_charge(false);
@@ -2323,11 +2188,11 @@ static void keyMsg(uint32_t key, int state) {
         return;
     }
 
-    if (is_trig && key == KEY_HOME) {
+    if (is_trig && key == KEY_APPS) {
         launchCalc();
         return;
     }
-    if (is_trig && key == KEY_APPS) {
+    if (is_trig && key == KEY_HOME) {
         home_sel = 0;
         switchPage(PAGE_APPS);
         return;
@@ -2485,35 +2350,26 @@ static void keyMsg(uint32_t key, int state) {
     case PAGE_APPS:
         if (!is_trig) break;
         switch (key) {
-        case KEY_RIGHT:
-            if (home_sel == 0) home_sel = 1;
-            else if (home_sel == 1) home_sel = 2;
-            else if (home_sel == 3) home_sel = 4;
-            drawPageApps();
+        case KEY_RIGHT: case KEY_LEFT: case KEY_DOWN: case KEY_UP:
+            if (moveHomeFocus(key)) drawPageApps();
             break;
-        case KEY_LEFT:
-            if (home_sel == 1 || home_sel == 3) home_sel = 0;
-            else if (home_sel == 2) home_sel = 1;
-            else if (home_sel == 4) home_sel = 3;
-            drawPageApps();
-            break;
-        case KEY_DOWN:
-            if (home_sel == 0) home_sel = 3;
-            else if (home_sel == 1) home_sel = 3;
-            else if (home_sel == 2) home_sel = 4;
-            drawPageApps();
-            break;
-        case KEY_UP:
-            if (home_sel == 3) home_sel = 1;
-            else if (home_sel == 4) home_sel = 2;
-            drawPageApps();
-            break;
+        case KEY_2:
+        case KEY_3:
         case KEY_ENTER:
-            if (home_sel == 0) launchCalc();
-            else if (home_sel == 1) switchPage(PAGE_FILES);
-            else if (home_sel == 2) switchPage(PAGE_TERM);
-            else if (home_sel == 3) switchPage(PAGE_SYS);
-            else if (home_sel == 4) switchPage(PAGE_SET);
+            if (key == KEY_2 || (key == KEY_ENTER && home_sel == 4)) {
+                finishPython(openPython(nullptr));
+            } else if (key == KEY_3 || home_sel == 3) {
+                clearDesktopModifiers();
+                drainKeyFifo();
+                int ret = RunSurfaceApp(uidisp);
+                drainKeyFifo();
+                home_sel = 0;
+                refreshIndicator();
+                if (ret == SURFACE_CALC) launchCalc();
+                else if (ret == SURFACE_SHUTDOWN) performShutdown();
+                else renderFullUI();
+            } else if (home_sel == 0) launchCalc();
+            else switchPage(home_sel < 3 ? home_sel : home_sel - 1);
             break;
         default:
             break;
@@ -2684,7 +2540,6 @@ static void checkFS(void) {
             if (can_format) {
                 uidisp->draw_text_raw(16, 30, 12, UI_COL_INK, -1, "Flash is not initialized.");
                 uidisp->draw_text_raw(16, 46, 12, UI_COL_TEXT, -1, "Press [F2] to format.");
-                uidisp->draw_text_raw(16, 64, 16, UI_COL_TEXT, -1, UI_FS_init1);
             } else {
                 uidisp->draw_printf(16, 38, 12, UI_COL_INK, -1, "Flash mount error (%d).", (int)fres);
             }
@@ -2709,8 +2564,7 @@ static void checkFS(void) {
         uidisp->draw_box(0, 0, LCD_PIX_W - 1, UI_TOPBAR_H - 1, -1, UI_COL_INK);
         uidisp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, "ExistOS Storage");
         uidisp->draw_round_rect(20, 34, LCD_PIX_W - 40, 56, UI_COL_BORDER, UI_COL_SURFACE);
-        uidisp->draw_text_centered(24, 44, LCD_PIX_W - 48, 12, UI_COL_INK, -1, "Formatting...");
-        uidisp->draw_text_centered(24, 64, LCD_PIX_W - 48, 16, UI_COL_TEXT, -1, UI_FS_init3);
+        uidisp->draw_text_centered(24, 56, LCD_PIX_W - 48, 12, UI_COL_INK, -1, "Formatting...");
         uidisp->endFrame();
     }
 
@@ -2764,7 +2618,6 @@ void UI_Task(void *arg) {
     g_last_activity_ms = ll_get_time_ms();
 
     /* Apply persisted settings without redundant boot-time flash writes */
-    UI_ApplyLang(config_get_language());
     ll_disp_set_contrast(config_get_contrast());
 
     char power_save_mode = config_get_power_save();
@@ -2885,7 +2738,8 @@ static void UI_keyScanner(void *arg) {
                 last_batt_dv = cur_dv;
             }
 
-            bool set_clock_vis = (curPage == PAGE_SET && 6 >= set_scroll && 6 < set_scroll + SET_VISIBLE_ROWS);
+            bool set_clock_vis = (curPage == PAGE_SET && SET_CLOCK >= set_scroll &&
+                                  SET_CLOCK < set_scroll + SET_VISIBLE_ROWS);
             bool swap_expired = (curPage == PAGE_SET && swap_reboot_notice_until != 0U &&
                                  (int32_t)(now_ms - swap_reboot_notice_until) >= 0);
             if (swap_expired) {

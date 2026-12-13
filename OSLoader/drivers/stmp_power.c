@@ -11,6 +11,7 @@
 #include "interrupt_up.h"
 #include "hw_irq.h"
 #include "regsrtc.h"
+#include "rtc_up.h"
 
 #include "../debug.h"
 
@@ -82,7 +83,8 @@ static volatile uint32_t g_pwr_misc_irq_cnt = 0;
 /* Adaptive DVFS and brownout recovery state */
 static PowerPerfLevel_t g_pwr_profile = PWR_PERF_MID;
 static uint32_t g_pwr_vddd_target_mv = POWER_VDDD_MID_MV;
-static volatile uint8_t g_pwr_brownout_pending = 0U;
+static volatile uint32_t g_pwr_bo_seq = 0U;
+static uint32_t g_pwr_bo_seen_seq = 0U;
 static volatile uint8_t g_pwr_5v_change_pending = 0U;
 static uint8_t g_pwr_bo_cooldown_100ms = 0U;
 static uint8_t g_pwr_bo_recent_events = 0U;
@@ -443,7 +445,7 @@ static void power_handle_bo_irq(uint32_t irq_mask, uint32_t en_mask, uint32_t st
 {
     (*cnt)++;
     clkctrl_brownout_throttle_isr();
-    g_pwr_brownout_pending = 1U;
+    g_pwr_bo_seq++;
     uint32_t clr = irq_mask;
     if ((HW_POWER_STS_RD() & sts_mask) != 0U) {
         clr |= en_mask;
@@ -571,6 +573,9 @@ void portBoardPowerOff(void)
 
     /* Flush FTL journal only when safely in task context with IRQs enabled */
     power_safe_ftl_sync();
+
+    /* Ensure pending RTC seconds/persistent shadow writes reach the analog domain */
+    rtc_sync_before_poweroff();
 
     power_disable_irqs();
 
@@ -732,7 +737,7 @@ void portPowerCompleteBoot(void)
     bool has_5v = power_has_valid_5v();
 
     PowerPerfLevel_t target = power_select_batt_profile(has_5v, batt_mv);
-    if (!has_5v && (g_pwr_brownout_pending != 0U || g_pwr_bo_locked_on_batt != 0U)) {
+    if (!has_5v && ((g_pwr_bo_seq != g_pwr_bo_seen_seq) || g_pwr_bo_locked_on_batt != 0U)) {
         target = PWR_PERF_LOW;
     }
 
@@ -744,11 +749,14 @@ void portPowerCompleteBoot(void)
 bool portPowerService100ms(void)
 {
     bool changed = false;
-    bool has_5v = power_has_valid_5v();
 
     if (g_pwr_5v_change_pending != 0U) {
+        /* Clear pending flag before sampling 5V so a concurrent edge IRQ re-arms it
+         * for the next tick and this pass always acts on the post-clear rail state. */
         g_pwr_5v_change_pending = 0U;
-        if (has_5v) {
+        __asm volatile("" ::: "memory");
+        bool has_5v_now = power_has_valid_5v();
+        if (has_5v_now) {
             g_pwr_bo_locked_on_batt = 0U;
             g_pwr_bo_recent_events = 0U;
             g_pwr_crit_bo_streak = 0U;
@@ -772,12 +780,14 @@ bool portPowerService100ms(void)
         }
     }
 
-    if (g_pwr_brownout_pending != 0U) {
-        g_pwr_brownout_pending = 0U;
+    bool has_5v = power_has_valid_5v();
+    uint32_t bo_seq = g_pwr_bo_seq;
+    if (bo_seq != g_pwr_bo_seen_seq) {
+        uint32_t delta = bo_seq - g_pwr_bo_seen_seq;
+        g_pwr_bo_seen_seq = bo_seq;
         g_pwr_bo_cooldown_100ms = POWER_BO_COOLDOWN_TICKS;
-        if (g_pwr_bo_recent_events < 250U) {
-            g_pwr_bo_recent_events++;
-        }
+        uint32_t total = (uint32_t)g_pwr_bo_recent_events + delta;
+        g_pwr_bo_recent_events = (total > 250U) ? 250U : (uint8_t)total;
         if (!has_5v) {
             g_pwr_bo_locked_on_batt = 1U;
             if (g_pwr_profile == PWR_PERF_HIGH) {

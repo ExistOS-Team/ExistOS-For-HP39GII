@@ -2995,14 +2995,14 @@ namespace giac {
   define_unary_function_ptr5( at_genpoly ,alias_at_genpoly,&__genpoly,0,true);
 
   static gen freq_quantile(const matrice & v,double d,GIAC_CONTEXT){
-    if (!ckmatrix(v))
+    if (v.empty() || !ckmatrix(v))
       return undef;
     matrice w;
     if (v.size()==2)
       w=mtran(v);
     else
       w=v;
-    if (w.front()._VECTptr->size()!=2)
+    if (w.empty() || w.front().type!=_VECT || w.front()._VECTptr->size()!=2)
       return undef;
     // Row Sort (using row 1)
     gen_sort_f(w.begin(),w.end(),first_ascend_sort);
@@ -3026,6 +3026,8 @@ namespace giac {
   gen _median(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
     vecteur v(gen2vecteur(g));
+    if (v.empty() || (v.front().type==_VECT && v.front()._VECTptr->empty()))
+      return gendimerr(contextptr);
     if (g.type==_VECT && g.subtype==_SEQ__VECT && v.size()==2)
       return freq_quantile(v,0.5,contextptr);
     if (!ckmatrix(v)){
@@ -3052,6 +3054,8 @@ namespace giac {
   gen _quartile1(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
     vecteur v(gen2vecteur(g));
+    if (v.empty() || (v.front().type==_VECT && v.front()._VECTptr->empty()))
+      return gendimerr(contextptr);
     if (g.type==_VECT && g.subtype==_SEQ__VECT && v.size()==2)
       return freq_quantile(v,0.25,contextptr);
     if (!ckmatrix(v)){
@@ -3073,6 +3077,8 @@ namespace giac {
   gen _quartile3(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
     vecteur v(gen2vecteur(g));
+    if (v.empty() || (v.front().type==_VECT && v.front()._VECTptr->empty()))
+      return gendimerr(contextptr);
     if (g.type==_VECT && g.subtype==_SEQ__VECT && v.size()==2)
       return freq_quantile(v,0.75,contextptr);
     if (!ckmatrix(v)){
@@ -3094,6 +3100,8 @@ namespace giac {
   gen _quantile(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
     vecteur v(gen2vecteur(g));
+    if (v.empty() || (v.front().type==_VECT && v.front()._VECTptr->empty()))
+      return gendimerr(contextptr);
     if (v.size()<2 || v.front().type!=_VECT)
       return gensizeerr(contextptr);
     if (g.type==_VECT && g.subtype==_SEQ__VECT && v.size()==3){
@@ -3101,7 +3109,7 @@ namespace giac {
       if (tmp.type!=_DOUBLE_)
 	return gensizeerr(contextptr);
       double d=tmp._DOUBLE_val;
-      if (d<=0 || d>=1)
+      if (!(d>0 && d<1))
 	return gendimerr(contextptr);
       return freq_quantile(makevecteur(v[0],v[1]),d,contextptr);
     }
@@ -3110,6 +3118,8 @@ namespace giac {
     bool vect=v.back().type==_VECT;
     vecteur w=gen2vecteur(v.back()),res;
     v=*v.front()._VECTptr;
+    if (v.empty() || (v.front().type==_VECT && v.front()._VECTptr->empty()))
+      return gendimerr(contextptr);
     bool matrix=true;
     if (!ckmatrix(v)){
       matrix=false;
@@ -3117,7 +3127,7 @@ namespace giac {
 	islesscomplexthanf_sort(v.begin(),v.end());
 	for (unsigned j=0;j<w.size();++j){
 	  gen tmp=evalf_double(w[j],1,contextptr);
-	  if (tmp.type!=_DOUBLE_ || tmp._DOUBLE_val<=0 || tmp._DOUBLE_val>=1)
+	  if (tmp.type!=_DOUBLE_ || !(tmp._DOUBLE_val>0 && tmp._DOUBLE_val<1))
 	    res.push_back(undef);
 	  else
 	    res.push_back(v[int(std::ceil(tmp._DOUBLE_val*v.size()))-1]);
@@ -3131,7 +3141,7 @@ namespace giac {
     v=mtran(v);
     for (unsigned j=0;j<w.size();++j){
       gen tmp=evalf_double(w[j],1,contextptr);
-      if (tmp.type!=_DOUBLE_ || tmp._DOUBLE_val<=0 || tmp._DOUBLE_val>=1)
+      if (tmp.type!=_DOUBLE_ || !(tmp._DOUBLE_val>0 && tmp._DOUBLE_val<1))
 	res.push_back(undef);
       else {
 	gen data=v[int(std::ceil(tmp._DOUBLE_val*v.size()))-1];
@@ -3149,6 +3159,8 @@ namespace giac {
   gen _quartiles(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
     vecteur v(gen2vecteur(g));
+    if (v.empty() || (v.front().type==_VECT && v.front()._VECTptr->empty()))
+      return gendimerr(contextptr);
     if (g.type==_VECT && g.subtype==_SEQ__VECT && v.size()==2)
       return makevecteur(freq_quantile(v,0.0,contextptr),freq_quantile(v,0.25,contextptr),freq_quantile(v,0.5,contextptr),freq_quantile(v,0.75,contextptr),freq_quantile(v,1.0,contextptr));
     if (!ckmatrix(v)){

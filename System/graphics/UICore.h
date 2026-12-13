@@ -7,8 +7,6 @@
 #include <string.h>
 
 #include "UI_Config.h"
-#include "UI_Language.h"
-#include "ui_hanzi12.h"
 
 extern const unsigned char VGA_Ascii_5x8[];
 extern const unsigned char orp_Ascii_6x12[];
@@ -37,6 +35,24 @@ private:
     static inline uint8_t pack_pair(uint8_t c) {
         uint8_t nib = (uint8_t)(c >> 4);
         return (uint8_t)((nib << 4) | nib);
+    }
+
+    // newlib-nano on ARM926 copies and fills one byte at a time. Stay
+    // inside the framebuffer, peel to word alignment and leave both ends
+    // byte-exact. may_alias permits word views of the shared byte array.
+    typedef uint32_t PixelWord __attribute__((__may_alias__));
+    static void fillPacked(uint8_t *p, size_t n, uint8_t pair) {
+        if (n >= 16) {
+            while ((uintptr_t)p & 3U) { *p++ = pair; --n; }
+            const PixelWord colour = pair * UINT32_C(0x01010101);
+            while (n >= 16) {
+                PixelWord *q = reinterpret_cast<PixelWord *>(p);
+                q[0] = q[1] = q[2] = q[3] = colour;
+                p += 16;
+                n -= 16;
+            }
+        }
+        if (n) memset(p, pair, n);
     }
 
     inline void buf_set(int x, int y, uint8_t c) {
@@ -79,10 +95,18 @@ private:
         }
         int b0 = x0 >> 1;
         int b1 = x1 >> 1;
-        memset(&row[b0], (int)((nib << 4) | nib), (size_t)(b1 - b0 + 1));
+        // Very short spans need at most a few stores. Do not call
+        // memset with a one-past pointer for an empty center.
+        const uint8_t pair = (uint8_t)((nib << 4) | nib);
+        if (b1-b0 < 4) {
+            while (b0<=b1) row[b0++]=pair;
+        } else fillPacked(&row[b0], (size_t)(b1-b0+1), pair);
     }
 
-    inline void vline_raw(int x, int y0, int y1, uint8_t c) {
+    // Share the clipping loop; avoid inlining it at every stroke in large
+    // math symbols and parentheses on the paged ARM image.
+    __attribute__((noinline))
+    void vline_raw(int x, int y0, int y1, uint8_t c) {
         if (disp_buf == NULL || x < clip_x0 || x > clip_x1) {
             return;
         }
@@ -94,18 +118,90 @@ private:
         }
         if (y0 < clip_y0) y0 = clip_y0;
         if (y1 > clip_y1) y1 = clip_y1;
+        if (y0>y1) return; // empty clip
         uint8_t nib = (uint8_t)(c >> 4);
         int bx = x >> 1;
         uint8_t *p = &disp_buf[bx + y0 * disp_stride];
-        if (x & 1) {
-            for (int y = y0; y <= y1; y++, p += disp_stride) {
-                *p = (uint8_t)((*p & 0xF0U) | nib);
+        uint8_t mask = (x&1) ? 0xF0 : 0x0F;
+        uint8_t ink = (x&1) ? nib : (uint8_t)(nib<<4);
+        for (int y=y0;;++y) {
+            *p = (uint8_t)((*p & mask) | ink);
+            if (y==y1) break; // never form a pointer beyond the bottom row
+            p+=disp_stride;
+        }
+    }
+
+    // Four adjacent 6-pixel glyphs span 24 pixels, exactly three 4bpp
+    // words. Expand each six-bit row once. Odd origins have a transparent
+    // leading nibble; aligning down by 0..3 bytes leaves at most one carry
+    // word. These masks live in ROM, not in the shared framebuffer or heap.
+    struct TextMasks {
+        PixelWord rows[2][64];
+        constexpr TextMasks() : rows{} {
+            for (int odd=0;odd<2;++odd)
+                for (int k=1;k<64;++k)
+                    for (int j=0;j<6;++j) if (k&(32>>j))
+                        rows[odd][k]|=15U<<(((j+odd)^1)*4);
+        }
+    };
+
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    int drawText6(int x,int y,int h,uint8_t fg,const char *s,int limit) {
+        static constexpr TextMasks masks;
+        const PixelWord *table=masks.rows[x&1];
+        const PixelWord ink=pack_pair(fg)*UINT32_C(0x01010101);
+        const unsigned shift=(x&6)*4, back=31-shift;
+        const uint8_t *font=h==8 ? VGA_Ascii_5x8 : orp_Ascii_6x12;
+        const uint8_t *p=reinterpret_cast<const uint8_t *>(s);
+        int n=0;
+        while (n<=limit-2 && x+6*n<=clip_x1-23) {
+            // Check left to right: a NUL can be the final accessible byte.
+            if (p[0]<32 || p[1]<32) break;
+            const int take=n+2==limit || p[2]<32 ? 2 : (n+3==limit || p[3]<32 ? 3 : 4);
+            static constexpr uint8_t blank[12]={};
+            auto glyph=[=](unsigned ch) { return font+((ch>126 ? '?' : ch)-32)*h; };
+            const uint8_t *a=glyph(p[0]), *b=glyph(p[1]);
+            const uint8_t *c=take>2 ? glyph(p[2]) : blank, *d=take>3 ? glyph(p[3]) : blank;
+            const int start=((x+6*n)>>3)*4;
+            uint8_t *row=disp_buf+y*disp_stride+start;
+            for (int i=0;i<h;++i) {
+                const PixelWord ma=table[a[i]>>2], mb=table[b[i]>>2];
+                const PixelWord mc=table[c[i]>>2], md=table[d[i]>>2];
+                const PixelWord w0=ma|(mb<<24), w1=(mb>>8)|(mc<<16), w2=(mc>>16)|(md<<8);
+                // Split the right shift so the zero-offset case never
+                // shifts by 32. Only non-word origins touch a fourth word.
+                PixelWord *q=reinterpret_cast<PixelWord *>(row);
+                q[0]^=(q[0]^ink)&(w0<<shift);
+                q[1]^=(q[1]^ink)&((w1<<shift)|((w0>>1)>>back));
+                q[2]^=(q[2]^ink)&((w2<<shift)|((w1>>1)>>back));
+                if (x&7) q[3]^=(q[3]^ink)&(((md>>24)<<shift)|((w2>>1)>>back));
+                if (i+1<h) row+=disp_stride;
             }
-        } else {
-            uint8_t hi = (uint8_t)(nib << 4);
-            for (int y = y0; y <= y1; y++, p += disp_stride) {
-                *p = (uint8_t)((*p & 0x0FU) | hi);
-            }
+            n+=take;
+            if (take!=4) break;
+            p+=4;
+        }
+        return n;
+    }
+
+    void textSpan(int x,int y,int adv,uint8_t fontSize,uint8_t fg,int16_t bg,const char *s,int limit) {
+        int i=0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        // Full rows, aligned words and all 24 pixels inside the clip only.
+        // Panned/clipped, opaque, 8x16 and short runs keep the scalar path.
+        if (bg==-1 && (fontSize==8 || fontSize==12) && x>=clip_x0 && x<=clip_x1-23 &&
+            y>=clip_y0 && y<=clip_y1-fontSize+1 && !(disp_w&7) && !((uintptr_t)disp_buf&3U) &&
+            limit>=2 && s[0] && s[1]) {
+            i=drawText6(x,y,fontSize,fg,s,limit);
+            if (i) mark_dirty(x,y,x+6*i-1,y+fontSize-1);
+            x+=6*i;
+        }
+#endif
+        for (; i<limit && s[i] && x<=clip_x1; ++i,x+=adv) {
+            const unsigned char ch=(unsigned char)s[i];
+            draw_char_ascii(x,y,ch>0x7EU ? '?' : (char)ch,fontSize,fg,bg);
         }
     }
 
@@ -126,14 +222,6 @@ private:
         x0 = (x0 / 3) * 3;
         this->drawf(this->disp_buf, (uint32_t)x0, (uint32_t)y0,
                     (uint32_t)x1, (uint32_t)y1);
-    }
-
-    inline int gbk_aligned_y(int y, uint8_t fontSize) const {
-        int gy = (fontSize == 12U) ? (y - 2) : ((fontSize == 8U) ? (y - 4) : y);
-        if (gy < clip_y0) {
-            gy = clip_y0;
-        }
-        return gy;
     }
 
 public:
@@ -224,6 +312,7 @@ public:
         if (x1 > clip_x1) x1 = clip_x1;
         if (y0 < clip_y0) y0 = clip_y0;
         if (y1 > clip_y1) y1 = clip_y1;
+        if (x0>x1 || y0>y1) return; // empty clip: no phantom transfer
         if (batch_depth > 0) {
             if (x0 < dirty_x0) dirty_x0 = x0;
             if (x1 > dirty_x1) dirty_x1 = x1;
@@ -286,8 +375,37 @@ public:
 
     void clear(uint8_t c = UI_COL_WHITE) {
         if (disp_buf == NULL || disp_w <= 0 || disp_h <= 0) return;
-        memset(disp_buf, pack_pair(c), (size_t)disp_stride * (size_t)disp_h);
+        fillPacked(disp_buf, (size_t)disp_stride * disp_h, pack_pair(c));
         mark_dirty(0, 0, disp_w - 1, disp_h - 1);
+    }
+
+    // Shift already rendered full-width scanlines in-place. Refuse a partial
+    // clip rather than copying a neighbouring view's pixels into this one.
+    bool moveScanlines(int src, int dst, int rows) {
+        if (!disp_buf || rows <= 0 || rows > disp_h || disp_stride <= 0 ||
+            clip_x0 != 0 || clip_x1 != disp_w-1 ||
+            src < clip_y0 || dst < clip_y0 || src > clip_y1-rows+1 || dst > clip_y1-rows+1)
+            return false;
+        if (src == dst) return true;
+        uint8_t *to = disp_buf + (size_t)dst * disp_stride;
+        const uint8_t *from = disp_buf + (size_t)src * disp_stride;
+        const size_t bytes = (size_t)rows * disp_stride;
+        if ((disp_stride & 15) == 0 && ((uintptr_t)disp_buf & 3U) == 0) {
+            // Copy whole 16-byte chunks in overlap-safe order. Each stride
+            // is a multiple of 16, so a chunk cannot overlap its source.
+            const int offset = dst < src ? 16 : -16;
+            if (offset < 0) { from += bytes-16; to += bytes-16; }
+            for (size_t left = bytes; ; left -= 16) {
+                const PixelWord *r = reinterpret_cast<const PixelWord *>(from);
+                PixelWord *w = reinterpret_cast<PixelWord *>(to);
+                w[0]=r[0]; w[1]=r[1]; w[2]=r[2]; w[3]=r[3];
+                if (left == 16) break;
+                to += offset;
+                from += offset;
+            }
+        } else memmove(to, from, bytes);
+        mark_dirty(dst, dst + rows-1);
+        return true;
     }
 
     // Read back one 4bpp pixel in the same 0..255 scale as draw_point.
@@ -316,15 +434,8 @@ public:
         mark_dirty(x, y0, x, y1);
     }
 
-    void draw_line(uint32_t ux0, uint32_t uy0, uint32_t ux1, uint32_t uy1, uint8_t c) {
-        if (disp_buf == NULL) return;
-        int x0 = (int)ux0, y0 = (int)uy0;
-        int x1 = (int)ux1, y1 = (int)uy1;
-        int min_x = (x0 < x1) ? x0 : x1;
-        int max_x = (x0 > x1) ? x0 : x1;
-        int min_y = (y0 < y1) ? y0 : y1;
-        int max_y = (y0 > y1) ? y0 : y1;
-
+private:
+    void line_raw(int x0, int y0, int x1, int y1, uint8_t c) {
         int dx = (x1 >= x0) ? (x1 - x0) : (x0 - x1);
         int dy = (y1 >= y0) ? (y1 - y0) : (y0 - y1);
         int sx = (x0 < x1) ? 1 : -1;
@@ -344,8 +455,96 @@ public:
                 y0 += sy;
             }
         }
-        mark_dirty(min_x, min_y, max_x, max_y);
     }
+
+public:
+    void draw_line(uint32_t ux0, uint32_t uy0, uint32_t ux1, uint32_t uy1, uint8_t c) {
+        if (disp_buf == NULL) return;
+        line_raw((int)ux0, (int)uy0, (int)ux1, (int)uy1, c);
+        mark_dirty((int)ux0, (int)uy0, (int)ux1, (int)uy1);
+    }
+
+    // A dense mesh fills the clip. Mark it once, not once per scanline.
+    // This view never exposes RAM; writes still use the same clip and
+    // nibble handling as ordinary lines. Keep the clip fixed until exit.
+    class RasterBatch {
+        UI_Display &d;
+    public:
+        explicit RasterBatch(UI_Display &display) : d(display) {
+            d.beginFrame();
+            d.mark_dirty(d.clip_x0,d.clip_y0,d.clip_x1,d.clip_y1);
+        }
+        RasterBatch(const RasterBatch &) = delete;
+        RasterBatch &operator=(const RasterBatch &) = delete;
+        ~RasterBatch() { d.endFrame(); }
+
+        // Mesh spans are short (typically a handful of pixels). Blend only
+        // the end bytes, and avoid crossing to a byte-at-a-time memset.
+#ifdef __arm__
+        __attribute__((target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
+#endif
+        void span(int x0,int x1,int y,uint8_t c) {
+            if (!d.disp_buf || y<d.clip_y0 || y>d.clip_y1) return;
+            if (x0>x1) { int t=x0; x0=x1; x1=t; }
+            if (x0<d.clip_x0) x0=d.clip_x0;
+            if (x1>d.clip_x1) x1=d.clip_x1;
+            if (x0>x1) return;
+            uint8_t *row=d.disp_buf+y*d.disp_stride;
+            const uint8_t pair=pack_pair(c);
+            const unsigned keepL=x0&1 ? 0xf0 : 0;
+            const unsigned keepR=x1&1 ? 0 : 0x0f;
+            uint8_t *p=row+(x0>>1), *end=row+(x1>>1);
+            if (p==end) {
+                const unsigned keep=keepL|keepR;
+                *p=uint8_t((*p&keep)|(pair&~keep));
+                return;
+            }
+            *p=uint8_t((*p&keepL)|(pair&~keepL));
+            while (++p<end) *p=pair;
+            *end=uint8_t((*end&keepR)|(pair&~keepR));
+        }
+        // Bresenham is monotone in both coordinates. Only take the row
+        // pointer shortcut after verifying BOTH endpoints against the clip.
+#ifdef __arm__
+        __attribute__((target("arm"),optimize("O2")))
+#endif
+        void edge(int x0,int y0,int x1,int y1,uint8_t c) {
+            if (!d.disp_buf) return;
+            if (x0<d.clip_x0 || x0>d.clip_x1 || x1<d.clip_x0 || x1>d.clip_x1 ||
+                y0<d.clip_y0 || y0>d.clip_y1 || y1<d.clip_y0 || y1>d.clip_y1) {
+                d.line_raw(x0,y0,x1,y1,c);
+                return;
+            }
+            const int dx=x0<x1 ? x1-x0 : x0-x1, dy=y0<y1 ? y1-y0 : y0-y1;
+            const int sx=x0<x1 ? 1 : -1;
+            const int sy=y0<y1 ? d.disp_stride : -d.disp_stride;
+            const uint8_t pair=pack_pair(c);
+            uint8_t *row=d.disp_buf+y0*d.disp_stride;
+            if (dx>=dy) {
+                int err=dx/2;
+                for (int left=dx; ; --left) {
+                    const unsigned keep=x0&1 ? 0xf0 : 0x0f;
+                    uint8_t &b=row[x0>>1];
+                    b=uint8_t((b&keep)|(pair&~keep));
+                    if (!left) break;
+                    x0+=sx;
+                    err-=dy;
+                    if (err<0) { err+=dx; row+=sy; }
+                }
+            } else {
+                int err=dy/2;
+                for (int left=dy; ; --left) {
+                    const unsigned keep=x0&1 ? 0xf0 : 0x0f;
+                    uint8_t &b=row[x0>>1];
+                    b=uint8_t((b&keep)|(pair&~keep));
+                    if (!left) break;
+                    row+=sy;
+                    err-=dx;
+                    if (err<0) { err+=dy; x0+=sx; }
+                }
+            }
+        }
+    };
 
     void draw_box(uint32_t ux0, uint32_t uy0, uint32_t ux1, uint32_t uy1, int16_t borderColor, int16_t fillColor) {
         if (disp_buf == NULL) return;
@@ -486,6 +685,114 @@ public:
         mark_dirty((int)x0, (int)y0, (int)(x0 + w - 1U), (int)(y0 + h - 1U));
     }
 
+    // Replace an existing, untruncated 6x8 ASCII readout on white. Each
+    // even-x cell owns exactly three bytes per row. Validate both lengths
+    // before touching any pixel; other callers keep the ordinary clip path.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    bool updateLabel8(int x,int y,const char *before,const char *after) {
+        if (!disp_buf || !before || !after || (x&1) || x<clip_x0 || x>clip_x1 ||
+            y<clip_y0 || y>clip_y1-7) return false;
+        // Skip a stable prefix only once; an insertion near the cursor
+        // shouldn't rescan the whole line for both lengths and differences.
+        size_t start=0;
+        while (before[start] && before[start]==after[start]) ++start;
+        const size_t was=start+strlen(before+start), now=start+strlen(after+start);
+        const size_t n=was>now ? was : now;
+        if (n>size_t((clip_x1-x+1)/6)) return false;
+        constexpr unsigned ink=UI_COL_INK>>4, bg=UI_COL_WHITE>>4;
+        static const uint8_t pairs[4]={bg*17, bg*16+ink, ink*16+bg, ink*17};
+        int first=-1,last=0;
+        for (size_t i=start;i<n;++i) {
+            if (i<was && i<now && before[i]==after[i]) continue;
+            const int left=x+int(i)*6;
+            if (first<0) first=left;
+            last=left+5;
+            unsigned ch=i<now ? (unsigned char)after[i] : 0;
+            if (ch>126) ch='?';
+            static constexpr uint8_t empty[8]={};
+            const uint8_t *glyph=ch<32 ? empty : VGA_Ascii_5x8+(ch-32)*8;
+            uint8_t *row=disp_buf+y*disp_stride+(left>>1);
+            auto expand=[](uint8_t *p,unsigned b) {
+                p[0]=pairs[b>>6]; p[1]=pairs[(b>>4)&3]; p[2]=pairs[(b>>2)&3];
+            };
+            for (int j=0;j<8;j+=2) {
+                expand(row,glyph[j]);
+                expand(row+disp_stride,glyph[j+1]);
+                if (j<6) row+=2*disp_stride;
+            }
+        }
+        if (first>=0) mark_dirty(first,y,last,y+7);
+        return true;
+    }
+
+    // Opaque 6x12 editing cells, including a two-column insertion caret.
+    // The odd-x Calc row shares both end bytes with its neighbours, unlike
+    // the even-x function row. This entry point never paints a partial cell.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    bool drawEditorCell(int x,int y,char ch,bool caret,int mark=0) {
+        if (!disp_buf || x<clip_x0 || x>clip_x1-5 || y<clip_y0 || y>clip_y1-11)
+            return false;
+        constexpr unsigned ink=UI_COL_INK>>4, bg=UI_COL_WHITE>>4;
+        // Matched: shaded cell + underline; unmatched: reverse video.
+        // Keep the caret legible on the reverse cell by reversing it too.
+        static const uint8_t palette[3][4]={
+            {bg*17,bg*16+ink,ink*16+bg,ink*17},
+            {11*17,11*16+ink,ink*16+11,ink*17},
+            {ink*17,ink*16+bg,bg*16+ink,bg*17}
+        };
+        const uint8_t *pairs=palette[mark==1 ? 1 : mark==2 ? 2 : 0];
+        const unsigned index=(unsigned char)ch;
+        const uint8_t *glyph=orp_Ascii_6x12+((index>=32 && index<=126) ? index-32 : 0)*12;
+        const unsigned bar=caret ? 0xc0 : 0;
+        uint8_t *row=disp_buf+y*disp_stride+(x>>1);
+        for (int i=0; i<12; ++i) {
+            const unsigned bits=(mark==1 && i==11) ? 0xfc : (glyph[i]|bar);
+            if (x&1) {
+                row[0]=(row[0]&0xf0)|(pairs[bits>>7]&15);
+                row[1]=pairs[(bits>>5)&3];
+                row[2]=pairs[(bits>>3)&3];
+                row[3]=(row[3]&15)|(pairs[(bits>>1)&2]&0xf0);
+            } else {
+                row[0]=pairs[bits>>6];
+                row[1]=pairs[(bits>>4)&3];
+                row[2]=pairs[(bits>>2)&3];
+            }
+            if (i<11) row+=disp_stride;
+        }
+        mark_dirty(x,y,x+5,y+11);
+        return true;
+    }
+
+    // Transparent, MSB-first math masks (6 or 7 columns, up to 10 rows).
+    // Clip once per glyph, retain both outside nibbles, and report a
+    // single dirty box instead of running the damage path per ink pixel.
+    void draw_math_glyph(int x, int y, const uint8_t *rows, int w, int h, uint8_t fg) {
+        if (!disp_buf || !rows || w<1 || w>7 || h<1 || h>10 ||
+            x>clip_x1 || y>clip_y1 || x<clip_x0-6 || y<clip_y0-9) return;
+        const int l=x<clip_x0 ? clip_x0 : x;
+        const int t=y<clip_y0 ? clip_y0 : y;
+        const int r=x+w-1>clip_x1 ? clip_x1 : x+w-1;
+        const int b=y+h-1>clip_y1 ? clip_y1 : y+h-1;
+        if (l>r || t>b) return;
+        const unsigned odd=l&1, skip=l-x;
+        const uint8_t visible=uint8_t(0xffU << (7-(r-l)));
+        const uint8_t ink=pack_pair(fg);
+        static const uint8_t masks[4]={0,15,240,255};
+        for (int j=t;j<=b;++j) {
+            uint8_t bits=uint8_t(((rows[j-y]<<skip)&visible)>>odd);
+            if (!bits) continue;
+            uint8_t *line=disp_buf+j*disp_stride+(l>>1);
+            // At most seven pixels plus an odd start fit in one mask.
+            for (int i=0;bits;++i,bits=uint8_t(bits<<2))
+                line[i]^=(line[i]^ink)&masks[bits>>6];
+        }
+        mark_dirty(l,t,r,b);
+    }
+
     void draw_char_ascii(int x0, int y0, char ch, uint8_t fontSize, uint8_t fg, int16_t bg) {
         if (disp_buf == NULL) return;
         unsigned char uch = (unsigned char)ch;
@@ -514,177 +821,89 @@ public:
             return;
         }
 
-        for (int y = 0; y < font_h; y++) {
-            unsigned char bits = pCh[y];
-            for (int x = 0; x < font_w; x++) {
-                if ((bits << x) & 0x80U) {
-                    buf_set(x0 + x, y0 + y, fg);
-                } else if (bg != -1) {
-                    buf_set(x0 + x, y0 + y, (uint8_t)bg);
+        // A long panned formula can put hundreds of letters completely
+        // outside the viewport. Reject them before the per-pixel edge path.
+        if (x0>clip_x1 || y0>clip_y1 || x0<clip_x0-font_w+1 || y0<clip_y0-font_h+1)
+            return;
+
+        // Common path: two pixels per byte. A transparent odd-x glyph
+        // has a zero mask at either outside nibble. Opaque odd-x and
+        // clipped glyphs retain the scalar reference path.
+        const int odd = x0 & 1;
+        if ((bg == -1 || !odd) && x0 >= clip_x0 && y0 >= clip_y0 &&
+            x0 <= clip_x1 - font_w + 1 && y0 <= clip_y1 - font_h + 1) {
+            static const uint8_t masks[4] = {0, 15, 240, 255};
+            const int pairs = font_w/2 + odd;
+            const uint8_t ink = pack_pair(fg);
+            if (font_w == 6 && bg == -1) {
+                // Matrix and history pages often render many 6px glyphs.
+                // Skip blank rows, and expand 3 (odd x: 4) packed pairs.
+                // Outside nibbles always have a zero mask.
+                for (int i=0; i<font_h; ++i) {
+                    unsigned bits = (pCh[i]&0xfcU)>>odd;
+                    if (!bits) continue;
+                    uint8_t *line = disp_buf+(y0+i)*disp_stride+(x0>>1);
+                    line[0] ^= (line[0]^ink) & masks[bits>>6];
+                    line[1] ^= (line[1]^ink) & masks[(bits>>4)&3];
+                    line[2] ^= (line[2]^ink) & masks[(bits>>2)&3];
+                    if (odd) line[3] ^= (line[3]^ink) & masks[bits&3];
+                }
+                mark_dirty(x0,y0,x0+5,y0+font_h-1);
+                return;
+            }
+            const uint8_t paper = pack_pair((uint8_t)bg);
+            const unsigned mask = font_w == 6 ? 0xfc : 0xff;
+            for (int y = 0; y < font_h; ++y) {
+                uint8_t *line = disp_buf + (y0+y)*disp_stride + (x0>>1);
+                unsigned bits = (pCh[y] & mask) << (2-odd);
+                for (int i = 0; i < pairs; ++i, bits <<= 2) {
+                    uint8_t m = masks[(bits >> 8) & 3U];
+                    uint8_t base = bg == -1 ? line[i] : paper;
+                    line[i] = (uint8_t)((ink & m) | (base & ~m));
+                }
+            }
+        } else {
+            for (int y = 0; y < font_h; y++) {
+                unsigned char bits = pCh[y];
+                for (int x = 0; x < font_w; x++) {
+                    if ((bits << x) & 0x80U) {
+                        buf_set(x0 + x, y0 + y, fg);
+                    } else if (bg != -1) {
+                        buf_set(x0 + x, y0 + y, (uint8_t)bg);
+                    }
                 }
             }
         }
         mark_dirty(x0, y0, x0 + font_w - 1, y0 + font_h - 1);
     }
 
-    void draw_char_GBK16(int x0, int y0, uint16_t c, uint8_t fg, int16_t bg) {
-        if (disp_buf == NULL) return;
-        extern uint8_t fonts_hzk_start[];
-        extern uint8_t fonts_hzk_end[];
-
-        uint32_t hi = (c >> 8) & 0xFFU;
-        uint32_t lo = c & 0xFFU;
-        if (hi < 0xA1U || hi > 0xFEU || lo < 0xA1U || lo > 0xFEU) {
-            return;
-        }
-
-        uint32_t hv = hi - 0xA1U;
-        uint32_t lv = lo - 0xA1U;
-        uint32_t offset = (94U * hv + lv) * 32U;
-        uintptr_t font_bytes = (uintptr_t)fonts_hzk_end - (uintptr_t)fonts_hzk_start;
-        if (offset + 32U > font_bytes) {
-            return;
-        }
-
-        const uint8_t *font_data = fonts_hzk_start + offset;
-        int y = y0;
-        for (int i = 0; i < 32; i += 2) {
-            int x = x0;
-            uint8_t pix = font_data[i];
-            for (int t = 0; t < 8; t++, x++, pix <<= 1) {
-                if (pix & 0x80U) {
-                    buf_set(x, y, fg);
-                } else if (bg != -1) {
-                    buf_set(x, y, (uint8_t)bg);
-                }
-            }
-            pix = font_data[i + 1];
-            for (int t = 0; t < 8; t++, x++, pix <<= 1) {
-                if (pix & 0x80U) {
-                    buf_set(x, y, fg);
-                } else if (bg != -1) {
-                    buf_set(x, y, (uint8_t)bg);
-                }
-            }
-            y++;
-        }
-        mark_dirty(x0, y0, x0 + 15, y0 + 15);
-    }
-
-    void draw_char_GBK12(int x0, int y0, const uint8_t *rows, uint8_t fg, int16_t bg) {
-        if (disp_buf == NULL || rows == NULL) return;
-        for (int r = 0; r < 12; r++) {
-            /* ui_hanzi12 glyphs occupy rows 0..10 (row 11 is blank across all glyphs);
-             * shift down 1px to rows 1..11 (center 6.0) so they align with orp_Ascii_6x12. */
-            uint16_t bits = (r > 0)
-                                ? (((uint16_t)rows[(r - 1) * 2] << 8) |
-                                   (uint16_t)rows[(r - 1) * 2 + 1])
-                                : 0U;
-            for (int c = 0; c < 12; c++) {
-                if ((bits << c) & 0x8000U) {
-                    buf_set(x0 + c, y0 + r, fg);
-                } else if (bg != -1) {
-                    buf_set(x0 + c, y0 + r, (uint8_t)bg);
-                }
-            }
-        }
-        mark_dirty(x0, y0, x0 + 11, y0 + 11);
-    }
-
     int measure_text_px(const char *s, uint8_t fontSize) const {
-        if (s == NULL) return 0;
-        int ascii_adv = (fontSize == 16U) ? 8 : 6;
-        int px = 0;
-        for (size_t i = 0; s[i] != '\0'; i++) {
-            unsigned char b0 = (unsigned char)s[i];
-            if (b0 < 0x80U) {
-                px += ascii_adv;
-            } else {
-                if (s[i + 1U] == '\0') break;
-                unsigned char b1 = (unsigned char)s[i + 1U];
-                uint16_t gbk = (uint16_t)((b0 << 8) | b1);
-                if (fontSize == 12U && ui_find_hanzi12(gbk) != NULL) {
-                    px += 12;
-                } else {
-                    px += 16;
-                }
-                i++;
-            }
-        }
-        return px;
+        const int adv = (fontSize == 16U) ? 8 : 6;
+        return (s == NULL) ? 0 : (int)strlen(s) * adv;
     }
 
     void draw_text_raw(int x, int y, uint8_t fontSize, uint8_t fg, int16_t bg, const char *s) {
         if (disp_buf == NULL || s == NULL) return;
-        int ascii_adv = (fontSize == 16U) ? 8 : 6;
-        int gbk_y = gbk_aligned_y(y, fontSize);
+        const int adv = (fontSize == 16U) ? 8 : 6;
         beginFrame();
-        for (size_t i = 0; s[i] != '\0'; i++) {
-            unsigned char b0 = (unsigned char)s[i];
-            if (b0 < 0x80U) {
-                draw_char_ascii(x, y, (char)b0, fontSize, fg, bg);
-                x += ascii_adv;
-                if (x > clip_x1) break;
-            } else {
-                if (s[i + 1U] == '\0') break;
-                unsigned char b1 = (unsigned char)s[i + 1U];
-                uint16_t gbk = (uint16_t)((b0 << 8) | b1);
-                const uint8_t *h12 = (fontSize == 12U) ? ui_find_hanzi12(gbk) : NULL;
-                if (h12 != NULL) {
-                    draw_char_GBK12(x, y, h12, fg, bg);
-                    x += 12;
-                } else {
-                    draw_char_GBK16(x, gbk_y, gbk, fg, bg);
-                    x += 16;
-                }
-                if (x > clip_x1) break;
-                i++;
-            }
-        }
+        textSpan(x,y,adv,fontSize,fg,bg,s,INT32_MAX);
         endFrame();
     }
 
     void draw_text_clipped(int x, int y, int max_w, uint8_t fontSize, uint8_t fg, int16_t bg, const char *s) {
         if (disp_buf == NULL || s == NULL || max_w <= 0) return;
-        int total_w = measure_text_px(s, fontSize);
-        if (total_w <= max_w) {
+        const int adv = (fontSize == 16U) ? 8 : 6;
+        const int capacity = max_w / adv;
+        if ((size_t)capacity >= strlen(s)) {
             draw_text_raw(x, y, fontSize, fg, bg, s);
             return;
         }
-
-        int ascii_adv = (fontSize == 16U) ? 8 : 6;
-        int ell_w = ascii_adv * 3;
-        int gbk_y = gbk_aligned_y(y, fontSize);
-        int limit = (max_w >= ell_w) ? (max_w - ell_w) : max_w;
-        int used = 0;
-
+        const bool ellipsis = capacity >= 3;
+        const int limit = ellipsis ? (capacity - 3) : capacity;
         beginFrame();
-        for (size_t i = 0; s[i] != '\0'; i++) {
-            unsigned char b0 = (unsigned char)s[i];
-            if (b0 < 0x80U) {
-                if (used + ascii_adv > limit) break;
-                draw_char_ascii(x + used, y, (char)b0, fontSize, fg, bg);
-                used += ascii_adv;
-            } else {
-                if (s[i + 1U] == '\0') break;
-                unsigned char b1 = (unsigned char)s[i + 1U];
-                uint16_t gbk = (uint16_t)((b0 << 8) | b1);
-                const uint8_t *h12 = (fontSize == 12U) ? ui_find_hanzi12(gbk) : NULL;
-                int gw = (h12 != NULL) ? 12 : 16;
-                if (used + gw > limit) break;
-                if (h12 != NULL) {
-                    draw_char_GBK12(x + used, y, h12, fg, bg);
-                } else {
-                    draw_char_GBK16(x + used, gbk_y, gbk, fg, bg);
-                }
-                used += gw;
-                i++;
-            }
-        }
-        if (max_w >= ell_w) {
-            for (int k = 0; k < 3; k++) {
-                draw_char_ascii(x + used + k * ascii_adv, y, '.', fontSize, fg, bg);
-            }
+        if (x<=clip_x1) {
+            textSpan(x,y,adv,fontSize,fg,bg,s,limit);
+            if (ellipsis && x<=clip_x1-limit*adv) textSpan(x+limit*adv,y,adv,fontSize,fg,bg,"...",3);
         }
         endFrame();
     }

@@ -24,12 +24,6 @@ int mp_radix_size (mp_int * a, int radix, int *size)
 
   *size = 0;
 
-  /* special case for binary */
-  if (radix == 2) {
-    *size = mp_count_bits (a) + (a->sign == MP_NEG ? 1 : 0) + 1;
-    return MP_OKAY;
-  }
-
   /* make sure the radix is in range */
   if (radix < 2 || radix > 64) {
     return MP_VAL;
@@ -39,6 +33,22 @@ int mp_radix_size (mp_int * a, int radix, int *size)
     *size = 2;
     return MP_OKAY;
   }
+
+  /* Zero also needs both the digit and the terminator in binary. */
+  if (radix == 2) {
+    *size = mp_count_bits (a) + (a->sign == MP_NEG ? 1 : 0) + 1;
+    return MP_OKAY;
+  }
+
+#ifdef MP_28BIT
+  /* HP39: Giac uses hexadecimal length to budget every large integer.
+   * No quotient or temporary copy is needed for a power-of-two radix. */
+  if (radix == 16 || radix == 8 || radix == 4 || radix == 32 || radix == 64) {
+    const int shift = radix == 16 ? 4 : radix == 8 ? 3 : radix == 4 ? 2 : radix == 32 ? 5 : 6;
+    *size = 1 + (mp_count_bits(a) - 1) / shift + (a->sign == MP_NEG) + 1;
+    return MP_OKAY;
+  }
+#endif
 
   /* digs is the digit count */
   digs = 0;

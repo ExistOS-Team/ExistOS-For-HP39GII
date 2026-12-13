@@ -1,0 +1,58 @@
+--- a/py/runtime.c
++++ b/py/runtime.c
+@@ -1361,6 +1361,7 @@
+ // may return MP_OBJ_STOP_ITERATION as an optimisation instead of raise StopIteration()
+ // may also raise StopIteration()
+ mp_obj_t mp_iternext_allow_raise(mp_obj_t o_in) {
++    hp39_mpy_checkpoint();
+     const mp_obj_type_t *type = mp_obj_get_type(o_in);
+     if (TYPE_HAS_ITERNEXT(type)) {
+         MP_STATE_THREAD(stop_iteration_arg) = MP_OBJ_NULL;
+@@ -1386,6 +1387,7 @@
+ // will always return MP_OBJ_STOP_ITERATION instead of raising StopIteration() (or any subclass thereof)
+ // may raise other exceptions
+ mp_obj_t mp_iternext(mp_obj_t o_in) {
++    hp39_mpy_checkpoint();
+     mp_cstack_check(); // enumerate, filter, map and zip can recursively call mp_iternext
+     const mp_obj_type_t *type = mp_obj_get_type(o_in);
+     if (TYPE_HAS_ITERNEXT(type)) {
+--- a/py/compile.c
++++ b/py/compile.c
+@@ -33,6 +33,7 @@
+ #include "py/scope.h"
+ #include "py/emit.h"
+ #include "py/compile.h"
++#include "py/cstack.h"
+ #include "py/runtime.h"
+ #include "py/asmbase.h"
+ #include "py/nativeglue.h"
+@@ -2803,6 +2804,8 @@
+ };
+ 
+ static void compile_node(compiler_t *comp, mp_parse_node_t pn) {
++    mp_cstack_check();
++    hp39_mpy_checkpoint();
+     if (MP_PARSE_NODE_IS_NULL(pn)) {
+         // pass
+     } else if (MP_PARSE_NODE_IS_SMALL_INT(pn)) {
+--- a/py/objfun.c
++++ b/py/objfun.c
+@@ -197,8 +197,7 @@
+ #endif
+ 
+ // With this macro you can tune the maximum number of function state bytes
+-// that will be allocated on the stack.  Any function that needs more
+-// than this will try to use the heap, with fallback to stack allocation.
++// that will be allocated on the stack. Larger frames must fit in GC memory.
+ #define VM_MAX_STATE_ON_STACK (sizeof(mp_uint_t) * 11)
+ 
+ #define DECODE_CODESTATE_SIZE(bytecode, n_state_out_var, state_size_out_var) \
+@@ -271,7 +270,7 @@
+     code_state = mp_pystack_alloc(offsetof(mp_code_state_t, state) + state_size);
+     #else
+     if (state_size > VM_MAX_STATE_ON_STACK) {
+-        code_state = m_new_obj_var_maybe(mp_code_state_t, state, byte, state_size);
++        code_state = m_new_obj_var(mp_code_state_t, state, byte, state_size);
+         #if MICROPY_DEBUG_VM_STACK_OVERFLOW
+         if (code_state != NULL) {
+             memset(code_state->state, 0, state_size);

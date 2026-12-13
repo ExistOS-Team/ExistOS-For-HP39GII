@@ -1835,6 +1835,13 @@ namespace giac {
 #endif
     if (absint(sizeinbase2(n)-sizeinbase2(d))>=53){ 
       gen a=inf1?iquo(d,n):iquo(n,d);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS)
+      if (inf1 && a.type==_ZINT && mp_count_bits(a._ZINTptr)>1023) {
+        const double scaled=hp39_scaled_double(*a._ZINTptr,64);
+        const double tiny=(1.0/18446744073709551616.0)/scaled;
+        return gen(neg ? -tiny : tiny);
+      }
+#endif
       gen res=evalf(a,1,contextptr);
       if (neg) res=-res;
       return inf1?inv(res,contextptr):res;
@@ -11853,7 +11860,23 @@ namespace giac {
 	}
 	return gen(string(s),contextptr);
       }
+#ifdef HP39
+      // A literal that vanished while packing the Giac double is not
+      // mathematical zero. Reject it before an assignment changes a slot.
+      gen number(d);
+      if (!std::isfinite(d) || number._DOUBLE_val==0.0){
+        for (const char *p=s;*p && *p!='e' && *p!='E';++p){
+          if (*p>='1' && *p<='9'){
+            first_error_line(1,contextptr);
+            parser_error("Decimal out of range; use exact 10^n",contextptr);
+            return undef;
+          }
+        }
+      }
+      return number;
+#else
       return gen(d);
+#endif
     } // end non integer if (*endchar)
     if (!errno ){
       // this converts 0xFFFFFFFF to -1, because we want two's complement, if possible
@@ -11867,6 +11890,16 @@ namespace giac {
       else
 	return gen(longlong(ll));
     }
+#if defined(HP39) && defined(HAVE_LIBTOMMATH)
+    // strtoll(base=0) accepts a leading zero as octal, but on overflow
+    // the generic fallback below re-read the digits as decimal. Old files
+    // may contain either interpretation; never silently guess the value.
+    if (!base && errno==ERANGE && s[s[0]=='-'] == '0'){
+      first_error_line(1,contextptr);
+      parser_error("Ambiguous integer: use 0o or remove leading zero",contextptr);
+      return undef;
+    }
+#endif
     // check if a non 0-9 char is there
     if (!base){
       base=10;
@@ -11883,7 +11916,16 @@ namespace giac {
     }
     else {
       ref_mpz_t * ptr= new ref_mpz_t;
+#if defined(HP39) && defined(HAVE_LIBTOMMATH)
+      if (mpz_set_str(ptr->z,s,base)!=MP_OKAY){
+        delete ptr;
+        first_error_line(1,contextptr);
+        parser_error("Integer conversion failed",contextptr);
+        return undef;
+      }
+#else
       mpz_set_str(ptr->z,s,base);
+#endif
       res= gen(ptr);
       return res;
     }
@@ -12301,35 +12343,20 @@ namespace giac {
 
   /* I/O: Print routines */
 int sprint_int(char * s,int r){
-  char * ptr=s;
-  if (r<0){
-    *ptr='-';
-    ++ptr;
-    r=-r;
-  }
-  int i;
-  if (r==0){
-    *ptr='0';
-    *(ptr+1)=0;
-    return 1;
-  }
-  *(ptr+10)=0;
-  for (i=9;r;--i){
-    *(ptr+i)='0'+r%10;
-    r/=10;
-  }
-  ++i;
-  if (i>0){ // shift left i char
-    char * buf;
-    for (buf=ptr+i;buf<=ptr+9;++buf){
-      *(buf-i)=*buf;
-    }
-    *(buf-i)=0;
-    ptr=buf-i;
-  }
-  else
-    ptr += 10;
-  return ptr-s;
+  // Form the magnitude in unsigned arithmetic, including INT_MIN.
+  unsigned int n = r<0 ? 0U-unsigned(r) : unsigned(r);
+  char * p=s;
+  if (r<0) *p++='-';
+  char digits[10];
+  int len=0;
+  do {
+    unsigned int q=n/10;
+    digits[len++]=char('0'+n-10*q);
+    n=q;
+  } while (n);
+  while (len) *p++=digits[--len];
+  *p=0;
+  return p-s;
 }
 
 void sprint_double(char * s,double d){
@@ -12343,8 +12370,11 @@ void sprint_double(char * s,double d){
     ++buf;
     d=-d;
   }
-  int i=d;
-  if (i==d && d<1e9){
+  // Bound the conversion before casting. Very large finite values,
+  // infinities and NaNs must never reach an out-of-range integer cast.
+  if (d!=d){ strcpy(buf,"undef"); return; }
+  int i;
+  if (d<1e9 && (i=int(d))==d){
     sprint_int(buf,i);
     return;
   }
@@ -12361,10 +12391,12 @@ void sprint_double(char * s,double d){
     strcpy(buf,"inf");
     return;
   }
-  for (;i>-310 && d<1.0;--i){
+  // Packed subnormals can still be nonzero below 1e-309. The old
+  // cutoff printed zero even when ans retained a nonzero value.
+  for (;i>-325 && d<1.0;--i){
     d=d*10;
   }
-  if (i==-310){
+  if (i==-325){
     strcpy(buf,"0.0");
     return;
   }
@@ -12628,6 +12660,54 @@ void sprint_double(char * s,double d){
   }
 
 
+#if defined(HP39) && defined(HAVE_LIBTOMMATH) && defined(MP_28BIT)
+  // One bounded output string, no stack array sized by the expression or
+  // preliminary radix division. 30103/100000 is an upper bound on log10(2).
+  static string hp39_print_integer(const mpz_t &a, int base){
+    const unsigned bits = mp_count_bits((mp_int *)&a);
+    const char *limit = base == 10 ? "Integer_too_large_for_display" : "Integer_too_large";
+    // convert(...,string) can temporarily raise the general Giac print cap.
+    if (bits > 40000 || MAX_PRINTABLE_ZINT < 4) return limit;
+    const unsigned cap = MAX_PRINTABLE_ZINT < 10000 ? MAX_PRINTABLE_ZINT : 10000;
+    // 0x80000000..0xFFFFFFFF (also octal and binary) deliberately mean
+    // signed 32-bit words in this parser. Keep these big magnitudes decimal
+    // so copying a result cannot turn a positive integer into a negative.
+    if (bits == 32) base = 10;
+    const unsigned shift = base == 16 ? 4 : base == 8 ? 3 : 1;
+    const unsigned digits = base == 10 ? (bits * 30103U) / 100000U + 1 :
+                            bits ? (bits + shift - 1) / shift : 1;
+    const unsigned sign = a.sign == MP_NEG && a.used != 0;
+    unsigned prefix = base == 10 ? 0 : 2;
+    if (digits + sign + 2 > cap) return limit;
+    string out(digits + sign + prefix + 1, '\0');
+    char *raw = &out[prefix];
+    int rc = mp_toradix((mp_int *)&a,raw,base);
+    if (rc == MP_MEM && base == 10 && bits > 112){
+      // Only decimal >4 limbs needs scratch. The existing decimal buffer
+      // then fits the shorter 0x form, which needs no allocation at all.
+      // Never let a failed conversion become a symbolic snapshot value.
+      base = 16;
+      prefix = 2;
+      raw = &out[prefix];
+      rc = mp_toradix((mp_int *)&a,raw,base);
+    }
+    if (rc != MP_OKAY) return limit;
+    const unsigned size = strlen(raw);
+    if (size + 3 > cap) return limit;
+    if (prefix){
+      if (sign) out[0] = '-';
+      out[sign] = '0';
+      out[sign+1] = base == 16 ? 'x' : base == 8 ? 'o' : 'b';
+    }
+    out.resize(prefix + size);
+    return out;
+  }
+
+  string print_ZINT(const mpz_t &a){ return hp39_print_integer(a,10); }
+  string hexa_print_ZINT(const mpz_t &a){ return hp39_print_integer(a,16); }
+  string octal_print_ZINT(const mpz_t &a){ return hp39_print_integer(a,8); }
+  string binary_print_ZINT(const mpz_t &a){ return hp39_print_integer(a,2); }
+#else
   string print_ZINT(const mpz_t & a){
     /*
     char * s =mpz_get_str (NULL, 10,a) ;
@@ -12742,6 +12822,8 @@ void sprint_double(char * s,double d){
 
     return res;
   }
+
+#endif
 
   string printinner_VECT(const vecteur & v, int subtype,GIAC_CONTEXT){
     string s;
@@ -14114,6 +14196,10 @@ void sprint_double(char * s,double d){
 	return hexa_print_ZINT(*_ZINTptr);
       case 8:
 	return octal_print_ZINT(*_ZINTptr);
+#if defined(HP39) && defined(HAVE_LIBTOMMATH) && defined(MP_28BIT)
+      case 2:
+        return binary_print_ZINT(*_ZINTptr);
+#endif
       default:
 	return print_ZINT(*_ZINTptr);
       }

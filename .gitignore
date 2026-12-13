@@ -1,5 +1,7 @@
-# MicroPython
-TestELF/MicroPython/port/ExistOS/build/
+# Python
+__pycache__/
+*.pyc
+*.pyo
 # Prerequisites
 *.d
 

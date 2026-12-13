@@ -89,7 +89,9 @@ static const char *const kLits[LIT_COUNT] = {
     "e", "d", "lim", "log", "10", "+", "-"
 };
 
-/* Crisp 6x10 monochrome glyphs (MSB in bit 7..2) for math/Greek symbols */
+// Left aligned, MSB first. The two loops of infinity need seven columns.
+// This is both the draw width and the advance: no hidden overhang.
+static constexpr int symbolWidth(uint8_t sym) { return sym==SYM_INF ? 7 : 6; }
 static const uint8_t kSymGlyphs[SYM_COUNT][10] = {
     /* pi */     { 0x00, 0x00, 0xFC, 0x48, 0x48, 0x48, 0x48, 0x48, 0x84, 0x00 },
     /* inf */    { 0x00, 0x00, 0x00, 0x6C, 0x92, 0x92, 0x92, 0x6C, 0x00, 0x00 },
@@ -113,6 +115,10 @@ static const uint8_t kSymGlyphs[SYM_COUNT][10] = {
     /* angle */  { 0x00, 0x00, 0x08, 0x10, 0x20, 0x40, 0x80, 0xFC, 0x00, 0x00 }
 };
 
+// An eight-row cell cannot hold both loops and a two-pixel descender
+// of the nine-row beta. Retain the two bowls and one row below the line.
+static const uint8_t kSmallBeta[8] = {0x70,0x88,0x88,0xf0,0x88,0x88,0xf0,0x80};
+
 struct PrettyNode {
     uint8_t kind;
     uint8_t sym_or_op;
@@ -125,6 +131,13 @@ struct PrettyNode {
     uint16_t text_off;
     uint16_t text_len;
 };
+
+// Lower limits share a baseline. The tallest child need not be the one
+// with the longest descender, e.g. x_1 opposite x^4 under a summation.
+static int joinedHeight(const PrettyNode &a, const PrettyNode &b) {
+    const int da=a.h-a.base, db=b.h-b.base;
+    return (a.base>b.base ? a.base : b.base) + (da>db ? da : db);
+}
 
 struct PrettyCtx {
     const char *src;
@@ -1092,7 +1105,7 @@ struct PrettyCtx {
         }
 
         case NK_SYM:
-            nd.w = 6;
+            nd.w = (int16_t)symbolWidth(nd.sym_or_op);
             nd.h = (int16_t)ch_h;
             nd.base = (int16_t)ch_base;
             break;
@@ -1154,6 +1167,7 @@ struct PrettyCtx {
             measure(nd.b, true);
             int drop = small ? 2 : 3;
             int above = nodes[nd.a].base;
+            if (nodes[nd.b].base - drop > above) above = nodes[nd.b].base - drop;
             int ba = nodes[nd.a].h - nodes[nd.a].base;
             int bb = drop + (nodes[nd.b].h - nodes[nd.b].base);
             int below = (ba > bb) ? ba : bb;
@@ -1170,7 +1184,8 @@ struct PrettyCtx {
             if (nd.b >= 0) {
                 measure(nd.b, true);
                 idx_w = (nodes[nd.b].w > 3) ? (nodes[nd.b].w - 2) : 1;
-                int need_top = nodes[nd.b].h - 3;
+                // The index ends six pixels above the bottom of the hook.
+                int need_top = nodes[nd.b].h + 6 - nodes[nd.a].h;
                 if (need_top > extra_top) extra_top = need_top;
             }
             nd.w = (int16_t)(idx_w + nodes[nd.a].w + 9);
@@ -1306,7 +1321,7 @@ struct PrettyCtx {
             int lo_w = 0, lo_h = 0;
             if (nd.b >= 0 && nd.c >= 0) {
                 lo_w = nodes[nd.b].w + 6 + nodes[nd.c].w;
-                lo_h = (nodes[nd.b].h > nodes[nd.c].h) ? nodes[nd.b].h : nodes[nd.c].h;
+                lo_h = joinedHeight(nodes[nd.b],nodes[nd.c]);
             } else if (nd.b >= 0) {
                 lo_w = nodes[nd.b].w;
                 lo_h = nodes[nd.b].h;
@@ -1337,7 +1352,7 @@ struct PrettyCtx {
 
             int lim_w = 18; /* "lim" = 3*6 */
             int sub_w = nodes[nd.b].w + 8 + nodes[nd.c].w + ((nd.sym_or_op != 0) ? 5 : 0);
-            int sub_h = (nodes[nd.b].h > nodes[nd.c].h) ? nodes[nd.b].h : nodes[nd.c].h;
+            int sub_h = joinedHeight(nodes[nd.b],nodes[nd.c]);
             if (nd.sym_or_op != 0) sub_h += 1;
             int col_w = (lim_w > sub_w) ? lim_w : sub_w;
 
@@ -1401,19 +1416,15 @@ struct PrettyCtx {
 
     /* ==================== Vector Primitives & Drawing ==================== */
 
-    void drawSymGlyph(UI_Display *disp, int x, int y, uint8_t sym, bool small, uint8_t col) const {
+    void drawSymGlyph(UI_Display *disp, int x, int baseline, uint8_t sym, bool small, uint8_t col) const {
         if (sym >= SYM_COUNT) return;
         const uint8_t *g = kSymGlyphs[sym];
-        int r_start = small ? 1 : 0;
-        int r_end = small ? 9 : 10;
-        for (int r = r_start; r < r_end; r++) {
-            uint8_t bits = g[r];
-            for (int c = 0; c < 6; c++) {
-                if ((bits << c) & 0x80U) {
-                    disp->draw_point((uint32_t)(x + c), (uint32_t)(y + (r - r_start)), col);
-                }
-            }
-        }
+        // The small cell starts at baseline-6, not baseline-7. Keep row 1
+        // when it has ink (theta, delta, ...); otherwise take rows 2..9
+        // so that pi stays put and mu retains its descender.
+        if (small) g = sym==SYM_BETA ? kSmallBeta : g + (g[1] ? 1 : 2);
+        disp->draw_math_glyph(x, baseline - (small ? 6 : 8), g,
+                              symbolWidth(sym), small ? 8 : 10, col);
     }
 
     void drawTextSpan(UI_Display *disp, int x, int y, uint16_t off, uint16_t len, uint8_t fsz, uint8_t col) const {
@@ -1535,14 +1546,20 @@ struct PrettyCtx {
         int col_w[PRETTY_MATRIX_COLUMNS] = {0};
         int ncols = 0, tot_h = 0, nrows = 0;
         for (int r = nd.a; r >= 0; r = nodes[r].next) {
-            int rh = 0, ci = 0;
+            int above = 0, below = 0, ci = 0;
             for (int e = nodes[r].a; e >= 0; e = nodes[e].next, ci++) {
                 measure(e, true);
-                if (ci < PRETTY_MATRIX_COLUMNS && nodes[e].w > col_w[ci]) col_w[ci] = nodes[e].w;
-                if (nodes[e].h > rh) rh = nodes[e].h;
+                const PrettyNode &cell = nodes[e];
+                if (ci < PRETTY_MATRIX_COLUMNS && cell.w > col_w[ci]) col_w[ci] = cell.w;
+                if (cell.base > above) above = cell.base;
+                if (cell.h-cell.base > below) below = cell.h-cell.base;
             }
+            // The highest numerator and the deepest denominator need not
+            // belong to the same cell. Cache their shared row geometry.
+            nodes[r].base = (int16_t)above;
+            nodes[r].h = (int16_t)(above+below);
             if (ci > ncols) ncols = ci;
-            tot_h += rh;
+            tot_h += above+below;
             nrows++;
         }
         if (ncols > PRETTY_MATRIX_COLUMNS) ncols = PRETTY_MATRIX_COLUMNS;
@@ -1571,11 +1588,7 @@ struct PrettyCtx {
         drawBracket(disp, x, top_y, nd.h, false, col);
         int ry = top_y + ((nrows >= 3) ? 1 : 2);
         for (int r = nd.a; r >= 0; r = nodes[r].next) {
-            int rh = 0, rbase = 0;
-            for (int e = nodes[r].a; e >= 0; e = nodes[e].next) {
-                if (nodes[e].h > rh) rh = nodes[e].h;
-                if (nodes[e].base > rbase) rbase = nodes[e].base;
-            }
+            const int rh = nodes[r].h, rbase = nodes[r].base;
             int cx = x + 5;
             int ci = 0;
             for (int e = nodes[r].a; e >= 0; e = nodes[e].next, ci++) {
@@ -1608,7 +1621,7 @@ struct PrettyCtx {
             break;
 
         case NK_SYM:
-            drawSymGlyph(disp, x, baseline_y - (small ? 7 : 8), nd.sym_or_op, small, col);
+            drawSymGlyph(disp, x, baseline_y, nd.sym_or_op, small, col);
             break;
 
         case NK_UNARY:
@@ -1637,8 +1650,8 @@ struct PrettyCtx {
                 int dy = baseline_y - (small ? 3 : 4);
                 disp->draw_rect(ox + 1, dy, 2, 2, -1, col);
             } else if (nd.sym_or_op & 0x80U) {
-                drawSymGlyph(disp, ox + (op_w - 6) / 2, baseline_y - (small ? 7 : 8),
-                             (uint8_t)(nd.sym_or_op & 0x7FU), small, col);
+                const uint8_t sym = nd.sym_or_op & 0x7FU;
+                drawSymGlyph(disp, ox + (op_w - symbolWidth(sym)) / 2, baseline_y, sym, small, col);
             } else if (nd.sym_or_op == OP_ASSIGN) {
                 drawLitStr(disp, ox + 1, baseline_y - ch_base, ":=", fsz, col);
             } else if (nd.sym_or_op == OP_EQEQ) {
@@ -1870,7 +1883,7 @@ struct PrettyCtx {
             int sub_top = baseline_y + (small ? 2 : 3) + 1;
             int sbase = sub_top + ((nodes[nd.b].base > nodes[nd.c].base) ? nodes[nd.b].base : nodes[nd.c].base);
             draw(disp, nd.b, sx, sbase, true, col);
-            drawSymGlyph(disp, sx + nodes[nd.b].w + 1, sbase - 7, SYM_ARROW, true, col);
+            drawSymGlyph(disp, sx + nodes[nd.b].w + 1, sbase, SYM_ARROW, true, col);
             int px = sx + nodes[nd.b].w + 8;
             draw(disp, nd.c, px, sbase, true, col);
             if (nd.sym_or_op != 0) {
@@ -1989,17 +2002,11 @@ static __attribute__((noinline)) void
 renderPrettyPlainFallback(UI_Display *disp, const char *expr,
                           int vx, int vy, int vw, int vh,
                           int pan_x, CalcPrettyAlign align,
-                          bool small_root, uint8_t fg, bool clipped_only,
+                          bool small_root, uint8_t fg,
                           CalcPrettyBounds *out_bounds) {
     uint8_t fsz = small_root ? 8 : 12;
     char plain[256];
     calcFormatPlainDisplay(expr, plain, sizeof(plain));
-    if (clipped_only) {
-        disp->setClip(vx, vy, vx + vw - 1, vy + vh - 1);
-        disp->draw_text_clipped(vx + 2, vy + (vh - (int)fsz) / 2, vw - 4, fsz, fg, -1, plain);
-        disp->resetClip();
-        return;
-    }
     int tw = disp->measure_text_px(plain, fsz);
     if (out_bounds != NULL) {
         out_bounds->width = tw;
@@ -2024,7 +2031,7 @@ bool calcPrettyHasRichMath(const char *expr) {
     if (expr == NULL || expr[0] == '\0') return false;
     static const char *const kWordSyms[] = {
         "oo", "pi", "infinity", "theta", "alpha", "beta", "gamma",
-        "delta", "Delta", "lambda", "mu", "sigma", "omega"
+        "delta", "Delta", "lambda", "mu", "sigma", "omega", "inf"
     };
     static const char *const kBracketTags[] = { "list", "matrix", "set" };
     static const char *const kFuncTags[] = {
@@ -2110,13 +2117,8 @@ void calcPrettyRenderEx(UI_Display *disp, const char *expr,
 
     bool owned = false;
     PrettyCtx *ctx = acquirePrettyCtx(&owned);
-    if (ctx == NULL) {
-        renderPrettyPlainFallback(disp, expr, vx, vy, vw, vh, pan_x, align,
-                                  small_root, fg, true, out_bounds);
-        return;
-    }
-
-    int root = ctx->layout(expr, small_root);
+    // Keep long plain text scrollable even when the AST arena did not fit.
+    int root = ctx ? ctx->layout(expr, small_root) : -1;
     disp->setClip(vx, vy, vx + vw - 1, vy + vh - 1);
 
     if (root >= 0) {
@@ -2141,7 +2143,7 @@ void calcPrettyRenderEx(UI_Display *disp, const char *expr,
         ctx->draw(disp, root, draw_x, draw_top + rb, small_root, fg);
     } else {
         renderPrettyPlainFallback(disp, expr, vx, vy, vw, vh, pan_x, align,
-                                  small_root, fg, false, out_bounds);
+                                  small_root, fg, out_bounds);
     }
 
     disp->resetClip();

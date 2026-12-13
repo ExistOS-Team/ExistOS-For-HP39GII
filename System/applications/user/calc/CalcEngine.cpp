@@ -1,6 +1,9 @@
 #include "CalcEngine.h"
+// Declare the sampler before per-function ARM/Thumb target attributes.
+#include "CalcPlotAnalysis.h"
+#include "CalcStats.h"
+#include "CalcDecimal.h"
 #include "CalcPlotRoot.h"
-#include "CalcPlotRpn.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -18,8 +21,16 @@
 #include "sys_llapi.h"
 #include "SystemFs.h"
 #include "CalcStorage.h"
+#include "CalcPlotRpn.h"
+#include "CalcPlotInverse.h"
+#include "CalcPlotSlope.h"
+#include "CalcPlotIntegral.h"
 
+// Must precede giac.h -> first.h, just as in Giac's giacPCH.h.
+// Otherwise mpz_t is declared as GNU GMP here but LibTomMath in the CAS.
+#include "Libs/src/khicas/config.h"
 #include "giac.h"
+static_assert(sizeof(mpz_t) == sizeof(mp_int), "HP39 Giac integer ABI");
 #include "gen.h"
 #include "intg.h"
 #include "prog.h"
@@ -28,6 +39,8 @@
 #include "subst.h"
 #include "sym2poly.h"
 #include "usual.h"
+#include "CalcPlotRange.h"
+#include "CalcRadical.h"
 
 extern giac::context *contextptr;
 
@@ -50,7 +63,7 @@ static const CalcStoragePaths CALC_VARS_FILES = {
     "/calc_vars.txt", "/calc_vars.bak", "/calc_vars.tmp"
 };
 // 24 ordinary bindings + 18 grids. Reserve the extra space only while
-// loading or serializing. A full 5x5 literal needs at most 411 bytes.
+// loading or serializing. The canonical text budget is per slot.
 static const size_t GRID_TEXT_MAX = 432U;
 static const size_t CALC_VARS_FILE_MAX = 12288U;
 
@@ -232,7 +245,7 @@ void calcNormalizeMathUtf8(const char *src, char *dst, size_t cap, bool *truncat
             emitChar('i'); p += 4; continue;                                           /* 𝐢 */
         }
 
-        /* Skip unrecognized UTF-8 multi-byte sequence so raw high bytes never leak into GBK UI */
+        /* Skip unrecognized UTF-8 multi-byte sequence so raw high bytes never leak into ASCII UI */
         size_t adv = 1U;
         if ((b0 & 0xE0U) == 0xC0U) adv = 2U;
         else if ((b0 & 0xF0U) == 0xE0U) adv = 3U;
@@ -250,6 +263,11 @@ void calcNormalizeMathUtf8(const char *src, char *dst, size_t cap, bool *truncat
     }
     if (truncated_out != NULL) *truncated_out = truncated;
     dst[out] = '\0';
+}
+
+bool calcEvalRpnXY(const uint8_t *ops, const uint8_t *args, const double *constants, int len,
+                   double x, double y, double *out) {
+    return evalRpnProgram(ops,args,constants,len,x,y,false,out);
 }
 
 bool calcEvalSimpleNumeric(const char *expr, bool deg_mode, double *out_val) {
@@ -343,6 +361,7 @@ bool CalcEngine::start() {
     m_purge_ready = false;
     m_cmd = CMD_NONE;
     m_vars_dirty = false;
+    m_vars_read_failed = false;
     for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
         m_rpn_valid[s] = false;
         m_rpn_len[s] = 0;
@@ -497,12 +516,31 @@ bool CalcEngine::beginPlotRoot(bool intersection, bool deg_mode, double x_min, d
 
 bool CalcEngine::beginPlotRootForSlots(bool intersection, int slot1, int slot2, bool deg_mode,
                                        double x_min, double x_max, double near_x) {
-    if (!canSubmit() || !(x_max > x_min) ||
+    return startPlotAction(intersection ? PLOT_INTERSECTION : PLOT_ROOT, slot1, slot2,
+                           deg_mode, x_min, x_max, near_x);
+}
+
+bool CalcEngine::beginPlotMeasure(CalcPlotAction action, int slot, bool deg_mode,
+                                  double x_min, double x_max, double near_x) {
+    if (action == PLOT_INTEGRAL) {
+        if (!hasFastPlot(slot)) return false;
+    } else if (action != PLOT_MINIMUM && action != PLOT_MAXIMUM && action != PLOT_SLOPE)
+        return false;
+    if (isImplicitPlot(slot)) return false;
+    return startPlotAction(action, slot, slot, deg_mode, x_min, x_max, near_x);
+}
+
+bool CalcEngine::startPlotAction(CalcPlotAction action, int slot1, int slot2, bool deg_mode,
+                                 double x_min, double x_max, double near_x) {
+    if (!canSubmit() || (action != PLOT_INTEGRAL && !(x_max > x_min)) ||
+        !std::isfinite(x_max - x_min) || !std::isfinite(near_x) ||
         slot1 < 0 || slot1 >= CALC_PLOT_SLOTS || slot2 < 0 || slot2 >= CALC_PLOT_SLOTS) {
         return false;
     }
 
-    m_root_res.intersection = intersection;
+    m_root_res = {};
+    m_root_res.action = action;
+    m_root_res.slope = 0;
     m_req_slot = slot1;
     m_req_slot2 = slot2;
     m_root_near = near_x;
@@ -526,8 +564,12 @@ bool CalcEngine::takePlotRoot(CalcRootResult *out) {
 }
 
 bool CalcEngine::beginGrid(const CalcGrid &grid, bool deg_mode) {
-    if (!canSubmit() || grid.slot >= 9 || grid.cmd > GRID_CLEAR) return false;
-    m_grid = grid;
+    if (!canSubmit() || grid.slot >= 9 || grid.cmd > GRID_STATS ||
+        (grid.cmd == GRID_STATS && (grid.matrix || grid.cols > 9))) return false;
+    static_assert(sizeof(CalcGrid) <= sizeof(CalcVarList), "keep the shared mailbox bounded");
+    // Only a save consumes cell text. Index and clear return metadata only.
+    if (grid.cmd == GRID_SAVE) m_grid = grid;
+    else memcpy(&m_grid, &grid, offsetof(CalcGrid, cells));
     m_grid.error = GRID_OK;
     m_req_deg = deg_mode;
     m_aborted = false;
@@ -540,8 +582,14 @@ bool CalcEngine::beginGrid(const CalcGrid &grid, bool deg_mode) {
 bool CalcEngine::takeGrid(CalcGrid *out) {
     if (!m_grid_ready) return false;
     if (out) {
-        if (m_grid.error == GRID_OK) *out = m_grid;
-        else out->error = m_grid.error;  // Keep the unmodified UI draft on failure.
+        if (m_grid.cmd == GRID_STATS) {
+            // Read-only catalog command, never submitted by a draft editor.
+            // In particular do not clobber a good report on a failed Y change.
+            const size_t head = offsetof(CalcGrid, cells);
+            memcpy(out, &m_grid, head + (m_grid.error == GRID_OK ? sizeof(CalcStats) : 0));
+        } else if (m_grid.error != GRID_OK) out->error = m_grid.error;  // Keep the UI draft.
+        else if (m_grid.cmd == GRID_READ || m_grid.cmd == GRID_SAVE) *out = m_grid;
+        else memcpy(out, &m_grid, offsetof(CalcGrid, cells));
     }
     m_grid_ready = false;
     return true;
@@ -869,6 +917,7 @@ static uint8_t gridSize(const giac::gen &value, bool matrix) {
 // Match the keypad's scalar syntax. Reject separators, unmatched parentheses
 // and arbitrary calls before constructing a single vector for Giac.
 static bool gridCellValid(const char *s) {
+    if (strstr(s, "/*") || strstr(s, "*/") || strstr(s, "//")) return false;
     int depth = 0;
     for (const char *p = s; *p; ++p) {
         if (isalpha((unsigned char)*p)) {
@@ -882,20 +931,180 @@ static bool gridCellValid(const char *s) {
     return depth == 0;
 }
 
+// Inverse of parseIntGrid for its exact decimal subset only. No tagged
+// integers, special vector subtypes, alternate bases or CAS expressions.
+static bool gridInt(const giac::gen &cell) {
+    return cell.type == giac::_INT_ && !cell.subtype &&
+           cell.val >= -999999999 && cell.val <= 999999999;
+}
+
+// ARM926 has no integer divider. ARM -O2 turns division by constant
+// ten into a multiply-high and shift; Thumb -Os called two helpers/digit.
+static char * __attribute__((target("arm"), optimize("O2")))
+writeGridInt(char *dst, int n) {
+    if (n < 0) { *dst++ = '-'; n = -n; }
+    unsigned value = (unsigned)n;
+    char rev[9];
+    unsigned used = 0;
+    while (value >= 10U) {
+        unsigned q = value / 10U;
+        rev[used++] = (char)('0' + value - q*10U);
+        value = q;
+    }
+    *dst++ = (char)('0' + value);
+    while (used) *dst++ = rev[--used];
+    return dst;
+}
+
+static bool packIntGrid(const giac::gen &v, bool matrix, char *dst) {
+    static_assert(GRID_TEXT_MAX >= 25*11 + 12, "integer grid capacity");
+    if (v.subtype || gridSize(v, matrix) == 255) return false;
+    *dst++ = '[';
+    bool first = true;
+    for (const auto &row : *v._VECTptr) {
+        if (!first) *dst++ = ',';
+        first = false;
+        if (matrix) {
+            if (row.subtype) return false;
+            *dst++ = '[';
+            for (const auto &cell : *row._VECTptr) {
+                if (!gridInt(cell)) return false;
+                dst = writeGridInt(dst, cell.val);
+                *dst++ = ',';
+            }
+            dst[-1] = ']';
+        } else {
+            if (!gridInt(row)) return false;
+            dst = writeGridInt(dst, row.val);
+        }
+    }
+    *dst++ = ']';
+    *dst = 0;
+    return true;
+}
+
+static void compactExponent(char *e) {
+    char *p = e + 1;
+    if (*p == '+') ++p;
+    else if (*p == '-') { ++e; ++p; }
+    while (*p == '0' && p[1]) ++p;
+    memmove(e+1, p, strlen(p)+1);
+}
+
+// Scalar answers and their F<>D previews only. Never feed this rounded
+// text to the CAS context, saved bindings, grid editor or plot sampler.
+static std::string displayNumber(const giac::gen &value, giac::context *ctx,
+                                 uint8_t digits, bool scientific) {
+    if (value.type != giac::_DOUBLE_) return formatGiacSafe(value, ctx);
+    const double d = value._DOUBLE_val;
+    if (!std::isfinite(d)) return formatGiacSafe(value, ctx);
+    const int requested = digits ? digits : giac::decimal_digits(ctx);
+    const int n = requested < 1 ? 1 : requested > 13 ? 13 : requested;
+    const bool sci = scientific || giac::scientific_format(ctx) == 1;
+    if (!d) return sci ? "0e0" : "0.0";
+    if (!sci && n >= 9 && d > -1e9 && d < 1e9 && d == int(d))
+        return formatGiacSafe(value, ctx);
+    char buf[32];
+    const int length = snprintf(buf, sizeof(buf), sci ? "%.*e" : "%.*g", sci ? n-1 : n, d);
+    if (length <= 0 || size_t(length) >= sizeof(buf)) return formatGiacSafe(value, ctx);
+    if (char *e = strchr(buf, 'e')) {
+        compactExponent(e);
+        if (sci && n>1) {
+            char *last = e;
+            while (last>buf && last[-1]=='0') --last;
+            if (last>buf && last[-1]=='.') --last;
+            memmove(last, e, strlen(e)+1);
+        }
+    }
+    return buf;
+}
+
+// Output digit preferences are unrelated to the storage precision.
+// Edit/persist a scalar with enough digits to reconstruct the *packed*
+// Giac double. Keep short decimal input short whenever it round-trips.
+static std::string decimalText(const giac::gen &value) {
+    double d = value._DOUBLE_val;
+    if (!std::isfinite(d)) return "";
+    char buf[32];
+    static constexpr int precision[] = {14, 13, 15, 12, 16, 17};
+    for (int n : precision) {
+        int len = snprintf(buf, sizeof(buf), "%.*g", n, d);
+        if (len <= 0 || (size_t)len >= sizeof(buf)) continue;
+        char *end;
+        double parsed = strtod(buf, &end);
+        if (*end || giac::gen(parsed)._DOUBLE_val != d) continue;
+        if (char *e = strchr(buf, 'e')) {
+            // Compact exponents. e-09 -> e-9, e+10 -> e10.
+            compactExponent(e);
+        } else if (!strchr(buf, '.') && len + 2 < (int)sizeof(buf)) {
+            strcpy(buf+len, ".0");
+        }
+        return buf;
+    }
+    return "";
+}
+
+// Display preferences must not determine the on-disk value or whether an
+// integer can be reopened in a 25-character cell. Protect the ambient CAS
+// mode across early returns, including failed writes.
+struct IntegerFormatGuard {
+    int &mode;
+    int saved;
+    IntegerFormatGuard(giac::context *ctx, int value)
+        : mode(giac::integer_format(ctx)), saved(mode) { mode = value; }
+    ~IntegerFormatGuard() { mode = saved; }
+};
+
+// Preserve the fast integer path. Compose ordinary dense vectors from
+// individual cells so mixed fractions and floats keep their own precision.
+static std::string snapshotText(const giac::gen &value, giac::context *ctx, bool slot, bool matrix) {
+    if (value.type == giac::_DOUBLE_) return decimalText(value);
+    if (!slot || value.subtype || gridSize(value, matrix) == 255) return formatGiacSafe(value, ctx);
+    std::string text("[");
+    for (const auto &row : *value._VECTptr) {
+        if (matrix && row.subtype) return formatGiacSafe(value, ctx);
+        if (text.size() > 1) text += ',';
+        if (matrix) text += '[';
+        size_t n = matrix ? row._VECTptr->size() : 1;
+        for (size_t i=0; i<n; ++i) {
+            if (i) text += ',';
+            const auto &cell = matrix ? (*row._VECTptr)[i] : row;
+            std::string field = cell.type == giac::_DOUBLE_ ? decimalText(cell) : formatGiacSafe(cell, ctx);
+            if (field.empty() || text.size()+field.size() >= GRID_TEXT_MAX) return "";
+            text += field;
+        }
+        if (matrix) text += ']';
+    }
+    text += ']';
+    return text;
+}
+
 static bool unpackGrid(CalcGrid &g, const giac::gen &v, giac::context *ctx) {
     uint8_t size = gridSize(v, g.matrix);
     if (size == 255 || giac::taille(v, 512) > 512) return false;
     g.rows = g.matrix ? size/8 : size;
     g.cols = g.matrix ? size%8 : 1;
+    IntegerFormatGuard decimal(ctx, 0);
     memset(g.cells, 0, sizeof(g.cells));
     for (int r=0; r<g.rows; ++r) {
         const auto &row = (*v._VECTptr)[r];
         for (int c=0; c<g.cols; ++c) {
             const auto &cell = g.matrix ? (*row._VECTptr)[c] : row;
-            if (giac::is_undef(cell)) return false;
-            std::string text = formatGiacSafe(cell, ctx);
-            bool cut = false;
             char *dest = g.cell(r,c);
+            if (gridInt(cell)) {
+                *writeGridInt(dest, cell.val) = 0;
+                continue;
+            }
+            if (giac::is_undef(cell) || giac::is_inf(cell)) {
+                g.error = GRID_BAD_CELL;
+                return false;
+            }
+            std::string text = cell.type == giac::_DOUBLE_ ? decimalText(cell) : formatGiacSafe(cell, ctx);
+            if (text.size() >= sizeof(g.cells[0]) && cell.type != giac::_DOUBLE_) {
+                IntegerFormatGuard hex(ctx, 16);
+                text = formatGiacSafe(cell, ctx);
+            }
+            bool cut = false;
             calcNormalizeMathUtf8(text.c_str(), dest, sizeof(g.cells[0]), &cut);
             if (cut || !*dest || !gridCellValid(dest)) return false;
         }
@@ -906,7 +1115,7 @@ static bool unpackGrid(CalcGrid &g, const giac::gen &v, giac::context *ctx) {
 static bool packGrid(CalcGrid &g, char *text, int &count) {
     if (!g.rows || g.rows > (g.matrix ? 5 : 24) || !g.cols || g.cols > (g.matrix ? 5 : 1))
         return false;
-    static_assert(GRID_TEXT_MAX > 25 * 16 + 12, "grid literal capacity");
+
     char *p = text;
     *p++ = '[';
     count = 0;
@@ -917,9 +1126,10 @@ static bool packGrid(CalcGrid &g, char *text, int &count) {
         }
         for (int c=0; c<g.cols; ++c) {
             const char *s = g.cell(r,c);
+            if (!memchr(s, 0, sizeof(g.cells[0]))) return false;
             if (!*s && !g.matrix) continue;
             if (!*s) s = "0";
-            if (!memchr(s, 0, sizeof(g.cells[0])) || !gridCellValid(s)) return false;
+            if (!gridCellValid(s)) return false;
             if (g.matrix ? c != 0 : count != 0) *p++ = ',';
             size_t n = strlen(s);
             memcpy(p, s, n);
@@ -933,10 +1143,91 @@ static bool packGrid(CalcGrid &g, char *text, int &count) {
     return count != 0;
 }
 
+static bool canConvertNumber(const giac::gen &g, unsigned depth);
+static bool lostDecimal(const giac::gen &exact, const giac::gen &number);
+
+// Read the live binding directly. Never parse printed/rounded grid text,
+// evaluate a user function or issue a normal eval that would replace Ans.
+static CalcGridError statsValue(const giac::gen &v, giac::context *ctx, double &out) {
+    if (v.type == giac::_INT_ && !v.subtype) out = v.val;
+    else if (v.type == giac::_DOUBLE_) out = v._DOUBLE_val;
+    else if (v.type == giac::_ZINT) {
+        // Do not silently collapse adjacent exact, out-of-precision integers.
+        const int bits = mp_count_bits(v._ZINTptr);
+        if (bits > 53 && (bits > 1024 || mp_cnt_lsb(v._ZINTptr) < bits-53))
+            return GRID_PRECISION;
+        out = mpz_get_d(*v._ZINTptr);
+    } else {
+        const bool rational = v.type == giac::_FRAC &&
+            (v._FRACptr->num.type == giac::_INT_ || v._FRACptr->num.type == giac::_ZINT) &&
+            (v._FRACptr->den.type == giac::_INT_ || v._FRACptr->den.type == giac::_ZINT);
+        if (!rational && (v.type == giac::_INT_ || !canConvertNumber(v, 6)))
+            return GRID_NOT_REAL;
+        const giac::gen f = giac::evalf_double(v, 1, ctx);
+        if (f.type != giac::_DOUBLE_) return GRID_NOT_REAL;
+        if (lostDecimal(v, f)) return GRID_PRECISION;
+        out = f._DOUBLE_val;
+    }
+    return std::isfinite(out) ? GRID_OK : GRID_NOT_REAL;
+}
+
+void CalcEngine::runStatsJob() {
+    auto *ctx = static_cast<giac::context *>(m_ctx);
+    auto &tab = *ctx->tabptr;
+    CalcGrid &g = m_grid;
+    const unsigned y = g.cols;
+    double data[2][24];
+    unsigned count = 0;
+    auto stopped = [&]() {
+        return m_aborted || m_stop_requested || giac::ctrl_c || giac::interrupted;
+    };
+    // Set only the angle mode used by numeric conversion, and restore it
+    // even on a cancelled or rejected entry.
+    const int prior_angle = giac::angle_mode(ctx);
+    giac::angle_radian(!m_req_deg, ctx);
+    for (int column=0; column < (y ? 2 : 1); ++column) {
+        g.rows = 0;
+        g.cols = column ? y : g.slot+1;
+        char name[] = {'L', char('0' + g.cols), 0};
+        auto it = tab.find(name);
+        if (stopped()) { g.error = GRID_CANCELLED; break; }
+        if (it == tab.end() || it->second.subtype || gridSize(it->second, false) == 255) {
+            g.error = GRID_BAD_SHAPE;
+            break;
+        }
+        const auto &v = *it->second._VECTptr;
+        if (column && v.size() != count) { g.error = GRID_LENGTH; break; }
+        count = v.size();
+        for (unsigned i=0; i<count; ++i) {
+            g.rows = i+1;
+            g.error = statsValue(v[i], ctx, data[column][i]);
+            if (stopped()) g.error = GRID_CANCELLED;
+            if (g.error != GRID_OK) break;
+        }
+        if (g.error != GRID_OK) break;
+    }
+    giac::angle_mode(prior_angle, ctx);
+    if (g.error != GRID_OK) return;
+    CalcStats stats;
+    static_assert(sizeof(stats) <= sizeof(g.cells), "use existing worker mailbox");
+    if (!calc_stats::summarize(data[0],data[1],count,y,stats)) {
+        g.error = GRID_NOT_REAL;
+        return;
+    }
+    if (stopped()) { g.error = GRID_CANCELLED; return; }
+    g.cols = y;
+    g.rows = count;
+    memcpy(g.cells, &stats, sizeof(stats)); // cells aren't aligned for double
+}
+
 void CalcEngine::runGridJob() {
     auto *ctx = static_cast<giac::context *>(m_ctx);
     CalcGrid &g = m_grid;
-    if (!ctx || !ctx->tabptr) { g.error = GRID_IO; return; }
+    if (!ctx || !ctx->tabptr || m_vars_read_failed) {
+        g.error = GRID_RESTORE_FAILED;
+        return;
+    }
+    if (g.cmd == GRID_STATS) { runStatsJob(); return; }
     auto &tab = *ctx->tabptr;
     char name[3];
     g.name(name);
@@ -953,7 +1244,9 @@ void CalcEngine::runGridJob() {
     if (g.cmd == GRID_SAVE || g.cmd == GRID_CLEAR) {
         giac::gen value;
         if (g.cmd == GRID_SAVE) {
-            char literal[GRID_TEXT_MAX];
+            // Includes row brackets and delimiters. Enforce the smaller
+            // snapshot limit after evaluation, when expressions may shrink.
+            char literal[sizeof(g.cells) + 12];
             int count;
             if (!packGrid(g, literal, count)) { g.error = GRID_BAD_CELL; return; }
             if (!parseIntGrid(literal, g.matrix, value)) {
@@ -971,8 +1264,8 @@ void CalcEngine::runGridJob() {
                 g.error = GRID_BAD_CELL;
                 return;
             }
-            if (!unpackGrid(g, value, ctx) || formatGiacSafe(value, ctx).size() >= GRID_TEXT_MAX) {
-                g.error = GRID_TOO_LONG;
+            if (!unpackGrid(g, value, ctx)) {
+                if (g.error == GRID_OK) g.error = GRID_TOO_LONG;
                 return;
             }
         }
@@ -988,11 +1281,11 @@ void CalcEngine::runGridJob() {
         if (g.cmd == GRID_CLEAR) tab.erase(name);
         else giac::sto(value, id, ctx);
         m_vars_dirty = true;
-        if (!saveVarsToDisk()) {
+        g.error = saveVarsToDisk(true);
+        if (g.error != GRID_OK) {
             if (exists) giac::sto(old, id, ctx);
             else tab.erase(name);
             m_vars_dirty = dirty;
-            g.error = GRID_IO;
             return;
         }
     }
@@ -1003,127 +1296,142 @@ void CalcEngine::runGridJob() {
     }
 }
 
-void CalcEngine::loadVarsFromDisk() {
-    giac::context *ctx = static_cast<giac::context *>(m_ctx);
-    if (ctx == NULL || !SystemFSIsMounted()) return;
-
-    FIL *fp = (FIL *)malloc(sizeof(FIL));
-    char *buf = (char *)malloc(CALC_VARS_FILE_MAX + 1U);
-    if (fp == NULL || buf == NULL) {
-        free(buf);
-        free(fp);
-        return;
-    }
-
-    size_t br = 0;
-    if (calcStorageLoad(fp, CALC_VARS_FILES, buf, CALC_VARS_FILE_MAX, br) && br > 0U) {
-        buf[br] = '\0';
-        char *p = buf;
-        int loaded = 0, grids = 0;
-        while (*p != '\0' && !m_stop_requested) {
-            char *nl = strchr(p, '\n');
-            if (nl != NULL) *nl = '\0';
-            char *tab = strchr(p, '\t');
-            if (tab != NULL) {
-                *tab = '\0';
-                const char *name = p;
-                const char *expr = tab + 1;
-                bool slot = gridName(name);
-                if ((slot ? grids < 18 : loaded < CALC_VAR_MAX) && *name && *name != '_' && *name != '$' && strcmp(name, "ans") != 0 &&
-                    strlen(name) < CALC_EXPR_MAX && *expr && strlen(expr) < (slot ? GRID_TEXT_MAX : CALC_EXPR_MAX) &&
-                    !strchr(expr, '\t')) {
-                    // sym_tab stores const char* keys. identificateur(name)
-                    // borrows the snapshot buffer, which is freed after load.
-                    // Intern the identifier exactly as the input lexer does.
-                    giac::gen id = giac::find_or_make_symbol(std::string(name), false, ctx);
-                    if (id.type != giac::_IDNT) {
-                        if (!nl) break;
-                        p = nl + 1;
-                        continue;
-                    }
-                    giac::first_error_line(0, ctx);
-                    giac::gen g;
-                    bool ints = slot && parseIntGrid(expr, name[0] == 'M', g);
-                    if (!ints) g = giac::gen(expr, ctx);
-                    if (!m_stop_requested && giac::first_error_line(ctx) == 0 && !giac::is_undef(g)) {
-                        giac::gen val = ints ? g : giac::eval(g, 1, ctx);
-                        if (!giac::is_undef(val)) {
-                            (void)giac::sto(val, id, ctx);
-                            if (slot) grids++; else loaded++;
-                        }
-                    }
-                }
-            }
-            if (nl == NULL) break;
-            p = nl + 1;
+// A fresh context is not published to the UI until restoration completes.
+// Never expose a parsed prefix as a complete catalog or save it over the file.
+static bool restoreVariables(giac::context *ctx, char *buf, size_t bytes,
+                             const volatile bool &stop) {
+    if (memchr(buf, 0, bytes)) return false;
+    int ordinary = 0, slots = 0;
+    for (char *p = buf; *p; ) {
+        if (stop) return false;
+        char *nl = strchr(p, '\n');
+        if (nl) {
+            *nl = 0;
+            if (nl > p && nl[-1] == '\r') nl[-1] = 0;
         }
-    }
+        char *tab = strchr(p, '\t');
+        if (!tab || tab == p || !tab[1] || strchr(tab+1, '\t') || strchr(p, '\r'))
+            return false;
+        *tab = 0;
+        const char *name = p, *expr = tab + 1;
+        const bool slot = gridName(name);
+        if (*name == '_' || *name == '$' || !strcmp(name, "ans") ||
+            strlen(name) >= CALC_EXPR_MAX || strlen(expr) >= (slot ? GRID_TEXT_MAX : CALC_EXPR_MAX) ||
+            (slot ? ++slots > 18 : ++ordinary > CALC_VAR_MAX) ||
+            ctx->tabptr->find(name) != ctx->tabptr->end()) return false;
 
-    free(buf);
-    free(fp);
+        // sym_tab borrows keys. Intern the name before freeing the payload.
+        giac::gen id = giac::find_or_make_symbol(std::string(name), false, ctx);
+        if (id.type != giac::_IDNT) return false;
+        giac::first_error_line(0, ctx);
+        giac::gen value;
+        if (!slot || !parseIntGrid(expr, name[0] == 'M', value)) {
+            giac::gen parsed(expr, ctx);
+            if (stop || giac::first_error_line(ctx) || giac::is_undef(parsed)) return false;
+            value = giac::eval(parsed, 1, ctx);
+        }
+        if (stop || giac::is_undef(value)) return false;
+        giac::sto(value, id, ctx);
+        if (ctx->tabptr->find(name) == ctx->tabptr->end()) return false;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return true;
 }
 
-bool CalcEngine::saveVarsToDisk() {
-    giac::context *ctx = static_cast<giac::context *>(m_ctx);
-    if (ctx == NULL || ctx->tabptr == NULL || !SystemFSIsMounted()) return false;
+void CalcEngine::loadVarsFromDisk() {
+    auto *ctx = static_cast<giac::context *>(m_ctx);
+    m_vars_read_failed = true;
+    if (!ctx || !ctx->tabptr || !SystemFSIsMounted()) return;
 
-    size_t capacity = 4096U;
-    for (const auto &entry : *ctx->tabptr)
-        if (gridName(entry.first)) capacity += GRID_TEXT_MAX + 4;
-    FIL *fp = (FIL *)malloc(sizeof(FIL));
-    char *buf = (char *)malloc(capacity);
-    if (fp == NULL || buf == NULL) {
-        free(buf);
-        free(fp);
-        return false;
-    }
-
-    size_t pos = 0U;
-    int saved = 0;
-    for (giac::sym_tab::const_iterator it = ctx->tabptr->begin();
-         it != ctx->tabptr->end(); ++it) {
-        const char *nm = it->first;
-        if (nm == NULL || nm[0] == '\0' || nm[0] == '_' || nm[0] == '$' ||
-            strcmp(nm, "ans") == 0) {
-            continue;
-        }
-        bool slot = gridName(nm);
-        if (!slot && saved >= CALC_VAR_MAX) continue;
-        int limit = slot ? 512 : 128;
-        if (giac::is_undef(it->second) || giac::taille(it->second, limit) > limit) {
-            continue;
-        }
-        std::string s = formatGiacSafe(it->second, ctx);
-        if (s.empty() || s.size() > (slot ? GRID_TEXT_MAX - 1 : 96U)) {
-            continue;
-        }
-        char clean[GRID_TEXT_MAX];
-        bool trunc = false;
-        calcNormalizeMathUtf8(s.c_str(), clean, sizeof(clean), &trunc);
-        if (trunc) {
-            continue;
-        }
-        for (size_t i = 0; clean[i] != '\0'; i++) {
-            if (clean[i] == '\t') clean[i] = ' ';
-        }
-        int n = snprintf(buf + pos, capacity - pos, "%s\t%s\n", nm, clean);
-        if (n <= 0 || pos + (size_t)n >= capacity) {
-            // Do not replace a complete snapshot with a partial prefix.
-            free(buf);
-            free(fp);
-            return false;
-        }
-        pos += (size_t)n;
-        if (!slot) saved++;
-    }
-
-    if (calcStorageSave(fp, CALC_VARS_FILES, buf, pos, CALC_VARS_FILE_MAX)) {
-        m_vars_dirty = false;
-    }
-
+    FIL file{};
+    char *buf = nullptr;
+    size_t bytes = 0;
+    const auto status = calcStorageLoad(&file, CALC_VARS_FILES, buf, CALC_VARS_FILE_MAX, bytes);
+    m_vars_read_failed = status == CalcLoadStatus::Failed ||
+        (status == CalcLoadStatus::Loaded && !restoreVariables(ctx, buf, bytes, m_stop_requested));
+    if (m_vars_read_failed) ctx->tabptr->clear();
     free(buf);
-    free(fp);
-    return !m_vars_dirty;
+}
+
+static bool writableName(const char *name) {
+    return name && *name && *name != '_' && *name != '$' && strcmp(name, "ans") != 0;
+}
+
+CalcGridError CalcEngine::saveVarsToDisk(bool grid_commit) {
+    auto *ctx = static_cast<giac::context *>(m_ctx);
+    if (m_vars_read_failed) return GRID_RESTORE_FAILED;
+    if (!ctx || !ctx->tabptr || !SystemFSIsMounted()) return GRID_IO;
+
+    // Ordinary bindings keep their original 4 KiB budget. Reserve up to
+    // 436 B per present slot, not 4 KiB when there are no ordinary names.
+    size_t ordinary = 0, slots = 0;
+    for (const auto &entry : *ctx->tabptr) {
+        if (!writableName(entry.first)) continue;
+        if (gridName(entry.first)) slots += GRID_TEXT_MAX + 4;
+        else if (ordinary < 4096U) ordinary += strlen(entry.first) + 98;
+    }
+    const size_t capacity = slots + (ordinary > 4096U ? 4096U : ordinary);
+    char *buf = (char *)malloc(capacity + 1);
+    if (!buf) return GRID_IO;
+
+    size_t pos = 0;
+    int saved = 0;
+    IntegerFormatGuard decimal(ctx, 0);
+    CalcGridError error = GRID_OK;
+    for (const auto &entry : *ctx->tabptr) {
+        const char *nm = entry.first;
+        if (!writableName(nm)) continue;
+        const bool slot = gridName(nm);
+        if (!slot && (saved >= CALC_VAR_MAX || strlen(nm) >= CALC_EXPR_MAX)) continue;
+        char clean[GRID_TEXT_MAX];
+        if (!(slot && packIntGrid(entry.second, *nm == 'M', clean))) {
+            const int limit = slot ? 512 : 128;
+            bool ok = !giac::is_undef(entry.second) && giac::taille(entry.second, limit) <= limit;
+            if (ok) {
+                std::string text = snapshotText(entry.second, ctx, slot, *nm == 'M');
+                if ((text.empty() || text.size() > (slot ? GRID_TEXT_MAX - 1U : 96U)) &&
+                    entry.second.type != giac::_DOUBLE_) {
+                    // Keep exact values that previously fit only as hexadecimal.
+                    IntegerFormatGuard hex(ctx, 16);
+                    text = snapshotText(entry.second, ctx, slot, *nm == 'M');
+                }
+                bool cut = false;
+                calcNormalizeMathUtf8(text.c_str(), clean, sizeof(clean), &cut);
+                ok = !cut && *clean && text.size() <= (slot ? GRID_TEXT_MAX-1 : 96U) &&
+                     (slot || strlen(clean) <= 96U);
+            }
+            if (!ok) {
+                // A CAS assignment can exceed the keypad's domain. Do not
+                // erase the last durable slot while committing another one.
+                if (slot) { error = GRID_SLOT_LIMIT; break; }
+                continue;
+            }
+        }
+        const size_t key = strlen(nm), length = strlen(clean);
+        if (key + length + 2 > capacity - pos) { error = GRID_IO; break; }
+        memcpy(buf + pos, nm, key);
+        pos += key;
+        buf[pos++] = '\t';
+        memcpy(buf + pos, clean, length);
+        pos += length;
+        buf[pos++] = '\n';
+        if (!slot) ++saved;
+    }
+    if (error == GRID_OK) {
+        // Last safe cancellation point: a FatFs sync already in flight must
+        // finish and report its actual outcome, not a fictitious rollback.
+        if (grid_commit && (m_aborted || m_stop_requested || giac::ctrl_c || giac::interrupted))
+            error = GRID_CANCELLED;
+        else {
+            FIL file{};
+            if (calcStorageSave(&file, CALC_VARS_FILES, buf, pos, CALC_VARS_FILE_MAX))
+                m_vars_dirty = false;
+            else error = GRID_IO;
+        }
+    }
+    free(buf);
+    return error;
 }
 
 static std::string expandBareAns(const char *expr) {
@@ -1186,6 +1494,268 @@ static bool canConvertNumber(const giac::gen &g, unsigned depth) {
     }
 }
 
+// Only an exact power of ten can use this shorthand. In particular
+// never replace another long integer with rounded, copyable text.
+static void shortenExactPower(std::string &text) {
+    const char *p = text.c_str();
+    const bool negative = *p == '-';
+    if (negative) ++p;
+    const bool inverse = p[0] == '1' && p[1] == '/';
+    if (inverse) p += 2;
+    if (*p++ != '1' || !*p) return;
+    const size_t exponent = strspn(p, "0");
+    if (!exponent || p[exponent]) return;
+    char buf[32];
+    snprintf(buf, sizeof(buf), inverse ? "%s10^(-%u)" : "%s10^%u",
+             negative ? "-" : "", unsigned(exponent));
+    text = buf;
+}
+
+static bool lostDecimal(const giac::gen &exact, const giac::gen &number) {
+    if (number.type != giac::_DOUBLE_) return false;
+    const double d = number._DOUBLE_val;
+    if (!std::isfinite(d)) return true;
+    if (d != 0.0) return false;
+    if (exact.type == giac::_FRAC) {
+        const giac::gen &n = exact._FRACptr->num;
+        return n.type == giac::_ZINT || (n.type == giac::_INT_ && n.val);
+    }
+    return exact.is_symb_of_sommet(giac::at_exp) ||
+           (exact.is_symb_of_sommet(giac::at_inv) &&
+            exact._SYMBptr->feuille.is_symb_of_sommet(giac::at_exp));
+}
+
+// A regular rectangular result is not an editable M-slot. A plain flat
+// vector or list (including a linsolve/solve result) is not a 1 x n matrix.
+// No ranges, labelled sets, polynomial coefficient vectors or sequences.
+static bool flatShape(unsigned shape) { return shape>CALC_PREVIEW_FLAT; }
+static unsigned previewShape(const giac::gen &v) {
+    if (v.type!=giac::_VECT) return 0;
+    const auto &rows=*v._VECTptr;
+    if (rows.empty()) return 0;
+    if (rows.front().type!=giac::_VECT) {
+        if ((v.subtype && v.subtype!=giac::_LIST__VECT) || rows.size()>24) return 0;
+        for (const auto &e:rows) if (e.type==giac::_VECT) return 0;
+        return CALC_PREVIEW_FLAT+rows.size();
+    }
+    if ((v.subtype && v.subtype!=giac::_MATRIX__VECT) || rows.size()>8) return 0;
+    unsigned cols=0;
+    for (const auto &row:rows) {
+        if (row.type!=giac::_VECT || row.subtype) return 0;
+        const unsigned n=row._VECTptr->size();
+        if (!n || n>8 || (cols && cols!=n)) return 0;
+        cols=n;
+    }
+    return rows.size()*16+cols;
+}
+
+static const giac::vecteur &previewRow(const giac::gen &v, unsigned r, bool flat) {
+    return flat ? *v._VECTptr : *(*v._VECTptr)[r]._VECTptr;
+}
+
+static bool smallInteger(const giac::gen &x) {
+    return (x.type==giac::_INT_ && !x.subtype) ||
+           (x.type==giac::_ZINT && mpz_sizeinbase(*x._ZINTptr,2)<=2048);
+}
+
+static bool integerOrRatio(const giac::gen &a) {
+    auto integer=[](const giac::gen &v) {
+        return v.type==giac::_ZINT || (v.type==giac::_INT_ && !v.subtype);
+    };
+    return integer(a) || (a.type==giac::_FRAC && integer(a._FRACptr->num) &&
+                          integer(a._FRACptr->den));
+}
+
+// Only fault an explicit DEC evaluation if the *exact* subtree is known
+// finite, real and nonzero. E.g. exp(-400)*exp(-500) normalises to the
+// reciprocal of a product. Never treat an explicit oo/i or sum as proof.
+static bool positiveMagnitude(const giac::gen &a, unsigned depth, unsigned &left) {
+    if (!left || !depth) return false;
+    --left;
+    if (integerOrRatio(a)) {
+        const auto &n=a.type==giac::_FRAC ? a._FRACptr->num : a;
+        return n.type==giac::_ZINT || n.val!=0;
+    }
+    if (a.type!=giac::_SYMB) return false;
+    const auto &op=a._SYMBptr->sommet;
+    const auto &e=a._SYMBptr->feuille;
+    if (op==giac::at_neg || op==giac::at_inv) return positiveMagnitude(e,depth-1,left);
+    if (op==giac::at_exp) return integerOrRatio(e);
+    if (op==giac::at_sqrt) return e.type==giac::_INT_ && !e.subtype && e.val>0;
+    if (e.type!=giac::_VECT || (e.subtype && e.subtype!=giac::_SEQ__VECT &&
+            e.subtype!=giac::_SORTED__VECT)) return false;
+    const auto &v=*e._VECTptr;
+    if (op==giac::at_pow) return v.size()==2 && v[0].type==giac::_INT_ &&
+        !v[0].subtype && v[0].val>0 && integerOrRatio(v[1]);
+    if (op!=giac::at_prod || v.empty()) return false;
+    for (const auto &term:v) if (!positiveMagnitude(term,depth-1,left)) return false;
+    return true;
+}
+
+static bool lostComponent(const giac::gen &a, const giac::gen &b) {
+    if (b.type!=giac::_DOUBLE_ || (b._DOUBLE_val!=0 && std::isfinite(b._DOUBLE_val))) return false;
+    unsigned left=80;
+    return positiveMagnitude(a,9,left);
+}
+
+static bool lostMatrixDecimal(const giac::gen &value, const giac::gen &decimal) {
+    if (value.type!=giac::_VECT || decimal.type!=giac::_VECT ||
+        value._VECTptr->size()!=decimal._VECTptr->size() || value._VECTptr->empty() ||
+        value.subtype!=decimal.subtype) return false;
+    const bool flat=value._VECTptr->front().type!=giac::_VECT;
+    if (value.subtype && value.subtype!=(flat ? giac::_LIST__VECT : giac::_MATRIX__VECT))
+        return false;
+    bool lost=false;
+    size_t cols=0;
+    const unsigned height=flat ? 1 : value._VECTptr->size();
+    for (unsigned i=0;i<height;++i) {
+        if (!flat) {
+            const auto &row=(*value._VECTptr)[i], &out=(*decimal._VECTptr)[i];
+            if (row.type!=giac::_VECT || row.subtype || out.type!=giac::_VECT || out.subtype)
+                return false;
+        }
+        const auto &r=previewRow(value,i,flat), &d=previewRow(decimal,i,flat);
+        if (r.empty() || (cols && cols!=r.size()) || r.size()!=d.size()) return false;
+        cols=r.size();
+        for (unsigned j=0;j<cols;++j) {
+            if (r[j].type==giac::_VECT) return false;
+            if (lostComponent(r[j],d[j])) lost=true;
+        }
+    }
+    return lost;
+}
+
+// Render from a single checked pass over the evaluated gen (or Giac's
+// numeric vector). Retrying fewer significant digits never redoes a root.
+static MatrixPreview matrixDecimal(const giac::gen &value, const giac::gen &decimal,
+                                   giac::context *ctx, uint8_t digits, bool sci,
+                                   CalcEvalResult &result, const double *direct=nullptr) {
+    const unsigned shape=previewShape(value);
+    if (!shape || (!direct && (decimal.subtype!=value.subtype || previewShape(decimal)!=shape)))
+        return MatrixPreview::Unsupported;
+    const bool flat=flatShape(shape);
+    const unsigned rows=flat ? 1 : shape/16, cols=flat ? shape-CALC_PREVIEW_FLAT : shape%16;
+    const unsigned count=rows*cols;
+    int cap=count<=9 ? 13 : count<=16 ? 8 : count<=25 ? 5 :
+            count<=36 ? 4 : count<=49 ? 3 : 2;
+    const int requested=digits ? digits : giac::decimal_digits(ctx);
+    if (cap>requested) cap=requested>0 ? requested : 1;
+    sci=sci || giac::scientific_format(ctx)==1;
+    for (;;) {
+        char *p=result.alternate;
+        const char *end=p+sizeof(result.alternate);
+        if (value.subtype==giac::_LIST__VECT) { memcpy(p,"list",4); p+=4; }
+        if (value.subtype==giac::_MATRIX__VECT) { memcpy(p,"matrix",6); p+=6; }
+        *p++='[';
+        bool fits=true;
+        for (unsigned i=0;i<rows;++i) {
+            const auto &original=previewRow(value,i,flat), &row=previewRow(decimal,i,flat);
+            if (!flat) {
+                if (end-p<=1) { fits=false; break; }
+                *p++='[';
+            }
+            for (unsigned j=0;j<cols;++j) {
+                const auto &cell=original[j], &number=row[j];
+                char tmp[32];
+                if (gridInt(cell)) *writeGridInt(tmp,cell.val)=0;
+                else if (number.type==giac::_INT_ && !number.subtype)
+                    snprintf(tmp,sizeof(tmp),"%d",number.val);
+                else {
+                    if (!direct && number.type!=giac::_DOUBLE_) return MatrixPreview::Unsupported;
+                    const double d=direct ? direct[i*cols+j] : number._DOUBLE_val;
+                    if (!std::isfinite(d) || (!d && cell.type!=giac::_DOUBLE_))
+                        return MatrixPreview::Range;
+                    if (sci) {
+                        const std::string t=displayNumber(giac::gen(d),ctx,cap,true);
+                        if (t.empty() || t.size()>=sizeof(tmp)) return MatrixPreview::Unsupported;
+                        memcpy(tmp,t.c_str(),t.size()+1);
+                    } else {
+                        calc_decimal::format(tmp,d,cap);
+                        if (char *e=strchr(tmp,'e')) compactExponent(e);
+                    }
+                }
+                // A leading dot is valid Giac syntax (including -.125).
+                char *a=tmp+(tmp[0]=='-');
+                if (count>16 && a[0]=='0' && a[1]=='.') memmove(a,a+1,strlen(a));
+                const size_t n=strlen(tmp);
+                if (size_t(end-p)<n+(flat ? 2u : 3u)) { fits=false; break; }
+                memcpy(p,tmp,n); p+=n; *p++=',';
+            }
+            if (!fits) break;
+            if (!flat) { p[-1]=']'; *p++=','; }
+        }
+        if (fits) {
+            p[-1]=']'; *p=0;
+            result.matrix_digits=cap;
+            return MatrixPreview::Ready;
+        }
+        if (cap<=2) return MatrixPreview::TooLong;
+        --cap;
+    }
+}
+
+// The 512-byte scratch is on the worker stack only while a small
+// collection is inspected. Fallback flags are separate from numeric data:
+// never let an uninitialised cell or unsupported term become zero.
+static __attribute__((noinline)) MatrixPreview matrixCandidate(
+        const giac::gen &value, bool approximate, giac::context *ctx,
+        uint8_t digits, bool sci, CalcEvalResult &result) {
+    const unsigned shape=previewShape(value);
+    if (!shape) return MatrixPreview::Shape;
+    if (giac::taille(value,256)>256) return MatrixPreview::Unsupported;
+    const bool flat=flatShape(shape);
+    const unsigned rows=flat ? 1 : shape/16;
+    bool convert=false;
+    double data[64];
+    uint32_t fallback[2]={};
+    unsigned n=0;
+    for (unsigned r=0;r<rows;++r) {
+        for (const auto &cell:previewRow(value,r,flat)) {
+            const unsigned k=n++;
+            if (cell.type==giac::_INT_ && !cell.subtype) continue;
+            if (cell.type==giac::_DOUBLE_ && std::isfinite(cell._DOUBLE_val)) {
+                if (approximate) return MatrixPreview::NoExact;
+                data[k]=cell._DOUBLE_val;
+                continue;
+            }
+            convert=true;
+            if (cell.type==giac::_FRAC && smallInteger(cell._FRACptr->num) &&
+                smallInteger(cell._FRACptr->den)) {
+                const auto &a=cell._FRACptr->num, &b=cell._FRACptr->den;
+                if (a.type==giac::_INT_ && b.type==giac::_INT_ && b.val) {
+                    if (!approximate) data[k]=double(a.val)/b.val;
+                    continue;
+                }
+            } else if (cell.type==giac::_SYMB || cell.type==giac::_IDNT) {
+                const auto status=calc_radical::inspect(cell,data[k]);
+                if (status==calc_radical::Status::Unstable) return MatrixPreview::Range;
+                if (status==calc_radical::Status::Ready) continue;
+                if (!canConvertNumber(cell,6) || giac::taille(cell,24)>24)
+                    return MatrixPreview::Unsupported;
+            } else if (cell.type!=giac::_ZINT || !smallInteger(cell)) {
+                return MatrixPreview::Unsupported;
+            }
+            fallback[k/32] |= 1u<<(k%32);
+        }
+    }
+    if (!convert) return MatrixPreview::NoChange;
+    if (approximate) return MatrixPreview::Ready;
+    // Mixed matrices may contain both a radical and a legacy sin/large
+    // ratio. Convert only previously approved fallback cells, once each.
+    if (fallback[0] || fallback[1]) {
+        const unsigned cols=n/rows;
+        for (unsigned k=0;k<n;++k) {
+            if (!(fallback[k/32] & (1u<<(k%32)))) continue;
+            if (giac::ctrl_c || giac::interrupted) return MatrixPreview::Unsupported;
+            const auto &cell=previewRow(value,k/cols,flat)[k%cols];
+            const auto decimal=giac::evalf(cell,1,ctx);
+            if (decimal.type!=giac::_DOUBLE_) return MatrixPreview::Unsupported;
+            data[k]=decimal._DOUBLE_val;
+        }
+    }
+    return matrixDecimal(value,value,ctx,digits,sci,result,data);
+}
+
 void CalcEngine::runEvalJob() {
     giac::context *ctx = static_cast<giac::context *>(m_ctx);
     memset(&m_eval_res, 0, sizeof(m_eval_res));
@@ -1244,18 +1814,55 @@ void CalcEngine::runEvalJob() {
             }
         }
         std::string alternate;
+        bool decimal_range = false;
         if (!m_aborted && !giac::ctrl_c && !giac::interrupted && !giac::is_undef(ge)) {
-            const bool convertible = ge.type != giac::_VECT && ge.type != giac::_INT_ &&
+            bool convertible = ge.type != giac::_VECT && ge.type != giac::_INT_ &&
                                      ge.type != giac::_ZINT && canConvertNumber(ge, 6) &&
                                      giac::taille(ge, 24) <= 24;
+            auto &matrix=m_eval_res.matrix;
+            if (ge.type==giac::_VECT) {
+                matrix=matrixCandidate(ge,m_req_approx,ctx,m_display_digits,m_scientific,m_eval_res);
+            } else if (ge.type==giac::_SYMB &&
+                       (!convertible || ge.is_symb_of_sommet(giac::at_plus) ||
+                        ge.is_symb_of_sommet(giac::at_prod) || ge.is_symb_of_sommet(giac::at_inv) ||
+                        ge.is_symb_of_sommet(giac::at_neg))) {
+                // A longer real radical may also be returned by ans[r,c].
+                // It borrows the live view, not the 63-byte on-disk field.
+                double d;
+                const auto test=calc_radical::inspect(ge,d);
+                if (test==calc_radical::Status::Unstable) {
+                    matrix=MatrixPreview::Range;
+                    convertible=false;
+                } else if (test==calc_radical::Status::Ready) {
+                    if (!convertible) matrix=MatrixPreview::Ready;
+                    if (!m_req_approx) {
+                        alternate=displayNumber(giac::gen(d),ctx,m_display_digits,m_scientific);
+                        if (!convertible) sanitizeText(alternate,m_eval_res.alternate,sizeof(m_eval_res.alternate));
+                        convertible=false;
+                    }
+                }
+            }
             if (m_req_approx) {
                 if (convertible) alternate = formatGiacSafe(ge, ctx);
-                ge = giac::evalf(ge, 1, ctx);
+                giac::gen decimal = giac::evalf(ge, 1, ctx);
+                decimal_range=lostDecimal(ge,decimal) || lostComponent(ge,decimal) ||
+                              lostMatrixDecimal(ge,decimal);
+                if (matrix==MatrixPreview::Ready && !decimal_range &&
+                    !m_aborted && !giac::ctrl_c && !giac::interrupted) {
+                    if (ge.type==giac::_VECT ?
+                        (decimal.type!=giac::_VECT || ge.subtype!=decimal.subtype ||
+                         previewShape(decimal)!=previewShape(ge)) :
+                        (decimal.type!=giac::_DOUBLE_ || !std::isfinite(decimal._DOUBLE_val) ||
+                         !decimal._DOUBLE_val)) matrix=MatrixPreview::Unsupported;
+                    else alternate=formatGiacSafe(ge,ctx);
+                }
+                ge=decimal;
             } else if (convertible) {
                 giac::gen decimal = giac::evalf(ge, 1, ctx);
-                if (decimal.type == giac::_DOUBLE_ || decimal.type == giac::_REAL ||
-                    decimal.type == giac::_FLOAT_) {
-                    alternate = formatGiacSafe(decimal, ctx);
+                if ((decimal.type == giac::_DOUBLE_ || decimal.type == giac::_REAL ||
+                     decimal.type == giac::_FLOAT_) && !lostDecimal(ge, decimal) &&
+                    !lostComponent(ge,decimal)) {
+                    alternate = displayNumber(decimal, ctx, m_display_digits, m_scientific);
                 }
             }
         }
@@ -1263,6 +1870,9 @@ void CalcEngine::runEvalJob() {
         if (m_aborted || giac::ctrl_c || giac::interrupted) {
             m_eval_res.status = CALC_ERR_ABORTED;
             strncpy(m_eval_res.output, "Interrupted", CALC_OUT_MAX - 1U);
+        } else if (decimal_range) {
+            m_eval_res.status = CALC_ERR_EVAL;
+            strcpy(m_eval_res.output, "DEC out of range - retry EXACT");
         } else if (giac::is_undef(ge)) {
             m_eval_res.status = CALC_ERR_EVAL;
             std::string s = ge.print(ctx);
@@ -1285,14 +1895,28 @@ void CalcEngine::runEvalJob() {
                         !ge._VECTptr->empty() && ge._VECTptr->back().is_symb_of_sommet(giac::at_pnt))) {
                 s = "Graphic object";
             } else {
-                s = formatGiacSafe(ge, ctx);
+                s = displayNumber(ge, ctx, m_display_digits, m_scientific);
+                if (s.size() >= CALC_OUT_MAX &&
+                    (!giac::integer_format(ctx) || giac::integer_format(ctx) == 10) &&
+                    (ge.type == giac::_ZINT || ge.type == giac::_FRAC))
+                    shortenExactPower(s);
             }
 
             bool truncated = false;
             calcNormalizeMathUtf8(s.c_str(), m_eval_res.output, CALC_OUT_MAX, &truncated);
             if (truncated) strcpy(m_eval_res.output, "Result too long - use ans");
-            /* Both strings must fit because the UI swaps them in place. */
-            if (!truncated && !alternate.empty() && alternate.size() < CALC_CONVERSION_MAX &&
+            if (ge.type==giac::_VECT) m_eval_res.matrix_shape=previewShape(ge);
+            // A complete but unprintable primary retains the old status,
+            // original history bytes and Ans. Offer a decimal view, not a
+            // forged exact result. This also covers long DEC display text.
+            if (truncated && m_req_approx && m_eval_res.matrix_shape) {
+                m_eval_res.matrix=matrixDecimal(ge,ge,ctx,m_display_digits,m_scientific,m_eval_res);
+            } else if (m_eval_res.matrix==MatrixPreview::Ready && m_req_approx) {
+                bool cut=false;
+                calcNormalizeMathUtf8(alternate.c_str(),m_eval_res.alternate,CALC_OUT_MAX,&cut);
+                if (cut) m_eval_res.matrix=MatrixPreview::TooLong;
+            } else if (m_eval_res.matrix==MatrixPreview::None && !truncated &&
+                !alternate.empty() && alternate.size() < CALC_CONVERSION_MAX &&
                 strlen(m_eval_res.output) < CALC_CONVERSION_MAX) {
                 char text[CALC_OUT_MAX];
                 sanitizeText(alternate, text, sizeof(text));
@@ -1311,6 +1935,13 @@ void CalcEngine::runEvalJob() {
         }
     }
 
+    if (m_eval_res.status!=CALC_OK && (m_eval_res.status!=CALC_ERR_RESULT_TOO_LARGE || !m_has_answer))
+        m_eval_res.matrix=MatrixPreview::None;
+    if (m_eval_res.matrix==MatrixPreview::Ready && (!m_eval_res.alternate[0] ||
+        !strcmp(m_eval_res.alternate,m_eval_res.output))) m_eval_res.matrix=MatrixPreview::NoChange;
+    if (m_eval_res.matrix!=MatrixPreview::Ready &&
+        (m_eval_res.matrix!=MatrixPreview::None || m_eval_res.status!=CALC_OK))
+        m_eval_res.alternate[0]=0;
     m_eval_res.elapsed_ms = (uint32_t)(ll_get_time_ms() - t0);
     giac::ctrl_c = false;
     giac::interrupted = false;
@@ -1440,7 +2071,11 @@ CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
     bool prev_ok = false;
     bool any_transition = false;
 
-    for (int i = 0; i < samples; i++) {
+    // A constant expression has the same value (or domain error) in
+    // every column. Re-evaluate once per request, including angle changes.
+    const bool constant = std::find(ops, ops + len, OP_VAR_X) == ops + len;
+    const int columns = constant ? 1 : samples;
+    for (int i = 0; i < columns; i++) {
         if (out == &m_plot_res && (m_aborted || m_stop_requested)) {
             out->valid = false;
             out->aborted = true;
@@ -1461,17 +2096,20 @@ CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
         prev_ok = ok;
     }
 
+    if (constant) {
+        std::fill(out->samples.y + 1, out->samples.y + samples, out->samples.y[0]);
+    }
     if (any_transition && finite_cnt > 0) {
         refineRpnPlotEdges(ops, args, consts, len, x_min, dx, samples, deg_mode, out);
     }
 
     if (sort_scratch != NULL) {
-        computeAutoYRange(*out, sort_scratch);
+        calcPlotAutoYRange(*out, sort_scratch);
     } else {
         // Keep the worker's fallback buffer off the UI task stack.
         auto sortLocal = [](CalcPlotData &data) __attribute__((noinline)) {
             float sorted[CALC_PLOT_MAX_SAMPLES];
-            computeAutoYRange(data, sorted);
+            calcPlotAutoYRange(data, sorted);
         };
         sortLocal(*out);
     }
@@ -1699,7 +2337,7 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
                 e.y1 = y_good;
             }
             float sorted[CALC_PLOT_MAX_SAMPLES];
-            computeAutoYRange(m_plot_res, sorted);
+            calcPlotAutoYRange(m_plot_res, sorted);
             m_plot_res.y_min = m_plot_res.y_min_auto;
             m_plot_res.y_max = m_plot_res.y_max_auto;
             m_plot_res.valid = (finite_cnt > 0);
@@ -1711,13 +2349,95 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
 
 }
 
+static void measureExplicit(const CalcMeasure &fn, double a, double b, double near_x,
+                            const CalcPlotData *cache, CalcRootResult &out) {
+    if (out.action == PLOT_SLOPE) {
+        out.x = near_x;
+        out.found = fn.slope(near_x, b - a, out.slope, out.y);
+    } else {
+        out.found = fn.extreme(a, b, out.action == PLOT_MINIMUM, cache, out.x, out.y);
+    }
+}
+
+CalcRootResult CalcEngine::measureFastPlot(CalcPlotAction action, const CalcPlotData &data,
+                                           bool deg_mode, double near_x) const {
+    CalcRootResult out{};
+    out.action = action;
+    if (!data.valid || !data.used_fast_rpn || data.is_implicit ||
+        (action != PLOT_MINIMUM && action != PLOT_MAXIMUM && action != PLOT_SLOPE))
+        return out;
+    const int slot = data.slot;
+    if (action == PLOT_SLOPE && hasFastPlot(slot) && !isImplicitPlot(slot)) {
+        const double span = data.x_max - data.x_min;
+        if (span > 0 && std::isfinite(span) &&
+            calcRpnSlope(m_rpn_op[slot], m_rpn_arg[slot], m_rpn_consts[slot],
+                         m_rpn_const_cnt[slot], m_rpn_len[slot], near_x, deg_mode, out.y, out.slope)) {
+            out.x = near_x;
+            out.found = true;
+            return out;
+        }
+    }
+    auto sample = [&](double x, double &y) {
+        return evalPlotPointFast(x, deg_mode, &y, data.slot);
+    };
+    measureExplicit(CalcMeasure(sample), data.x_min, data.x_max, near_x, &data, out);
+    return out;
+}
+
+bool CalcEngine::tryDirectRoot(bool intersection, int first, int second, bool degrees,
+                                double lo, double hi, double near_x, CalcRootResult &out) const {
+    if (!hasFastPlot(first) || isImplicitPlot(first) ||
+        (intersection && (!hasFastPlot(second) || isImplicitPlot(second)))) return false;
+    auto program = [&](int s) {
+        return CalcPlotInverse{m_rpn_op[s],m_rpn_arg[s],m_rpn_consts[s],m_rpn_len[s]};
+    };
+    double target=0;
+    int slot=first;
+    if (intersection) {
+        const auto g=program(second);
+        if (!g.literal(0,g.length,target)) {
+            const auto f=program(first);
+            if (!f.literal(0,f.length,target)) return false;
+            slot=second;
+        }
+    }
+    auto sample = [&](CalcRootPoint &p) {
+        if (!evalPlotPointFast(p.x,degrees,&p.y,first)) return false;
+        double y2=0;
+        if (intersection && !evalPlotPointFast(p.x,degrees,&y2,second)) return false;
+        p.residual=p.y-y2;
+        return true;
+    };
+    CalcRootPoint root{};
+    if (!program(slot).solve(target,lo,hi,near_x,sample,root)) return false;
+    out={intersection ? PLOT_INTERSECTION : PLOT_ROOT,true,false,INTEGRAL_OK,root.x,root.y,{0}};
+    return true;
+}
+
 void CalcEngine::runPlotRootJob(const giac::gen *expressions) {
     giac::context *ctx = static_cast<giac::context *>(m_ctx);
-    const bool intersection = m_root_res.intersection;
+    const bool intersection = m_root_res.action == PLOT_INTERSECTION;
     const int s1 = (m_req_slot >= 0 && m_req_slot < CALC_PLOT_SLOTS) ? m_req_slot : 0;
     const int s2 = (m_req_slot2 >= 0 && m_req_slot2 < CALC_PLOT_SLOTS) ? m_req_slot2 : 1;
     m_root_res.found = false;
-    if (ctx != NULL) {
+    const bool direct = ctx && !m_aborted && !m_stop_requested && (intersection || m_root_res.action==PLOT_ROOT) &&
+        tryDirectRoot(intersection,s1,s2,m_req_deg,m_req_xmin,m_req_xmax,m_root_near,m_root_res);
+    if (m_root_res.action == PLOT_INTEGRAL) {
+        // No Giac substitution, no state mutations. Revalidate before using
+        // the compiled program and poll the worker's cancellation each sample.
+        m_root_res.integral_status = INTEGRAL_UNSUPPORTED;
+        if (hasFastPlot(s1) && !isImplicitPlot(s1)) {
+            const CalcPlotIntegral f{m_rpn_op[s1], m_rpn_arg[s1], m_rpn_consts[s1],
+                                     m_rpn_len[s1], m_rpn_const_cnt[s1], m_req_deg};
+            auto stop = [&]() { return m_aborted || m_stop_requested || giac::ctrl_c || giac::interrupted; };
+            double estimate;
+            m_root_res.integral_status = f.integrate(m_req_xmin, m_req_xmax, stop, estimate);
+            if (m_root_res.integral_status == INTEGRAL_OK && !stop()) {
+                m_root_res.integral = estimate;
+                m_root_res.found = true;
+            }
+        }
+    } else if (ctx != NULL && !direct && !m_aborted && !m_stop_requested) {
         giac::angle_radian(!m_req_deg, ctx);
         // Giac may resolve y during substitution of x, before y is replaced.
         const bool uses_cas = !hasFastPlot(s1) || (intersection && !hasFastPlot(s2));
@@ -1749,7 +2469,13 @@ void CalcEngine::runPlotRootJob(const giac::gen *expressions) {
         const bool impl1 = isImplicitPlot(s1);
         const bool impl2 = intersection ? isImplicitPlot(s2) : false;
 
-        if (!(intersection && impl1 && impl2)) {
+        if (!intersection && m_root_res.action != PLOT_ROOT) {
+            auto sample = [&](double x, double &y) {
+                return evalAt(s1, x, 0.0, false, y);
+            };
+            if (!impl1) measureExplicit(CalcMeasure(sample), m_req_xmin, m_req_xmax,
+                                       m_root_near, nullptr, m_root_res);
+        } else if (!(intersection && impl1 && impl2)) {
             auto sample = [&](CalcRootPoint &point) -> bool {
                 if (!intersection) {
                     if (!evalAt(s1, point.x, 0.0, impl1, point.y)) return false;
@@ -1789,74 +2515,4 @@ void CalcEngine::runPlotRootJob(const giac::gen *expressions) {
     m_root_res.aborted = m_aborted || m_stop_requested || giac::ctrl_c || giac::interrupted;
     if (m_root_res.aborted) m_root_res.found = false;
     giac::ctrl_c = giac::interrupted = giac::kbd_interrupted = false;
-}
-
-void CalcEngine::computeAutoYRange(CalcPlotData &data, float *sort_scratch) {
-    const int max_n = std::min(data.count, CALC_PLOT_MAX_SAMPLES);
-    const float *y = data.samples.y;
-    float *vals = sort_scratch;
-    bool ascending = true, descending = true;
-    int n = 0;
-    for (int i = 0; i < max_n; i++) {
-        if (std::isfinite(y[i]) && fabsf(y[i]) < 1e12f) {
-            if (n > 0) {
-                ascending &= vals[n - 1] <= y[i];
-                descending &= vals[n - 1] >= y[i];
-            }
-            vals[n++] = y[i];
-        }
-    }
-
-    if (n == 0) {
-        data.y_min_auto = -5.0f;
-        data.y_max_auto = 5.0f;
-        return;
-    }
-
-    if (!ascending) {
-        if (descending) std::reverse(vals, vals + n);
-        else std::sort(vals, vals + n);
-    }
-
-    float raw_min = vals[0];
-    float raw_max = vals[n - 1];
-    float q1 = vals[n / 4];
-    float q3 = vals[(3 * n) / 4];
-    float iqr = q3 - q1;
-
-    float lo = raw_min;
-    float hi = raw_max;
-    /* Protect against vertical asymptotes (tan(x), 1/x) flattening the view */
-    if (n >= 16 && iqr > 1e-5f && (raw_max - raw_min) > 4.0f * iqr) {
-        lo = vals[n / 20];
-        hi = vals[n - 1 - (n / 20)];
-        float fence_lo = q1 - 2.5f * iqr;
-        float fence_hi = q3 + 2.5f * iqr;
-        if (lo < fence_lo) lo = fence_lo;
-        if (hi > fence_hi) hi = fence_hi;
-    }
-
-    float span = hi - lo;
-    if (span < 1e-4f) {
-        float mid = 0.5f * (lo + hi);
-        lo = mid - 2.0f;
-        hi = mid + 2.0f;
-    } else {
-        float pad = span * 0.15f;
-        lo -= pad;
-        hi += pad;
-    }
-
-    // Clipping a range wholly outside ±1e6 used to invert the viewport.
-    if (lo < 1e6f && hi > -1e6f) {
-        if (lo < -1e6f) lo = -1e6f;
-        if (hi > 1e6f) hi = 1e6f;
-    }
-    if (!(hi > lo)) {
-        const float pad = std::max(2.0f, fabsf(lo) * 1e-5f);
-        lo -= pad;
-        hi += pad;
-    }
-    data.y_min_auto = lo;
-    data.y_max_auto = hi;
 }

@@ -1,5 +1,4 @@
 #include "SystemConfig.h"
-#include "UI_Config.h"
 #include "SystemFs.h"
 #include "filesystem/fatfs/ff.h"
 #include "sys_llapi.h"
@@ -112,7 +111,6 @@ static int find_json_value(const char *json, const char *key, char *value, int m
 
 void config_reset_to_default(void) {
     config_lock();
-    g_config.language = DEFAULT_LANGUAGE;
     g_config.power_save = DEFAULT_POWER_SAVE;
     g_config.enable_charge = DEFAULT_ENABLE_CHARGE;
     g_config.charging = false;
@@ -124,6 +122,8 @@ void config_reset_to_default(void) {
     g_config.calc_deg = DEFAULT_CALC_DEG;
     g_config.calc_approx = DEFAULT_CALC_APPROX;
     g_config.calc_pretty = DEFAULT_CALC_PRETTY;
+    g_config.calc_digits = 0;
+    g_config.calc_scientific = false;
     g_config.dirty = false;
     config_unlock();
 }
@@ -131,6 +131,10 @@ void config_reset_to_default(void) {
 void config_init(void) {
     config_reset_to_default();
     config_load();
+}
+
+static bool valid_display_digits(long n) {
+    return n == 0 || n == 6 || n == 9 || n == 12 || n == 13;
 }
 
 static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t *generation) {
@@ -184,14 +188,13 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
 
     unsigned fields = 0;
     unsigned core_fields = 0;
+    /* Read the legacy field for config-format validation only. The UI is English. */
     if (find_json_value(json, "language", value, sizeof(value)) == 0) {
         char *end = NULL;
-        long language = strtol(value, &end, 10);
+        (void)strtol(value, &end, 10);
         if (end == value || *end != '\0') {
             return FR_INVALID_OBJECT;
         }
-        config->language = (language == UI_LANG_EN || language == UI_LANG_CN)
-                               ? (int)language : DEFAULT_LANGUAGE;
         ++fields;
         ++core_fields;
     }
@@ -264,6 +267,17 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
     if (find_json_value(json, "calc_pretty", value, sizeof(value)) == 0) {
         config->calc_pretty = (strcmp(value, "true") == 0);
     }
+
+    // Older configurations have neither field. A malformed optional
+    // display preference must not invalidate the other system settings.
+    if (find_json_value(json, "calc_digits", value, sizeof(value)) == 0) {
+        char *end = NULL;
+        long n = strtol(value, &end, 10);
+        if (end != value && *end == '\0' && valid_display_digits(n))
+            config->calc_digits = (uint8_t)n;
+    }
+    if (find_json_value(json, "calc_scientific", value, sizeof(value)) == 0)
+        config->calc_scientific = strcmp(value, "true") == 0;
 
     /* Legacy files may omit settings. Versioned files must contain the 4 core fields
      * (auto_khicas / auto_start are optional for full backward compatibility). */
@@ -359,7 +373,7 @@ void config_save(void) {
         sizeof(g_config_io_buf),
         "{\n"
         "  \"generation\": %" PRIu32 ",\n"
-        "  \"language\": %d,\n"
+        "  \"language\": 0,\n" /* Compatibility with older firmware. */
         "  \"power_save\": \"%c\",\n"
         "  \"enable_charge\": %s,\n"
         "  \"enable_mem_swap\": %s,\n"
@@ -368,10 +382,11 @@ void config_save(void) {
         "  \"auto_off_min\": %d,\n"
         "  \"calc_deg\": %s,\n"
         "  \"calc_approx\": %s,\n"
-        "  \"calc_pretty\": %s\n"
+        "  \"calc_pretty\": %s,\n"
+        "  \"calc_digits\": %u,\n"
+        "  \"calc_scientific\": %s\n"
         "}\n",
         generation + 1U,
-        g_config.language,
         g_config.power_save,
         persist_charge ? "true" : "false",
         g_config.enable_mem_swap ? "true" : "false",
@@ -380,7 +395,9 @@ void config_save(void) {
         g_config.auto_off_min,
         g_config.calc_deg ? "true" : "false",
         g_config.calc_approx ? "true" : "false",
-        g_config.calc_pretty ? "true" : "false"
+        g_config.calc_pretty ? "true" : "false",
+        (unsigned)g_config.calc_digits,
+        g_config.calc_scientific ? "true" : "false"
     );
 
     if (json_len <= 0 || (size_t)json_len >= sizeof(g_config_io_buf)) {
@@ -420,25 +437,6 @@ void config_flush_if_dirty(void) {
 
 SystemConfig *config_get(void) {
     return &g_config;
-}
-
-int config_get_language(void) {
-    config_lock();
-    int v = g_config.language;
-    config_unlock();
-    return v;
-}
-
-void config_set_language(int lang) {
-    if (lang != UI_LANG_EN && lang != UI_LANG_CN) {
-        return;
-    }
-    config_lock();
-    if (g_config.language != lang) {
-        g_config.language = lang;
-        g_config.dirty = true;
-    }
-    config_unlock();
 }
 
 char config_get_power_save(void) {
@@ -608,6 +606,31 @@ void config_set_calc_approx(bool approx) {
     config_lock();
     if (g_config.calc_approx != approx) {
         g_config.calc_approx = approx;
+        g_config.dirty = true;
+    }
+    config_unlock();
+}
+
+uint8_t config_get_calc_digits(void) {
+    config_lock();
+    uint8_t value = g_config.calc_digits;
+    config_unlock();
+    return value;
+}
+
+bool config_get_calc_scientific(void) {
+    config_lock();
+    bool value = g_config.calc_scientific;
+    config_unlock();
+    return value;
+}
+
+void config_set_calc_display(uint8_t digits, bool scientific) {
+    if (!valid_display_digits(digits)) return;
+    config_lock();
+    if (g_config.calc_digits != digits || g_config.calc_scientific != scientific) {
+        g_config.calc_digits = digits;
+        g_config.calc_scientific = scientific;
         g_config.dirty = true;
     }
     config_unlock();
