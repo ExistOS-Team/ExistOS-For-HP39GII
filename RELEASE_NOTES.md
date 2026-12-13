@@ -1,6 +1,6 @@
 # ExistOS for HP 39gII `v3.0`（Gemini + GPT 重构版）更新与操作说明
 
-> **版本状态**：`v3.0`（内部候选基线 `opt37`）· 英文精简界面 · **USB 充电默认关闭（防误充碱性电池）** · 已通过 GCC 10.3.1 / 14.2.1 双工具链构建、9 组宿主机 ASan/UBSan/LSan 回归、每套 47 项 ARM926 模拟及 HP 39gII 实机检测，运行效果良好。
+> **版本状态**：`v3.0`（当前实机已测基线 `opt38`）· 英文精简界面 · **USB 充电默认关闭（防误充碱性电池）** · 已通过 GCC 10.3.1 / 14.2.1 双工具链构建、9 组宿主机 ASan/UBSan/LSan 回归、每套 48 项 ARM926 模拟及 HP 39gII 实机检测，运行效果良好。
 >
 > 📎 本次 Release 附件已直接包含中/英文完整操作手册：**`USER_GUIDE.md`**（中文）与 **`USER_GUIDE_en.md`**（English）。
 
@@ -27,7 +27,7 @@
 - `SHIFT + 7` 打开 24 项列表目录与统计模块：按 `NUM` 进入单/双列统计、**五数摘要与箱线图**、**最小二乘直线拟合 + Pearson `r`** 与散点追踪。
 
 ### 5. `Calc` 数学排版与编辑体验全面升级
-- **实时 `F3: F<>D` 临时预览**：覆盖标量、刚求值的实数矩阵（最大 `8×8`）、一维实数列表（最多 24 项）及复合根式，不重算、不改 `ans` 与默认 `EXACT`/`DEC` 模式。
+- **实时 `F3: F<>D` 临时预览与原式稳定排版 (`opt38`)**：覆盖标量、刚求值的实数矩阵（最大 `8×8`）、一维实数列表（最多 24 项）及复合根式，不重算、不改 `ans` 与默认 `EXACT`/`DEC` 模式；切换分数/小数时原式 2D 自然排版保持固定不再跳回线性文本，并复用最多 4 棵小树公式缓存与增量结果带重绘，修复 `Both` 全屏查看器分隔线边缘与长输入滚动边界，同时净省 692 B 内存。
 - **括号实时配对与跳转**：在 Calc / SYMB 公式栏自动成对补全 `([{}])`、高亮匹配对与错配反白，按 **`SHIFT + F2`** 直接跳至配对括号另一端。
 - **显示与进制增强**：修复无穷号 `∞` 右侧缺笔与小号符号/混合下标裁剪；新增 `integer_format(2/8/10/16)` 与 `0b`/`0o`/`0x` 进制输入输出、可配置有效位数与 `Auto`/`SCI` 格式；支持计算中按 `HOME` 切回桌面。
 
@@ -76,7 +76,7 @@
 
 # English Summary (`v3.0` — Gemini + GPT Refactored Edition)
 
-> **Build Status**: `v3.0` (candidate baseline `opt37`) · English-only lean UI · **USB charging OFF by default** · Verified across GCC 10.3.1 & 14.2.1 builds, 9 host ASan/UBSan/LSan suites, 47 ARM926 simulation tests per toolchain, and physical HP 39gII hardware.
+> **Build Status**: `v3.0` (hardware-verified baseline `opt38`) · English-only lean UI · **USB charging OFF by default** · Verified across GCC 10.3.1 & 14.2.1 builds, 9 host ASan/UBSan/LSan suites, 48 ARM926 simulation tests per toolchain, and physical HP 39gII hardware.
 >
 > 📎 Full manuals are attached directly to this Release: **`USER_GUIDE_en.md`** (English) and **`USER_GUIDE.md`** (简体中文).
 
@@ -85,7 +85,7 @@
 - **Standalone 3D Surface Plotter (`3D Plot`, `HOME → 3`)**: Zero-CAS `25×25` numerical RPN `z = f(x, y)` sampler (`< 6 KiB` heap), Q16 painter, orbit/zoom/shaded-wireframe/6 presets, partial-redraw Trace, and `X-Z` / `Y-Z` cross-sections (`PLOT` / `SHIFT + F5`).
 - **4-Curve Grayscale 2D Plotter (`SYMB`/`PLOT`/`NUM`) & 9-Action Analysis**: 4 solid 16-level grayscale curves (explicit + implicit Marching Squares), `0`/`6` Pin `x`, `5` live chain-rule slope, `9` signed definite integral, contact/close-root solver, merged `Auto Y` / `1:1` (`F4`), and `NUM` large-x `Base` offset + 17-digit readout.
 - **Matrix (`M1..M9`) & List Statistics (`L1..L9`)**: 5×5 matrix catalog (`SHIFT + 4`), 24-item list catalog (`SHIFT + 7`), 1-var/2-var summary, 5-number boxplot, least-squares linear fit + Pearson `r`, and scatter trace.
-- **Calc UX & Math Display**: Live `F3 F<>D` previews for scalars, real matrices (up to `8×8`), flat lists (up to 24 items), and radicals without altering `ans`; live bracket pairing/highlighting + `SHIFT + F2` partner jumps; closed `∞` glyph & subscript clipping fixes; `0b`/`0o`/`0x` base formatting (`integer_format(2/8/10/16)`); `HOME` during background evaluation.
+- **Calc UX & Math Display (`opt38`)**: Live `F3 F<>D` previews for scalars, real matrices (up to `8×8`), flat lists (up to 24 items), and radicals without altering `ans`, keeping input 2D typesetting stable across `F3` toggles with a 4-tree formula cache, band-only redraws, `Both` viewer scroll fixes, and `-692 B` net RAM savings; live bracket pairing/highlighting + `SHIFT + F2` partner jumps; closed `∞` glyph & subscript clipping fixes; `0b`/`0o`/`0x` base formatting (`integer_format(2/8/10/16)`); `HOME` during background evaluation.
 - **OSLoader Adaptive DVFS, RTC & Lean UI**: 3-tier battery-adaptive DVFS (`432/288/144 MHz`, `1475/1375/1300 mV`) with `<2 µs` brownout ISR throttling & safe shutdown; RTC reset preservation with 50 ms sync wait; English-only UI (Chinese font tables removed to free RAM/Flash; legacy settings migrate cleanly).
 
 ### Upgrading to `v3.0`

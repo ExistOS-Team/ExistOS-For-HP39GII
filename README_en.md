@@ -2,7 +2,7 @@
 
 [中文文档 (`README.md`)](./README.md) | [v3.0 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Hardening & Audit Guide (`HARDENING_GUIDE.md`)](./HARDENING_GUIDE.md) | [Architecture Handoff (`HANDOFF.md`)](./HANDOFF.md) | [License (GPL-3.0)](./LICENSE)
 
-> [Current release and checksums](RELEASE_CANDIDATE.md) · Current **`v3.0`** build (`opt37`: MicroPython 1.28.0, standalone 3D surface plotter, 4-curve 2D plotter & 9-action analysis, list statistics/boxplots, radical/matrix/list `F<>D` previews, live bracket pairing & `SHIFT + F2` jumps, corrected infinity/limit glyphs, and low-battery adaptive DVFS) passed dual-toolchain builds, 9 host ASan/UBSan/LSan suites, 47 ARM926 simulation tests per toolchain, and physical HP 39gII hardware verification with good results.
+> [Current release and checksums](RELEASE_CANDIDATE.md) · Current **`v3.0`** build (`opt38`: MicroPython 1.28.0, standalone 3D surface plotter, 4-curve 2D plotter & 9-action analysis, list statistics/boxplots, radical/matrix/list `F<>D` previews with stable input typesetting & multi-tree formula cache, live bracket pairing & `SHIFT + F2` jumps, corrected infinity/limit glyphs, and low-battery adaptive DVFS) passed dual-toolchain builds, 9 host ASan/UBSan/LSan suites, 48 ARM926 simulation tests per toolchain, and physical HP 39gII hardware verification with good results.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
@@ -96,7 +96,7 @@ Default exact `rref` uses a bounded elimination routine for matrices up to 5×6 
 
 - **Massive Memory Reclamation**:
   - Adopted **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` exclusive LRU L2 victim & sibling read-ahead cache** (128 × 1 KB L1 slots with first 16 KB pinned + 10 × 1 KB L2 slots = **138 independent 1 KB code pages in RAM**, single 2 KB direct GPMI DMA pre-populating the sibling half `page_va ^ 1024`), paired with **`68 KB` physical VRAM (Clock second-chance eviction) + `112 KB` ZRAM = `336 KB` on-chip logical RAM**; added O(1) direct page lookup tables, `.cached_bss` 1 KB staging buffer for `-marm -O3` MiniLZO, in-place SVC fast paths for `LL_SWI_ENABLE_IRQ`/`GET_CONTEXT`/`SET_CONTEXT`/`RESTORE_CONTEXT`/`SWI 0`, removed the 10× slowdown trap in `MTD_Task`/`waitIRQ`, fixed the boot `setCPUDivider` clock race, and upgraded 4bpp LCD flushing to single-window ping-pong async DMA.
-  - Added lock-free zero-SWI heap unlock `vTaskResumeAllFast()` (skipping SVC critical sections in ~99.9%+ of `malloc`/`free` calls); compiled pruned `giac_cas` (40 `.cc` modules, excluding 9 unused desktop modules and dead `libgmp.libcpp`) in compact Thumb `-Os` alongside ARM `-O2` `tommath_hp39` (119 `.c` files promoted to Tier 2) and ARM `-O2` hot micro-kernels (`SysIRQ`, FreeRTOS, `newlib_stub`, `CalcPretty`, `CalcEngine::evalRpnAt`, and general-equation Adaptive Marching Squares), with `--stub-group-size=65536` local veneers and first-16 KB pinned VROM clustering (`ExistOS.sys` `~3.45 MiB` / `3,619,644 B`), preserving **`~244.1 KiB`** contiguous on-chip dynamic heap.
+  - Added lock-free zero-SWI heap unlock `vTaskResumeAllFast()` (skipping SVC critical sections in ~99.9%+ of `malloc`/`free` calls); compiled pruned `giac_cas` (40 `.cc` modules, excluding 9 unused desktop modules and dead `libgmp.libcpp`) in compact Thumb `-Os` alongside ARM `-O2` `tommath_hp39` (119 `.c` files promoted to Tier 2) and ARM `-O2` hot micro-kernels (`SysIRQ`, FreeRTOS, `newlib_stub`, `CalcPretty`, `CalcEngine::evalRpnAt`, and general-equation Adaptive Marching Squares), with `--stub-group-size=65536` local veneers and first-16 KB pinned VROM clustering (opt37 `ExistOS.sys`: `~3.45 MiB` / `3,619,644 B`), preserving **`~244.1 KiB`** contiguous on-chip dynamic heap.
 - **Storage, Flashing & Config Reliability**:
   - Fixed NAND/GPMI/ECC/Dhara error propagation; added per-page readback verification after flash writes, backup-first dual-copy boot metadata writes, and FTL/FatFs/USB MSC flush error propagation;
   - EDB MSC volume stays `RO=1` on normal boot unless **`F3`** is held at startup (`USB EDB Maintenance`);
@@ -277,7 +277,7 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-GCC 10.3.1 reference sizes after rebuilding: `build/OSLoader/OSLoader.sb` (`101,008 B`) and `build/System/ExistOS.sys` (`~3.45 MiB` / `3,619,644 B`):
+GCC 10.3.1 reference sizes for the opt38 candidate: `build/OSLoader/OSLoader.sb` (`101,008 B`) and `build/System/ExistOS.sys` (`3,621,724 B`; the archived opt37 system is `3,619,644 B`):
 ```bash
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
 arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|hp39_mpy_run|RunNativeCalc|IRQ_ISR|SWI_ISR|vTaskResumeAllFast)$"

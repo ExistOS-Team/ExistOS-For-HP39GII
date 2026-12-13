@@ -2,7 +2,7 @@
 
 [English README](./README_en.md) | [v3.0 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [深度重构与安全加固说明](./HARDENING_GUIDE.md) | [项目交接与架构文档](./HANDOFF.md) | [开源协议 (GPL-3.0)](./LICENSE)
 
-> [当前版本与校验值](RELEASE_CANDIDATE.md) · 当前 **`v3.0`**（内部候选 `opt37`，新增 MicroPython 1.28.0、独立 3D 曲面绘图、四曲线 2D 绘图与 9 项分析、列表统计/箱线图、复合根式/矩阵/列表 `F<>D` 预览、括号配对与 `SHIFT + F2` 跳转、无穷号 `∞` 与上下标修复、低电自适应 DVFS）已通过双工具链、宿主机 9 组 ASan/UBSan/LSan、每套 47 项 ARM926 模拟及 HP 39gII 实机检测，运行效果良好。
+> [当前版本与校验值](RELEASE_CANDIDATE.md) · 当前 **`v3.0`**（`opt38`，含 MicroPython 1.28.0、独立 3D 曲面绘图、四曲线 2D 绘图与 9 项分析、列表统计/箱线图、复合根式/矩阵/列表 `F<>D` 预览与原式稳定排版、多树公式缓存、括号配对与 `SHIFT + F2` 跳转、无穷号 `∞` 与上下标修复、低电自适应 DVFS）已通过双工具链、宿主机 9 组 ASan/UBSan/LSan、每套 48 项 ARM926 模拟及 HP 39gII 实机检测，运行效果良好。
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
@@ -96,7 +96,7 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 
 - **内存空间大幅释放**：
   - `OSLoader` 采用 **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` 独占 LRU L2 Victim/预取缓存**（128 × 1 KB L1 槽位含首 16 KB 固定钉住 + 10 × 1 KB L2 缓存，单次 2 KB 直接 GPMI DMA 预取同页另一半，共 **138 个独立 1 KB 代码页**驻留片上，减少分散 CAS 调用产生的重复读页），搭配 **`68 KB` 物理 VRAM（Clock 二手机会置换）+ `112 KB` ZRAM = `336 KB` 片上逻辑 RAM**；配备 O(1) 页映射查找表、`.cached_bss` 1 KB 缓存中转 MiniLZO（`-marm -O3`）、SVC 原位快路径（`LL_SWI_ENABLE_IRQ`/`GET_CONTEXT`/`SET_CONTEXT`/`RESTORE_CONTEXT`/`SWI 0`）、无 10× 降频陷阱的 `MTD_Task`/`waitIRQ`、启动时钟竞态修复与 ST7586S 单窗口双缓冲乒乓异步 DMA。
-  - `System` 新增零 SWI 堆解锁快路径 `vTaskResumeAllFast()`（~99.9%+ `malloc`/`free` 零 SVC 开销）；直接从源码裁剪重编紧凑 Thumb `-Os` `giac_cas`（裁除 9 个非计算器模块并断链 `libgmp.libcpp`）与全 ARM `-O2` `tommath_hp39`（119 `.c` 提升至 Tier 2），对 `SysIRQ`/FreeRTOS/`newlib_stub`/`CalcPretty`/`CalcEngine::evalRpnAt`（含通用方程自适应 Marching Squares）启用 ARM `-O2`，启用 `--stub-group-size=65536` 本地跳板与首 16 KB 钉住聚类（`ExistOS.sys` 约 **`3.45 MiB` (`3,619,644 B`)**，保留 **`~244.1 KiB`** 片上连续动态堆）。
+  - `System` 新增零 SWI 堆解锁快路径 `vTaskResumeAllFast()`（~99.9%+ `malloc`/`free` 零 SVC 开销）；直接从源码裁剪重编紧凑 Thumb `-Os` `giac_cas`（裁除 9 个非计算器模块并断链 `libgmp.libcpp`）与全 ARM `-O2` `tommath_hp39`（119 `.c` 提升至 Tier 2），对 `SysIRQ`/FreeRTOS/`newlib_stub`/`CalcPretty`/`CalcEngine::evalRpnAt`（含通用方程自适应 Marching Squares）启用 ARM `-O2`，启用 `--stub-group-size=65536` 本地跳板与首 16 KB 钉住聚类（opt37 的 `ExistOS.sys` 约 **`3.45 MiB` (`3,619,644 B`)**，保留 **`~244.1 KiB`** 片上连续动态堆）。
 - **全链路存储与刷写保护**：
   - 修复 NAND/GPMI/ECC/Dhara 三层错误屏蔽与 DMA 同步问题；固件写入逐页回读比对，引导元数据先写备份再写主副本，并传播刷盘失败至 FatFs / USB MSC；
   - 默认 Bootloader 将 EDB 卷锁定为只读 `RO=1`，只有开机持续按住 `F3` 进入 `USB EDB Maintenance` 才解锁 `RO=0`；
@@ -304,7 +304,7 @@ cmake --build build
 
 ### 6.4 构建校验与遥测调试
 
-按上述命令重建后，GCC 10.3.1 参考构建产物位于 `build/OSLoader/OSLoader.sb`（`101,008 B`）与 `build/System/ExistOS.sys`（约 `3.45 MiB` / `3,619,644 B`），可用下列命令核验固件完整性：
+按上述命令重建当前 opt38 候选，GCC 10.3.1 参考构建产物位于 `build/OSLoader/OSLoader.sb`（`101,008 B`）与 `build/System/ExistOS.sys`（`3,621,724 B`；已验收的 opt37 为 `3,619,644 B`），可用下列命令核验固件完整性：
 
 ```bash
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb

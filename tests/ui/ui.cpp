@@ -1525,6 +1525,41 @@ static void surfaces(UI_Display &d) {
 }
 // Compare the packed, clipped glyph path against one-pixel writes. Ink is
 // not allowed to affect the adjacent nibble, even with an odd framebuffer.
+static void mathBands(UI_Display &normal) {
+    UI_Display narrow(251,127,flush);
+    uint8_t seed[sizeof(framebuffer)],ref[sizeof(framebuffer)];
+    for (size_t i=0;i<sizeof(seed);++i) seed[i]=uint8_t(i*157+43);
+    int tested=0;
+    for (UI_Display *disp:{&normal,&narrow}) {
+        auto &d=*disp;
+        for (int clip=0;clip<3;++clip) {
+            if (clip==1) d.setClip(3,2,d.width()-2,123);
+            if (clip==2) d.setClip(10,10,9,9);
+            for (int x=-1; x<=17; ++x)
+            for (int w:{1,15,16,17,18,19,20,21,22,23,24,31,32,63,64,65,72,80,
+                        127,128,191,199,215,234,236,242,247,d.width()-x,d.width()-x+3})
+            for (int h:{1,8,23,51,63,79,127}) {
+                const int y=h==127 ? 0 : h==1 ? 126 : h==8 ? -2 : (tested%20);
+                const int c=tested*41&255;
+                memcpy(framebuffer,seed,sizeof(seed));
+                frames=area=0;
+                d.draw_rect(x,y,w,h,-1,c);
+                const int count=frames,expected=area;
+                const auto rect=last_dirty;
+                memcpy(ref,framebuffer,sizeof(ref));
+                memcpy(framebuffer,seed,sizeof(seed));
+                frames=area=0;
+                d.fillBand(x,y,w,h,c);
+                assert(!memcmp(ref,framebuffer,sizeof(ref)));
+                assert(frames==count && area==expected && (!frames || rect==last_dirty));
+                ++tested;
+            }
+            d.resetClip();
+        }
+    }
+    printf("PASS %d bands: clip, edge nibbles, stride, whole rows and exact LCD rectangles\n",tested);
+}
+
 static void mathMasks(UI_Display &normal) {
     UI_Display narrow(251,127,flush);
     uint8_t seed[sizeof(framebuffer)],ref[sizeof(framebuffer)];
@@ -2084,6 +2119,125 @@ static void menuMoves(UI_Display &d) {
     printf("Picker moves: %d partial draws over %d exact FIFO frames\n",partial,checked);
 }
 
+static void stableCard(UI_Display &d) {
+    const char *rref="rref([sqrt(3),sqrt(2),1],[1,2,3])";
+    const char *exact="[[1,0,1/5*(sqrt(2)+2*sqrt(3)-3*sqrt(6)-3)],[0,1,-1/10*(sqrt(2)+2*sqrt(3)-3*sqrt(6)-18)]]";
+    const char *dec="[[1,0,-1.09403081017],[0,1,2.04701540508]]";
+    const char *huge="[[1/3,1/2],[1/3,1/2],[1/3,1/2],[1/3,1/2],[1/3,1/2]]";
+    const char *shorter="[[.333,.5],[.333,.5],[.333,.5],[.333,.5],[.333,.5]]";
+    const char *wide="[[1/2,2/3,3/4,4/5,5/6,6/7]]";
+    const char *across="[[0.5,0.666666666667,0.75,0.8,0.833333333333,0.857142857143]]";
+    const char *longer="sqrt(3)+sqrt(2)+sqrt(6)+sqrt(5)+sqrt(7)+sqrt(13)+sqrt(11)+sqrt(15)+sqrt(17)+sqrt(19)+sqrt(23)";
+    int count=0,flips=0;
+    uint8_t actual[sizeof(framebuffer)],before[sizeof(framebuffer)];
+    const unsigned writes=format_writes;
+    for (bool natural:{false,true}) for (bool reverse:{false,true}) {
+        CalcState s;
+        s.pretty_mode=natural;
+        auto check=[&](std::initializer_list<Keys_t> seq) {
+            keys(s,seq);
+            area=0;
+            renderScreen(&d,&s);
+            memcpy(actual,framebuffer,sizeof(actual));
+            int pixels=area, end=s.hist_end, pan=s.hist_hscroll;
+            const int scroll=s.hist_scroll;
+            // Defeat BOTH layers of caching. A full repaint from stale
+            // geometry would miss bad width/owner/face invalidation.
+            for (int i=0;i<s.hist_count;++i) s.hist[i].layout_valid=false;
+            s.live_layout={};
+            calcPrettyReleaseCache();
+            s.dirty_mask=CALC_DIRTY_FULL;
+            renderScreen(&d,&s);
+            assert(end==s.hist_end && pan==s.hist_hscroll && scroll==s.hist_scroll);
+            if (memcmp(actual,framebuffer,sizeof(actual))) {
+                for (size_t j=0;j<sizeof(actual);++j) if (actual[j]!=framebuffer[j]) {
+                    fprintf(stderr,"answer #%d: mode=%d rev=%d focus=%d at %zu,%zu: %x vs %x\n",
+                            count,natural,reverse,s.hist_focus,(j%128)*2,j/128,actual[j],framebuffer[j]);
+                    assert(false);
+                }
+            }
+            assert(format_writes==writes && s.pretty_mode==natural);
+            ++count;
+            return pixels;
+        };
+        auto add=[&](const char *input,const char *a,const char *b,bool matrix) {
+            s.hist_focus=-1;
+            s.hist_hscroll=0;
+            s.toast_until_ms=0;
+            histAppend(&s,input,reverse ? b : a,reverse ? a : b,false,reverse,false,
+                       matrix ? MatrixPreview::Ready : MatrixPreview::None);
+            s.dirty_mask=CALC_DIRTY_FULL;
+            check({});
+        };
+        auto flip=[&]() {
+            auto &e=s.hist[s.hist_count-1];
+            assert(e.canFlip() && !s.hist_hscroll && s.popup==POPUP_NONE);
+            int top=77;
+            if (natural) {
+                const auto &lay=e.layout;
+                assert(e.layout_valid && lay.card_h==lay.top_h+lay.res_h+4 && lay.card_h<=77);
+                top=92-lay.card_h+3+lay.top_h;
+            }
+            memcpy(before,framebuffer,sizeof(before));
+            const int pixels=check({KEY_F3});
+            assert(pixels>0 && pixels<79*256);
+            assert(!memcmp(before,actual,top*128));
+            assert(!memcmp(before+92*128,actual+92*128,sizeof(before)-92*128));
+            assert(memcmp(before,actual,sizeof(before)));
+            ++flips;
+        };
+        for (int i=0;i<4;++i) {
+            add(rref,exact,dec,true);
+            auto &e=s.hist[s.hist_count-1];
+            if (natural) assert(e.layout.top_base==9 && e.layout.top_h==13 &&
+                                e.layout.res_h==51 && e.layout.card_h==68);
+            flip(); flip();
+            check({KEY_UP}); flip();
+            if (i) {
+                check({KEY_UP}); check({KEY_F3}); check({KEY_DOWN}); check({KEY_F3});
+                check({KEY_UP,KEY_DOWN,KEY_F3}); flip();
+            }
+            check({KEY_F4}); check({KEY_F3}); check({KEY_F2}); check({KEY_F3});
+            check({KEY_F2}); check({KEY_F3}); check({KEY_F6}); flip();
+            check({KEY_F6}); check({KEY_F3,KEY_F3,KEY_F3});
+            setToast(&s,"Cover the bottom row");
+            check({}); check({KEY_F3}); flip();
+            add("sqrt(3)/2",huge,shorter,true);
+            if (natural) assert(s.hist[s.hist_count-1].layout.top_base<0 &&
+                                s.hist[s.hist_count-1].layout.card_h==77);
+            flip(); check({KEY_UP}); flip();
+            add(longer,wide,across,true);
+            if (natural) assert(s.hist[s.hist_count-1].layout.top_base<0);
+            check({KEY_UP}); flip();
+            check({KEY_RIGHT,KEY_RIGHT}); assert(s.hist_hscroll);
+            check({KEY_F3}); assert(!s.hist_hscroll);
+            check({KEY_F3,KEY_RIGHT}); check({KEY_LEFT,KEY_F3});
+            check({KEY_RIGHT,KEY_F3,KEY_F3}); check({KEY_SHIFT,KEY_RIGHT});
+            check({KEY_F3}); flip();
+            add("sqrt(2)",wide,across,true);
+            check({KEY_UP}); flip();
+            check({KEY_RIGHT}); check({KEY_RIGHT}); check({KEY_SHIFT,KEY_LEFT});
+            check({KEY_F3}); check({KEY_RIGHT}); check({KEY_SHIFT,KEY_LEFT}); flip();
+            add("1/3","1/3","0.333333333333",false);
+            flip(); check({KEY_UP}); flip();
+            check({KEY_F3,KEY_UP}); check({KEY_DOWN}); flip();
+            check({KEY_F6,KEY_1,KEY_F3}); check({KEY_ON}); flip();
+            add("[1/3,1/2]","[1/3,1/2]","[0.333333333333,0.5]",true);
+            flip(); check({KEY_UP}); flip();
+            check({KEY_UP,KEY_F5}); flip(); // erase an older card
+        }
+        add("sqrt(2)",wide,across,true);
+        add(rref,exact,dec,true);
+        assert(s.hist_count==CALC_HIST_MAX);
+        check({KEY_UP}); flip();
+        check({KEY_F3,KEY_F5}); // latest deleted before the frame
+        assert(!s.hist[s.hist_count-1].canFlip());
+        check({KEY_F3});
+    }
+    printf("PASS %d cold/full layout references incl. %d stable F<>D bands; layout %zu, card %zu, CalcState %zu (host)\n",
+           count,flips,sizeof(CalcHistCardLayout),sizeof(CalcHistEntry),sizeof(CalcState));
+}
+
 static void resultView(UI_Display &d) {
     CalcState s;
     unsigned writes=format_writes;
@@ -2490,12 +2644,14 @@ int main() {
     measuredTrace();
     packedPixels(d);
     textRuns(d);
+    mathBands(d);
     mathMasks(d);
     mathBounds(d);
     bracketCompletion();
     pairEditing();
     editFrames(d);
     menuMoves(d);
+    stableCard(d);
     resultView(d);
     formulaView(d);
     traceTable(d);

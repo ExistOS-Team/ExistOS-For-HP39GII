@@ -115,7 +115,26 @@
 - **验证方式**：宿主机 `g++ -Wall -Wextra -Werror -fsanitize=address,undefined` 回归覆盖 `CalcPretty.cpp` 全部既有 39+7+5 用例与新增用例：`list[-i,i]`/`list[]`/`list[[1,1],[-1,-1]]`/`matrix[[1,2],[3,4]]`/`set[1,2]`/`set[ ]`/`poly1[1,0,1]`/`a[0]^2`/`2[1,2]`/`oo`/`-oo`/`int(exp(-x^2),x,-oo,oo)`/`polar_complex(2,pi/4)`/`2|_pi/4`/顶层逗号序列、`"floor(3.5)"`/`"bool(x)"`/`"my_list[0]"` 防误判、以及多轮 `PrettyCtx` 复用与 `calcPrettyReleaseCache()` 释放后重入（无内存泄漏/UB）；GCC 10.3.1 与 GCC 14.2.1 双工具链 `EXISTOS_ENABLE_USB_CHARGING=OFF` 全量编译与 `sbtoelf`/`nm`/`objdump` 二进制核对全通过。待上真机实测 UI/Calc 交互。
 
 <a id="27-2026-12-12-性能复核与回归"></a>
-### 2.7 2026-12-12 ~ 2026-12-13 性能复核与功能演进（opt4..opt37）
+### 2.7 2026-12-12 ~ 2026-12-13 性能复核与功能演进（opt4..opt38）
+
+<a id="opt38"></a>
+#### 2026-12-13 · opt38 候选：F<>D 固定原式排版，复用同一座公式缓存
+
+- 实际按键输入 `rref([sqrt(3),sqrt(2),1],[1,2,3])`：opt37 的 `measureHistCard` 遇结果高度 >34 就放弃自然输入。精确结果高 49、小数高 23，F3 重新测量，于是同一行原式跟着跳。实际小号原式高 11，连同较高结果与边距仅 68/77 px。现按两种答案中较高者和实际输入宽高一次决定布局；两种顺序均可。旧卡不留备用几何；滚动后、弹窗或混合脏位仍完整刷新，单次切换只刷结果带。修复 Both 页分隔线边缘随结果翻动、长输入配短结果滚不到尾端。求值、复制文本、Ans、设置和磁盘格式不变。
+- [CalcPretty](System/applications/user/calc/CalcPretty.cpp) 在现有 192 槽内最多保留四棵小树与各自的完整文本副本；按字号和全文命中，不借历史环或工作线程指针。装不下就清空重试一次，单式仍可用满 192 槽；长度仅作淘汰提示。20 张卡的布局从每张 48 B 缩到 12 B，只有当前备用结果另占 8 B。ARM 状态分配 27,808→27,096 B，公式区 4,244→4,264 B，两项合计净减 692 B，并非整机峰值。4bpp `fillBand` 保留边缘半字节和裁剪，异常对齐回退。
+- [双版按键回放](tests/arm/stable_card.py)：`PYTHONPATH=/tmp/hp39-sim python3 -B tests/arm/stable_card.py --baseline build/dot-opt38/evidence/opt37-10.elf build/dot-opt38/evidence/opt38-10.elf`；另一套把两个 `-10` 换成 `-14`。每套 392 帧同摘要 `bc73528e80fbd1dc`，71 个非目标对照帧与基线一致。下表为实际键路的 **ARM926 模拟执行块**，不是实机时间；首算含 ENTER、两次轮询与首绘。
+
+|路径|GCC 10.3.1：opt37→opt38|GCC 14.2.1：opt37→opt38|
+|---|---:|---:|
+|上述 RREF 首算|252,876→255,723|256,970→259,879|
+|同式连续 F3 ×8|122,668→42,880|124,044→41,680|
+|1/3 连续 F3 ×8|34,352→9,424|35,000→8,800|
+|5×5 三对角逆矩阵 F3 ×8|175,112→72,932|176,008→71,044|
+|6×6 同类逆矩阵 F3 ×8（两树无法共存）|234,540→210,177|236,052→211,653|
+|2D 历史横移 12 步|55,524→40,974|56,188→42,028|
+|普通编辑 30 键|13,230→13,290|12,900→12,870|
+
+- 典型 RREF 八次切换 LCD 提交面积 161,792→101,592 px；代价是首算约 +1.1%，所测稠密 5×5 首算约 +2.1%。9 组宿主 ASan/UBSan/LSan：4,096 次冷热排版对照、23,142 个带状裁剪、1,040 次冷绘与增量对照（含 304 次切换）。两版各 48 项 ARM：根式/Ans/复制/历史 424 帧，∞ 等符号 213 帧不变；93 个 CAS 输出相同，2 KiB 读取模型 47,474→47,327 / 44,495→44,923。静态 RAM 和堆起点不变，SYS 增 2,080 / 2,088 B。未刷机；[候选校验与基线来源](RELEASE_CANDIDATE.md#opt38)。
 
 #### 2026-12-13 · opt37：无穷号不再缺右边，修复同路径字形与量框
 
@@ -697,10 +716,10 @@ export PATH="<workspace>/toolchains/gcc-arm-none-eabi-10.3-2021.10/bin:$PATH"
 cmake -S . -B build -DEXISTOS_ENABLE_USB_CHARGING=OFF
 cmake --build build -j"$(nproc)"
 ```
-- `build/` 目录已清理旧版 `dot-opt4..36` 与过时顶层构建产物，仅保留已通过实机检测的 `build/dot-opt37/gcc10/` 与 `build/dot-opt37/gcc14/`（各含 `OSLoader.sb`、`ExistOS.sys`，不入库，不要混用两套工具链镜像）。执行上方 CMake 命令可随时在 `build/` 下洁净重建。
+- `build/` 目录已清理旧版 `dot-opt4..36` 与过时顶层构建产物，保留已通过实机检测的 `build/dot-opt37/gcc10/` 与 `build/dot-opt37/gcc14/`（各含 `OSLoader.sb`、`ExistOS.sys`，不入库，不要混用两套工具链镜像）。另有 `build/dot-opt38/` 模拟候选与 `evidence/` 对照材料。上方构建的是当前工作区，不是已验收的 opt37 二进制。
 - 按上述命令重建后的输出镜像（GCC 10.3.1 基线，完整验证仍应配套使用 `OSLoader.sb` 与 `ExistOS.sys`）：
   - `build/OSLoader/OSLoader.sb`（`101,008 B`，1 KB Fine L2 VROM + 10 KB 独占 L2 Victim/预取缓存 + 低电自适应 DVFS/欠压保护与引导中频护航 + Fast SVC SWI + 流式双缓冲 LCDIF DMA 与时钟竞态修复）
-  - `build/System/ExistOS.sys`（`3,619,644 B` / `~3.45 MiB`，符号哈希 `6c81a0b7`）。两套工具链的尺寸与堆地址见[加固指南](HARDENING_GUIDE.md#43-工具链实测对照gcc-1031-vs-gcc-1421)。
+  - `build/System/ExistOS.sys`（opt38：`3,621,724 B`，符号哈希 `18e21107`）。两套工具链的尺寸与堆地址见[加固指南](HARDENING_GUIDE.md#43-工具链实测对照gcc-1031-vs-gcc-1421)。
 - 关键二进制验证命令：
   ```bash
   ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb

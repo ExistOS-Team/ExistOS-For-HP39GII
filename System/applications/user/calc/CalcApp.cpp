@@ -2996,7 +2996,7 @@ static void drawHistInput(UI_Display *disp, CalcState *st, const char *expr,
     if (flip_only) return; // preserve the input limit even when not painting
     if (pan_only) {
         if (end <= 0) return;
-        disp->draw_rect(x, y, w, 8, -1, UI_COL_SURFACE);
+        disp->fillBand(x,y,w,8,UI_COL_SURFACE);
     }
     disp->draw_char_ascii(x, y, pan ? '<' : '>', 8, UI_COL_MUTED, -1);
     disp->draw_text_clipped(x+12, y, w-12, 8, UI_COL_MUTED, -1, expr+pan);
@@ -3025,7 +3025,7 @@ static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistE
         if (!end) return;
         // Erase both arrowheads too. The left one covers the second
         // column of the focus stripe: restore it before drawing the text.
-        disp->draw_rect(card_x+2, y, card_w-3, 12, -1, UI_COL_SURFACE);
+        disp->fillBand(card_x+2,y,card_w-3,12,UI_COL_SURFACE);
         disp->draw_vline(card_x+2, y, y+11, UI_COL_INK);
     }
     const int scroll = focused ? histPan(st, end) : 0;
@@ -3047,14 +3047,14 @@ static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistE
 // Remove both old arrowheads and the old prefix. The left arrow is on the
 // focus stripe; for 2D cards its final row stops one pixel above the border.
 static void clearHistAnswer(UI_Display *disp, int x, int y, int w, int h, bool focused, int stripe_end) {
-    disp->draw_rect(x+2,y,w-3,h,-1,focused ? UI_COL_SURFACE : UI_COL_WHITE);
+    disp->fillBand(x+2,y,w-3,h,focused ? UI_COL_SURFACE : UI_COL_WHITE);
     if (focused) disp->draw_vline(x+2,y,stripe_end,UI_COL_INK);
 }
 
 static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false, bool flip_only=false) {
     const bool partial=pan_only || flip_only;
     disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, CALC_HIST_Y1);
-    if (!partial) disp->draw_box(0, CALC_HIST_Y0, LCD_PIX_W - 1, CALC_HIST_Y1, -1, UI_COL_WHITE);
+    if (!partial) disp->fillBand(0,CALC_HIST_Y0,LCD_PIX_W,CALC_HIST_Y1-CALC_HIST_Y0+1,UI_COL_WHITE);
     st->hist_end = 0;
     if (st->hist_focus < 0) histEnsureVisible(st);
 
@@ -3309,7 +3309,7 @@ static constexpr int PRETTY_X = 10, PRETTY_Y = 32, PRETTY_W = 236, PRETTY_H = 73
 static void drawPrettyBand(UI_Display *disp, CalcState *st, const CalcHistEntry &e, bool pan) {
     const int h = st->pretty_last_res_h;
     const int y = PRETTY_Y + PRETTY_H - h;
-    if (pan) disp->draw_rect(PRETTY_X, y, PRETTY_W, h, -1, UI_COL_WHITE);
+    if (pan) disp->fillBand(PRETTY_X,y,PRETTY_W,h,UI_COL_WHITE);
     calcPrettyRenderEx(disp, st->pretty_view_mode == 2 ? e.expr : e.visibleResult(st->live_matrix),
                        PRETTY_X, y, PRETTY_W, h, st->pretty_pan_x, st->pretty_pan_y,
                        PRETTY_ALIGN_CENTER, false, UI_COL_INK, &st->pretty_bounds);
@@ -4741,7 +4741,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     if ((mask & CALC_DIRTY_PAN) || (st->mode==MODE_CALC && (mask & CALC_DIRTY_RESULT)))
         mask |= CALC_DIRTY_HIST;
     // Leave the title and the input in Both mode untouched. Rendering
-    // the input again would evict the result from the one-expression arena.
+    // the input again may displace the panned result from the bounded arena.
     if ((mask & ~CALC_DIRTY_TOP) == CALC_DIRTY_POPUP && st->popup == POPUP_PRETTY &&
         st->pretty_hist_idx >= 0 && st->pretty_hist_idx < st->hist_count) {
         if (mask & CALC_DIRTY_TOP) drawTopBar(disp, st);

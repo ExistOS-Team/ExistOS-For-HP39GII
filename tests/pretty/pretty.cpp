@@ -95,7 +95,96 @@ static void glyphRows() {
     puts("PASS math glyphs: 20 masks at both sizes, all infinity spellings and side bearings");
 }
 
+static void layoutArena() {
+    // Keep three differently sized layouts while their original storage
+    // is overwritten. A hit has to compare and draw from the owned bytes.
+    const char *rref="rref([sqrt(3),sqrt(2),1],[1,2,3])";
+    const char *exact="[[1,0,1/5*(sqrt(2)+2*sqrt(3)-3*sqrt(6)-3)],[0,1,-1/10*(sqrt(2)+2*sqrt(3)-3*sqrt(6)-18)]]";
+    const char *dec="[[1,0,-1.09403081017],[0,1,2.04701540508]]";
+    calcPrettyReleaseCache();
+    char text[256];
+    CalcPrettyBounds b;
+    for (auto s:{rref,exact,dec}) {
+        assert(calcPrettyMeasure(strcpy(text,s),false,&b));
+        memset(text,'x',sizeof(text));
+    }
+    auto &ctx=*s_scratch_ctx;
+    assert(ctx.saved_count==3);
+    const int used=ctx.count;
+    ctx.depth=4;
+    deny_arena=true;
+    for (int i=0;i<48;++i) for (auto s:{dec,rref,exact}) {
+        const auto d=render(strcpy(text,s),i&1,i%9);
+        memset(text,'y',sizeof(text));
+        assert(!strcmp(ctx.src,s) && !d.chars.empty() && ctx.count==used && ctx.depth==4);
+    }
+    deny_arena=false;
+    // A malformed suffix and an uncachable legal 192-node list may not
+    // poison another key, retain an external source, or shrink the budget.
+    render("f(2+",true,1,false);
+    assert(ctx.cached_root<0 && !ctx.src && ctx.count==used);
+    render(list(191).c_str(),true,0);
+    assert(!ctx.saved_count && !ctx.count && ctx.cached_root<0 && !ctx.src);
+    render(list(192).c_str(),true,1,false);
+    assert(!ctx.saved_count && !ctx.count && ctx.cached_root<0 && !ctx.src);
+
+    const std::string forms[]={
+        "a/2","b/2","sqrt(3)+infinity","sum(sqrt(3),k=1..n)",
+        "diff(x^3,x,2)","f(1,2)+pi","[[a,b,3],[c,d,4]]",
+        "int(x^2,x,0,infinity)","lim(sqrt(x),x=infinity)",
+        "surd(y,3)+logb(x^2,1/3)",rref,exact,dec,
+        list(33),list(54),list(83),list(104),list(108),list(174),
+        list(175),list(190),list(191),list(192),"x+","sqrt(",
+        "f("+std::string(512,'x')+")",std::string(4097,'x')
+    };
+    const int n=sizeof(forms)/sizeof(forms[0]);
+    struct Expected { UI_Display d; CalcPrettyBounds box; bool valid; };
+    Expected cold[n][2][3];
+    for (int i=0;i<n;++i) for (int small=0;small<2;++small) for (int k=0;k<3;++k) {
+        calcPrettyReleaseCache();
+        auto &t=cold[i][small][k];
+        t.valid=calcPrettyMeasure(forms[i].c_str(),small,&t.box);
+        calcPrettyReleaseCache();
+        t.d=render(forms[i].c_str(),small,k*11,t.valid);
+    }
+    // Independent, empty-arena output for every reference; mix failures
+    // and many same-length different keys in a single reused allocation.
+    unsigned state=29;
+    int hits=0;
+    for (int j=0;j<4096;++j) {
+        state=1664525*state+1013904223;
+        const int i=(state>>8)%n, small=(state>>23)&1, k=(state>>16)%3;
+        const auto &t=cold[i][small][k];
+        std::string scratch=forms[i];
+        UI_Display d=render(scratch.c_str(),small,k*11,t.valid);
+        scratch.assign(scratch.size(),'Q');
+        assert(d.trace==t.d.trace && d.chars==t.d.chars);
+        auto &a=*s_scratch_ctx;
+        assert(a.count>=0 && a.count<=PRETTY_MAX_NODES && a.saved_count<=PrettyCtx::MAX_SAVED);
+        assert((a.cached_root>=0) == (a.src!=nullptr));
+        int first=0;
+        for (int q=0;q<a.saved_count;++q) {
+            const auto &entry=a.saved[q];
+            assert(entry.root>=first && entry.root<entry.key && entry.key<a.count);
+            const size_t bytes=(a.count-entry.key)*sizeof(PrettyNode);
+            const auto *start=a.keyAt(entry.key);
+            assert(memchr(start,0,bytes));
+            first=entry.key+1+(int)(strlen(start)/sizeof(PrettyNode));
+        }
+        assert(first==a.count);
+        if (a.cached_root>=0) {
+            assert(!strcmp(a.src,forms[i].c_str()));
+            ++hits;
+        }
+        assert(calcPrettyMeasure(forms[i].c_str(),small,&b)==t.valid);
+        assert(b.width==t.box.width && b.height==t.box.height && b.baseline==t.box.baseline);
+    }
+    printf("PASS 4096 warm/cold layout pairs, %d owned keys, 192-node retry, arena %zu bytes (host)\n",hits,sizeof(PrettyCtx));
+    calcPrettyReleaseCache();
+}
+
 int main() {
+    layoutArena();
     glyphRows();
     CalcPrettyBounds b;
     const char *formula = "sqrt(x^2+1)+sum(a/k,k=1..n)";

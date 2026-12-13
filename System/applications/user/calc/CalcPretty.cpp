@@ -146,42 +146,92 @@ struct PrettyCtx {
     int count;
     int depth;
     bool err;
-    bool measured_small;
+    uint8_t saved_count;
     int16_t cached_root;
 
+    // Tiny append-only cache, NOT four arenas. Nodes and the owned, NUL-
+    // terminated text key for each tree occupy consecutive whole slots.
+    // A miss that cannot fit beside old layouts retries on the full arena.
+    // Nothing is moved; clearing saved_count drops all keys together.
+    struct Saved { int16_t root; uint8_t key; bool small; };
+    static constexpr int MAX_SAVED=4;
+    static_assert(PRETTY_MAX_NODES<=256,"one-byte text slot");
+    Saved saved[MAX_SAVED];
+    uint16_t retired_len;
+    uint8_t retired_slots;
+
+    char *keyAt(int slot) {
+        return reinterpret_cast<char *>(&nodes)+slot*sizeof(PrettyNode);
+    }
+    void clear(bool replacing=false) {
+        // If two large trees keep alternating without fitting together,
+        // don't first parse half a tree on every switch. Length alone is
+        // only an eviction hint; cache hits always compare the entire text.
+        if (replacing && saved_count==1) {
+            retired_slots=(uint8_t)count;
+            retired_len=(uint16_t)strlen(keyAt(saved[0].key));
+        } else {
+            retired_slots=0;
+            retired_len=0;
+        }
+        saved_count=0;
+        count=0;
+        cached_root=-1;
+        src=p=NULL;
+    }
+
     int layout(const char *expr, bool small) {
-        if (cached_root >= 0 && strcmp(expr, src) == 0) {
-            if (small != measured_small) {
-                measure(cached_root, small);
-                measured_small = small;
+        for (int i=saved_count-1; i>=0; --i) {
+            Saved &s=saved[i];
+            if (strcmp(expr,keyAt(s.key))) continue;
+            src=keyAt(s.key);
+            cached_root=s.root;
+            // Matrix cells always use the compact face, at either root size.
+            if (small!=s.small && nodes[cached_root].kind!=NK_MATRIX) {
+                measure(cached_root,small);
+                s.small=small;
             }
             return cached_root;
         }
 
-        cached_root = -1;
-        // Leave room for operators and decorations in int16_t pixel widths.
-        // Calc history entries currently hold at most 255 bytes.
-        size_t len = strlen(expr);
-        if (len > 4096U) return -1;
-        src = p = expr;
-        count = depth = 0;
-        err = false;
-        int root = parseAll();
-        p = NULL;
-        if (root < 0) return -1;
-        measure(root, small);
-
-        // The parser is finished. Keep an exact, NUL-terminated copy in
-        // unused arena bytes. alloc() resets each node before its next use.
-        size_t used = count * sizeof(PrettyNode);
-        if (len < sizeof(nodes) - used) {
-            char *key = reinterpret_cast<char *>(&nodes) + used;
-            memcpy(key, expr, len + 1);
-            src = key;
-            cached_root = (int16_t)root;
-            measured_small = small;
+        cached_root=-1;
+        size_t len=strlen(expr);
+        if (len>4096U) return -1;
+        const int slots=(int)(len/sizeof(PrettyNode))+1; // includes NUL
+        if (saved_count==MAX_SAVED || count+slots>=PRETTY_MAX_NODES ||
+            (len==retired_len && count+retired_slots>PRETTY_MAX_NODES)) clear(true);
+        for (;;) {
+            const int first=count;
+            src=p=expr;
+            depth=0;
+            err=false;
+            int root=parseAll(first);
+            p=NULL;
+            if (first && (count>=PRETTY_MAX_NODES ||
+                          (root>=0 && count+slots>PRETTY_MAX_NODES))) {
+                count=first;
+                clear(true);
+                continue; // first == 0 on the only possible retry
+            }
+            if (root<0) {
+                count=first;
+                return -1;
+            }
+            measure(root,small);
+            if (count+slots<=PRETTY_MAX_NODES) {
+                char *key=keyAt(count);
+                memcpy(key,expr,len+1);
+                src=key;
+                cached_root=(int16_t)root;
+                saved[saved_count++]={cached_root,(uint8_t)count,small};
+                count+=slots;
+            } else {
+                // Up to all 192 nodes are legal even without key space.
+                // The caller draws synchronously; release drops borrowed src.
+                count=first;
+            }
+            return root;
         }
-        return root;
     }
 
     int alloc(NodeKind k) {
@@ -304,25 +354,26 @@ struct PrettyCtx {
         return (u[0] == 0xE2U && u[1] == 0x88U && u[2] == 0x92U);
     }
 
-    int parseAll() {
+    int parseAll(int first) {
         skipWs();
         if (*p == '\0') return -1;
         int r = parseStmt();
         skipWs();
         if (*p != '\0') err = true;
-        return !err && r >= 0 && layoutFitsStack(r) ? r : -1;
+        return !err && r >= 0 && layoutFitsStack(r,first) ? r : -1;
     }
 
-    bool layoutFitsStack(int root) const {
+    bool layoutFitsStack(int root,int first) const {
         /* Children precede their parent in the arena. Compute their depth
          * without recursing, including the siblings of argument/list nodes. */
         uint8_t levels[PRETTY_MAX_NODES];
-        for (int i = 0; i <= root; i++) {
+        // Earlier entries include text key bytes, never child nodes.
+        for (int i = first; i <= root; i++) {
             const PrettyNode &nd = nodes[i];
             const int children[] = { nd.a, nd.b, nd.c, nd.d };
             int max_level = 0;
             for (int child : children) {
-                if (child >= i) return false;
+                if (child >= i || (child>=0 && child<first)) return false;
                 if (child >= 0 && levels[child] > max_level) max_level = levels[child];
             }
 
@@ -341,7 +392,7 @@ struct PrettyCtx {
                 break;
             }
             for (int child = list; child >= 0; child = nodes[child].next) {
-                if (child >= i) return false;
+                if (child >= i || child<first) return false;
                 if (levels[child] > max_level) max_level = levels[child];
             }
             levels[i] = (uint8_t)(1 + max_level);
@@ -1968,7 +2019,7 @@ static PrettyCtx *acquirePrettyCtx(bool *out_owned) {
     }
     PrettyCtx *ctx = (PrettyCtx *)malloc(sizeof(PrettyCtx));
     if (ctx == NULL) return NULL;
-    ctx->cached_root = -1;
+    ctx->clear();
     if (s_scratch_in_use) {
         *out_owned = true;
     } else {

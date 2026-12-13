@@ -579,6 +579,48 @@ public:
                  borderColor, fillColor);
     }
 
+    // Opaque formula/history bands have one fixed pair of horizontal
+    // boundaries. Avoid re-clipping, peeling and calling byte memset per
+    // row. Only use aligned words fully backed by the 4bpp framebuffer.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
+#endif
+    void fillBand(int x,int y,int w,int h,uint8_t c) {
+        if (!disp_buf || w<=0 || h<=0) return;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        if (w>=16 && x>=clip_x0 && y>=clip_y0 && w<=clip_x1-x+1 && h<=clip_y1-y+1 &&
+            !(disp_w&7) && !((uintptr_t)disp_buf&3U)) {
+            uint8_t *row=disp_buf+y*disp_stride;
+            const uint8_t pair=pack_pair(c);
+            if (x==0 && w==disp_w) {
+                fillPacked(row,(size_t)h*disp_stride,pair);
+            } else {
+                // Prefix masks in framebuffer order: high nibble first.
+                static constexpr PixelWord prefix[9]={
+                    0,0xf0,0xff,0xf0ff,0xffff,0xf0ffff,0xffffff,0xf0ffffff,0xffffffff};
+                const PixelWord ink=pair*UINT32_C(0x01010101);
+                const PixelWord a=~prefix[x&7], b=prefix[((x+w-1)&7)+1];
+                const int first=x>>3, last=((x+w-1)>>3)-first;
+                for (int j=0;j<h;++j) {
+                    PixelWord *p=reinterpret_cast<PixelWord *>(row)+first;
+                    p[0]^=(p[0]^ink)&a;
+                    int i=1;
+                    for (; i+7<last; i+=8) {
+                        p[i]=p[i+1]=p[i+2]=p[i+3]=ink;
+                        p[i+4]=p[i+5]=p[i+6]=p[i+7]=ink;
+                    }
+                    for (;i<last;++i) p[i]=ink;
+                    p[last]^=(p[last]^ink)&b;
+                    if (j+1<h) row+=disp_stride;
+                }
+            }
+            mark_dirty(x,y,x+w-1,y+h-1);
+            return;
+        }
+#endif
+        draw_rect(x,y,w,h,-1,c);
+    }
+
     void draw_round_rect(int x, int y, int w, int h, int16_t border, int16_t fill) {
         if (disp_buf == NULL || w <= 0 || h <= 0) return;
         if (w < 3 || h < 3) {
