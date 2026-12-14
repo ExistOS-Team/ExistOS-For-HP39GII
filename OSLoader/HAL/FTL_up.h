@@ -25,8 +25,8 @@ typedef enum {
     FTL_SECTOR_READ,
     FTL_SECTOR_WRITE,
     FTL_SECTOR_TRIM,
-    FTL_SYNC
-    
+    FTL_SYNC,
+    FTL_CLEAR_ALL
 }FTL_OPAS;
 
 typedef struct

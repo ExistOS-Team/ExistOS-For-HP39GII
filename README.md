@@ -1,643 +1,337 @@
-# [ExistOS-For-HP39GII](https://github.com/Repeerc/LibreCalc-For-HP39GII)
+# ExistOS for HP 39gII（Gemini + GPT 重构版）
 
-[English readme](./README_en.md)
+[English README](./README_en.md) | [v3.0 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [深度重构与安全加固说明](./HARDENING_GUIDE.md) | [项目交接与架构文档](./HANDOFF.md) | [开源协议 (GPL-3.0)](./LICENSE)
 
-一个开源的 HP39GII 固件项目
+> [当前版本与校验值](RELEASE_CANDIDATE.md) · 当前 **`v3.0`**（`opt38`，含 MicroPython 1.28.0、独立 3D 曲面绘图、四曲线 2D 绘图与 9 项分析、列表统计/箱线图、复合根式/矩阵/列表 `F<>D` 预览与原式稳定排版、多树公式缓存、括号配对与 `SHIFT + F2` 跳转、无穷号 `∞` 与上下标修复、低电自适应 DVFS）已通过双工具链、宿主机 9 组 ASan/UBSan/LSan、每套 48 项 ARM926 模拟及 HP 39gII 实机检测，运行效果良好。
 
-## 简介
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
+[![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-[![GPL Licence](https://badges.frapsoft.com/os/gpl/gpl.png?v=103)](https://opensource.org/licenses/GPL-3.0/)
-[![Build Status](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
+> **版本定位与协作说明**：本仓库基于 [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII)（`main` @ `af62335`）构建，由 **Gemini + GPT** 协同完成深度架构重构、安全加固与交叉代码审计；当前 `v3.0`（`opt37`）版本已完成双工具链、宿主机/ARM926 回归及 HP 39gII 实机检测，运行效果良好。项目采用 **GNU GPL v3.0** 协议独立开源发布；**首次从原厂系统或旧版 ExistOS（含 `v2.0`）升级时，请务必先刷入本版 `OSLoader.sb`，再刷入 `ExistOS.sys`**。
 
-本固件项目由一群计算器爱好者始创，使用了 [FreeRTOS kernel](https://github.com/FreeRTOS/FreeRTOS)、[TinyUSB](https://github.com/hathach/tinyusb)、[FatFs](http://elm-chan.org/fsw/ff/00index_e.html)、[dhara](https://github.com/dlbeer/dhara)、[giac](http://www-fourier.ujf-grenoble.fr/~parisse/giac.html) 等库。我们非常欢迎同好试用和改善本项目的代码，也非常乐意听取您的宝贵意见。期待您的参与！
-
-参见[仅安装](#仅安装)节以获取安装教程。
-
-# 注：以下特性主要适用于Build 70及之前的版本
+---
 
 ## 目录
 
-| | 使用者指引 | |
-| :---: | :---: | :---: |
-| [目前工作进展](#目前工作进展) | | [实验性功能](#实验性功能) |
-| | **[安装教程](#仅安装)** | |
-| 适用 Win10/11 | [使用 ExistOS Updater 安装](#windows-下使用-existos-updater-刷入) | (推荐新手使用) |
-| Win/Linux 通用 | [使用 OS_Loader 和 EDB 安装](#通用方法) | |
-| Windows | [模拟器使用](#模拟器使用) | (可体验 ExistOS) |
-| | **[使用教程](#固件基本使用)** | |
-| [初始化](#初次使用) | [系统快捷键](#系统快捷键) | [访问内部存储](#内部存储的访问) |
-| **[KhiCAS 基本使用](#khicas-的基本使用)** | [基本计算](#基本计算) | [示例 1: 绘图](#示例1-绘图) |
-| | [示例 2: 不定积分](#示例2-不定积分) | [示例 3: 定积分](#示例3-定积分) |
-| | [示例 4: 编程绘制 Logistic 方程映射 Feigenbaum 分岔图](#示例4-编程绘制-logistic-方程映射-feigenbaum-分岔图) | |
-| **[实验性功能](#实验性功能说明)** | [充电功能（未完全测试）](#充电功能未完全测试) | [Emu48 39/48 Saturn 模拟器](#emu48-3948-saturn模拟器) |
-| **[如何卸载并刷回原生系统](#系统卸载并刷回原生系统)** | **[本项目贡献者](#贡献者)** | **[开源许可证](#许可协议)** |
+- [1. 项目简介与硬件规格](#1-项目简介与硬件规格)
+- [2. 本版本核心改进与特性](#2-本版本核心改进与特性)
+  - [2.1 原生现代 16 级灰阶 CAS 计算器 (`Calc`)](#21-原生现代-16-级灰阶-cas-计算器-calc)
+  - [2.2 四曲线灰阶绘图、表格与矩阵/列表统计](#calc-views)
+  - [2.3 独立 3D 曲面绘图器 (`3D Plot`) 与 MicroPython 1.28.0](#23-独立-3d-曲面绘图器-3d-plot-与-micropython-1280)
+  - [2.4 现代灰阶桌面与低延迟输入/显示管线](#24-现代灰阶桌面与低延迟输入显示管线)
+  - [2.5 OSLoader 内核内存压榨与安全加固](#25-osloader-内核内存压榨与安全加固)
+- [3. 仓库目录结构](#3-仓库目录结构)
+- [4. 下载、首次安装与升级刷机](#4-下载首次安装与升级刷机)
+  - [4.1 刷机安全须知](#41-刷机安全须知)
+  - [4.2 从 HP 原厂固件首次安装（Linux / Windows）](#42-从-hp-原厂固件首次安装linux--windows)
+  - [4.3 已有 ExistOS 升级刷写](#43-已有-existos-升级刷写)
+  - [4.4 访问内部存储（USB 大容量存储模式）](#44-访问内部存储usb-大容量存储模式)
+  - [4.5 救砖与刷回 HP 原厂系统](#45-救砖与刷回-hp-原厂系统)
+- [5. 操作指南与快捷键速查](#5-操作指南与快捷键速查) · [完整使用手册](USER_GUIDE.md)
+- [6. 从源码编译（Linux / Windows）](#6-从源码编译linux--windows)
+  - [6.1 安装交叉工具链与宿主机依赖](#61-安装交叉工具链与宿主机依赖)
+  - [6.2 配置 udev 规则（Linux）](#62-配置-udev-规则linux)
+  - [6.3 编译宿主机工具与固件](#63-编译宿主机工具与固件)
+  - [6.4 构建校验与遥测调试](#64-构建校验与遥测调试)
+- [7. 实验性功能与范围说明](#7-实验性功能与范围说明)
+- [8. 开源协议与致谢](#8-开源协议与致谢)
 
-| | 开发者指引 | |
-| :---: | :---: | :---: |
-| [目前工作进展](#目前工作进展) | | [实验性功能](#实验性功能) |
-| | **[编译与安装教程](#编译和安装)** | |
-| [准备环境](#准备环境) | [编译系统](#编译系统) | [固件安装](#固件安装) |
-| | **贡献代码** | |
-| 文档 (待补) | [第三方 APP 开发](#第三方-app-开发) | [代码提交规范](#代码提交规范) |
-| **[如何卸载并刷回原生系统](#系统卸载并刷回原生系统)** | **[本项目贡献者](#贡献者)** | **[开源许可证](#许可协议)** |
+---
 
-## 目前工作进展
+## 1. 项目简介与硬件规格
 
-- [x] Boot
-- [x] 调试串口
-- [x] LCD 256 级灰度 屏幕驱动
-- [x] STMP3770 中断控制器
-- [x] 键盘驱动（GPIO 轮询）
-- [x] 定时器驱动
-- [x] CPU 频率设定
-- [x] RTC 时钟
-- [x] USB 大容量存储模式
-- [x] USB 串口控制台
-- [x] USB 模拟键盘鼠标
-- [x] USB 功能动态配置
-- [x] FLASH 驱动
-- [x] FATFS 文件系统
-- [x] 多任务
-- [x] 虚拟内存
-- [x] APP 加载
-- [x] 最小化 MicroPython 实现
-- [x] 用户界面 GUI
-- [x] 基本电源管理
-- [ ] 完全电源管理
-- [x] 完全脱离官方刷机工具的固件升级
+ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（Bootloader/微内核 + 操作系统）。针对目标硬件极为苛刻的片上 SRAM 限制，本分支重写并优化了底层 MMU/ZRAM/缓存/键盘/LCD 管线，移除了老旧卡顿的 Legacy KhiCAS 移植壳与冗余 GUI 框架，提供原生灰阶界面、Giac 计算与绘图。
 
-### 实验性功能
+| 硬件子系统 | 规格 | 本版固件关键配置 |
+| :--- | :--- | :--- |
+| **SoC / CPU** | STMP3770 (ARM926EJ-S @ 自适应 144/288/432 MHz) | 电池电压三档自适应 DVFS（`1300/1375/1475 mV` + 开机中频护航 + 欠压中断即时降频与安全关机）；OSLoader Seg-0 L2 缓存 + 热微核 ARM `-O2` 与紧凑 `giac_cas` Thumb `-Os` 混编 |
+| **片上 SRAM** | 512 KB | 308 KB VM 池 + 10 KB L2 VROM 缓存 (`128 KB L1 + 10 KB L2 1 KB Fine VROM + 68 KB VRAM + 112 KB ZRAM`) → **`336 KB` 片上逻辑 RAM** |
+| **NAND 闪存** | 128 MB SLC NAND | Dhara FTL + 逐页写后回读校验 + 主/备引导元数据双写 + 单次 2 KB 直接 GPMI DMA 读入与同页预取 |
+| **显示屏** | 256 × 127 灰度 LCD | 4bpp 打包 16 级灰阶帧缓冲 (`16,256 B`) + ST7586S 单窗口双缓冲乒乓异步 DMA 刷新 |
+| **键盘** | 49 键物理矩阵 | 100 Hz (10 ms) 轮询 + 列线预充防鬼键 + 32 槽 FIFO + `260/55 ms` 桌面 / `260/45 ms` Calc 连发 |
+| **USB** | High-Speed OTG | TinyUSB CDC 遥测 + MSC 盘符（默认 `RO=1`，仅开机按住 `F3` 进入可写 `RO=0` EDB 模式） |
 
-- [x] USB 输入镍氢电池充电功能
-- [x] Saturn 模拟器运行 hp39g 固件
-- [ ] Saturn 模拟器运行 hp48g 固件
+---
 
-目前工作进展：如上。关于具体用户界面 GUI 等还在讨论中，如有宝贵意见可于 Issues 提出。
+## 2. 本版本核心改进与特性
 
-## 仅安装
+### 2.1 原生现代 16 级灰阶 CAS 计算器 (`Calc`)
 
-### Windows 下使用 ExistOS Updater 刷入
+彻底移除旧版 `System/applications/user/khicas/` 与 `Libs/libkcasgui.libcpp`，以原生 [CalcEngine](./System/applications/user/calc/CalcEngine.cpp) + [CalcApp](./System/applications/user/calc/CalcApp.cpp) + [CalcPretty](./System/applications/user/calc/CalcPretty.cpp) + [CalcCatalog](./System/applications/user/calc/CalcCatalog.cpp) + [CasStubs](./System/applications/user/calc/CasStubs.cpp) 替代，直连 Giac 符号引擎：
 
-您需要准备好：
+- **异步秒开与防碎片架构**：主界面按下 `ENTER`（或开机自启）即显示编辑界面，后台 `CalcEval` 线程在专用 `28 KB` 静态栈 `g_cas_stack` 上完成 Giac 初始化；`CMakeLists.txt` 直接从源码编译裁剪后的 `giac_cas` 与 ARM `-O2` `tommath_hp39`（生效 `input_parser.cc` `YYINITDEPTH=200`，将 `giac_yyparse` 栈帧由 `40.5 KB` 降至 `~2.4 KB`）。
+- **源码级输出修正、根号矩阵加固与语义安全**：直接从 `Libs/src/khicas` 源码层修复 `identificateur.cc`（`HP39` 下输出 `"pi"` 而非 UTF-8 `"π"`）、`global.cc`（默认 `python_compat(0)`，输出标准幂 `^` 与积分语法）、`gen.cc`/`rpn.cc`（极坐标复数输出原生 `polar_complex(r,theta)`）、并根治 `delete_ref_vecteur()` 动态数组永久泄漏、超限根号矩阵 `rref` 空指针崩溃与全链路 `ON/C` 异步中断防护；上层再配合 `autosimplify("regroup")`、`wrapAutoSimplify()`、`at_int` 定积分精确后化简及 `formatGiacSafe()`/`calcNormalizeMathUtf8()` 保持 `list[...]`/`set[...]`/`poly1[...]`/`oo` 回传 `CopyR` 与变量重载语义完整。
+- **默认行内 2D 自然数学排版 + 全屏 2D 查看器**：历史卡片默认以自适应 2D 数学公式呈现并按条目缓存卡片布局与复用解析 arena（可在 `SHIFT+HOME` 切换 2D/1D 并写入配置；高 2D 矩阵自动收紧行距并扩展历史结果区至 `63 px`），支持积分 `∫`（含上下限与 `dx`）、求和 `∑`、连乘 `∏`、极限 `lim`、微分 `d/dx`、n 次根号、分式、矩阵（含无前缀 `matrix[...]`）、列表/求解元组（无前缀 `list[...]`）、集合（`set[...]`/`set[ ]` → `{}`）、极坐标复数 `∠`、`oo`/`-oo`（`∞`/`−∞`，小号与常规字号均保留闭合的双圈）、下标/索引（`poly1[...]`/`a[0]`）、绝对值、`e^u`、二项式、希腊符号、顶层逗号序列 `,`、隐式乘法与自适应括号；长公式可开全屏 2D 查看器上下左右平移，并在 `Both`/`Res`/`In` 与上一条/下一条历史间切换。
+- **125 条可搜索 CAS 目录 (`MATH`)**：按 8 大分类（`All` / `Calc` / `Alg` / `Solve` / `Mat` / `Trig` / `Num` / `Stat`）组织，支持直接键入字母实时前缀过滤与光标自动落位插入。
+  - `MATH` 目录内 `F4 Page` 下翻 5 项，`SHIFT+F4` 上翻，`SHIFT+↑/↓` 跳到首项/末项。左右换分类，`F3` 清搜索。试 `MATH → F4 → ↓ → F5` 插入 `sum(,x,1,10)`，填 `x²` 再按 `ENTER` 得 385。
+- **变量、历史持久化与进制/显示控制 (`VARS`)**：`M1..M9` 和 `L1..L9` 为 Giac 持久化槽位，目录保存或清除时立即提交变量快照，退出 Calc 时保存其余变量与历史（`/calc_vars.txt`/`.bak`、`/calc_history.txt`/`.bak`）；支持实时临时 **`F3 F<>D`** 分数/小数预览（覆盖标量与刚求值的实数矩阵（至 8×8）与一维列表（至 24 项），不改 `ans` 与默认求值模式）、可配置有效位数与 `Auto`/`SCI` 显示、精确大整数与 `0b`/`0o`/`0x` 进制输出（`integer_format(2/8/10/16)`）、`([{}])` 即时配对、高亮、`SHIFT + F2` 对跳与提交补全、`ON/C` 异步中断与当前会话 `ans` 续算。
 
-- 固件：从[此处](https://github.com/ExistOS-Team/ExistOS-For-HP39GII/releases)下载
-  - 请下载 `OSLoader.sb` 和 `ExistOS.sys`
-- 刷机工具：从[此处](https://github.com/ExistOS-Team/ExistOS_Updater_v2/releases)下载
-  - 仅支持 Windows 10，Windows 11
+默认精确 `rref` 对至多 5×6 的整数、分数和带有理系数的简单平方根矩阵尝试专用消元，遇到不支持的项或中间值超界自动回退至 Giac。隐式曲线在后台重绘，可按 `ON/C` 取消。详见 [本轮测试与限制](HANDOFF.md#27-2026-12-12-性能复核与回归)。当前 `v3.0`（`opt37`）构建已通过宿主机回归、ARM926 模拟与 HP 39gII 实机检测。
 
-然后参考[此教程](https://github.com/ExistOS-Team/ExistOS_Updater_v2#readme)刷入固件。
+<a id="calc-views"></a>
 
-### 通用方法
+### 2.2 四曲线灰阶 2D 绘图器 (`SYMB` / `PLOT` / `NUM`) 与矩阵/列表编辑器
 
-您需要准备好：
+- **4 条曲线实线 16 级灰阶同图绘制**：充分利用 16 级灰阶 LCD，以四阶纯实线 2 px 灰度（`f1` 纯黑 `0`、`f2` 深灰 `68`、`f3` 中灰 `119`、`f4` 浅中灰 `153`，取代虚线）同图绘制显式 `y=f(x)` 与一般隐式方程 `F(x,y)=G(x,y)`（如 `x^2+y^2=1`、`sin(x)+cos(y)=0.5`、`y=x+sin(y)`），并配淡化网格/坐标轴与底部灰阶色块图例。
+- **显式采样与 ARM `-O2` 通用方程光栅化**：显式表达式编译为紧凑双变量 RPN 字节码并按 `256` 列采样；一般方程由 **ARM `-O2` 二级自适应 Marching Squares（`64×24 → 2×2 px`）**配合粗格边中点缓存与极点跳变过滤流式光栅化（按需分配 `3,136 B` 位图），不支持指令自动回退 Giac 1D/2D 精确求值（内置 `PlotVarGuard` 防止用户变量 `x`/`y` 遮蔽，可随时 `ON/C` 中断）。
+- **全图重绘**：显函数沿用原采样，普通窗口只加速已能确定显示行的点，临界值回到双精度。四曲线切换 Trace/Pan 的模拟基本块约为上版的 46%–48%，含重采样的连续缩放约 77%–78%；不是整机加速倍数。
+- **HP 39gII `SYMB`/`PLOT`/`NUM` 三位一体与 9 项图形分析**：`SYMB` 全屏管理 `f1..f4`（勾选开关、灰阶色块、行内编辑）；`PLOT` 默认 `1:1` 等比例坐标系，支持 `Trace`（`UP/DOWN` 切换隐式分支与启用的 `f1..f4`，`1`–`4` 键直跳对应曲线）、`Pan`、缩放、`Auto Y`、**精确定位（`0` / `6`）**、**沿曲线实时双精度链式斜率（`5`）**与**有符号定积分（`9`）**；按 `MATH`/`SHIFT+F4` 打开 9 项 **Plot Analysis**（求根、极小值、极大值、交点（含显式+隐式）、斜率 `dy/dx`、跳转 `x=...`、视窗设置、函数表格、有符号定积分）；`NUM` 支持大坐标 `Base` 偏移与再按 `NUM` 查看单行完整读数（至多 17 位有效数字）；`SHIFT+PLOT` / `SHIFT+NUM` 直达视窗/表格设置（支持 `pi`、`e` 等表达式）。
+- **自动调节纵轴**：`PLOT` 中按 `F4`，合并有效显式曲线的范围。某条曲线无实数值不会挡住其余曲线；若只有隐式曲线，原视窗保留。等待时再按 `F4` 只取消拟合，已完成后再按则恢复 `1:1`。手动设置和重置优先。
+- **隐式曲线**：`SYMB → ENTER`，用 `F3` 输入 y、`F4` 输入等号，例如 `x^2+y^2=1`。`ENTER → PLOT` 后左右追踪、上下切分支，`F2/F3` 放大/缩小，`ON/C` 中断重绘。有限网格无法保证检出每条细小分支，`NUM` 对隐式槽显示 `eq`。
+- **求根与数值边界**：`PLOT → MATH → 1` 找离 Trace 最近的根，等距取左。像 `(x-0.123)^2` 这样的切点，或 `(x-0.123)*(x-0.124)` 这样的近根对，能直接反解并回代；再按 `NUM` 可在该 x 查看原函数。`MATH → 4` 也能处理与水平常数线相切的情况。其他形式仍按采样或变号搜索，可能漏掉网格间的根；“未找到”不是无解证明。平移溢出或表格步长过小时保留原设置。
+- **激活 HP 39gII 实体键位与列表统计**：`SHIFT+4` 打开 5×5 **Matrix 编辑器**（`M1..M9`，`rref`/`det`/`inv`/`tran`/`eig`），`SHIFT+7` 打开 24 项 **List 统计编辑器**（`L1..L9`，内置单/双列统计、五数摘要与箱线图、最小二乘拟合 + Pearson `r` 与散点追踪），`SHIFT+Vars` 打开 24 项特殊符号网格，`SHIFT+(`/`)` 全局剪贴板复制/粘贴，`SHIFT+HOME` 模式与实时对比度，`SHIFT+VIEWS`/`SHIFT+0` 2 页快捷键帮助。
 
-- 固件：从[此处](https://github.com/ExistOS-Team/ExistOS-For-HP39GII/releases)下载
-  - 请下载 `OSLoader.sb` 和 `ExistOS.sys`
-- sb_loader：用于将 OSLoader 载入计算器 RAM，若您的 HP39gii 上没有安装 ExistOS 则需要使用。
-  - Windows 用户请从[此处](../../raw/main/tools/sbtools_win/sb_loader.exe)下载二进制文件；
-  - Linux 用户请从[此处](../../archive/refs/heads/main.zip)下载压缩包并解压，进入 `tools/sbtools/` 目录，用 `make` 编译（无需安装）。
-    - 可能需要安装crypto++依赖库才能编译成功，参考[此处](#准备环境)
-    - 您会得到 `sb_loader` 可执行文件。
-- EDB（Exist Debug Bridge）：用于刷写固件。
-  - Windows 用户请从[此处](../../raw/main/tools/edb.exe)下载二进制文件；
-  - Linux 用户请从[此处](https://github.com/ExistOS-Team/edb-unix/archive/refs/heads/master.zip)下载压缩包并解压，使用如下命令编译：
-    - `mkdir build`
-    - `cmake -B build`
-    - `cmake --build build`
-    - 您会得到 `edb` 可执行文件。
+### 2.3 独立 3D 曲面绘图器 (`3D Plot`) 与 MicroPython 1.28.0
 
-请将上述文件置于同一文件夹下，以便操作。
+- **独立 3D 曲面绘图器 (`3D Plot`，`HOME → 3`)**：内置 `25×25` 数值 RPN 曲面采样器（支持 `z=f(x,y)`，零 CAS 依赖，按需堆 `< 6 KiB`）与 Q16 倒数乘法光栅化器；提供旋转（方向键、`4/6` 90° 快转、`2/8` 低/高仰角）、缩放、填色/线框切换、6 个内置示例、局部重绘 `Trace` 读点，以及按 `PLOT` / `SHIFT+F5` 切入的 **`X-Z` / `Y-Z` 二维截面**（共用全图 Z 尺度与缺口保护）。
+- **MicroPython 1.28.0 embed (`Python`，`HOME → 2`，MIT)**：内置双精度浮点、`math`、大整数与 GC，与 `CalcEval` 互斥共用 28 KiB `g_cas_stack`（按需 24 KiB GC 堆，无第二套静态栈）；支持 **1,024 B 仅存内存草稿**（`SYMB` 新建或复制试改）、经 `F2` USB 数据盘拷入至多 **8 KiB** `.py` 脚本、交互式 `input()`（阻塞通知等待不耗运行预算）、**`show_data()`** 单/双列散点/拟合/箱线视图，以及 30 秒 / 100 万次检查点协作式停止（`ON/C` 随时中止）。
 
-若您的 HP39gii 上没有安装 ExistOS，请先：
-1. 卸下计算器的所有电池
-2. 按住 `ON/C` 并连接 USB 到电脑
-3. 运行 `sbloader OSLoader.sb`
-  - 计算器将会启动 ExistOS 引导程序，然后将提示找不到系统（如下图），请不要断开计算器电源（USB），继续下面的步骤。
-  - ![OSL Boot](Image/1.png)
+### 2.4 现代灰阶桌面与低延迟输入/显示管线
 
-当计算器上已有安装 ExistOS 时：
-1. 连接 USB 到电脑
-2. 运行 `edb -r -f OSLoader.sb 1408 b`
-  - 计算器将重新启动，此步骤会刷入 `OSLoader` 引导程序
-3. 运行 `edb -r -f ExistOS.sys 1984`
-  - 计算器将重新启动，此步骤会刷入 `ExistOS` 主系统
-4. 享受 ExistOS 吧
-  - 如果遇到问题，或者有意参与本项目，您可以加入 QQ 群（942419621）。
+- **英文灰阶界面**：保留 16 级灰阶、16,256 B 的 4bpp 帧缓冲和脏矩形更新。已移除中文界面、语言选项和两套字库。旧配置自动用英文，其余偏好保留。Files 以 `\xHH` 显示非 ASCII 文件名字节，原路径仍交给 FatFs，不重命名。
+- **无痛桌面工作台**：统一 `F1`–`F6` 顶层导航（`Apps` 主屏、`Files` 文件浏览与 4 KB ASCII 文本 预览器、`Term` 交互终端、`Sys` 实时性能仪表盘、`Set` 滚动设置页、`Info` 系统信息）。
+- **低功耗空闲与防误触**：顶栏仅在分钟或电池 `0.1V` 变化时局部重绘；`Calc` 和 `SYMB` 打字仅更新变化的字符、滚动标记及光标，单独闪烁只重绘光标所在的一个字位；OSLoader 空闲调用修复双重 WFI 功耗 Bug。
 
-## 编译和安装
+### 2.5 OSLoader 内核内存压榨与安全加固
 
-### 准备环境
+- **内存空间大幅释放**：
+  - `OSLoader` 采用 **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` 独占 LRU L2 Victim/预取缓存**（128 × 1 KB L1 槽位含首 16 KB 固定钉住 + 10 × 1 KB L2 缓存，单次 2 KB 直接 GPMI DMA 预取同页另一半，共 **138 个独立 1 KB 代码页**驻留片上，减少分散 CAS 调用产生的重复读页），搭配 **`68 KB` 物理 VRAM（Clock 二手机会置换）+ `112 KB` ZRAM = `336 KB` 片上逻辑 RAM**；配备 O(1) 页映射查找表、`.cached_bss` 1 KB 缓存中转 MiniLZO（`-marm -O3`）、SVC 原位快路径（`LL_SWI_ENABLE_IRQ`/`GET_CONTEXT`/`SET_CONTEXT`/`RESTORE_CONTEXT`/`SWI 0`）、无 10× 降频陷阱的 `MTD_Task`/`waitIRQ`、启动时钟竞态修复与 ST7586S 单窗口双缓冲乒乓异步 DMA。
+  - `System` 新增零 SWI 堆解锁快路径 `vTaskResumeAllFast()`（~99.9%+ `malloc`/`free` 零 SVC 开销）；直接从源码裁剪重编紧凑 Thumb `-Os` `giac_cas`（裁除 9 个非计算器模块并断链 `libgmp.libcpp`）与全 ARM `-O2` `tommath_hp39`（119 `.c` 提升至 Tier 2），对 `SysIRQ`/FreeRTOS/`newlib_stub`/`CalcPretty`/`CalcEngine::evalRpnAt`（含通用方程自适应 Marching Squares）启用 ARM `-O2`，启用 `--stub-group-size=65536` 本地跳板与首 16 KB 钉住聚类（opt37 的 `ExistOS.sys` 约 **`3.45 MiB` (`3,619,644 B`)**，保留 **`~244.1 KiB`** 片上连续动态堆）。
+- **全链路存储与刷写保护**：
+  - 修复 NAND/GPMI/ECC/Dhara 三层错误屏蔽与 DMA 同步问题；固件写入逐页回读比对，引导元数据先写备份再写主副本，并传播刷盘失败至 FatFs / USB MSC；
+  - 默认 Bootloader 将 EDB 卷锁定为只读 `RO=1`，只有开机持续按住 `F3` 进入 `USB EDB Maintenance` 才解锁 `RO=0`；
+  - 配置使用 `/existos_config.json` 与 `/existos_config.bak` 双槽交替保存，启动自动回退最新有效副本，并支持 OOM 安全降级与无堆 `UI_CrashScreen()`。
+- **低电自适应 DVFS、欠压保护与 RTC 关机保时**：开机引导（FTL + ST7586S 8× 电荷泵上电 + System 初始化）全程运行在安全中频（`DIV_CPU >= 2`，216/144 MHz），按实测电池电压分三档平滑调节频压（`432 MHz / 1475 mV`、`288 MHz / 1375 mV`、`144 MHz / 1300 mV`，带迟滞与 `+25 mV/100 µs` 步进升压）；`VDDD`/`VDDIO`/`VDDA`/`BATT` 欠压中断触发即时 `<2 µs` 降频（`DIV_CPU 2→3→4`）、无锁事件序列号防丢、5 s 冷却恢复与深度低电安全 `FTL_Sync()` 关机，修复纯电池 LRADC 采样冻结与 USB 5V 热拔出 DC-DC 切换；引导只释放 RTC 复位，不写秒数。开机和关机按 50 ms 上限等待读写同步，超时不覆盖待写寄存器；未报告 32.768 kHz 晶振时保留原时钟源。寄存器模型已通过，电池在位关机保时仍待真机验证；完全断电可能丢失时间。
+- **USB 充电安全隔离**：根 `CMakeLists.txt` 默认设置 `EXISTOS_ENABLE_USB_CHARGING=OFF`（`CONFIG_ENABLE_USB_CHARGING=0`），防止用户装入不可充碱性电池时意外触发充电；硬/软件保护及 VBUS 检测逻辑完整保留。
 
-请先克隆本仓库到本地：
-```bash
-git clone https://github.com/ExistOS-Team/ExistOS-For-HP39GII.git # https
-git clone git@github.com:ExistOS-Team/ExistOS-For-HP39GII.git # ssh
+---
+
+## 3. 仓库目录结构
+
+已清理所有失效链接库、冗余压缩包与废弃 UI 代码，仓库自包含、无需额外拉取子模块：
+
+```text
+ExistOS-For-HP39GII/
+├── .github/workflows/build.yml   # GitHub Actions 自动编译与 Release 发布工作流
+├── CMakeLists.txt                # 根构建入口（含 EXISTOS_ENABLE_USB_CHARGING 开关）
+├── toolchain.cmake               # arm-none-eabi 交叉工具链配置
+├── 99-hp39gii.rules              # Linux udev 设备权限规则（066f:3770 / 03f0:d507 / cafe:*）
+├── llapi_code.h                  # OSLoader <-> System 软中断 ABI 定义
+├── RELEASE_NOTES.md                   # v3.0 中/英文更新说明与快速上手（同步附于 GitHub Release）
+├── USER_GUIDE.md / USER_GUIDE_en.md   # 中/英文完整按键与操作手册（同步附于 GitHub Release）
+├── RELEASE_CANDIDATE.md               # 当前版本、SHA-256 校验与实机验收状态
+├── HANDOFF.md / HARDENING_GUIDE.md / WORKFLOW_BENCHMARK.md
+├── examples/python/                   # MicroPython 示例脚本（hello.py / scale.py / fit.py）
+├── tests/                             # 宿主机 ASan/UBSan/LSan 回归与 ARM926 模拟测试套件
+├── OSLoader/                     # 引导加载器与微内核（运行于 512 KB 物理 SRAM）
+│   ├── boot/core/                # 纯汇编启动/向量 (boot_asm.S) 与启动管理
+│   ├── boot/services/            # 异步 LLAPI/MTD/FTL/显示/按键/USB/VM 服务
+│   ├── drivers/                  # STMP3770 LCDIF、GPIO 矩阵键盘、GPMI NAND、电源/时钟/RTC/USB
+│   ├── HAL/                      # 硬件抽象层、Dhara FTL、MTD 回读校验
+│   ├── VmMgr/                    # ARM926EJ-S MMU、VIVT Cache 一致性、MiniLZO ZRAM、TLSF
+│   └── LowLevelAPI/              # SWI / Fast-SWI 分发与用户空间指针合法性校验
+├── System/                       # 操作系统与用户应用（运行于 0x02000000 虚拟空间）
+│   ├── core/                     # 纯汇编中断入口 (sys_startup.S)、main、VROMLoader、双槽配置
+│   ├── applications/user/calc/   # 原生现代灰阶 Calc / Plotter / Pretty-Print / Catalog / CasStubs
+│   ├── applications/user/surface/ # 3D Plot
+│   ├── applications/user/python/  # MicroPython UI
+│   ├── third_party/micropython/   # v1.28.0 embed, MIT
+│   ├── graphics/                  # 4bpp UI, ASCII
+│   ├── filesystem/               # FatFs R0.14b + POSIX 包装（littlefs 保留参考未启用）
+│   ├── crush/                    # 崩溃捕获与零堆蓝屏诊断 (CrashLog)
+│   └── emu48/, gb/, applications/system/clockman.c  # 上游未启用实验模块（保持禁用）
+├── Script/                       # 链接脚本 (ldr_ld.script, sys_ld.script) 与 elftosb 引导描述
+├── Libs/                         # Giac/LibTomMath 编译源码 (Libs/src/khicas, libtommath-0.39) 与 GMP 头文件 (Libs/src/gmp/include)
+├── tools/                        # 宿主机刷写与打包工具（均已内置源码，不再依赖外部子模块）
+│   ├── edb-unix/                 # 已加固版 Linux EDB 源码（GPL-3.0）
+│   ├── sbtools/                  # elftosb / sbloader / sbtoelf（支持现代 Crypto++ 与多设备防误刷）
+│   ├── sys_signer/               # ExistOS.sys 符号表签名器
+│   └── edb.exe, sysigner.exe, sbtools_win/  # 上游保留的 Windows 二进制工具
+└── Image/                        # 安装/USB/硬件实验参考截图
 ```
-然后进入目录：
+
+---
+
+## 4. 下载、首次安装与升级刷机
+
+### 4.1 刷机安全须知
+
+1. **OSLoader 与 System 须配套升级**：本版本在 `OSLoader` 中升级了 VM 分池布局与 `LL_SWI_DISPLAY_FLUSH_4BPP` / `LL_SWI_DISPLAY_SET_CONTRAST` / `LL_SWI_PWR_RESET` 等底层接口。**首次安装或从旧版 ExistOS 升级时，必须先刷入本版 `OSLoader.sb`，再刷入配套的 `ExistOS.sys`**。
+2. **仅使用推荐刷机工具**：Linux 下请使用本仓库编译出的 `tools/edb` 与 `tools/sbtools/sbloader`（已修复擦写越界、未校验返回值直接重启等致命 Bug）。
+3. **默认只读保护**：新版 `OSLoader` 正常开机时 EDB 卷为只读（`RO=1`），必须开机按住 **`F3`** 进入 `USB EDB Maintenance`（`RO=0`）后才允许写 Flash。
+
+---
+
+### 4.2 从 HP 原厂固件首次安装（Linux / Windows）
+
+1. 从本仓库 [Releases](../../releases) 下载最新 `v3.0` 发布的 `OSLoader.sb`、`ExistOS.sys` 以及随附的 `RELEASE_NOTES.md` / `USER_GUIDE.md`（Linux 用户可一并下载/编译 `sbloader` 和 `edb`；Windows 用户可使用仓库内 `tools/sbtools_win/sb_loader.exe` 与 `tools/edb.exe`，或配合 [ExistOS Updater v2](https://github.com/ExistOS-Team/ExistOS_Updater_v2/releases)）。
+2. **进入芯片内置 HID 恢复模式**：
+   - 取出计算器全部电池使其完全断电；
+   - **按住 `ON/C` 键不放**，插入 USB 数据线连接电脑，随后松开 `ON/C`；
+   - 电脑应识别到 USB HID 设备 **`066f:3770`**（Windows 设备管理器中显示为“USB 输入设备”）。
+   
+   ![HID Recovery Mode](Image/0.png)
+
+3. **将 `OSLoader.sb` 临时载入 RAM**：
+   - **按住计算器 `F3` 键不放**，同时在电脑执行：
+     ```bash
+     ./tools/sbtools/sbloader OSLoader.sb -d
+     ```
+     （Windows：`sb_loader.exe -f OSLoader.sb`）
+   - 保持按住 `F3`，直到计算器屏幕亮起并显示 **`USB EDB Maintenance`** 后松开；此时系统会枚举出一个 128 KiB 的可写维护卷（Linux 可用 `lsblk -dn -o NAME,VENDOR,MODEL,SIZE,RO,TRAN` 确认 `RO=0`）。
+4. **刷入永久引导与主系统**：
+   ```bash
+   # 第一步：按住 F3 执行，刷写 OSLoader.sb 到引导区（页地址 1408，标记 boot 并重启）
+   ./tools/edb -r -s -f OSLoader.sb 1408 b
+   ```
+   > 刷完 `OSLoader.sb` 后计算器会自动重启，请**继续按住 `F3`** 直到屏幕再次出现 **`USB EDB Maintenance`**（`RO=0`），再执行第二步：
+   ```bash
+   # 第二步：刷写 ExistOS.sys 主系统（页地址 1984）并自动重启
+   ./tools/edb -r -s -f ExistOS.sys 1984
+   ```
+5. **首次开机格式化数据区**：
+   - 首次从空白/原厂数据区进入桌面时，系统提示检测不到 FatFs 文件系统，按 **`F2`** 执行格式化即可进入桌面（已有数据的设备可按 `Enter` 重试挂载或 `F6` 跳过）。
+
+---
+
+### 4.3 已有 ExistOS 升级刷写
+
+- **如果已刷过本分支同代 `OSLoader` 且仅更新 `ExistOS.sys`**：
+  1. 按住 **`F3`** 同时按 **`ON + F6`** 重启，保持按住 `F3` 直到屏幕显示 `USB EDB Maintenance`（确认 `RO=0`）。
+  2. 执行：
+     ```bash
+     ./tools/edb -r -s -f ExistOS.sys 1984
+     ```
+     约 4 秒完成写入并逐页回读校验，随后自动重启进入新系统。
+- **若同时更新了 `OSLoader`**：按 4.2 第 4 步先刷 `OSLoader.sb`（保持按住 `F3` 等待重枚举），再刷 `ExistOS.sys`。
+
+---
+
+### 4.4 访问内部存储（USB 大容量存储模式）
+
+1. 关机或按 **`ON + F6`** 重启时，**按住 `F2` 键不放**直到屏幕出现 **`USB MSC Mode`**。
+
+   ![USB MSC Mode](Image/38.png)
+
+2. 连接电脑后会挂载出约 80 MB 的 FAT32 U 盘，可备份历史和变量各自的 `.txt`、`.bak` 快照，管理 `/existos_config.json`，或拷入文本文件供 `Files` / `Term` 查看。
+3. **安全退出**：请务必先在电脑系统里点击**“安全弹出/卸载磁盘”**，等待主机卸载完成后再按计算器 **`VIEWS`** 键；固件会等待在途读写结束并将 FTL 元数据完整刷盘后退出。
+
+![MSC Drive](Image/39.png)
+![MSC Size](Image/40.png)
+
+[MicroPython 传输与运行示例](USER_GUIDE.md#python)
+
+---
+
+### 4.5 救砖与刷回 HP 原厂系统
+
+- **硬件 ROM 恢复**：拔掉电池 → 按住 `ON/C` 插 USB → 用 `sbloader OSLoader.sb -d` 从硬件 ROM 启动。
+- **刷回 HP 39gII 原厂固件**：
+  1. 在系统任意界面或启动时按 **`ON + F5`** 进入 `Maintenance Menu`。
+  2. 按 **`F2`**（`Erase All Flash`）并二次确认擦除全片 Flash（注意：此操作不可撤销，会清除所有用户数据）。
+  3. 待屏幕提示擦除完成后重启，即可在 Windows 下使用 HP 官方刷机工具刷回原厂系统。
+
+---
+
+## 5. 操作指南与快捷键速查
+
+主菜单 **`F1: Apps`** 6 格布局：上排 **Calc / Files / Term**，下排 **3D Plot / Python / Set**。
+
+| 快捷键 / 路径 | 用途 |
+| :--- | :--- |
+| `HOME` / `APPS` | 回主菜单 / 直达 Calc（Calc 内 `VIEWS` 切 6 大视图不导入草稿） |
+| `HOME → 2` / `HOME → 3` | 直达 **MicroPython** / **3D Plot** |
+| `F1`–`F6`（桌面） | 顶层切换 `Apps` / `Files` / `Term` / `Sys` / `Set` / `Info` |
+| `F3`（Calc `F<>D`） / `SHIFT + F2` | 临时切换最新结果分数/小数（含实数矩阵与列表，不改 `ans`）/ Calc 与 SYMB 括号配对跳转 |
+| `SHIFT + 4` / `SHIFT + 7` | 5×5 矩阵目录 (`M1..M9`) / 24 项列表与统计目录 (`L1..L9`，`NUM` 进统计与箱线图) |
+| `SYMB` / `PLOT` / `NUM` | 四曲线绘图三位一体（`PLOT` 内 `0`/`6` 定点、`5` 实时斜率、`9` 定积分、`MATH` 9 项分析） |
+| `SHIFT + ON` / `ON + [+]/[-]` | 保存配置/历史/变量并安全关机 / 实时调节 LCD 对比度 |
+| 开机按住 `F2` / `F3` | `USB MSC` 数据盘（拷 `.py` 或备份） / `USB EDB` 可写刷机模式（`RO=0`） |
+
+完整按键表、示例与限制请见 **[完整使用手册 (`USER_GUIDE.md`)](USER_GUIDE.md)**：
+[五分钟上手](USER_GUIDE.md#quick-start) · [全局与开机键](USER_GUIDE.md#keys) · [主菜单与 3D Plot](USER_GUIDE.md#launcher) · [Calc / 矩阵列表 / 统计 / 2D 绘图](USER_GUIDE.md#calc) · [MicroPython](USER_GUIDE.md#python) · [精度、上限与存档恢复](USER_GUIDE.md#limits)
+
+---
+
+## 6. 从源码编译（Linux / Windows）
+
+### 6.1 安装交叉工具链与宿主机依赖
+
+- **推荐发布基线交叉编译器**：`gcc-arm-none-eabi` **10.3-2021.10**（默认发布基线，Giac 与 LibTomMath 自 Phase 6 起均从源码编译；[ARM 官方 Linux 下载](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2) · [Windows 下载](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-win32.exe?rev=29bb46cfa0434fbda93abb33c1d480e6&hash=B2C5AAE07841929A0D0BF460896D6E52)）。
+  - 本分支亦已完成 **GCC 14.2.1** 四组构建及镜像校验兼容验证（详见 [HARDENING_GUIDE.md](./HARDENING_GUIDE.md)）。
+- **Linux (Debian / Ubuntu) 宿主机编译依赖**：
+  ```bash
+  sudo apt-get update
+  sudo apt-get install -y build-essential cmake make pkg-config libcrypto++-dev libusb-1.0-0-dev
+  ```
+- **Windows 编译依赖**：安装 `gcc-arm-none-eabi 10.3` 与 [Ninja](https://github.com/ninja-build/ninja/releases) 并加入 `PATH`（Windows 下 `tools/` 已包含预编译 `.exe`）。
+
+### 6.2 配置 udev 规则（Linux）
+
 ```bash
+sudo cp 99-hp39gii.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+规则同时覆盖 STMP3770 HID 恢复模式（`066f:3770`）、原厂模式（`03f0:d507`）与 ExistOS USB CDC/MSC/EDB 模式（`cafe:*`），并屏蔽 ModemManager / MTP 误探测。
+
+### 6.3 编译宿主机工具与固件
+
+```bash
+git clone https://github.com/1538zhangziye/ExistOS-For-HP39GII.git
 cd ExistOS-For-HP39GII
+
+# 1. 编译 Linux 宿主机工具（已全部内置源码，无需 submodule）
+make -C tools/sbtools -j"$(nproc)" && make -C tools/sbtools clean
+cmake -S tools/sys_signer -B /tmp/sys_signer_build && cmake --build /tmp/sys_signer_build -j"$(nproc)"
+cp /tmp/sys_signer_build/sysigner tools/sysigner && rm -rf /tmp/sys_signer_build
+cmake -S tools/edb-unix -B /tmp/edb_build && cmake --build /tmp/edb_build -j"$(nproc)"
+cp /tmp/edb_build/edb tools/edb && rm -rf /tmp/edb_build
+
+# 2. 加入 GCC 10.3.1 到 PATH 并编译固件（默认关闭 USB 充电）
+export PATH="/path/to/gcc-arm-none-eabi-10.3-2021.10/bin:$PATH"
+cmake -S . -B build -DEXISTOS_ENABLE_USB_CHARGING=OFF
+cmake --build build -j"$(nproc)"
 ```
-以下步骤默认假设您已位于本项目根目录。
 
-请注意：
-- `gcc-arm-none-eabi` v10.3 测试通过，从[此处](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2)可获取适用 Linux 的二进制文件
-  - 使用其它版本可能导致 OSLoader 编译后无法运行
+> 若使用独立目录存放 `libcrypto++`/`libusb`（不污染系统路径），可通过 `PKG_CONFIG_PATH` 或向 `make -C tools/sbtools` 传入 `CRYPTOPP_*` / `LIBUSB_*` 变量完成编译。
 
-|系统|安装|
-|----|----|
-|Windows|从[这里](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-win32.exe?rev=29bb46cfa0434fbda93abb33c1d480e6&hash=B2C5AAE07841929A0D0BF460896D6E52)下载安装 `gcc-arm-none-eabi`|
-| |请勿忘记添加 PATH|
-|Debian|`apt-get install gcc-arm-none-eabi`|
-|Ubuntu|`apt-get install gcc-arm-none-eabi`|
-|Arch Linux|`pacman -Syu arm-none-eabi-gcc`|
-|其它|查阅是否有提供二进制包，或者从[源码](https://developer.arm.com/tools-and-software/open-source-software/developer-tools/gnu-toolchain/downloads)编译|
-| | 上方链接系新版本，[旧版本（v10.3）见此](https://developer.arm.com/downloads/-/gnu-rm#panel1a)|
+Windows 下构建固件示例：
+```powershell
+cmake -S . -B build -G Ninja -DEXISTOS_ENABLE_USB_CHARGING=OFF
+cmake --build build
+```
 
-添加 udev 规则：
-|系统|安装|
-|----|----|
-|Windows|不需要执行此步骤|
-|Linux（大多数发行版）|`sudo cp 99-hp39gii.rules /etc/udev/rules.d/`|
-||然后重启 `udev` 以载入规则：|
-||`sudo service udev restart`|
-||如果上面的命令不起作用：|
-||`sudo udevadm control --reload-rules`|
-||`sudo udevadm trigger`|
-|其它使用 udev 的系统|拷贝项目下的 `99-hp39gii.rules` 到 udev 规则目录，随后重启 udev|
+### 6.4 构建校验与遥测调试
 
-安装编译器：
-|系统|安装|
-|----|----|
-|Windows|下载 [Ninja](https://github.com/ninja-build/ninja/releases)，解压，然后将解压目录添加到 PATH 中|
-|Debian|`apt-get install cmake make`|
-|Ubuntu|`apt-get install cmake make`|
-|Arch Linux|`pacman -Syu cmake make`|
-
-安装依赖库：
-|系统|安装|
-|----|----|
-|Windows|已经预先编译好，无需安装|
-|Debian|`apt-get install libcrypto++-dev libusb-1.0-0-dev`|
-|Ubuntu|`apt-get install libcrypto++6 libcrypto++-dev libusb-1.0.0-dev`|
-|Arch Linux|`pacman -Syu libusb crypto++`|
-|其它|安装 libusb 1.0，[libcrypto++](https://cryptopp.com/wiki/Linux#Distribution_Package)，随后用 `pkg-config` 检查是否已经正确应用|
-
-_Tips：`pkg-config` 会根据 `/usr/lib/pkgconfig/` 中存放的 `*.pc`文件定位库位置，如果您手动添加依赖库，请修改`CMakeLists.txt` 更正依赖库路径。_
-
-编译 sbtool：
-|系统|安装|
-|----|----|
-|Windows|已经预先编译好，在 `tools` 目录下|
-|Linux|`cd tools/sbtools/ && make`|
-||`cp sb_loader ../`|
-||`cp elftosb ../`|
-||`cd ../../`|
-||`cd Libs/src/micropython-master/ports/eoslib/ && make`|
-||`cd ../../../../../`|
-
-编译 EDB：
-|系统|安装|
-|----|----|
-|Windows|已经预先编译好，在 `tools` 目录下|
-|Linux|`cd tools/`|
-||`git clone https://github.com/ExistOS-Team/edb-unix.git`|
-||`cd edb-unix/`|
-||`mkdir build`|
-||`cmake -B build/`|
-||`cmake --build build/`|
-||`cp build/edb ../`|
-||`cd ../../`|
-
-编译 sys_signer:
-|系统|安装|
-|----|----|
-|Windows|Binary executable in `tools/`|
-|Linux|`cd tools/sys_signer/`|
-||`mkdir build`|
-||`cmake -B build/`|
-||`cmake --build build/`|
-||`cp build/sys_signer ../`
-||`cd ../../`|
-
-### 编译系统
-
-新建一个文件夹用于存放编译的二进制文件和缓存：
+按上述命令重建当前 opt38 候选，GCC 10.3.1 参考构建产物位于 `build/OSLoader/OSLoader.sb`（`101,008 B`）与 `build/System/ExistOS.sys`（`3,621,724 B`；已验收的 opt37 为 `3,619,644 B`），可用下列命令核验固件完整性：
 
 ```bash
-mkdir build
-cd build
+./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
+arm-none-eabi-nm -S build/System/sys.elf | grep -E " (__HEAP_START|g_ui_framebuffer|g_cas_stack|hp39_mpy_run|RunNativeCalc|IRQ_ISR|SWI_ISR|vTaskResumeAllFast)$"
+arm-none-eabi-objdump -d build/System/sys.elf | grep -A 12 "<_ZN4giac12giac_yyparseEPv>:"
 ```
+- 预期输出：`sbtoelf` 校验全部 `Ok`；`__HEAP_START = 0x02016FA0`（`336 KB` 逻辑 RAM 内片上连续动态堆 `~244.1 KiB`）；`IRQ_ISR`/`SWI_ISR`/`vTaskResumeAllFast` 为偶数 ARM 地址；`giac_yyparse` 含 `movs r3, #200`。
+- 若需实时查看 OSLoader 任务水位、ZRAM 压缩率与 NAND ECC 统计，可通过 USB CDC 串口（`14400 bps`，Linux 下用 `TCSETS2` 置 `BOTHER 14400` 并开启 `DTR=1, RTS=0`）连接 `/dev/ttyACM0`。
 
-准备编译：  
-|系统|安装|备注|
-|----|----|----|
-|Windows|`cmake .. -G Ninja`|指定了 Ninja 作为编译器|
-|Linux|`cmake ..`||
+---
 
-编译：  
-|系统|安装|
-|----|----|
-|Windows|`ninja`|
-|Linux|`make`|
+## 7. 实验性功能与范围说明
 
-### 固件安装
+- **USB NiMH 电池充电（默认编译关闭）**：通过 SoC 内部升降压电路输出约 1.4V 充电；**严禁在装有不可充碱性电池时启用**，否则存在漏液、过热与危险。本版本已内置 VBUS、故障检测与 `STOP_ILIMIT` 保护代码并默认通过 `-DEXISTOS_ENABLE_USB_CHARGING=OFF` 关闭及隐藏开关；仅当确认只使用 1.2V NiMH 充电电池并愿自行承担硬件测试风险时，方可通过 `-DEXISTOS_ENABLE_USB_CHARGING=ON` 重新编译启用（历史测试图表见 `Image/41.png`–`43.png`）。
 
-#### OSLoader（RAM）
+  ![Charging Test](Image/41.png)
 
-注意：HP39GII 的相关驱动程序请自行安装。
+- **Windows 模拟器**：可使用上游 [ExistOS Emulator](https://github.com/ExistOS-Team/ExistOS-Emulator/releases/tag/Latest)（`Image/46.png`）体验，但注意底层硬件特性与新版 `OSLoader` 行为以真机为准。
+- **未启用模块**：`System/emu48`、`System/gb`、`System/applications/system/clockman.c`、`System/filesystem/littlefs` 保持原样禁用未编译，未纳入本次重构范围。
 
-提示：已安装 ExistOS 的计算器不需要执行此步骤，除非，刷坏了……
+---
 
-OSLoader 是引导程序，用于加载 ExistOS 并提供底层 API 和虚拟内存相关功能，使用下面的命令刷入 OSLoader（需要计算器处在刷写模式）。
+## 8. 开源协议与致谢
 
-要刷写 OSLoader，需要先将计算器完全断电（卸下所有电池），按住 `ON/C` 键不放，之后插入 USB 数据线。
+本项目严格遵循 **[GNU General Public License v3.0](./LICENSE)** 开源发布。
 
-Windows 系统下可以查看设备管理器是否出现一个名为 “USB 输入设备” 且 ID 为 066F:3770 的 USB HID 设备
-
-![USBID](Image/0.png)
-
-|系统|安装|
-|----|----|
-|Windows|`ninja sb_flash`|
-|Linux|`make sb_flash`|
-
-#### OSLoader
-
-|系统|安装|
-|----|----|
-|Windows|`ninja edb_flash_loader`|
-|Linux|`make edb_flash_loader`|
-
-刷入 OSLoader 后计算器会自动重启，此时已刷入新的 OSLoader。
-
-#### ExistOS
-
-|系统|安装|
-|----|----|
-|Windows|`ninja edb_flash_sys`|
-|Linux|`make edb_flash_sys`|
-
-刷入 ExistOS 后计算器会自动重启，此时已刷入新的系统并可以使用。
-
-## 模拟器使用
-
-可以通过 Windows 平台上的 ExistOS Emulator 模拟器体验系统。
-
-![Emulator](Image/46.png)
-
-模拟器下载地址：https://github.com/ExistOS-Team/ExistOS-Emulator/releases/tag/Latest
-
-### 模拟器文件传输
-
-在模拟器进入系统主界面后直接将 PC 上的文件拖入模拟器窗口后即可完成文件发送。
-
-### 模拟器系统更新
-
-直接替换 ExistOS.sys。
-
-## 固件基本使用
-
-### 初次使用
-
-系统编译和安装完成后，第一次开机将会见到如下系统界面，提示将 Flash 的数据区格式化为 FAT16 格式的文件系统，`ENTER` 点击 OK 开始格式化，大约耗时半分钟。
-
-![Sys1](Image/2.png)
-
-出现以下界面后表示 Flash 数据区已经格式化完毕，点击 OK 进入系统主界面。
-
-![Sys1](Image/3.png)
-
-目前系统预置应用如下，KhiCAS 用于进行代数计算，Emu48 目前为实验应用，用于模拟 hp39g/48g 系计算器系统（目前实现了对 39g 的基本模拟），将固件文件放入计算器后即可启动，[←][→][↑][↓]键选择，[ENTER]键确定，F1~F3 切换选项卡。
-
-![Sys1](Image/4.png)
-
-Files 选项卡为当前文件浏览器，可以浏览目录、打开 jpg 格式图片、播放 mjpeg 编码 avi 格式视频以及执行.exp 格式的 Exist APP 应用，目前暂未实现其它文件管理功能。
-
-![Sys1](Image/4-1.png)
-
-Status 选项卡用于显示当前系统状态，以及相关的参数设定。
-
-![Sys1](Image/5.png)
-
-![Sys1](Image/5-1.png)
-
-### 系统快捷键
-
-以下快捷键在任何界面均可起作用（包括系统崩溃时）
-
-```
-  ON + F5 清除资料，格式化，重启菜单
-  ON + [+] 增加屏幕对比度
-  ON + [-] 减少屏幕对比度
-```
-
-### 内部存储的访问
-
-在系统开机前（或按下 `ON/C` 开机之后立即）按住 `F2` 键不放，会出现如下界面：
-
-![Sys1](Image/38.png)
-
-屏幕出现 USB MSC Mode 字符后使用 USB 线缆接入计算机即可访问存储空间，此时电脑上会出现一个约 80MB 的 U 盘，System 为系统资源（字体、图片之类，目前暂不使用），xcas 文件夹存放 KhiCAS 的用户脚本、会话(历史记录)等资料。操作完文件后务必使用安全弹出防止文件损坏，安全弹出时计算器会对写入 Flash 内容进行同步和整理，可能会出现短暂的卡顿，请耐心等待。
-
-![Sys1](Image/39.png)
-
-![Sys1](Image/40.png)
-
-### KhiCAS 的基本使用
-
-主界面 Application 选项卡中按下 `↓` 键选中 `KhiCAS` 应用，按下 `Enter` 键启动应用。第一次启动时会弹出提示选择使用 Xcas 语法模式 `F1` 还是 Python 语法模式 `F6`。
-
-![Sys1](Image/6.png)
-
-设定完成后当前状态会显示在下边的状态栏，其中第一项为当前时间，第二项为语法模式（Xcas 或 Python），第三项弧度或角度制，第四项为当前会话文件名。
-
-使用 time(hh,mm) 命令设置时间(24 时计时)，例如 time(11,45) 表示设置时间为 11:45
-
-![Sys1](Image/7.png)
-
-初始化完成后便可以进行一些相关的计算。
-
-[ON/C]清除历史记录。
-
-[SHIFT]+[ON/C]保存会话并退出。
-
-#### 基本计算
-
-在 KhiCAS 中可以输入一般的表达式进行计算，支持大整数计算，但对于小数仅支持单精度浮点。
-
-![Sys1](Image/8.png)
-
-对于输入的表达式（或 `↑` `↓` 键选择的历史记录）可以按下 View 键 `F3` 后将其转化为自然输入模式进行编辑。
-
-![Sys1](Image/9.png)
-
-![Sys1](Image/10.png)
-
-使用 `F1` 和 `F2` 键可以调出可能常用的指令菜单。
-
-![Sys1](Image/11.png)
-
-![Sys1](Image/12.png)
-
-`cmds` 菜单 (`F4`) 里用二级目录的方式列出了 KhiCAS 中的全部命令（包括代数、复数、多项式、概率、绘图等命令），可以在其中搜寻需要的指令，选中对应的指令后 `input` 键输入到主界面，或按下 `help` 查看指令帮助，`ex1`、`ex2` 键输入自带的示例。
-
-![Sys1](Image/13.png)
-
-![Sys1](Image/14.png)
-
-#### 示例 1: 绘图
-
-使用 `plot` 命令可以对基本函数进行绘图，绘图界面 `↑` `↓` `←` `→` 键移动画布，`+` `-` 键缩放，`*` 键自动缩放铺满屏幕，`/` 键自动缩放让 x y 坐标刻度等距。
-
-```
-  plot(表达式, x)
-  plot(表达式, x=[起点...终点], xstep=步进)
-```
-
-![Sys1](Image/15.png)
-![Sys1](Image/16.png)
-
-`plotpolar` 命令则在极坐标系下绘图
-
-![Sys1](Image/17.png)
-
-![Sys1](Image/18.png)
-
-`plotfield` 绘制矢量场
-
-![Sys1](Image/19.png)
-
-![Sys1](Image/22.png)
-
-![Sys1](Image/20.png)
-
-![Sys1](Image/21.png)
-
-#### 示例 2: 不定积分
-
-![Sys1](Image/23.png)
-
-![Sys1](Image/24.png)
-
-![Sys1](Image/25.png)
-
-![Sys1](Image/26.png)
-
-#### 示例 3: 定积分
-
-![Sys1](Image/36.png)
-
-![Sys1](Image/37.png)
-
-#### 示例 4: 编程绘制 Logistic 方程映射 Feigenbaum 分岔图
-
-在 KhiCAS 中有两种语法工作模式 Xcas 和 Python，并提供了脚本执行功能，因此可以通过编程的方式定义新函数，这里使用 Python 语法来实现绘制如下的分岔图。
-
-![Sys1](Image/27.png)
-
-在主界面中按下 File 键 (`F6`)，选择第六项打开脚本编辑器。
-
-![Sys1](Image/28.png)
-
-脚本编辑器中，左上角显示当前时间，语法模式，文件名，当前编辑行号/总行数。
-`F1`~`F3`中存储了一些如符号判断、循环体、函数定义等的快捷命令
-
-![Sys1](Image/29.png)
-
-这里使用的脚本如下，首先先定义了两个全局向量 `r` 和 `p` ，函数 `f` 迭代的结果会存储在这两个向量中，最后在外部能够调用 KhiCAS 的 `point(r,p)` 命令进行绘图。
-
-```python
-r = []
-p = []
-def f():
-  for u in range(0, 40):
-    x = 0.132456
-    for n in range(1,50):
-      x1 = (u/10)*x*(1-x)
-      x = x1
-      if n > 25:
-        r.append(u/100)
-        p.append(x)
-  return
-```
-
-编辑完成后使用 File 菜单里的 Check syntax 选项可以对脚本进行检查和编译，结果会输出到主控制台上。
-
-![Sys1](Image/30.png)
-
-如下图为脚本有符号错误时编译的结果，会具体提示所在行号（或者是在 Xcas 模式下编译 Python 脚本也会出现错误）
-
-![Sys1](Image/31.png)
-
-编译成功的结果如下图。
-
-![Sys1](Image/32.png)
-
-随后调用脚本中的函数名执行上面所写的函数，执行完后再调用 point 指令将迭代输出的散点绘制到画布上。
-
-![Sys1](Image/33.png)
-
-最终输出：
-
-![Sys1](Image/34.png)
-
-![Sys1](Image/35.png)
-
-## 实验性功能说明
-
-### 充电功能（未完全测试）
-
-目前固件支持通过控制 SoC 内部 DCDC 和线性稳压器从 USB 取电，降压到 1.4V 后输出给电池仓进行充电，因此使用该功能时务必使用可充电电池，以防发生危险。
-
-使用方法：接入 USB 线后切换到`Status`界面，滚动至最底部勾选`Enable Charge`后电池仓开始输出电流，查看上面显示信息可以看到核心温度上升至 50℃ 左右，这是因为充电相关的升降压电路是和 CPU 集成在同一芯片内。
-
-![Sys1](Image/41.png)
-
-以下是使用一节标称 400mAh 1.2V AAAA 电池测试充电时绘制的系统状况曲线（充电时间：6 小时）：
-
-![Sys1](Image/42.png)
-
-以下是使用一节标称 400mAh 1.2V AAAA 电池测试放电时绘制的系统状况曲线（放电时间：2 小时）：
-
-![Sys1](Image/43.png)
-
-### Emu48 39/48 Saturn 模拟器
-
-该功能可以通过运行 Saturn 虚拟机的方式运行 HP39/48 系列计算器的固件，目前仅完成了 hp 39g 固件的加载，退出和数据保存功能还未完成，且未进行相关优化，速度较慢。
-
-使用方法：将 HP 39g 计算器的固件 rom.g39 (1MB) 放置到计算器存储空间的根目录下，在系统应用主界面点击 Emu48 后即可使用，故载入速度较慢，请耐心等待。
-
-重启：`ON + F6`
-
-关机：`ON + F3`
-
-![Sys1](Image/44.png)
-
-![Sys1](Image/45.png)
-
-## 系统卸载并刷回原生系统
-
-刷入原生系统前需要将全片 Flash 擦除，否则使用原生刷机工具时会卡在格式化环节。
-
-Flash 全盘擦除方法：在刷入 OS Loader 后或 Exist OS 系统运行时，按下`ON`+`F5`界面进入数据清空界面，随后选择全盘格式化，请注意，全盘数据擦除操作不可撤销，当显示“Operation Finish.”后操作完成，Flash 数据将全部清除且不可恢复，此时重新上电计算器并在 Win7/XP 环境下使用原生刷机工具即可刷入。
-
-## 第三方 APP 开发
-
-ExistOS APP 开发见如下仓库：
-
-https://github.com/ExistOS-Team/ExistOS-App-demo
-
-## 代码提交规范
-
-**如果您想贡献代码，请遵守以下规范**
-
-1. 变量
-
-   - 变量采用小驼峰命名法命名。例如 `windowHeight`。
-   - 函数参数的命名与变量相同。
-   - 不应使用单个字符命名。临时变量，循环变量除外，允许使用 i，j，k 等。
-   - 可考虑在名称前加适当有意义的前缀，如 p 代表指针。
-   - 不得在一行内同时定义变量和指针，如 `char *p, q;`。
-
-2. 函数
-
-   - 函数采用下划线命名法命名。例如 `get_window_width`。
-   - 函数的命名应遵循动宾关系。
-   - 可考虑在名称前加适当有意义的前缀，如 is 代表返回值为 bool 类型。
-   - 短小的函数可以定义为 inline，函数的参数和返回值应尽量使用指针而非变量。
-   - 应尽量避免使用递归，而应考虑重构为循环。
-
-3. 常量，宏及硬件相关
-
-   - 常量及宏采用下划线分隔大写字母的方式命名。例如 `MAX_WIDTH`。
-
-4. 自定义类型
-
-   - 自定义类型采用下划线命名法命名（暂定）。
-   - 用 struct 定义非单例对象时，必须使用 typedef 语句先定义自定义类型。
-
-5. 运算符及其他符号
-
-   - 一元运算符应紧贴变量，如 `c++`，`*p`。
-   - 二元运算符两侧都应空格，如 `i == 1`，`a += 3`。例外：->运算符。
-   - 三元运算符同二元运算符，如 `isLeft ? 1 : 0`。
-   - 逗号后应空格。
-   - 在不易理解的地方应适当加注括号。
-
-6. 伪类
-
-   若确有面向对象的必要的，可以考虑用 `typedef struct` 实现伪类。
-
-   - 伪类采用大驼峰（帕斯卡）命名法命名。
-
-   - 伪类中保存属性，其命名与一般变量相同。
-
-   - 伪类的方法不保存在伪类中，而采用全局函数。方法采用下划线法命名。
-
-     - 一般方法命名为 `ClassName_method_name`，其第一个参数始终应为一个指向该类型对象的指针并命名为 `this`（即使不需要）。
-
-     - 静态方法命名为 `ClassName_static_method_name`。
-     - 命名为 `ClassName_initializer` 的一般方法应在伪类的对象定义后立即调用。
-
-7. 代码部分
-
-   7.1
-
-   ```c
-   if (a == 1) {                          // 关键字与括号间应空格，括号与花括号间应空格
-       // code here
-   }else{                                 // 采用Java风格
-       // code here
-   }
-   if (b == 1) return;                    // 块中只有一句代码时，可以不打花括号并不换行，空一格即可
-   ```
-
-   7.2
-
-   ```c
-   while (true)
-       ;                                  // 使用空循环时，应将分号换行并缩进
-   ```
-
-   7.3
-
-   ​ (a) 一般 for 循环的循环变量定义在 for 循环中：
-
-   ```c
-       for (int i = 0; i < l; i++) {
-           // code here
-       }
-   ```
-
-   ​ (b) 外部使用循环变量的情况，也应在此处赋初值：
-
-   ```c
-       int i;
-       for (i = 0; i < l; i++) {
-               // code here
-       }
-       return i;
-   ```
-
-   ​ (c) 非必要不得将 for 循环此三处中任意一处空出：`for ( ; ; )`，否则请使用 while 循环。
-
-   7.4 禁止在需要判断语句的地方进行赋值操作，如 `if (a = 1)，(a = 1) ? a : 0` 等。
-
-   7.5 非必要应尽量避免使用 goto 语句。
-
-   7.6 应多用 switch，少用 else if。switch 语句中，每一个 case 中都最好有一个 break/return 语句，多个 case 共用完全相同的一段代码时除外。使用 switch 穿越时应分外小心并最好加注注释。
-
-对于 VSCode 用户，可以使用 clang-format 扩展方便的格式化代码。
-
-## 贡献者
-
-<a href = "https://github.com/ExistOS-Team/ExistOS-For-HP39GII/graphs/contributors">
-  <img src = "https://contrib.rocks/image?repo=ExistOS-Team/ExistOS-For-HP39GII"/>
-</a>
-
-特别感谢：
-- [parisseb](https://github.com/parisseb)
-
-## 许可协议
-
-[GPL-3.0](./LICENSE)
+### 致谢
+- **上游社区**：[ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) 全体贡献者
+- **核心开源组件**：[Giac / Xcas](http://www-fourier.ujf-grenoble.fr/~parisse/giac.html)（感谢 [parisseb](https://github.com/parisseb)）、[MicroPython 1.28.0](https://micropython.org/)（[MIT License](System/third_party/micropython/vendor/LICENSE)）、[FreeRTOS](https://github.com/FreeRTOS/FreeRTOS)、[TinyUSB](https://github.com/hathach/tinyusb)、[FatFs](http://elm-chan.org/fsw/ff/00index_e.html)、[dhara](https://github.com/dlbeer/dhara)、[MiniLZO](https://www.oberhumer.com/opensource/lzo/)、[TLSF](http://www.gii.upv.es/tlsf/)、[GMP](https://gmplib.org/)、[LibTomMath](https://github.com/libtom/libtommath)、[edb-unix](https://github.com/ExistOS-Team/edb-unix)（[yuuki410](https://github.com/yuuki410)）
+- **AI 协同重构声明**：本社区加固与现代 CAS 重构版本由 **Gemini + GPT** 协同完成深度代码审计、架构改造、单元测试与真机验收记录整理。

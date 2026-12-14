@@ -1,11 +1,17 @@
 #pragma once
 
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "UI_Config.h"
-#include "UI_Language.h"
 
 extern const unsigned char VGA_Ascii_5x8[];
-extern const unsigned char VGA_Ascii_6x12[];
+extern const unsigned char orp_Ascii_6x12[];
 extern const unsigned char VGA_Ascii_8x16[];
+extern "C" uint8_t *SystemGetSharedUiBuffer(void);
 
 #ifdef __cplusplus
 
@@ -19,1078 +25,1286 @@ typedef struct UI_Rect {
 class UI_Display {
 private:
     uint8_t *disp_buf;
-    int disp_w, disp_h;
-    void (*drawf)(uint8_t *buf, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1);
-    inline void buf_set(uint32_t x, uint32_t y, uint8_t c) {
-        if (disp_buf) {
-            if ((x < this->disp_w) && (y < this->disp_h))
-                this->disp_buf[x + y * this->disp_w] = c;
+    bool owns_buf;
+    int disp_w, disp_h, disp_stride;
+    int batch_depth;
+    int dirty_x0, dirty_y0, dirty_x1, dirty_y1;
+    int clip_x0, clip_y0, clip_x1, clip_y1;
+    void (*drawf)(const uint8_t *buf, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1);
+
+    static inline uint8_t pack_pair(uint8_t c) {
+        uint8_t nib = (uint8_t)(c >> 4);
+        return (uint8_t)((nib << 4) | nib);
+    }
+
+    // newlib-nano on ARM926 copies and fills one byte at a time. Stay
+    // inside the framebuffer, peel to word alignment and leave both ends
+    // byte-exact. may_alias permits word views of the shared byte array.
+    typedef uint32_t PixelWord __attribute__((__may_alias__));
+    static void fillPacked(uint8_t *p, size_t n, uint8_t pair) {
+        if (n >= 16) {
+            while ((uintptr_t)p & 3U) { *p++ = pair; --n; }
+            const PixelWord colour = pair * UINT32_C(0x01010101);
+            while (n >= 16) {
+                PixelWord *q = reinterpret_cast<PixelWord *>(p);
+                q[0] = q[1] = q[2] = q[3] = colour;
+                p += 16;
+                n -= 16;
+            }
+        }
+        if (n) memset(p, pair, n);
+    }
+
+    inline void buf_set(int x, int y, uint8_t c) {
+        if (disp_buf != NULL &&
+            x >= clip_x0 && y >= clip_y0 &&
+            x <= clip_x1 && y <= clip_y1) {
+            uint8_t nib = (uint8_t)(c >> 4);
+            uint8_t &b = this->disp_buf[(x >> 1) + y * this->disp_stride];
+            if (x & 1) {
+                b = (uint8_t)((b & 0xF0U) | nib);
+            } else {
+                b = (uint8_t)((b & 0x0FU) | (nib << 4));
+            }
         }
     }
 
+    inline void hline_raw(int x0, int x1, int y, uint8_t c) {
+        if (disp_buf == NULL || y < clip_y0 || y > clip_y1) {
+            return;
+        }
+        if (x0 > x1) {
+            int t = x0; x0 = x1; x1 = t;
+        }
+        if (x1 < clip_x0 || x0 > clip_x1) {
+            return;
+        }
+        if (x0 < clip_x0) x0 = clip_x0;
+        if (x1 > clip_x1) x1 = clip_x1;
+        uint8_t *row = &disp_buf[y * disp_stride];
+        uint8_t nib = (uint8_t)(c >> 4);
+        if (x0 & 1) {
+            row[x0 >> 1] = (uint8_t)((row[x0 >> 1] & 0xF0U) | nib);
+            x0++;
+            if (x0 > x1) return;
+        }
+        if ((x1 & 1) == 0) {
+            row[x1 >> 1] = (uint8_t)((row[x1 >> 1] & 0x0FU) | (nib << 4));
+            x1--;
+            if (x0 > x1) return;
+        }
+        int b0 = x0 >> 1;
+        int b1 = x1 >> 1;
+        // Very short spans need at most a few stores. Do not call
+        // memset with a one-past pointer for an empty center.
+        const uint8_t pair = (uint8_t)((nib << 4) | nib);
+        if (b1-b0 < 4) {
+            while (b0<=b1) row[b0++]=pair;
+        } else fillPacked(&row[b0], (size_t)(b1-b0+1), pair);
+    }
+
+    // Share the clipping loop; avoid inlining it at every stroke in large
+    // math symbols and parentheses on the paged ARM image.
+    __attribute__((noinline))
+    void vline_raw(int x, int y0, int y1, uint8_t c) {
+        if (disp_buf == NULL || x < clip_x0 || x > clip_x1) {
+            return;
+        }
+        if (y0 > y1) {
+            int t = y0; y0 = y1; y1 = t;
+        }
+        if (y1 < clip_y0 || y0 > clip_y1) {
+            return;
+        }
+        if (y0 < clip_y0) y0 = clip_y0;
+        if (y1 > clip_y1) y1 = clip_y1;
+        if (y0>y1) return; // empty clip
+        uint8_t nib = (uint8_t)(c >> 4);
+        int bx = x >> 1;
+        uint8_t *p = &disp_buf[bx + y0 * disp_stride];
+        uint8_t mask = (x&1) ? 0xF0 : 0x0F;
+        uint8_t ink = (x&1) ? nib : (uint8_t)(nib<<4);
+        for (int y=y0;;++y) {
+            *p = (uint8_t)((*p & mask) | ink);
+            if (y==y1) break; // never form a pointer beyond the bottom row
+            p+=disp_stride;
+        }
+    }
+
+    // Four adjacent 6-pixel glyphs span 24 pixels, exactly three 4bpp
+    // words. Expand each six-bit row once. Odd origins have a transparent
+    // leading nibble; aligning down by 0..3 bytes leaves at most one carry
+    // word. These masks live in ROM, not in the shared framebuffer or heap.
+    struct TextMasks {
+        PixelWord rows[2][64];
+        constexpr TextMasks() : rows{} {
+            for (int odd=0;odd<2;++odd)
+                for (int k=1;k<64;++k)
+                    for (int j=0;j<6;++j) if (k&(32>>j))
+                        rows[odd][k]|=15U<<(((j+odd)^1)*4);
+        }
+    };
+
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    int drawText6(int x,int y,int h,uint8_t fg,const char *s,int limit) {
+        static constexpr TextMasks masks;
+        const PixelWord *table=masks.rows[x&1];
+        const PixelWord ink=pack_pair(fg)*UINT32_C(0x01010101);
+        const unsigned shift=(x&6)*4, back=31-shift;
+        const uint8_t *font=h==8 ? VGA_Ascii_5x8 : orp_Ascii_6x12;
+        const uint8_t *p=reinterpret_cast<const uint8_t *>(s);
+        int n=0;
+        while (n<=limit-2 && x+6*n<=clip_x1-23) {
+            // Check left to right: a NUL can be the final accessible byte.
+            if (p[0]<32 || p[1]<32) break;
+            const int take=n+2==limit || p[2]<32 ? 2 : (n+3==limit || p[3]<32 ? 3 : 4);
+            static constexpr uint8_t blank[12]={};
+            auto glyph=[=](unsigned ch) { return font+((ch>126 ? '?' : ch)-32)*h; };
+            const uint8_t *a=glyph(p[0]), *b=glyph(p[1]);
+            const uint8_t *c=take>2 ? glyph(p[2]) : blank, *d=take>3 ? glyph(p[3]) : blank;
+            const int start=((x+6*n)>>3)*4;
+            uint8_t *row=disp_buf+y*disp_stride+start;
+            for (int i=0;i<h;++i) {
+                const PixelWord ma=table[a[i]>>2], mb=table[b[i]>>2];
+                const PixelWord mc=table[c[i]>>2], md=table[d[i]>>2];
+                const PixelWord w0=ma|(mb<<24), w1=(mb>>8)|(mc<<16), w2=(mc>>16)|(md<<8);
+                // Split the right shift so the zero-offset case never
+                // shifts by 32. Only non-word origins touch a fourth word.
+                PixelWord *q=reinterpret_cast<PixelWord *>(row);
+                q[0]^=(q[0]^ink)&(w0<<shift);
+                q[1]^=(q[1]^ink)&((w1<<shift)|((w0>>1)>>back));
+                q[2]^=(q[2]^ink)&((w2<<shift)|((w1>>1)>>back));
+                if (x&7) q[3]^=(q[3]^ink)&(((md>>24)<<shift)|((w2>>1)>>back));
+                if (i+1<h) row+=disp_stride;
+            }
+            n+=take;
+            if (take!=4) break;
+            p+=4;
+        }
+        return n;
+    }
+
+    void textSpan(int x,int y,int adv,uint8_t fontSize,uint8_t fg,int16_t bg,const char *s,int limit) {
+        int i=0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        // Full rows, aligned words and all 24 pixels inside the clip only.
+        // Panned/clipped, opaque, 8x16 and short runs keep the scalar path.
+        if (bg==-1 && (fontSize==8 || fontSize==12) && x>=clip_x0 && x<=clip_x1-23 &&
+            y>=clip_y0 && y<=clip_y1-fontSize+1 && !(disp_w&7) && !((uintptr_t)disp_buf&3U) &&
+            limit>=2 && s[0] && s[1]) {
+            i=drawText6(x,y,fontSize,fg,s,limit);
+            if (i) mark_dirty(x,y,x+6*i-1,y+fontSize-1);
+            x+=6*i;
+        }
+#endif
+        for (; i<limit && s[i] && x<=clip_x1; ++i,x+=adv) {
+            const unsigned char ch=(unsigned char)s[i];
+            draw_char_ascii(x,y,ch>0x7EU ? '?' : (char)ch,fontSize,fg,bg);
+        }
+    }
+
+    inline void flush_rect(int x0, int y0, int x1, int y1) {
+        if (disp_buf == NULL || drawf == NULL || disp_w <= 0 || disp_h <= 0) {
+            return;
+        }
+        if (x0 > x1) { int tmp = x0; x0 = x1; x1 = tmp; }
+        if (y0 > y1) { int tmp = y0; y0 = y1; y1 = tmp; }
+        if (x1 < 0 || x0 >= disp_w || y1 < 0 || y0 >= disp_h) {
+            return;
+        }
+        if (x0 < 0) x0 = 0;
+        if (x1 >= disp_w) x1 = disp_w - 1;
+        if (y0 < 0) y0 = 0;
+        if (y1 >= disp_h) y1 = disp_h - 1;
+        /* Snap x0 down to a multiple of 3 so ST7586 skips read-modify-write */
+        x0 = (x0 / 3) * 3;
+        this->drawf(this->disp_buf, (uint32_t)x0, (uint32_t)y0,
+                    (uint32_t)x1, (uint32_t)y1);
+    }
+
 public:
-    UI_Display(int display_width, int display_height, void (*drawf)(uint8_t *buf, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)) {
-        printf("Create UI Display.\n");
-        this->disp_buf = (uint8_t *)pvPortMalloc(display_width * display_height);
-        this->drawf = drawf;
-        this->disp_w = display_width;
-        this->disp_h = display_height;
-        memset(this->disp_buf, 0xff, display_width * display_height);
-        this->drawf(this->disp_buf, 0, 0, this->disp_w - 1, this->disp_h - 1);
+    UI_Display(int display_width, int display_height,
+               void (*drawf_cb)(const uint8_t *buf, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1))
+        : disp_buf(NULL), owns_buf(false),
+          disp_w(display_width), disp_h(display_height),
+          disp_stride((display_width + 1) >> 1),
+          batch_depth(0),
+          dirty_x0(display_width), dirty_y0(display_height),
+          dirty_x1(-1), dirty_y1(-1),
+          clip_x0(0), clip_y0(0),
+          clip_x1(display_width > 0 ? display_width - 1 : 0),
+          clip_y1(display_height > 0 ? display_height - 1 : 0),
+          drawf(drawf_cb) {
+        if (display_width > 0 && display_height > 0) {
+            this->disp_buf = SystemGetSharedUiBuffer();
+            if (this->disp_buf != NULL) {
+                this->owns_buf = false;
+                memset(this->disp_buf, pack_pair(UI_COL_WHITE),
+                       (size_t)this->disp_stride * (size_t)display_height);
+            }
+        }
+    }
+
+    int width() const { return disp_w; }
+    int height() const { return disp_h; }
+    bool hasBuffer() const { return disp_buf != NULL; }
+
+    void setClip(int x0, int y0, int x1, int y1) {
+        if (disp_w <= 0 || disp_h <= 0) return;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 >= disp_w) x1 = disp_w - 1;
+        if (y1 >= disp_h) y1 = disp_h - 1;
+        clip_x0 = x0;
+        clip_y0 = y0;
+        clip_x1 = x1;
+        clip_y1 = y1;
+    }
+
+    void resetClip() {
+        clip_x0 = 0;
+        clip_y0 = 0;
+        clip_x1 = (disp_w > 0) ? (disp_w - 1) : 0;
+        clip_y1 = (disp_h > 0) ? (disp_h - 1) : 0;
+    }
+
+    void beginFrame() {
+        if (batch_depth == 0) {
+            dirty_x0 = disp_w;
+            dirty_y0 = disp_h;
+            dirty_x1 = -1;
+            dirty_y1 = -1;
+        }
+        batch_depth++;
+    }
+
+    void endFrame() {
+        if (batch_depth <= 0) {
+            batch_depth = 0;
+            return;
+        }
+        batch_depth--;
+        if (batch_depth == 0 && dirty_x0 <= dirty_x1 && dirty_y0 <= dirty_y1) {
+            int x0 = dirty_x0;
+            int y0 = dirty_y0;
+            int x1 = dirty_x1;
+            int y1 = dirty_y1;
+            dirty_x0 = disp_w;
+            dirty_y0 = disp_h;
+            dirty_x1 = -1;
+            dirty_y1 = -1;
+            flush_rect(x0, y0, x1, y1);
+        }
+    }
+
+    void mark_dirty(int x0, int y0, int x1, int y1) {
+        if (disp_buf == NULL || disp_w <= 0 || disp_h <= 0) {
+            return;
+        }
+        if (x0 > x1) { int tmp = x0; x0 = x1; x1 = tmp; }
+        if (y0 > y1) { int tmp = y0; y0 = y1; y1 = tmp; }
+        if (x1 < clip_x0 || x0 > clip_x1 || y1 < clip_y0 || y0 > clip_y1) {
+            return;
+        }
+        if (x0 < clip_x0) x0 = clip_x0;
+        if (x1 > clip_x1) x1 = clip_x1;
+        if (y0 < clip_y0) y0 = clip_y0;
+        if (y1 > clip_y1) y1 = clip_y1;
+        if (x0>x1 || y0>y1) return; // empty clip: no phantom transfer
+        if (batch_depth > 0) {
+            if (x0 < dirty_x0) dirty_x0 = x0;
+            if (x1 > dirty_x1) dirty_x1 = x1;
+            if (y0 < dirty_y0) dirty_y0 = y0;
+            if (y1 > dirty_y1) dirty_y1 = y1;
+        } else {
+            flush_rect(x0, y0, x1, y1);
+        }
+    }
+
+    void mark_dirty(int y0, int y1) {
+        mark_dirty(clip_x0, y0, clip_x1, y1);
     }
 
     void emergencyBuffer() {
-        disp_buf = (uint8_t *)(RAM_BASE + BASIC_RAM_SIZE - 33 * 1024);
+        /* Never free non-heap emergency buffer; force immediate unclipped flush */
+        batch_depth = 0;
+        dirty_x0 = disp_w;
+        dirty_y0 = disp_h;
+        dirty_x1 = -1;
+        dirty_y1 = -1;
+        resetClip();
+        if (disp_buf != NULL) {
+            return;
+        }
+        disp_buf = SystemGetSharedUiBuffer();
+        owns_buf = false;
     }
 
     void releaseBuffer() {
-        if (disp_buf) {
+        if (disp_buf != NULL && owns_buf) {
             vPortFree(disp_buf);
-            disp_buf = NULL;
         }
+        disp_buf = NULL;
+        owns_buf = false;
+        batch_depth = 0;
+        dirty_x0 = disp_w;
+        dirty_y0 = disp_h;
+        dirty_x1 = -1;
+        dirty_y1 = -1;
+        resetClip();
     }
 
     void restoreBuffer() {
-        if (!disp_buf) {
-            this->disp_buf = (uint8_t *)pvPortMalloc(disp_w * disp_h);
+        batch_depth = 0;
+        dirty_x0 = disp_w;
+        dirty_y0 = disp_h;
+        dirty_x1 = -1;
+        dirty_y1 = -1;
+        resetClip();
+        if (disp_buf == NULL && disp_w > 0 && disp_h > 0) {
+            this->disp_buf = SystemGetSharedUiBuffer();
+            if (this->disp_buf != NULL) {
+                this->owns_buf = false;
+                memset(this->disp_buf, pack_pair(UI_COL_WHITE),
+                       (size_t)this->disp_stride * (size_t)disp_h);
+            }
         }
+    }
+
+    void clear(uint8_t c = UI_COL_WHITE) {
+        if (disp_buf == NULL || disp_w <= 0 || disp_h <= 0) return;
+        fillPacked(disp_buf, (size_t)disp_stride * disp_h, pack_pair(c));
+        mark_dirty(0, 0, disp_w - 1, disp_h - 1);
+    }
+
+    // Shift already rendered full-width scanlines in-place. Refuse a partial
+    // clip rather than copying a neighbouring view's pixels into this one.
+    bool moveScanlines(int src, int dst, int rows) {
+        if (!disp_buf || rows <= 0 || rows > disp_h || disp_stride <= 0 ||
+            clip_x0 != 0 || clip_x1 != disp_w-1 ||
+            src < clip_y0 || dst < clip_y0 || src > clip_y1-rows+1 || dst > clip_y1-rows+1)
+            return false;
+        if (src == dst) return true;
+        uint8_t *to = disp_buf + (size_t)dst * disp_stride;
+        const uint8_t *from = disp_buf + (size_t)src * disp_stride;
+        const size_t bytes = (size_t)rows * disp_stride;
+        if ((disp_stride & 15) == 0 && ((uintptr_t)disp_buf & 3U) == 0) {
+            // Copy whole 16-byte chunks in overlap-safe order. Each stride
+            // is a multiple of 16, so a chunk cannot overlap its source.
+            const int offset = dst < src ? 16 : -16;
+            if (offset < 0) { from += bytes-16; to += bytes-16; }
+            for (size_t left = bytes; ; left -= 16) {
+                const PixelWord *r = reinterpret_cast<const PixelWord *>(from);
+                PixelWord *w = reinterpret_cast<PixelWord *>(to);
+                w[0]=r[0]; w[1]=r[1]; w[2]=r[2]; w[3]=r[3];
+                if (left == 16) break;
+                to += offset;
+                from += offset;
+            }
+        } else memmove(to, from, bytes);
+        mark_dirty(dst, dst + rows-1);
+        return true;
+    }
+
+    // Read back one 4bpp pixel in the same 0..255 scale as draw_point.
+    uint8_t pixelAt(int x, int y) const {
+        if (!disp_buf || (unsigned)x >= (unsigned)disp_w || (unsigned)y >= (unsigned)disp_h)
+            return UI_COL_WHITE;
+        const uint8_t pair = disp_buf[y * disp_stride + (x >> 1)];
+        return (uint8_t)(((x & 1) ? (pair & 15U) : (pair >> 4)) * 17U);
     }
 
     void draw_point(uint32_t x, uint32_t y, uint8_t c) {
-        buf_set(x, y, c);
-        this->drawf(&this->disp_buf[y * this->disp_w], 0, y, this->disp_w - 1, y);
+        if (disp_buf == NULL) return;
+        buf_set((int)x, (int)y, c);
+        mark_dirty((int)x, (int)y, (int)x, (int)y);
     }
-    void draw_line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t c) {
-        if (y0 == y1) {
-            for (int x = x0; x <= x1; x++) {
-                buf_set(x, y0, c);
-            }
-            goto draw_fin;
-        }
-        if (x0 == x1) {
-            for (int y = y0; y <= y1; y++) {
-                buf_set(x0, y, c);
-            }
-            goto draw_fin;
-        }
 
-        int x, y, dx, dy, e;
-        dx = x1 - x0;
-        dy = y1 - y0;
-        e = -dx;
-        x = x0;
-        y = y0;
-        for (int i = 0; i < dx; i++) {
-            buf_set(x, y, c);
-            x++;
-            e += 2 * dy;
-            if (e >= 0) {
-                y++;
-                e -= 2 * dx;
+    void draw_hline(int x0, int x1, int y, uint8_t c) {
+        if (disp_buf == NULL) return;
+        hline_raw(x0, x1, y, c);
+        mark_dirty(x0, y, x1, y);
+    }
+
+    void draw_vline(int x, int y0, int y1, uint8_t c) {
+        if (disp_buf == NULL) return;
+        vline_raw(x, y0, y1, c);
+        mark_dirty(x, y0, x, y1);
+    }
+
+private:
+    void line_raw(int x0, int y0, int x1, int y1, uint8_t c) {
+        int dx = (x1 >= x0) ? (x1 - x0) : (x0 - x1);
+        int dy = (y1 >= y0) ? (y1 - y0) : (y0 - y1);
+        int sx = (x0 < x1) ? 1 : -1;
+        int sy = (y0 < y1) ? 1 : -1;
+        int err = dx - dy;
+
+        for (;;) {
+            buf_set(x0, y0, c);
+            if (x0 == x1 && y0 == y1) break;
+            int e2 = 2 * err;
+            if (e2 > -dy) {
+                err -= dy;
+                x0 += sx;
+            }
+            if (e2 < dx) {
+                err += dx;
+                y0 += sy;
             }
         }
-    draw_fin:
-        this->drawf(&this->disp_buf[y0 * this->disp_w], 0, y0, this->disp_w - 1, y1);
     }
-    void draw_box(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, int16_t borderColor, int16_t fillColor) {
+
+public:
+    void draw_line(uint32_t ux0, uint32_t uy0, uint32_t ux1, uint32_t uy1, uint8_t c) {
+        if (disp_buf == NULL) return;
+        line_raw((int)ux0, (int)uy0, (int)ux1, (int)uy1, c);
+        mark_dirty((int)ux0, (int)uy0, (int)ux1, (int)uy1);
+    }
+
+    // A dense mesh fills the clip. Mark it once, not once per scanline.
+    // This view never exposes RAM; writes still use the same clip and
+    // nibble handling as ordinary lines. Keep the clip fixed until exit.
+    class RasterBatch {
+        UI_Display &d;
+    public:
+        explicit RasterBatch(UI_Display &display) : d(display) {
+            d.beginFrame();
+            d.mark_dirty(d.clip_x0,d.clip_y0,d.clip_x1,d.clip_y1);
+        }
+        RasterBatch(const RasterBatch &) = delete;
+        RasterBatch &operator=(const RasterBatch &) = delete;
+        ~RasterBatch() { d.endFrame(); }
+
+        // Mesh spans are short (typically a handful of pixels). Blend only
+        // the end bytes, and avoid crossing to a byte-at-a-time memset.
+#ifdef __arm__
+        __attribute__((target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
+#endif
+        void span(int x0,int x1,int y,uint8_t c) {
+            if (!d.disp_buf || y<d.clip_y0 || y>d.clip_y1) return;
+            if (x0>x1) { int t=x0; x0=x1; x1=t; }
+            if (x0<d.clip_x0) x0=d.clip_x0;
+            if (x1>d.clip_x1) x1=d.clip_x1;
+            if (x0>x1) return;
+            uint8_t *row=d.disp_buf+y*d.disp_stride;
+            const uint8_t pair=pack_pair(c);
+            const unsigned keepL=x0&1 ? 0xf0 : 0;
+            const unsigned keepR=x1&1 ? 0 : 0x0f;
+            uint8_t *p=row+(x0>>1), *end=row+(x1>>1);
+            if (p==end) {
+                const unsigned keep=keepL|keepR;
+                *p=uint8_t((*p&keep)|(pair&~keep));
+                return;
+            }
+            *p=uint8_t((*p&keepL)|(pair&~keepL));
+            while (++p<end) *p=pair;
+            *end=uint8_t((*end&keepR)|(pair&~keepR));
+        }
+        // Bresenham is monotone in both coordinates. Only take the row
+        // pointer shortcut after verifying BOTH endpoints against the clip.
+#ifdef __arm__
+        __attribute__((target("arm"),optimize("O2")))
+#endif
+        void edge(int x0,int y0,int x1,int y1,uint8_t c) {
+            if (!d.disp_buf) return;
+            if (x0<d.clip_x0 || x0>d.clip_x1 || x1<d.clip_x0 || x1>d.clip_x1 ||
+                y0<d.clip_y0 || y0>d.clip_y1 || y1<d.clip_y0 || y1>d.clip_y1) {
+                d.line_raw(x0,y0,x1,y1,c);
+                return;
+            }
+            const int dx=x0<x1 ? x1-x0 : x0-x1, dy=y0<y1 ? y1-y0 : y0-y1;
+            const int sx=x0<x1 ? 1 : -1;
+            const int sy=y0<y1 ? d.disp_stride : -d.disp_stride;
+            const uint8_t pair=pack_pair(c);
+            uint8_t *row=d.disp_buf+y0*d.disp_stride;
+            if (dx>=dy) {
+                int err=dx/2;
+                for (int left=dx; ; --left) {
+                    const unsigned keep=x0&1 ? 0xf0 : 0x0f;
+                    uint8_t &b=row[x0>>1];
+                    b=uint8_t((b&keep)|(pair&~keep));
+                    if (!left) break;
+                    x0+=sx;
+                    err-=dy;
+                    if (err<0) { err+=dx; row+=sy; }
+                }
+            } else {
+                int err=dy/2;
+                for (int left=dy; ; --left) {
+                    const unsigned keep=x0&1 ? 0xf0 : 0x0f;
+                    uint8_t &b=row[x0>>1];
+                    b=uint8_t((b&keep)|(pair&~keep));
+                    if (!left) break;
+                    row+=sy;
+                    err-=dx;
+                    if (err<0) { err+=dy; x0+=sx; }
+                }
+            }
+        }
+    };
+
+    void draw_box(uint32_t ux0, uint32_t uy0, uint32_t ux1, uint32_t uy1, int16_t borderColor, int16_t fillColor) {
+        if (disp_buf == NULL) return;
+        int x0 = (int)ux0, y0 = (int)uy0;
+        int x1 = (int)ux1, y1 = (int)uy1;
+        if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+        if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+
+        int cx0 = (x0 < clip_x0) ? clip_x0 : x0;
+        int cy0 = (y0 < clip_y0) ? clip_y0 : y0;
+        int cx1 = (x1 > clip_x1) ? clip_x1 : x1;
+        int cy1 = (y1 > clip_y1) ? clip_y1 : y1;
+        if (cx0 > cx1 || cy0 > cy1) return;
+
         if (fillColor != -1) {
-            for (int y = y0; y <= y1; y++) {
-                draw_line(x0, y, x1, y, fillColor);
+            for (int y = cy0; y <= cy1; y++) {
+                hline_raw(cx0, cx1, y, (uint8_t)fillColor);
             }
         }
         if (borderColor != -1) {
-            draw_line(x0, y0, x1, y0, borderColor);
-            draw_line(x0, y1, x1, y1, borderColor);
-
-            draw_line(x0, y0, x0, y1, borderColor);
-            draw_line(x1, y0, x1, y1, borderColor);
+            hline_raw(x0, x1, y0, (uint8_t)borderColor);
+            hline_raw(x0, x1, y1, (uint8_t)borderColor);
+            vline_raw(x0, y0, y1, (uint8_t)borderColor);
+            vline_raw(x1, y0, y1, (uint8_t)borderColor);
         }
+        mark_dirty(cx0, cy0, cx1, cy1);
     }
 
-    void draw_bmp(char *src, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                buf_set(x0 + x, y0 + y, src[x + y * w]);
+    void draw_rect(int x, int y, int w, int h, int16_t borderColor, int16_t fillColor) {
+        if (disp_buf == NULL || w <= 0 || h <= 0) return;
+        draw_box((uint32_t)x, (uint32_t)y, (uint32_t)(x + w - 1), (uint32_t)(y + h - 1),
+                 borderColor, fillColor);
+    }
+
+    // Opaque formula/history bands have one fixed pair of horizontal
+    // boundaries. Avoid re-clipping, peeling and calling byte memset per
+    // row. Only use aligned words fully backed by the 4bpp framebuffer.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
+#endif
+    void fillBand(int x,int y,int w,int h,uint8_t c) {
+        if (!disp_buf || w<=0 || h<=0) return;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        if (w>=16 && x>=clip_x0 && y>=clip_y0 && w<=clip_x1-x+1 && h<=clip_y1-y+1 &&
+            !(disp_w&7) && !((uintptr_t)disp_buf&3U)) {
+            uint8_t *row=disp_buf+y*disp_stride;
+            const uint8_t pair=pack_pair(c);
+            if (x==0 && w==disp_w) {
+                fillPacked(row,(size_t)h*disp_stride,pair);
+            } else {
+                // Prefix masks in framebuffer order: high nibble first.
+                static constexpr PixelWord prefix[9]={
+                    0,0xf0,0xff,0xf0ff,0xffff,0xf0ffff,0xffffff,0xf0ffffff,0xffffffff};
+                const PixelWord ink=pair*UINT32_C(0x01010101);
+                const PixelWord a=~prefix[x&7], b=prefix[((x+w-1)&7)+1];
+                const int first=x>>3, last=((x+w-1)>>3)-first;
+                for (int j=0;j<h;++j) {
+                    PixelWord *p=reinterpret_cast<PixelWord *>(row)+first;
+                    p[0]^=(p[0]^ink)&a;
+                    int i=1;
+                    for (; i+7<last; i+=8) {
+                        p[i]=p[i+1]=p[i+2]=p[i+3]=ink;
+                        p[i+4]=p[i+5]=p[i+6]=p[i+7]=ink;
+                    }
+                    for (;i<last;++i) p[i]=ink;
+                    p[last]^=(p[last]^ink)&b;
+                    if (j+1<h) row+=disp_stride;
+                }
             }
-        }
-
-        this->drawf(&this->disp_buf[y0 * this->disp_w], 0, y0, this->disp_w - 1, y0 + h);
-    }
-
-    void draw_char_ascii(uint32_t x0, uint32_t y0, char ch, uint8_t fontSize, uint8_t fg, int16_t bg) {
-        int font_w;
-        int font_h;
-        const unsigned char *pCh;
-        unsigned int x = 0, y = 0, i = 0, j = 0;
-
-        if ((ch < ' ') || (ch > '~' + 1)) {
+            mark_dirty(x,y,x+w-1,y+h-1);
             return;
         }
+#endif
+        draw_rect(x,y,w,h,-1,c);
+    }
+
+    void draw_round_rect(int x, int y, int w, int h, int16_t border, int16_t fill) {
+        if (disp_buf == NULL || w <= 0 || h <= 0) return;
+        if (w < 3 || h < 3) {
+            draw_rect(x, y, w, h, border, fill);
+            return;
+        }
+        int x0 = x;
+        int y0 = y;
+        int x1 = x + w - 1;
+        int y1 = y + h - 1;
+
+        if (fill != -1) {
+            hline_raw(x0 + 1, x1 - 1, y0, (uint8_t)fill);
+            for (int yy = y0 + 1; yy <= y1 - 1; yy++) {
+                hline_raw(x0, x1, yy, (uint8_t)fill);
+            }
+            hline_raw(x0 + 1, x1 - 1, y1, (uint8_t)fill);
+        }
+        if (border != -1) {
+            hline_raw(x0 + 1, x1 - 1, y0, (uint8_t)border);
+            hline_raw(x0 + 1, x1 - 1, y1, (uint8_t)border);
+            vline_raw(x0, y0 + 1, y1 - 1, (uint8_t)border);
+            vline_raw(x1, y0 + 1, y1 - 1, (uint8_t)border);
+        }
+        mark_dirty(x0, y0, x1, y1);
+    }
+
+    void draw_progress_bar(int x, int y, int w, int h, uint32_t pct) {
+        if (disp_buf == NULL || w < 4 || h < 3) return;
+        if (pct > 100U) pct = 100U;
+        beginFrame();
+        draw_round_rect(x, y, w, h, UI_COL_BORDER, UI_COL_SURFACE);
+        int pad = (h >= 6) ? 2 : 1;
+        int iw = w - pad * 2;
+        int ih = h - pad * 2;
+        if (iw > 0 && ih > 0 && pct > 0U) {
+            int fw = (int)(((uint32_t)iw * pct) / 100U);
+            if (fw == 0) fw = 1;
+            draw_rect(x + pad, y + pad, fw, ih, -1, UI_COL_FOCUS_BG);
+        }
+        endFrame();
+    }
+
+    void draw_toggle(int x, int y, bool on, bool focused) {
+        if (disp_buf == NULL) return;
+        const int w = 22;
+        const int h = 11;
+        beginFrame();
+        uint8_t track_fill, track_border, knob_col;
+        if (focused) {
+            if (on) {
+                track_fill = UI_COL_WHITE;
+                track_border = UI_COL_WHITE;
+                knob_col = UI_COL_INK;
+            } else {
+                track_fill = UI_COL_INK;
+                track_border = UI_COL_BORDER;
+                knob_col = UI_COL_BORDER;
+            }
+        } else {
+            if (on) {
+                track_fill = UI_COL_INK;
+                track_border = UI_COL_INK;
+                knob_col = UI_COL_WHITE;
+            } else {
+                track_fill = UI_COL_SURFACE;
+                track_border = UI_COL_MUTED;
+                knob_col = UI_COL_MUTED;
+            }
+        }
+        draw_round_rect(x, y, w, h, track_border, track_fill);
+        int kx = on ? (x + w - 9) : (x + 2);
+        draw_round_rect(kx, y + 2, 7, 7, -1, knob_col);
+        endFrame();
+    }
+
+    void draw_scrollbar(int x, int y, int h, uint32_t total, uint32_t visible, uint32_t offset) {
+        if (disp_buf == NULL || h < 6 || visible == 0U || total <= visible) {
+            return;
+        }
+        beginFrame();
+        vline_raw(x + 1, y, y + h - 1, UI_COL_PILL_BG);
+        int thumb_h = (int)(((uint64_t)h * (uint64_t)visible) / (uint64_t)total);
+        if (thumb_h < 6) thumb_h = 6;
+        if (thumb_h > h) thumb_h = h;
+        uint32_t max_off = total - visible;
+        if (offset > max_off) offset = max_off;
+        int thumb_y = y;
+        if (max_off > 0U && h > thumb_h) {
+            thumb_y = y + (int)(((uint64_t)(h - thumb_h) * (uint64_t)offset) / (uint64_t)max_off);
+        }
+        draw_rect(x, thumb_y, 3, thumb_h, -1, UI_COL_MUTED);
+        mark_dirty(x, y, x + 2, y + h - 1);
+        endFrame();
+    }
+
+    void draw_bmp(const char *src, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
+        if (disp_buf == NULL || src == NULL || w == 0U || h == 0U) return;
+        for (uint32_t y = 0; y < h; y++) {
+            for (uint32_t x = 0; x < w; x++) {
+                buf_set((int)(x0 + x), (int)(y0 + y), (uint8_t)src[x + y * w]);
+            }
+        }
+        mark_dirty((int)x0, (int)y0, (int)(x0 + w - 1U), (int)(y0 + h - 1U));
+    }
+
+    // Replace an existing, untruncated 6x8 ASCII readout on white. Each
+    // even-x cell owns exactly three bytes per row. Validate both lengths
+    // before touching any pixel; other callers keep the ordinary clip path.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    bool updateLabel8(int x,int y,const char *before,const char *after) {
+        if (!disp_buf || !before || !after || (x&1) || x<clip_x0 || x>clip_x1 ||
+            y<clip_y0 || y>clip_y1-7) return false;
+        // Skip a stable prefix only once; an insertion near the cursor
+        // shouldn't rescan the whole line for both lengths and differences.
+        size_t start=0;
+        while (before[start] && before[start]==after[start]) ++start;
+        const size_t was=start+strlen(before+start), now=start+strlen(after+start);
+        const size_t n=was>now ? was : now;
+        if (n>size_t((clip_x1-x+1)/6)) return false;
+        constexpr unsigned ink=UI_COL_INK>>4, bg=UI_COL_WHITE>>4;
+        static const uint8_t pairs[4]={bg*17, bg*16+ink, ink*16+bg, ink*17};
+        int first=-1,last=0;
+        for (size_t i=start;i<n;++i) {
+            if (i<was && i<now && before[i]==after[i]) continue;
+            const int left=x+int(i)*6;
+            if (first<0) first=left;
+            last=left+5;
+            unsigned ch=i<now ? (unsigned char)after[i] : 0;
+            if (ch>126) ch='?';
+            static constexpr uint8_t empty[8]={};
+            const uint8_t *glyph=ch<32 ? empty : VGA_Ascii_5x8+(ch-32)*8;
+            uint8_t *row=disp_buf+y*disp_stride+(left>>1);
+            auto expand=[](uint8_t *p,unsigned b) {
+                p[0]=pairs[b>>6]; p[1]=pairs[(b>>4)&3]; p[2]=pairs[(b>>2)&3];
+            };
+            for (int j=0;j<8;j+=2) {
+                expand(row,glyph[j]);
+                expand(row+disp_stride,glyph[j+1]);
+                if (j<6) row+=2*disp_stride;
+            }
+        }
+        if (first>=0) mark_dirty(first,y,last,y+7);
+        return true;
+    }
+
+    // Opaque 6x12 editing cells, including a two-column insertion caret.
+    // The odd-x Calc row shares both end bytes with its neighbours, unlike
+    // the even-x function row. This entry point never paints a partial cell.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    bool drawEditorCell(int x,int y,char ch,bool caret,int mark=0) {
+        if (!disp_buf || x<clip_x0 || x>clip_x1-5 || y<clip_y0 || y>clip_y1-11)
+            return false;
+        constexpr unsigned ink=UI_COL_INK>>4, bg=UI_COL_WHITE>>4;
+        // Matched: shaded cell + underline; unmatched: reverse video.
+        // Keep the caret legible on the reverse cell by reversing it too.
+        static const uint8_t palette[3][4]={
+            {bg*17,bg*16+ink,ink*16+bg,ink*17},
+            {11*17,11*16+ink,ink*16+11,ink*17},
+            {ink*17,ink*16+bg,bg*16+ink,bg*17}
+        };
+        const uint8_t *pairs=palette[mark==1 ? 1 : mark==2 ? 2 : 0];
+        const unsigned index=(unsigned char)ch;
+        const uint8_t *glyph=orp_Ascii_6x12+((index>=32 && index<=126) ? index-32 : 0)*12;
+        const unsigned bar=caret ? 0xc0 : 0;
+        uint8_t *row=disp_buf+y*disp_stride+(x>>1);
+        for (int i=0; i<12; ++i) {
+            const unsigned bits=(mark==1 && i==11) ? 0xfc : (glyph[i]|bar);
+            if (x&1) {
+                row[0]=(row[0]&0xf0)|(pairs[bits>>7]&15);
+                row[1]=pairs[(bits>>5)&3];
+                row[2]=pairs[(bits>>3)&3];
+                row[3]=(row[3]&15)|(pairs[(bits>>1)&2]&0xf0);
+            } else {
+                row[0]=pairs[bits>>6];
+                row[1]=pairs[(bits>>4)&3];
+                row[2]=pairs[(bits>>2)&3];
+            }
+            if (i<11) row+=disp_stride;
+        }
+        mark_dirty(x,y,x+5,y+11);
+        return true;
+    }
+
+    // Transparent, MSB-first math masks (6 or 7 columns, up to 10 rows).
+    // Clip once per glyph, retain both outside nibbles, and report a
+    // single dirty box instead of running the damage path per ink pixel.
+    void draw_math_glyph(int x, int y, const uint8_t *rows, int w, int h, uint8_t fg) {
+        if (!disp_buf || !rows || w<1 || w>7 || h<1 || h>10 ||
+            x>clip_x1 || y>clip_y1 || x<clip_x0-6 || y<clip_y0-9) return;
+        const int l=x<clip_x0 ? clip_x0 : x;
+        const int t=y<clip_y0 ? clip_y0 : y;
+        const int r=x+w-1>clip_x1 ? clip_x1 : x+w-1;
+        const int b=y+h-1>clip_y1 ? clip_y1 : y+h-1;
+        if (l>r || t>b) return;
+        const unsigned odd=l&1, skip=l-x;
+        const uint8_t visible=uint8_t(0xffU << (7-(r-l)));
+        const uint8_t ink=pack_pair(fg);
+        static const uint8_t masks[4]={0,15,240,255};
+        for (int j=t;j<=b;++j) {
+            uint8_t bits=uint8_t(((rows[j-y]<<skip)&visible)>>odd);
+            if (!bits) continue;
+            uint8_t *line=disp_buf+j*disp_stride+(l>>1);
+            // At most seven pixels plus an odd start fit in one mask.
+            for (int i=0;bits;++i,bits=uint8_t(bits<<2))
+                line[i]^=(line[i]^ink)&masks[bits>>6];
+        }
+        mark_dirty(l,t,r,b);
+    }
+
+    void draw_char_ascii(int x0, int y0, char ch, uint8_t fontSize, uint8_t fg, int16_t bg) {
+        if (disp_buf == NULL) return;
+        unsigned char uch = (unsigned char)ch;
+        if (uch < 0x20U || uch > 0x7EU) {
+            return;
+        }
+
+        int font_w = (fontSize == 16U) ? 8 : 6;
+        int font_h = 0;
+        const unsigned char *pCh = NULL;
 
         switch (fontSize) {
         case 8:
-            font_w = 8;
             font_h = 8;
-            pCh = VGA_Ascii_5x8 + (ch - ' ') * font_h;
+            pCh = VGA_Ascii_5x8 + (uch - 0x20U) * 8U;
             break;
-
         case 12:
-            font_w = 8;
             font_h = 12;
-            pCh = VGA_Ascii_6x12 + (ch - ' ') * font_h;
+            pCh = orp_Ascii_6x12 + (uch - 0x20U) * 12U;
             break;
-
         case 16:
-            font_w = 8;
             font_h = 16;
-            pCh = VGA_Ascii_8x16 + (ch - ' ') * font_h;
+            pCh = VGA_Ascii_8x16 + (uch - 0x20U) * 16U;
             break;
-
         default:
             return;
         }
-        char pix;
-        while (y < font_h) {
-            while (x < font_w) {
-                pix = ((*pCh << x) & 0x80U);
-                if (pix) {
-                    buf_set(x0 + x, y0 + y, fg);
-                } else {
-                    if (bg != -1) {
-                        buf_set(x0 + x, y0 + y, bg);
+
+        // A long panned formula can put hundreds of letters completely
+        // outside the viewport. Reject them before the per-pixel edge path.
+        if (x0>clip_x1 || y0>clip_y1 || x0<clip_x0-font_w+1 || y0<clip_y0-font_h+1)
+            return;
+
+        // Common path: two pixels per byte. A transparent odd-x glyph
+        // has a zero mask at either outside nibble. Opaque odd-x and
+        // clipped glyphs retain the scalar reference path.
+        const int odd = x0 & 1;
+        if ((bg == -1 || !odd) && x0 >= clip_x0 && y0 >= clip_y0 &&
+            x0 <= clip_x1 - font_w + 1 && y0 <= clip_y1 - font_h + 1) {
+            static const uint8_t masks[4] = {0, 15, 240, 255};
+            const int pairs = font_w/2 + odd;
+            const uint8_t ink = pack_pair(fg);
+            if (font_w == 6 && bg == -1) {
+                // Matrix and history pages often render many 6px glyphs.
+                // Skip blank rows, and expand 3 (odd x: 4) packed pairs.
+                // Outside nibbles always have a zero mask.
+                for (int i=0; i<font_h; ++i) {
+                    unsigned bits = (pCh[i]&0xfcU)>>odd;
+                    if (!bits) continue;
+                    uint8_t *line = disp_buf+(y0+i)*disp_stride+(x0>>1);
+                    line[0] ^= (line[0]^ink) & masks[bits>>6];
+                    line[1] ^= (line[1]^ink) & masks[(bits>>4)&3];
+                    line[2] ^= (line[2]^ink) & masks[(bits>>2)&3];
+                    if (odd) line[3] ^= (line[3]^ink) & masks[bits&3];
+                }
+                mark_dirty(x0,y0,x0+5,y0+font_h-1);
+                return;
+            }
+            const uint8_t paper = pack_pair((uint8_t)bg);
+            const unsigned mask = font_w == 6 ? 0xfc : 0xff;
+            for (int y = 0; y < font_h; ++y) {
+                uint8_t *line = disp_buf + (y0+y)*disp_stride + (x0>>1);
+                unsigned bits = (pCh[y] & mask) << (2-odd);
+                for (int i = 0; i < pairs; ++i, bits <<= 2) {
+                    uint8_t m = masks[(bits >> 8) & 3U];
+                    uint8_t base = bg == -1 ? line[i] : paper;
+                    line[i] = (uint8_t)((ink & m) | (base & ~m));
+                }
+            }
+        } else {
+            for (int y = 0; y < font_h; y++) {
+                unsigned char bits = pCh[y];
+                for (int x = 0; x < font_w; x++) {
+                    if ((bits << x) & 0x80U) {
+                        buf_set(x0 + x, y0 + y, fg);
+                    } else if (bg != -1) {
+                        buf_set(x0 + x, y0 + y, (uint8_t)bg);
                     }
                 }
-                x++;
             }
-            x = 0;
-            y++;
-            pCh++;
         }
-
-        this->drawf(&this->disp_buf[y0 * this->disp_w], 0, y0, this->disp_w - 1, y0 + font_h - 1);
+        mark_dirty(x0, y0, x0 + font_w - 1, y0 + font_h - 1);
     }
-    void draw_char_GBK16(uint32_t x0, uint32_t y0, uint16_t c, uint8_t fg, int16_t bg) {
-        extern uint32_t fonts_hzk_start;
-        extern uint32_t fonts_hzk_end;
-        int lv = (c & 0xFF) - 0xa1;
-        int hv = (c >> 8) - 0xa1;
-        uint32_t offset = (uint32_t)(94 * hv + lv) * 32;
-        uint8_t *font_data = (uint8_t *)(((uint32_t)&fonts_hzk_start) + offset);
-        if ((uint32_t)font_data > (uint32_t)&fonts_hzk_end) {
+
+    int measure_text_px(const char *s, uint8_t fontSize) const {
+        const int adv = (fontSize == 16U) ? 8 : 6;
+        return (s == NULL) ? 0 : (int)strlen(s) * adv;
+    }
+
+    void draw_text_raw(int x, int y, uint8_t fontSize, uint8_t fg, int16_t bg, const char *s) {
+        if (disp_buf == NULL || s == NULL) return;
+        const int adv = (fontSize == 16U) ? 8 : 6;
+        beginFrame();
+        textSpan(x,y,adv,fontSize,fg,bg,s,INT32_MAX);
+        endFrame();
+    }
+
+    void draw_text_clipped(int x, int y, int max_w, uint8_t fontSize, uint8_t fg, int16_t bg, const char *s) {
+        if (disp_buf == NULL || s == NULL || max_w <= 0) return;
+        const int adv = (fontSize == 16U) ? 8 : 6;
+        const int capacity = max_w / adv;
+        if ((size_t)capacity >= strlen(s)) {
+            draw_text_raw(x, y, fontSize, fg, bg, s);
             return;
         }
-
-        int x = x0, y = y0;
-
-        for (int i = 0; i < 32; i += 2) {
-            uint8_t pix;
-            for (int t = 0, pix = font_data[i]; t < 8; t++) {
-                if (pix & 0x80) {
-                    buf_set(x, y, fg);
-                } else {
-                    if (bg != -1)
-                        buf_set(x, y, bg);
-                }
-                ++x;
-                pix <<= 1;
-            }
-
-            for (int t = 0, pix = font_data[i + 1]; t < 8; t++) {
-                if (pix & 0x80) {
-                    buf_set(x, y, fg);
-                } else {
-                    if (bg != -1)
-                        buf_set(x, y, bg);
-                }
-                ++x;
-                pix <<= 1;
-            }
-
-            x = x0;
-            y++;
+        const bool ellipsis = capacity >= 3;
+        const int limit = ellipsis ? (capacity - 3) : capacity;
+        beginFrame();
+        if (x<=clip_x1) {
+            textSpan(x,y,adv,fontSize,fg,bg,s,limit);
+            if (ellipsis && x<=clip_x1-limit*adv) textSpan(x+limit*adv,y,adv,fontSize,fg,bg,"...",3);
         }
-        // printf("GBK PRINT:%02x\n", c);
-        this->drawf(&this->disp_buf[y0 * this->disp_w], 0, y0, this->disp_w - 1, y0 + 16);
+        endFrame();
     }
+
+    void draw_text_centered(int x, int y, int w, uint8_t fontSize, uint8_t fg, int16_t bg, const char *s) {
+        if (disp_buf == NULL || s == NULL || w <= 0) return;
+        int tw = measure_text_px(s, fontSize);
+        if (tw <= w) {
+            draw_text_raw(x + (w - tw) / 2, y, fontSize, fg, bg, s);
+        } else {
+            draw_text_clipped(x, y, w, fontSize, fg, bg, s);
+        }
+    }
+
     int draw_printf(uint32_t x0, uint32_t y0, uint8_t fontSize, uint8_t fg, int16_t bg, const char *format, ...) {
-        va_list aptr;
-        int ret;
+        if (disp_buf == NULL || format == NULL) return 0;
 
         char buffer[256];
-
+        va_list aptr;
         va_start(aptr, format);
-        ret = vsprintf(buffer, format, aptr);
+        int ret = vsnprintf(buffer, sizeof(buffer), format, aptr);
         va_end(aptr);
+        if (ret <= 0) return ret;
 
-        for (int i = 0, x = x0; (i < sizeof(buffer)) && (buffer[i]); i++) {
-            if (buffer[i] < 0x80) {
-                draw_char_ascii(x, y0, buffer[i], fontSize, fg, bg);
-                x += fontSize == 16 ? 8 : 6;
-                if (x > disp_w) {
-                    break;
-                }
-            } else {
-                draw_char_GBK16(x, y0, buffer[i + 1] | (buffer[i] << 8), fg, bg);
-                x += 16;
-                if (x > disp_w) {
-                    break;
-                }
-                i++;
-            }
+        size_t len = (size_t)ret;
+        if (len >= sizeof(buffer)) {
+            len = sizeof(buffer) - 1U;
         }
-        return (ret);
+        buffer[len] = '\0';
+
+        draw_text_raw((int)x0, (int)y0, fontSize, fg, bg, buffer);
+        return ret;
     }
+
     ~UI_Display() {
-        vPortFree(this->disp_buf);
+        releaseBuffer();
     }
 };
-#if 0
 
-class UI_Surface {
-private:
-    UI_Surface *parSurfNext = NULL;
-    UI_Surface *parSurfPrev = NULL;
-
-    UI_Surface *subSurfNext = NULL;
-
-    UI_Surface *subFocus = NULL;
-
-    int16_t bg;
-    bool visualable;
-    bool active = false;
-
-
-
+class UI_Modal {
 public:
-    UI_Display *disp;
-    UI_Rect loc;
+    static void drawCard(UI_Display *disp, const char *title, const char *line1, const char *hint) {
+        if (disp == NULL || !disp->hasBuffer()) return;
+        const int mx = 16;
+        const int my = 26;
+        const int mw = 224;
+        const int mh = 72;
 
-    UI_Surface(UI_Display *disp, UI_Rect *loc, int16_t bg = -1, bool visualable = true) {
-        this->disp = disp;
-        this->visualable = visualable;
-        this->bg = bg;
-        memcpy(&this->loc, loc, sizeof(UI_Rect));
-        refresh(false);
-    }
-
-    UI_Surface(UI_Surface *parPrev, UI_Display *disp, UI_Rect *loc, int16_t bg = -1, bool visualable = true) {
-        this->disp = disp;
-        this->visualable = visualable;
-        this->bg = bg;
-        this->parSurfPrev = parPrev;
-        memcpy(&this->loc, loc, sizeof(UI_Rect));
-        refresh(false);
-    }
-
-    virtual void refreshExt(bool focus) {}
-
-    virtual int keyMsgExt(uint32_t key, int state) {
-        return 0;
-    }
-
-    void setActive(bool active)
-    {
-        this->active = active;
-    }
-
-    int keyMsg(uint32_t key, int state) {
-        int ret = 0;
-
-        if (active) {
-            ret = keyMsgExt(key, state);
-            if (ret) {
-                return ret;
-            }
-
-            if((key == KEY_DEFAULT_NEXT) && (state == KEY_TRIG))
-            {
-                if((subFocus) && (subFocus->parSurfNext) && (subFocus->active))
-                {
-                    subFocus = subFocus->parSurfNext;
-                    return KEY_MESSAGE_RET_CAPTURE;
-                }
-            }
-
-            if((key == KEY_DEFAULT_PREV) && (state == KEY_TRIG) && (subFocus->active))
-            {
-                if((subFocus) && (subFocus->parSurfPrev))
-                {
-                    subFocus = subFocus->parSurfPrev;
-                    return KEY_MESSAGE_RET_CAPTURE;
-                }
-            }
-
-            if (subSurfNext) {
-                ret = subSurfNext->keyMsg(key, state);
-                if (ret) {
-                    return ret;
-                }
-            }
+        disp->beginFrame();
+        /* Subtle 2px drop shadow */
+        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
+        /* Main dialog card */
+        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
+        /* Dark header strip */
+        disp->draw_rect(mx + 1, my + 1, mw - 2, 16, -1, UI_COL_INK);
+        if (title != NULL) {
+            disp->setClip(mx + 4, my + 1, mx + mw - 5, my + 16);
+            disp->draw_text_clipped(mx + 6, my + 2, mw - 12, 12, UI_COL_WHITE, -1, title);
+            disp->resetClip();
         }
-        if (parSurfNext) {
-            ret = parSurfNext->keyMsg(key, state);
-            if (ret) {
-                return ret;
-            }
+        if (line1 != NULL) {
+            disp->setClip(mx + 4, my + 20, mx + mw - 5, my + 52);
+            disp->draw_text_centered(mx + 6, my + 28, mw - 12, 12, UI_COL_TEXT, -1, line1);
+            disp->resetClip();
         }
-    }
-
-    void refresh(bool focus) {
-        if (visualable) {
-            if (bg >= 0)
-                disp->draw_box(loc.x, loc.y, loc.x + loc.w, loc.y + loc.h, -1, bg);
-            refreshExt(focus);
-            if(subSurfNext)
-            {
-                subSurfNext->refresh(subFocus == subSurfNext);
-            }
+        if (hint != NULL) {
+            disp->draw_hline(mx + 6, mx + mw - 7, my + 51, UI_COL_PILL_BG);
+            disp->setClip(mx + 4, my + 52, mx + mw - 5, my + mh - 2);
+            disp->draw_text_centered(mx + 4, my + 56, mw - 8, 8, UI_COL_MUTED, -1, hint);
+            disp->resetClip();
         }
-    }
-
-    UI_Surface *newSubSurf(UI_Rect *loc, int16_t bg = -1, bool visualable = true) {
-        UI_Surface *ptr = subSurfNext;
-        if (ptr) {
-            while (ptr->subSurfNext) {
-                ptr = ptr->subSurfNext;
-            }
-            ptr->subSurfNext = new UI_Surface(disp, loc, bg, visualable);
-            ptr = ptr->subSurfNext;
-
-        } else {
-            ptr = new UI_Surface(disp, loc, bg, visualable);
-            subFocus = ptr;
-        }
-        return ptr;
-    }
-
-    UI_Surface *newParSurf(UI_Rect *loc, int16_t bg = -1, bool visualable = true) {
-        UI_Surface *ptr = parSurfNext;
-        if (ptr) {
-            while (ptr->parSurfNext) {
-                ptr = ptr->parSurfNext;
-            }
-            ptr->parSurfNext = new UI_Surface(ptr, disp, loc, bg, visualable);
-            ptr = ptr->parSurfNext;
-
-        } else {
-            ptr = new UI_Surface(this, disp, loc, bg, visualable);
-        }
-        return ptr;
-    }
-
-    ~UI_Surface();
-};
-
-#endif
-
-class UI_Window {
-private:
-    /* data */
-
-    uint32_t width;
-    uint32_t height;
-    uint32_t x0;
-    uint32_t y0;
-
-    char *title = NULL;
-    char *sub_title = NULL;
-    UI_Window *parent = NULL;
-    UI_Window *child = NULL;
-
-    //    class UI_Widget *widget_chains = NULL;
-
-    bool funcKey_enable;
-    char funcKey[6][FUNCKEY_ITEM_MAX_CHAR + 1];
-
-public:
-    class UI_Widget *widget_focus = NULL;
-
-    uint32_t content_x0;
-    uint32_t content_y0;
-    uint32_t content_width;
-    uint32_t content_height;
-
-    UI_Display *disp;
-
-    UI_Window(UI_Window *parent, UI_Window *child, const char *title, UI_Display *disp, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
-
-        this->x0 = x0;
-        this->y0 = y0;
-        this->width = w;
-        this->height = h;
-        this->parent = parent;
-        this->child = child;
-        this->disp = disp;
-        memset(this->funcKey, 0, sizeof(this->funcKey));
-        if (title) {
-            this->title = (char *)pvPortMalloc(strlen(title));
-            strcpy(this->title, title);
-            this->content_x0 = x0 + 1;
-            this->content_y0 = y0 + WIN_DEFAULT_FONTSIZE - 3;
-            this->content_width = w - 1;
-            this->content_height = h - 1;
-        } else {
-            this->content_x0 = x0 + 1;
-            this->content_y0 = y0 + 1;
-            this->content_width = w - 1;
-            this->content_height = h - 1;
-        }
-
-        refreshWindow();
-    };
-
-    void refreshTitle() {
-        disp->draw_box(x0 + 1, y0, x0 + width, y0 + WIN_DEFAULT_FONTSIZE - 3, WIN_DEFAULT_BORDER_COLOR, WIN_DEFAULT_TITLE_BG_COLOR);
-        disp->draw_printf(x0 + 1, y0, WIN_DEFAULT_FONTSIZE, WIN_DEFAULT_TITLE_FONT_COLOR, WIN_DEFAULT_TITLE_BG_COLOR, this->title);
-        // disp->draw_line(x0, WIN_DEFAULT_FONTSIZE, x0 + width, WIN_DEFAULT_FONTSIZE, WIN_DEFAULT_BORDER_COLOR);
-    }
-
-    void refreshFuncKeyBar() {
-        if (funcKey_enable) {
-            uint32_t item_w = FUNCKEY_BAR_WITDH / 6;
-
-            disp->draw_box(FUNCKEY_BAR_X, FUNCKEY_BAR_Y, FUNCKEY_BAR_WITDH, FUNCKEY_BAR_Y + FUNCKEY_FONTSIZE, FUNCKEY_BAR_BG_COLOR, FUNCKEY_BAR_BG_COLOR);
-
-            for (int i = 1; i < 6; i++) {
-                disp->draw_box(i * item_w, FUNCKEY_BAR_Y, i * item_w, FUNCKEY_BAR_Y + FUNCKEY_FONTSIZE - 1, 255 - FUNCKEY_BAR_BG_COLOR, 255 - FUNCKEY_BAR_BG_COLOR);
-            }
-
-            for (int i = 0; i < 6; i++) {
-                if (this->funcKey[i][0]) {
-                    disp->draw_printf(i * item_w, FUNCKEY_BAR_Y, FUNCKEY_FONTSIZE, 255 - FUNCKEY_BAR_BG_COLOR, -1,
-                                      "%*s",
-                                      3 + strlen(this->funcKey[i]) / 2, this->funcKey[i], 3 - strlen(this->funcKey[i]) / 2, "");
-                }
-            }
-        }
-    }
-
-    void refreshWindow() {
-        disp->draw_box(0, 0, width - 2, height - 1, WIN_DEFAULT_BORDER_COLOR, WIN_DEFAULT_BG_COLOR);
-        refreshTitle();
-        refreshFuncKeyBar();
-    }
-
-    /*
-        virtual int winSelfKeyMessage(uint32_t key, int state) {
-            return 0;
-        }
-
-        int winKeyMessage(uint32_t key, int state);
-        */
-
-    void enableFuncKey(bool enable) {
-        if (this->content_y0 + this->content_height >= FUNCKEY_BAR_Y) {
-            this->content_height = FUNCKEY_BAR_Y - WIN_DEFAULT_FONTSIZE;
-            this->height = this->content_height + 1;
-            printf("Decrease H:%d\n", this->content_height);
-        }
-        funcKey_enable = enable;
-        refreshFuncKeyBar();
-    }
-
-    void setFuncKeys(const char *list) {
-        int i = 0, j = 0, ind = 0;
-        memset(this->funcKey, 0, sizeof(this->funcKey));
-        while (list[i]) {
-            if (list[i] != '|') {
-                this->funcKey[ind][j++] = list[i++];
-                if (j >= FUNCKEY_ITEM_MAX_CHAR) {
-                    this->funcKey[ind][j] = '\0';
-                    while ((list[i]) && (list[i] != '|')) {
-                        i++;
-                    }
-                }
-            } else {
-                this->funcKey[ind][j] = '\0';
-                ind++;
-                j = 0;
-                i++;
-            }
-
-            if (ind >= 6) {
-                break;
-            }
-        }
-        refreshFuncKeyBar();
-
-        // for (int i = 0; i < 6; i++) {
-        //     printf("bar[%d]:%s\n", i, funcKey[i]);
-        // }
-    }
-
-    // void addWidget(class UI_Widget *widget);
-    // void setFocusWidget(class UI_Widget *widget);
-    //  void widgetFocusNext();
-    //  void widgetFocusPrev();
-
-    ~UI_Window() {
-        vPortFree(this->title);
-    };
-};
-
-class UI_Msgbox {
-private:
-    uint32_t x0;
-    uint32_t y0;
-    uint32_t width;
-    uint32_t height;
-    uint32_t text_x0;
-    uint32_t text_y0;
-
-    char *title;
-    char *text;
-
-    UI_Display *disp;
-
-public:
-    UI_Msgbox(UI_Display *_disp, uint32_t _x0, uint32_t _y0, uint32_t _width, uint32_t _height, const char *_title, const char *_text) {
-        this->disp = _disp;
-
-        this->x0 = _x0;
-        this->y0 = _y0;
-        this->width = _width;
-        this->height = _height;
-
-        this->title = (char *)calloc(strlen(_title) + 1, sizeof(char));
-        strcpy(this->title, _title);
-        this->text = (char *)calloc(strlen(_text) + 1, sizeof(char));
-        strcpy(this->text, _text);
-
-        this->text_x0 = this->x0 + (this->width - (strlen(this->text) * 8)) / 2;
-        this->text_y0 = this->y0 + this->height / 2;
-    }
-
-    ~UI_Msgbox() {
-        free(this->title);
-        free(this->text);
-    }
-
-    void refresh() {
-        disp->draw_box(this->x0, this->y0, this->x0 + this->width, this->y0 + this->height, 0, 224);
-        disp->draw_line(this->x0, this->y0 + 16, this->x0 + this->width, this->y0 + 16, 0);
-        disp->draw_printf(this->x0 + 4, this->y0 + 4, 12, 0, 224, "%s", this->title);
-        disp->draw_printf(this->text_x0, this->text_y0, 12, 0, 224, "%s", this->text);
-    }
-
-    bool show() {
-        uint32_t key;
-        uint32_t keyVal = 0;
-        uint32_t press = 0;
-        vTaskDelay(20);
-        do {
-            key = ll_vm_check_key();
-            press = key >> 16;
-            keyVal = key & 0xFFFF;
-        } while (!press);
-        if (keyVal == KEY_ENTER)
-            return true;
-
-        return false;
-    }
-
-    void setText(const char *_text) {
-        strcpy(this->text, _text);
-        this->text_x0 = this->x0 + (this->width - (strlen(this->text) * 8)) / 2;
-        this->text_y0 = this->y0 + this->height / 2;
+        disp->endFrame();
     }
 };
 
-/*
-void UI_Window::addWidget(UI_Widget *widget) {
-    class UI_Widget *ptr = widget_chains;
-    if (ptr) {
-        while (ptr->next) {
-            ptr = ptr->next;
-        }
-        ptr->next = widget;
-        widget->prev = ptr;
-    } else {
-        widget_chains = widget;
-        widget_focus = widget_chains;
-        widget->prev = NULL;
-        widget->next = NULL;
-    }
-    widget->win = this;
-}
+#define SH_FONTS 8
+#define SH_DISPX 2
+#define SH_DISPY 15
+#define SH_DISPW 252
+#define SH_DISPH 96
+#define SH_CONSH (SH_DISPH / 8) /* 12 */
+#define SH_CONSW (SH_DISPW / 6) /* 42 */
 
-void UI_Window::setFocusWidget(UI_Widget *widget) {
-    this->widget_focus = widget;
-}
-
-void UI_Window::refreshWindow(void) {
-    disp->draw_box(0, 0, width - 2, height - 1, WIN_DEFAULT_BORDER_COLOR, WIN_DEFAULT_BG_COLOR);
-    refreshTitle();
-    refreshFuncKeyBar();
-
-    class UI_Widget *widgetptr = widget_chains;
-    while (widgetptr) {
-        widgetptr->drawContent();
-        widgetptr = widgetptr->next;
-    }
-
-    if (this->child) {
-        this->child->refreshWindow();
-    }
-}
-
-int UI_Window::winKeyMessage(uint32_t key, int state) {
-    int ret = winSelfKeyMessage(key, state);
-
-    if (ret) {
-        return ret;
-    }
-
-    if (child) {
-        if (ret = child->winKeyMessage(key, state)) {
-            return ret;
-        }
-    }
-    if (widget_focus) {
-        ret = this->widget_focus->widgetkeyMessage(key, state);
-    } else {
-        widget_focus = widget_chains;
-        if(widget_focus)
-        {
-            ret = this->widget_focus->widgetkeyMessage(key, state);
-        }
-    }
-    if (ret) {
-        return ret;
-    }
-
-    return 0;
-}
-*/
-
-#if 0
-
-class UI_Widget {
-private:
-public:
-    UI_Window *win = NULL;
-    UI_Widget *next = NULL;
-    UI_Widget *prev = NULL;
-
-    UI_Widget *focus_next = NULL;
-
-    uint32_t x, y, w, h;
-
-    UI_Widget(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
-        this->x = x;
-        this->y = y;
-        this->w = width;
-        this->h = height;
-    }
-
-    void addSubWidget(UI_Widget *widget) {
-        // printf("add next:%p", widget);
-        UI_Widget *ptr = this->next;
-        if (ptr) {
-            while (ptr->next) {
-                ptr = ptr->next;
-            }
-            ptr->next = widget;
-            widget->prev = ptr;
-        } else {
-            this->next = widget;
-            widget->prev = this;
-            focus_next = widget;
-        }
-        widget->win = this->win;
-    }
-
-    virtual int widgetSelfKeyMessage(uint32_t key, int state) {
-        return 0;
-    }
-
-    int widgetkeyMessage(uint32_t key, int state) {
-        int ret = 0;
-        //printf("[%p]rev:%d,%d\n",this,key,state);
-        if (next) {
-            if (ret = next->widgetkeyMessage(key, state)) {
-                return ret;
-            }
-        }
-
-        if (ret = widgetSelfKeyMessage(key, state)) {
-            return ret;
-        }
-
-        if ((key == KEY_DEFAULT_NEXT) && (state == KEY_TRIG)) {
-            if (win->widget_focus == this) {
-                if (next) {
-                    printf("focus next:%p\n", next);
-                    win->widget_focus = next;
-                }
-            }
-            return KEY_MESSAGE_RET_CAPTURE;
-        }
-
-        if ((key == KEY_DEFAULT_PREV) && (state == KEY_TRIG)) {
-            if (win->widget_focus == this) {
-                if (prev) {
-                    printf("focus prev:%p\n", prev);
-                    win->widget_focus = prev;
-                }
-            }
-            return KEY_MESSAGE_RET_CAPTURE;
-        }
-
-        return 0;
-    };
-
-    virtual void drawContent() {
-        if (next) {
-            next->drawContent();
-        }
-    };
-
-    ~UI_Widget() {
-    }
-};
-
-class UI_WidgetImgButton : public UI_Widget {
-private:
-    uint8_t *pic = NULL;
-    char title[12];
-
-public:
-    using UI_Widget::UI_Widget;
-
-    void setPic(uint8_t *dat) {
-        pic = dat;
-    }
-
-    void setTitle(const char *title) {
-        int len = sizeof(this->title);
-        int i = 0;
-        while ((len > 1) && (title[i])) {
-            this->title[i] = title[i];
-            i++;
-            len--;
-        }
-        this->title[i] = 0;
-    }
-
-    void drawContent() {
-        if (pic) {
-            win->disp->draw_bmp((char *)pic, x, y, w, h);
-        }
-
-        if (win->widget_focus == this) {
-            win->disp->draw_box(x, y, x + w, y + h, 0xA0, -1);
-        } else {
-            win->disp->draw_box(x, y, x + w, y + h, 0xFF, -1);
-        }
-
-        if (title[0]) {
-            win->disp->draw_printf(x, y + h + 1, 16, 0, -1,
-                                   "%s",
-                                   this->title);
-        }
-        if (next) {
-            next->drawContent();
-        }
-    };
-};
-
-class UI_WidgetPage : public UI_Widget {
-private:
-    UI_Widget *page_slot[6] = {NULL};
-    UI_Widget *curDispPage = NULL;
-
-    uint32_t page_key[6];
-    int page_keystate[6];
-
-public:
-    using UI_Widget::UI_Widget;
-
-    UI_Widget *newPage(int pageid) {
-        if (pageid >= 6) {
-            return NULL;
-        }
-
-        page_slot[pageid] = new UI_Widget(x, y, w, h);
-        page_slot[pageid]->win = this->win;
-
-        page_key[pageid] = 0xFFFFFFFF;
-        page_keystate[pageid] = -1;
-
-        return page_slot[pageid];
-    };
-
-    void setDisplayPage(int page) {
-        if (page >= 6) {
-            return;
-        }
-        curDispPage = page_slot[page];
-        //if (curDispPage)
-        //    win->setFocusWidget(curDispPage);
-    }
-
-    void bindPageSwitchWithKey(int page, uint32_t key, int state) {
-        if (page >= 6) {
-            return;
-        }
-
-        // printf("bind page:%d, %d, %d\n",page, key, state);
-        page_key[page] = key;
-        page_keystate[page] = state;
-    }
-
-    int widgetSelfKeyMessage(uint32_t key, int state) {
-        for (int i = 0; i < 6; i++) {
-            // intf("i:%d,%08x,%08x\n", i, pppage_key][[pppage_keystate][[
-            if ((page_key[i] == key) && (page_keystate[i] == state)) {
-                if (page_slot[i]) {
-                    // printf("set page:%d\n",i);
-                    setDisplayPage(i);
-                    drawContent();
-                    return KEY_MESSAGE_RET_CAPTURE;
-                }
-            }
-        }
-
-        if(curDispPage)
-        {
-            //int ret;
-            return curDispPage->widgetkeyMessage(key, state);
-            //return ret;
-        }
-
-        return 0;
-    }
-
-    UI_Widget *getPageContent(int pageid) {
-        int id = 0;
-        if (pageid >= 6) {
-            return NULL;
-        }
-
-        return page_slot[pageid];
-    }
-
-    void drawContent() {
-        printf("draw page:%p\n", curDispPage);
-        if (curDispPage) {
-            printf("mw:%d,%d,%d,%d\n", x, y, x + w, y + h);
-            this->win->disp->draw_box(x, y, x + w, y + h, -1, WIN_DEFAULT_BG_COLOR);
-            curDispPage->drawContent();
-        }
-    }
-
-    ~UI_WidgetPage(){
-        /*
-        UI_Widget *ptr = page;
-        UI_Widget *ptr_next;
-        do {
-            ptr_next = ptr->next;
-            delete ptr;
-            ptr = ptr_next;
-        } while (ptr_next);
-        */
-    };
-};
-
-#endif
-
-#define FONTS 8
-#define DISPY 13
-#define DISPH 96
-#define CONSH (DISPH / 8) /* 12 */
-#if FONTS == 8
-#define DISPX 2
-#define DISPW 252
-#define CONSW (DISPW / 6) /* 42 */
-#else
-#define DISPX 0
-#define DISPW 256
-#define CONSW (DISPW / 8) /* 32 */
-#endif
 struct SimpShell {
+    typedef void (*CmdCallback)(SimpShell *sh, const char *cmd);
+
     struct ShellDispLine {
-        char col[CONSW];
-    } lin[CONSH];
-    uint32_t cx, cy;        /// cursor position
-    bool cursorBlink;       /// set true if cursor blink on
-    bool cursor_displaying; /// set true if cursor displaying
-    UI_Display *uidisp;     /// refer to main windows's ui display interface
+        char col[SH_CONSW];
+    } lin[SH_CONSH];
 
-    SimpShell(UI_Display *a_uidisp) {
-        this->clear();
-        cursorBlink = true;
+    uint32_t cx, cy;
+    bool cursorBlink;
+    bool cursor_displaying;
+    bool needs_full_refresh;
+    UI_Display *uidisp;
+    CmdCallback cmd_cb;
+    char cmd_buf[80];
+    size_t cmd_len;
+
+    SimpShell(UI_Display *a_uidisp, CmdCallback cb = NULL)
+        : cx(0), cy(0), cursorBlink(true), cursor_displaying(false),
+          needs_full_refresh(false),
+          uidisp(a_uidisp), cmd_cb(cb), cmd_len(0) {
+        memset(lin, 0, sizeof(lin));
+        memset(cmd_buf, 0, sizeof(cmd_buf));
+    }
+
+    void hideCursor() {
+        if (!cursor_displaying || uidisp == NULL || cy >= SH_CONSH || cx >= SH_CONSW) {
+            cursor_displaying = false;
+            return;
+        }
         cursor_displaying = false;
-        this->uidisp = a_uidisp;
+        uint32_t px = SH_DISPX + 6U * cx;
+        uint32_t py = SH_DISPY + 8U * cy;
+        uidisp->beginFrame();
+        uidisp->draw_vline((int)px, (int)py, (int)(py + 7U), UI_COL_WHITE);
+        if (lin[cy].col[cx] != '\0') {
+            uidisp->draw_char_ascii((int)px, (int)py, lin[cy].col[cx], SH_FONTS, UI_COL_TEXT, UI_COL_WHITE);
+        }
+        uidisp->endFrame();
     }
 
-    /**
-     * @brief refresh console screen
-     * @note will not check if outside of console screen interface
-     *
-     */
+    void showCursor() {
+        if (!cursorBlink || cursor_displaying || uidisp == NULL || cy >= SH_CONSH || cx >= SH_CONSW) {
+            return;
+        }
+        cursor_displaying = true;
+        uint32_t px = SH_DISPX + 6U * cx;
+        uint32_t py = SH_DISPY + 8U * cy;
+        uidisp->draw_vline((int)px, (int)py, (int)(py + 7U), UI_COL_INK);
+    }
+
+    void toggleCursor() {
+        if (cursor_displaying) {
+            hideCursor();
+        } else {
+            showCursor();
+        }
+    }
+
     void refresh() {
-        // uidisp->draw_box(DISPX, DISPY, DISPX + DISPW, DISPY + DISPH, -1, 255);
-        for (int i = 0; i < CONSH; i++) {
-                uidisp->draw_box(DISPX, DISPY + 8 * i, DISPX + DISPW, DISPY + 8 * (i+1), -1, 255);
-            for (int j = 0; j < CONSW; j++) {
-                uidisp->draw_char_ascii(DISPX + (FONTS == 8 ? 6 : 8) * j, DISPY + 8 * i, lin[i].col[j], FONTS, 0, 255);
+        if (uidisp == NULL || !uidisp->hasBuffer()) return;
+        uidisp->beginFrame();
+        uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
+        for (int i = 0; i < SH_CONSH; i++) {
+            for (int j = 0; j < SH_CONSW; j++) {
+                if (lin[i].col[j] != '\0') {
+                    uidisp->draw_char_ascii(SH_DISPX + 6 * j, SH_DISPY + 8 * i,
+                                            lin[i].col[j], SH_FONTS, UI_COL_TEXT, UI_COL_WHITE);
+                }
             }
         }
-        if (this->cursorBlink) {
-            this->blink();
+        cursor_displaying = false;
+        if (cursorBlink) {
+            showCursor();
         }
+        uidisp->endFrame();
     }
 
-    /**
-     * @brief refresh console screen area [x0,x1), [y0,y1)
-     * @note will not check if outside of console screen interface or param out of console screnn range
-     * @param x0 start x pos
-     * @param y0 start y pos
-     * @param x1 end x pos
-     * @param y1 end y pos
-     */
-    void refresh(const uint32_t &x0, const uint32_t &y0, const uint32_t &x1, const uint32_t &y1) {
-        uidisp->draw_box(DISPX + (FONTS == 8 ? 6 : 8) * x0, DISPY + FONTS * y0, DISPX + (FONTS == 8 ? 6 : 8) * x1, DISPY + FONTS * y1, -1, 255);
-        for (int i = 0; i < CONSH; i++) {
-            for (int j = 0; j < CONSW; j++) {
-                uidisp->draw_char_ascii(DISPX + (FONTS == 8 ? 6 : 8) * j, DISPY + FONTS * i, lin[i].col[j], FONTS, 0, 255);
+    void refresh(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+        if (uidisp == NULL || !uidisp->hasBuffer()) return;
+        uint32_t ry0 = (y0 < SH_CONSH) ? y0 : (SH_CONSH - 1U);
+        uint32_t ry1 = (y1 <= SH_CONSH) ? y1 : SH_CONSH;
+        if (ry1 <= ry0) ry1 = ry0 + 1U;
+        uint32_t rx0 = (x0 < SH_CONSW) ? x0 : 0U;
+        uint32_t rx1 = (x1 <= SH_CONSW) ? x1 : SH_CONSW;
+        if (rx1 <= rx0) rx1 = rx0 + 1U;
+
+        uidisp->beginFrame();
+        uidisp->draw_box(SH_DISPX + 6U * rx0, SH_DISPY + 8U * ry0,
+                         SH_DISPX + 6U * rx1 - 1U, SH_DISPY + 8U * ry1 - 1U,
+                         -1, UI_COL_WHITE);
+        for (uint32_t i = ry0; i < ry1 && i < SH_CONSH; i++) {
+            for (uint32_t j = rx0; j < rx1 && j < SH_CONSW; j++) {
+                if (lin[i].col[j] != '\0') {
+                    uidisp->draw_char_ascii((int)(SH_DISPX + 6U * j), (int)(SH_DISPY + 8U * i),
+                                            lin[i].col[j], SH_FONTS, UI_COL_TEXT, UI_COL_WHITE);
+                }
             }
         }
-        if (this->cursorBlink) {
-            this->blink();
+        cursor_displaying = false;
+        if (cursorBlink) {
+            showCursor();
         }
+        uidisp->endFrame();
     }
 
-    /**
-     * @brief clear console screen buffer
-     * @note will not refresh console screen
-     */
     void clear() {
-        cx = cy = 0;
+        cx = 0;
+        cy = 0;
+        cursor_displaying = false;
+        needs_full_refresh = true;
         memset(lin, 0, sizeof(lin));
     }
 
-    /**
-     * @brief set `cursorBlink`
-     * @note will not refresh console screen
-     */
-    void setCursorBlink(const bool &target) {
+    void setCursorBlink(bool target) {
         cursorBlink = target;
-    }
-
-    /**
-     * @brief move console screen to above
-     * @param y {{{ if set 0, will scroll screen only cursor out of screen range;
-     * else will scroll screen (y) line to above
-     * }}}
-     * @note if param (y) invaild, will work formally as (y) set to the maxium
-     * @return uint32_t scroll line counts
-     */
-    uint32_t scroll(uint32_t y) {
-        if (y) {
-            if (y > CONSH) {
-                y = CONSH;
-            }
-            uint32_t i = 0;
-            for (; i + y < CONSH; i++) {
-                lin[i] = lin[i + y];
-            }
-            cy = i;
-            for (; i < CONSH; i++) {
-                memset(&lin[i], 0, sizeof(lin[i]));
-            }
-            this->refresh();
-            return y;
-        } else {
-            if (cy >= CONSH) {
-                this->scroll(1);
-                return 1;
-            }
-            return 0;
+        if (!target) {
+            hideCursor();
         }
     }
 
-    /**
-     * @brief print a character to the cursor position
-     * @note will not detect special characters
-     * @param c chatachter
-     */
-    void put(const char &c) {
-        lin[cy].col[cx] = c;
+    void scrollNoRedraw(uint32_t y) {
+        if (y == 0U) {
+            if (cy >= SH_CONSH) {
+                y = 1U;
+            } else {
+                return;
+            }
+        }
+        if (y > SH_CONSH) y = SH_CONSH;
+        uint32_t i = 0;
+        for (; i + y < SH_CONSH; i++) {
+            lin[i] = lin[i + y];
+        }
+        cy = (i < SH_CONSH) ? i : (SH_CONSH - 1U);
+        for (; i < SH_CONSH; i++) {
+            memset(&lin[i], 0, sizeof(lin[i]));
+        }
+    }
+
+    void putRaw(char c, bool &scrolled) {
+        if (cy >= SH_CONSH) {
+            scrollNoRedraw(0);
+            scrolled = true;
+        }
+        if (cx < SH_CONSW && cy < SH_CONSH) {
+            lin[cy].col[cx] = c;
+        }
         cx++;
-        if (cx >= CONSW) {
+        if (cx >= SH_CONSW) {
             cx = 0;
             cy++;
-            this->scroll(0);
+            if (cy >= SH_CONSH) {
+                scrollNoRedraw(0);
+                scrolled = true;
+            }
         }
     }
 
-    /**
-     * @brief print a null-terminated string to the cursor position
-     * @note will detect special characters
-     * @param s null-terminated string
-     */
     void puts(const char *s) {
-        while (s[0]) {
-            if (s[0] == '\n') {
-                if(this->cursor_displaying) this->blink();
+        if (s == NULL) return;
+        if (uidisp != NULL) uidisp->beginFrame();
+        hideCursor();
+        uint32_t min_y = cy;
+        const uint32_t start_y = cy;
+        bool scrolled = false;
+        while (*s != '\0') {
+            char ch = *s++;
+            if (ch == '\r') {
+                continue;
+            } else if (ch == '\n') {
                 cy++;
                 cx = 0;
-                this->scroll(0);
-            } else if (s[0] == '\b') {
-                cx--;
-                if (cx < 0) {
-                    cx = CONSW - 1;
-                    cy--;
-                    if (cy < 0) {
-                        cy = 0;
-                        cx = 0;
-                    }
+                if (cy >= SH_CONSH) {
+                    scrollNoRedraw(0);
+                    scrolled = true;
                 }
-                lin[cy].col[cx] = 0;
+                min_y = 0;
+            } else if (ch == '\b') {
+                if (cx > 0U) {
+                    cx--;
+                } else if (cy > 0U) {
+                    cy--;
+                    cx = SH_CONSW - 1U;
+                    if (cy < min_y) min_y = cy;
+                }
+                if (cy < SH_CONSH && cx < SH_CONSW) {
+                    lin[cy].col[cx] = 0;
+                }
             } else {
-                put(s[0]);
+                unsigned char uc = (unsigned char)ch;
+                if (uc < 0x20U || uc > 0x7EU) {
+                    ch = '.';
+                }
+                putRaw(ch, scrolled);
             }
-            s++;
         }
-        this->refresh(0, cy, CONSW, cy);
-    }
-
-    /**
-     * @brief print a null-terminated string to the terminal screen at the specified coordinates
-     * @note will not handle special characters, the part of the string that exceeds the screen width will be ignored
-     * @param y line
-     * @param x column
-     * @param s null-terminated string
-     */
-    void locate(const uint32_t &y, const uint32_t &x, const char *s) {
-        for (uint32_t i = 0; s[i] && i + x < CONSW; i++) {
-            lin[y].col[i + x] = s[i];
-        }
-    }
-
-    /**
-     * @brief cursor blinking
-     */
-    void blink() {
-        if (!this->cursorBlink)
-            return;
-        cursor_displaying = !cursor_displaying;
-        if (cursor_displaying) {
-            uidisp->draw_line(DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + FONTS * cy, DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + FONTS * (cy + 1) - 1, 0);
+        if (scrolled || needs_full_refresh) {
+            needs_full_refresh = false;
+            refresh();
         } else {
-            uidisp->draw_line(DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + FONTS * cy, DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + FONTS * (cy + 1) - 1, 255);
-            uidisp->draw_char_ascii(DISPX + (FONTS == 8 ? 6 : 8) * cx, DISPY + 8 * cy, lin[cy].col[cx], FONTS, 0, 255);
+            refresh(0, min_y, SH_CONSW, (cy > start_y ? cy : start_y) + 1U);
+        }
+        if (uidisp != NULL) uidisp->endFrame();
+    }
+
+    void printf(const char *fmt, ...) {
+        if (fmt == NULL) return;
+        char buf[160];
+        va_list ap;
+        va_start(ap, fmt);
+        int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+        va_end(ap);
+        if (n > 0) {
+            puts(buf);
+        }
+    }
+
+    void prompt() {
+        cmd_len = 0;
+        cmd_buf[0] = '\0';
+        puts("> ");
+    }
+
+    void clearInput() {
+        if (!cmd_len) return;
+        // Let puts handle wrapping and refresh the affected lines just once.
+        memset(cmd_buf, '\b', cmd_len);
+        cmd_buf[cmd_len] = '\0';
+        puts(cmd_buf);
+        cmd_len = 0;
+        cmd_buf[0] = '\0';
+    }
+
+    void handleInput(const char *s) {
+        if (s == NULL) return;
+        while (*s != '\0') {
+            char ch = *s++;
+            if (ch == '\n') {
+                puts("\n");
+                char line[sizeof(cmd_buf)];
+                memcpy(line, cmd_buf, cmd_len);
+                line[cmd_len] = '\0';
+                cmd_len = 0;
+                cmd_buf[0] = '\0';
+                if (cmd_cb != NULL) {
+                    cmd_cb(this, line);
+                }
+                prompt();
+            } else if (ch == '\b') {
+                if (cmd_len > 0U) {
+                    cmd_len--;
+                    cmd_buf[cmd_len] = '\0';
+                    puts("\b");
+                }
+            } else if ((unsigned char)ch >= 0x20U && (unsigned char)ch <= 0x7EU) {
+                if (cmd_len + 1U < sizeof(cmd_buf)) {
+                    size_t start = cmd_len;
+                    cmd_buf[cmd_len++] = ch;
+                    while (cmd_len + 1U < sizeof(cmd_buf) &&
+                           (unsigned char)*s >= 0x20U && (unsigned char)*s <= 0x7EU) {
+                        cmd_buf[cmd_len++] = *s++;
+                    }
+                    cmd_buf[cmd_len] = '\0';
+                    puts(cmd_buf + start);
+                }
+            }
         }
     }
 };
-#undef DISPX
-#undef DISPY
-#undef DISPH
-#undef DISPW
-#undef CONSH
-#undef CONSW
-#undef FONTS
+
+#undef SH_FONTS
+#undef SH_DISPX
+#undef SH_DISPY
+#undef SH_DISPW
+#undef SH_DISPH
+#undef SH_CONSH
+#undef SH_CONSW
 
 #endif

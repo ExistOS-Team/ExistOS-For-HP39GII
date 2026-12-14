@@ -38,7 +38,7 @@
 #ifndef CFG_TUSB_MCU
   #error CFG_TUSB_MCU must be defined
 #endif
-#define TUP_DCD_ENDPOINT_MAX 5
+#define TUP_DCD_ENDPOINT_MAX 4
 // RHPort number used for device can be defined by board.mk, default to port 0
 #ifndef BOARD_DEVICE_RHPORT_NUM
   #define BOARD_DEVICE_RHPORT_NUM     0

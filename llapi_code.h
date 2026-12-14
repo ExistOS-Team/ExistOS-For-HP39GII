@@ -35,10 +35,14 @@
 
 #define LL_SWI_DISPLAY_FLUSH           (LL_SWI_BASE + 21)
 #define LL_SWI_DISPLAY_SET_INDICATION  (LL_SWI_BASE + 22)
+#define LL_SWI_DISPLAY_FLUSH_4BPP      (LL_SWI_BASE + 23)
+#define LL_SWI_DISPLAY_SET_CONTRAST    (LL_SWI_BASE + 24)
 
 
 #define LL_SWI_SET_KEY_REPORT          (LL_SWI_BASE + 30)
 #define LL_FAST_SWI_CHECK_KEY          (LL_FAST_SWI_BASE + 31)
+#define LL_FAST_SWI_POP_KEY            (LL_FAST_SWI_BASE + 32)
+#define LL_FAST_SWI_IS_KEY_DOWN        (LL_FAST_SWI_BASE + 33)
 
 
 #define LL_SWI_PWR_POWEROFF            (LL_SWI_BASE + 40)

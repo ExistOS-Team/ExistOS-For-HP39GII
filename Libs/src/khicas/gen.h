@@ -97,6 +97,7 @@ namespace giac {
   };
 
   extern twelve_int * tab48;
+  extern eight_int * tab32;
   extern four_int * tab16;
   extern six_int * tab24;
   size_t freeslotmem(); // non 0 if ALLOCSMALL is defined

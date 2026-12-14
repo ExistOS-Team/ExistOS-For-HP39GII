@@ -108,6 +108,11 @@ namespace giac {
     if ( env->pn.type==_INT_ && env->pn.val<signed(q.size()) ){
       int p=env->pn.val;
       for (int i=1;i<dim;i++){
+#ifdef TIMEOUT
+	control_c();
+#endif
+	if (ctrl_c || interrupted)
+	  return;
 	temp2=temp;
 	shiftmodpoly(temp2,p); // shift instead of *x^p
 	DivRem(temp2,q,env,temp3,temp);
@@ -117,6 +122,11 @@ namespace giac {
     else {
       modpoly xtopn(powmod(xpower1(),env->pn,q,env));
       for (int i=1;i<dim;i++){
+#ifdef TIMEOUT
+	control_c();
+#endif
+	if (ctrl_c || interrupted)
+	  return;
 	operator_times(temp,xtopn,env,temp2); 
 	DivRem(temp2,q,env,temp3,temp); // temp=(temp*xtop) % q;
 	v.push_back(temp);
@@ -253,6 +263,11 @@ namespace giac {
     int k=1;
     modpoly xpi=xtop ;
     for (int i=2;;i++){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+	return false;
       int qremdeg=int(qrem.size())-1;
       if (!qremdeg)
 	return true;
@@ -314,6 +329,11 @@ namespace giac {
     int deg=0;
     modpoly fact1;
     for ( int count=2;(deg==0) || (deg==k);count++)  {
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+	return false;
       // make random polynomial pp of degree <k
       // double d=k-1;
       // deg=1+(int) (d*rand()/(RAND_MAX+1.0));
@@ -337,6 +357,11 @@ namespace giac {
 	unsigned m=int(std::log(double(env->pn.val))/std::log(2.));
 	m *= i;
 	for (unsigned ii=1;ii<m;++ii){
+#ifdef TIMEOUT
+	  control_c();
+#endif
+	  if (ctrl_c || interrupted)
+	    return false;
 	  ppp=operator_times(pp,pp,env);
 	  DivRem(ppp,ddfactor,env,tmp,pp);
 	  somme=operator_plus(somme,pp,env);
@@ -351,6 +376,11 @@ namespace giac {
       }
       else {
 	for (int ii=1;ii<i;++ii){
+#ifdef TIMEOUT
+	  control_c();
+#endif
+	  if (ctrl_c || interrupted)
+	    return false;
 	  if (!xtoxpowerpn(ppp,thisqmat,env,k,temp))
 	    return false;
 	  ppp=temp;
@@ -361,7 +391,7 @@ namespace giac {
 	pp=operator_minus(pp,one(),env);
       }
       gcdmodpoly(pp,ddfactor,env,fact1); 
-      if (is_undef(fact1))
+      if (is_undef(fact1) || ctrl_c || interrupted)
 	return false;
       // hopefully it will split ddfactor
       deg=int(fact1.size())-1;
@@ -1195,6 +1225,11 @@ namespace giac {
     vector<modpoly> bestqmat;
     vector<bool> possible_degrees(qdeg+1);
     for (int essai=0;essai<modfactor_primes;i++){
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted)
+	return false;
       // for (int essai=0;essai<50;i++){
       if (i==100){
 	if (bestqmat.empty()) return false; // setsizeerr(gettext("modfactor.cc/factorunivsqff"));

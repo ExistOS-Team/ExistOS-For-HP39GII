@@ -5496,8 +5496,6 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
       of << s_orig<< '\n';
 #endif
 #endif
-      if (abs_calc_mode(contextptr)==38 && s_orig==string(s_orig.size(),' '))
-	giac_yyerror(scanner,"Void string");
 #if !defined RTOS_THREADX && !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38 && !defined NSPIRE_NEWLIB // && !defined NUMWORKS
       if (!builtin_lexer_functions_sorted){
 #ifndef STATIC_BUILTIN_LEXER_FUNCTIONS
@@ -5579,17 +5577,17 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	  s="Parse_string_too_large";
 #endif
 	// change for Numworks built-in calculation app replacement
-	for (size_t i=0;i<s_orig.size();++i){
+	for (size_t i=0;i<s.size();++i){
 	  if (s[i]==18) 
 	    s[i]='(';
 	  if (s[i]==19)
 	    s[i]=')';
-	  if (i<s.size()-2 && (unsigned char)s[i]==226 && (unsigned char)s[i+1]==134 && (unsigned char)s[i+2]==146){
+	  if (i+2<s.size() && (unsigned char)s[i]==226 && (unsigned char)s[i+1]==134 && (unsigned char)s[i+2]==146){
 	    s[i]=' ';
 	    s[i+1]='=';
 	    s[i+2]='>';
 	  }
-	  if (i<s.size()-1){ 
+	  if (i+1<s.size()){
 	    if ( ((unsigned char)s[i]==195) && ((unsigned char)s[i+1]==151) ){
 	      s[i]='*';
 	      s[i+1]=' ';
@@ -5663,15 +5661,16 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	    *logptr(contextptr) << "Too many ]" << '\n';
 	  if (np<0)
 	    *logptr(contextptr) << "Too many )" << '\n';
-	  while (np<0 && i>=0 && s[i-1]==')'){
+	  if (i>l) i=l;
+	  while (np<0 && i>0 && s[i-1]==')'){
 	    --i;
 	    ++np;
 	  }
-	  while (nb<0 && i>=0 && s[i-1]==']'){
+	  while (nb<0 && i>0 && s[i-1]==']'){
 	    --i;
 	    ++nb;
 	  }
-	  s=s.substr(0,i);
+	  s.resize(i);
 	  if (nb>0){
 	    *logptr(contextptr) << "Warning adding " << nb << " ] at end of input" << '\n';
 	    s += string(nb,']');
@@ -5710,11 +5709,11 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	    l=m+2;
 	  }
 	}
-	s=s.substr(0,l);
+	s.resize(l);
 	/* if (l && ( (s[l-1]==';') || (s[l-1]==':')))
 	   l--; */
 	string ss;
-	ss.reserve(s.size()*1.1);
+	ss.reserve(s.size()+sizeof(" \n ÿ")-1);
 	for (int i=0;i<l;++i){
 #if 0
 	  if (i>0 && s[i-1]=='^' && i<l-3 && s[i]=='(' && s[i+1]>='0' && s[i+1]<='9' && s[i+2]==')'){ // suppress () for things like 2x^(2) (sent from TI nspire lua UI)
@@ -5723,20 +5722,20 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	    continue;
 	  }
 #endif
-	  if (s[i]=='\\' && s[i+1]=='\n'){
+	  if (s[i]=='\\' && i+1<l && s[i+1]=='\n'){
 	    ++i;
 	    continue;
 	  }
-	  if (i && (unsigned char)s[i]==0xc2 && (unsigned char)s[i+1]!=0xb0)
+	  if (i && (unsigned char)s[i]==0xc2 && (i+1>=l || (unsigned char)s[i+1]!=0xb0))
 	    ss += ' ';
-	  if ( (unsigned char)s[i]==0xef && i<l-3 ){
+	  if ( (unsigned char)s[i]==0xef && i<=l-3 ){
 	    if ((unsigned char)s[i+1]==0x80 && (unsigned char)s[i+2]==0x80 ){  
 	      ss+='e';
 	      i+=2;
 	      continue;
 	    }
 	  }
-	  if ( (unsigned char)s[i]==0xe2 && i<l-3 ){
+	  if ( (unsigned char)s[i]==0xe2 && i<=l-3 ){
 	    if ((unsigned char)s[i+1]==134 && (unsigned char)s[i+2]==146){
 	      // 0xe2 0x86 0x92
 	      ss += ' ';
@@ -5775,15 +5774,19 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 		i +=2;
 		continue;
 	      }
-	      if ( i>1 && (s[i-1]=='e' || s[i-1]=='E')){
-		ss +='-';
-		i +=2;
-		continue;
-	      }
-	      if (i>2  && (s[i-1]==' ' && (s[i-2]=='e' || s[i-2]=='E')) ){
-		ss[ss.size()-1] = '-';
-		i += 3;
-		continue;
+	      // Only U+2212 is an exponent sign. Preserve the first digit
+	      // in both "1e−25" and "1e −25" (also allow "1e − 25").
+	      if ((unsigned char)s[i+2]==0x92){
+	        int e=i-1;
+	        if (e>=0 && s[e]==' ') --e;
+	        if (e>0 && (s[e]=='e' || s[e]=='E') &&
+	            ((s[e-1]>='0' && s[e-1]<='9') || s[e-1]=='.')){
+	          if (e==i-1) ss+='-';
+	          else ss[ss.size()-1]='-';
+	          i+=2;
+	          if (i+1<l && s[i+1]==' ') ++i;
+	          continue;
+	        }
 	      }
 	      ss += ' ';
 	      ss += s[i];
@@ -5844,23 +5847,25 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	  ss = "Parse_string_too_large";
 	strcpy(lexer_string,ss.c_str());
 #else
-	lexer_string = ss;
+	lexer_string.swap(ss);
 	lexer_string += " \n ÿ";
 #endif
       }
       giac_yylex_init(&scanner);
       giac_yyset_extra(contextptr,scanner);
 #ifdef NUMWORKS
-      currently_scanned(contextptr)=lexer_string;
       YY_BUFFER_STATE state=giac_yy_scan_string(lexer_string,scanner);
 #else
-      currently_scanned(contextptr)=lexer_string.c_str();
       YY_BUFFER_STATE state=giac_yy_scan_string(lexer_string.c_str(),scanner);
 #endif
+      // Parser diagnostics run after this function returns. The scanner
+      // owns its copy through delete_lexer_string, unlike lexer_string.
+      currently_scanned(contextptr)=state->yy_ch_buf;
       return state;
     }
 
     int delete_lexer_string(YY_BUFFER_STATE & state,yyscan_t & scanner){
+      currently_scanned(giac_yyget_extra(scanner))=0;
       giac_yy_delete_buffer(state,scanner);
       giac_yylex_destroy(scanner);
       return 1;

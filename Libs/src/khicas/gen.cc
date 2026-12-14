@@ -36,6 +36,7 @@ using namespace std;
 #endif
 #define __USE_ISOC9X 1
 #include <stdexcept>
+#include <new>
 #include <ctype.h>
 #include <math.h>
 #include <list>
@@ -109,220 +110,7 @@ namespace giac {
 #endif
 
 #ifdef ALLOCSMALL
-
-  // 32 bytes structure: 4096/32=128 slots of memory
-  // ALLOCA  constants must be multiples of 2*32
-  const int ALLOC16=8*32; // symbolic
-  const int ALLOC24=16*32; // complex, identificateur, mpz_t
-  // #define ALLOC32 3*32 // not used
-  // unsigned os_python_heap=0x88068000; // free memory area, used by Python heap
-  #define ALLOC48 8*32 // eqw, comment this line if memory crash in eqw
-  static unsigned int freeslot24[ALLOC24/32]={
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff,0xffffffff, 0xffffffff, 
-  };
-  static unsigned int freeslot16[ALLOC16/32]={
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-    //0xffffffff, 0xffffffff
-  };
-#ifdef ALLOC32
-  static unsigned int freeslot32[ALLOC32/32]={
-    0xffffffff, 0xffffffff, 0xffffffff,
-    //0xffffffff,0xffffffff, 0xffffffff,0xffffffff, 0xffffffff,
-    //0xffffffff, 0xffffffff
-  };
-  eight_int * tab32;
-#endif
-#ifdef ALLOC48
-  static unsigned int freeslot48[ALLOC48/32]={
-    0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff,
-    0xffffffff, 0xffffffff,0xffffffff, 0xffffffff,
-  };
-  // static twelve_int tab48[ALLOC48];
-  twelve_int * tab48=0;
-#endif
-
-#if 0 // alloc in static area
-  static six_int tab24[ALLOC24];
-  static four_int tab16[ALLOC16];
-#else // alloc in main.cc
-  four_int * tab16=0;
-  six_int * tab24=0;
-#endif
-  
-  
-  unsigned freeslotpos(unsigned n){
-    unsigned r=1;
-    if ( (n<<16)==0 ){ 
-      r+= 16;
-      n>>=16;
-    }
-    if ( (n<<24)==0 ) {
-      r+= 8; 
-      n>>=8;
-    }
-    if ( (n<<28)==0 ) {
-      r+= 4;
-      n>>=4;
-    }
-    if ( (n<<30)==0 ) {
-      r+= 2;
-      n>>=2;
-    }
-    r -= n&1;
-    return r;
-  }
-  
-  static void* allocfast(size_t size){
-    int i,pos;
-    if (tab24 && size==24){ 
-      for (i=0;i<ALLOC24/32;){
-        if (!(freeslot24[i] || freeslot24[i+1])){
-          i+=2;
-          continue;
-        }
-        if (freeslot24[i]){
-          pos=freeslotpos(freeslot24[i]);
-          freeslot24[i] &= ~(1<<pos);
-          return (void *) (tab24+i*32+pos);
-        }
-        i++;
-        pos=freeslotpos(freeslot24[i]);
-        freeslot24[i] &= ~(1<<pos);
-        return (void *) (tab24+i*32+pos);
-      }
-    }
-    if (tab16 && size==16){ 
-      for (i=0;i<ALLOC16/32;){
-	if (!(freeslot16[i] || freeslot16[i+1])){
-	  i+=2;
-	  continue;
-	}
-	if (freeslot16[i]){
-	  pos=freeslotpos(freeslot16[i]);
-	  freeslot16[i] &= ~(1<<pos);
-	  return (void *) (tab16+i*32+pos);
-	}
-	++i;
-	pos=freeslotpos(freeslot16[i]);
-	freeslot16[i] &= ~(1<<pos);
-	return (void *) (tab16+i*32+pos);
-      }
-    }
-#ifdef ALLOC32
-    if (tab32 && size==32){ 
-      for (i=0;i<ALLOC32/32;){
-	if (!(freeslot32[i] || freeslot32[i+1])){
-	  i+=2;
-	  continue;
-	}
-	if (freeslot32[i]){
-	  pos=freeslotpos(freeslot32[i]);
-	  freeslot32[i] &= ~(1<<pos);
-	  return (void *) (tab32+i*32+pos);
-	}
-	++i;
-	pos=freeslotpos(freeslot32[i]);
-	freeslot32[i] &= ~(1<<pos);
-	return (void *) (tab32+i*32+pos);
-      }
-    }
-#endif
-#ifdef ALLOC48
-    if (tab48 && size==48){ 
-      for (i=0;i<ALLOC48/32;){
-	if (!(freeslot48[i] || freeslot48[i+1])){
-	  i+=2;
-	  continue;
-	}
-	if (freeslot48[i]){
-	  pos=freeslotpos(freeslot48[i]);
-	  freeslot48[i] &= ~(1<<pos);
-	  return (void *) (tab48+i*32+pos);
-	}
-	++i;
-	pos=freeslotpos(freeslot48[i]);
-	freeslot48[i] &= ~(1<<pos);
-	return (void *) (tab48+i*32+pos);
-      }
-    }
-#endif
-    void * p =  malloc(size);  
-#ifndef NO_STDEXCEPT
-    if(!p) {
-      std::bad_alloc ba;
-      throw ba;
-    }
-#endif
-    return p;
-  }  
-  
-  static void deletefast(void* obj){
-    if ( ((size_t)obj >= (size_t) &tab24[0]) &&
-	 ((size_t)obj < (size_t) &tab24[ALLOC24]) ){
-      int pos= ((size_t)obj -((size_t) &tab24[0]))/sizeof(six_int);
-      freeslot24[pos/32] |= (1 << (pos%32)); 
-      return;
-    }
-    if ( ((size_t)obj>=(size_t) &tab16[0] ) &&
-	 ((size_t)obj<(size_t) &tab16[ALLOC16] ) ){
-      * (unsigned *) obj= 0;
-      int pos= ((size_t)obj -((size_t) &tab16[0]))/sizeof(four_int);
-      freeslot16[pos/32] |= (1 << (pos%32)); 
-      return;
-    }
-#ifdef ALLOC48
-    if ( ((size_t)obj>=(size_t) &tab48[0] ) &&
-	 ((size_t)obj<(size_t) &tab48[ALLOC48] ) ){
-      * (unsigned *) obj= 0;
-      int pos= ((size_t)obj -((size_t) &tab48[0]))/sizeof(twelve_int);
-      freeslot48[pos/32] |= (1 << (pos%32)); 
-      return;
-    }
-#endif
-#ifdef ALLOC32
-    if ( ((size_t)obj>=(size_t) &tab32[0]) &&
-	 ((size_t)obj<(size_t) &tab32[ALLOC32]) ){
-      int pos= ((size_t)obj -((size_t) &tab32[0]))/sizeof(eight_int);
-      freeslot32[pos/32] |= (1 << (pos%32));
-      return;
-    }
-#endif
-    free(obj);
-  }
-  unsigned hamdist(unsigned val){
-    size_t res=0;
-    if (!val) return res;
-    for (int i=0;i<32;++i){
-      res += ((val >>i) & 1); 
-    }
-    return res;
-  }
-
-  size_t freeslotmem(){
-    size_t res=0;
-    for (int i=0;i<ALLOC16/32;++i){
-      res += 16*hamdist(freeslot16[i]);
-    }
-    for (int i=0;i<ALLOC24/32;++i){
-      res += 24*hamdist(freeslot24[i]);
-    }
-#ifdef ALLOC32
-    for (int i=0;i<ALLOC32/32;++i){
-      res += 32*hamdist(freeslot32[i]);
-    }
-#endif
-#ifdef ALLOC48
-    for (int i=0;i<ALLOC48/32;++i){
-      res += 48*hamdist(freeslot48[i]);
-    }
-#endif
-    return res;
-  }
+#include "gen_slab.h"
 #else // ALLOCSMALL
   size_t freeslotmem(){
     return 0;
@@ -360,7 +148,7 @@ namespace giac {
   }
 #else
   void delete_ref_vecteur(ref_vecteur * ptr){
-    ptr->v.clear();
+    ptr->~ref_vecteur();
     deletefast(ptr);
   }
 #endif
@@ -946,15 +734,7 @@ namespace giac {
 #else
   ref_vecteur * new_ref_vecteur(const vecteur & v){
     ref_vecteur * ptr=(ref_vecteur *) allocfast(sizeof(ref_vecteur));
-    ptr->ref_count=1;
-    *(unsigned *)&ptr->v=0;
-    *((unsigned *)&ptr->v+1)=0;
-    *((unsigned *)&ptr->v+2)=0;
-    *((unsigned *)&ptr->v+3)=0;
-    *((unsigned *)&ptr->v+4)=0;
-    *((unsigned *)&ptr->v+5)=0;
-    *((unsigned *)&ptr->v+6)=0;
-    ptr->v=v;
+    new (ptr) ref_vecteur(v);
     return ptr;
   }
 #endif
@@ -2055,6 +1835,13 @@ namespace giac {
 #endif
     if (absint(sizeinbase2(n)-sizeinbase2(d))>=53){ 
       gen a=inf1?iquo(d,n):iquo(n,d);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS)
+      if (inf1 && a.type==_ZINT && mp_count_bits(a._ZINTptr)>1023) {
+        const double scaled=hp39_scaled_double(*a._ZINTptr,64);
+        const double tiny=(1.0/18446744073709551616.0)/scaled;
+        return gen(neg ? -tiny : tiny);
+      }
+#endif
       gen res=evalf(a,1,contextptr);
       if (neg) res=-res;
       return inf1?inv(res,contextptr):res;
@@ -10770,6 +10557,8 @@ namespace giac {
       divvecteur(*(a._EXTptr->_VECTptr),aa,ua);
       const vecteur & uv=*((a._EXTptr+1)->_VECTptr);
       egcd(ua,uv,0,u,v,dd); 
+      if (dd.empty() || ctrl_c || interrupted)
+	return res;
       // u and v are not used but we can't use gcd here because we want to
       // "factor" dd=extension(ua,uv)*extension(u,uv)
       gen dd0(dd.front());
@@ -12071,7 +11860,23 @@ namespace giac {
 	}
 	return gen(string(s),contextptr);
       }
+#ifdef HP39
+      // A literal that vanished while packing the Giac double is not
+      // mathematical zero. Reject it before an assignment changes a slot.
+      gen number(d);
+      if (!std::isfinite(d) || number._DOUBLE_val==0.0){
+        for (const char *p=s;*p && *p!='e' && *p!='E';++p){
+          if (*p>='1' && *p<='9'){
+            first_error_line(1,contextptr);
+            parser_error("Decimal out of range; use exact 10^n",contextptr);
+            return undef;
+          }
+        }
+      }
+      return number;
+#else
       return gen(d);
+#endif
     } // end non integer if (*endchar)
     if (!errno ){
       // this converts 0xFFFFFFFF to -1, because we want two's complement, if possible
@@ -12085,6 +11890,16 @@ namespace giac {
       else
 	return gen(longlong(ll));
     }
+#if defined(HP39) && defined(HAVE_LIBTOMMATH)
+    // strtoll(base=0) accepts a leading zero as octal, but on overflow
+    // the generic fallback below re-read the digits as decimal. Old files
+    // may contain either interpretation; never silently guess the value.
+    if (!base && errno==ERANGE && s[s[0]=='-'] == '0'){
+      first_error_line(1,contextptr);
+      parser_error("Ambiguous integer: use 0o or remove leading zero",contextptr);
+      return undef;
+    }
+#endif
     // check if a non 0-9 char is there
     if (!base){
       base=10;
@@ -12101,7 +11916,16 @@ namespace giac {
     }
     else {
       ref_mpz_t * ptr= new ref_mpz_t;
+#if defined(HP39) && defined(HAVE_LIBTOMMATH)
+      if (mpz_set_str(ptr->z,s,base)!=MP_OKAY){
+        delete ptr;
+        first_error_line(1,contextptr);
+        parser_error("Integer conversion failed",contextptr);
+        return undef;
+      }
+#else
       mpz_set_str(ptr->z,s,base);
+#endif
       res= gen(ptr);
       return res;
     }
@@ -12153,7 +11977,15 @@ namespace giac {
 	}
 	s=news;
       }
-      s=python2xcas(s,contextptr);
+#ifdef HP39
+      // Single-line native expressions without a Python introducer or
+      // slice/comment syntax pass through python2xcas unchanged.
+      if (python_compat(contextptr) || s.empty() || s[0]=='_' ||
+          s.compare(0,4,"def ")==0 || s.compare(0,7,"import ")==0 ||
+          s.compare(0,4,"from")==0 ||
+          s.find_first_of(":#@\n\r\"'")!=string::npos)
+#endif
+        s=python2xcas(s,contextptr);
       if (s.empty()){
 	parsed_gen(undef,contextptr);
 	return 1;
@@ -12179,12 +12011,23 @@ namespace giac {
 #endif
       void * scanner;
       YY_BUFFER_STATE state=set_lexer_string(s,scanner,contextptr);
-      if (xcas_mode(contextptr)==0 && try_parse_i(contextptr))
-	i_sqrt_minus1(0,contextptr);
+      bool check_i=xcas_mode(contextptr)==0 && try_parse_i(contextptr);
+#ifdef HP39
+      // Do not traverse the entire parsed tree looking for the imaginary
+      // unit on inputs without an i. Preserve the full check for UTF-8.
+      if (check_i){
+        check_i=false;
+        for (size_t k=0;k<s.size();++k){
+          unsigned char ch=s[k];
+          if (ch=='i' || ch=='I' || ch>=128){ check_i=true; break; }
+        }
+      }
+#endif
+      if (check_i) i_sqrt_minus1(0,contextptr);
       res=giac_yyparse(scanner);
       delete_lexer_string(state,scanner);
       // if xcas_mode(contextptr)<=0 scan for i:=something, if not present replace i by sqrt(-1)
-      if (xcas_mode(contextptr)==0 && try_parse_i(contextptr)){
+      if (check_i){
 	const gen& p = parsed_gen(contextptr);
 	if (1) { // p.type==_SYMB || p.type==_VECT){
 	  vecteur v(rlvarx(p,i__IDNT_e));
@@ -12197,6 +12040,7 @@ namespace giac {
 		continue;
 	      if (contains(args._VECTptr->front(),i__IDNT_e)){
 		*logptr(contextptr) << gettext("Warning, i is usually sqrt(-1), I'm using a symbolic variable instead but you should check your input") << '\n';
+		i_sqrt_minus1(isqrt,contextptr);
 		return res;
 	      }
 	    }
@@ -12208,6 +12052,7 @@ namespace giac {
 		continue;
 	      if (contains(args._VECTptr->front(),i__IDNT_e)){
 		*logptr(contextptr) << gettext("Warning, i is usually sqrt(-1), I'm using a symbolic variable instead but you should check your input") << '\n';
+		i_sqrt_minus1(isqrt,contextptr);
 		return res;
 	      }
 	    }
@@ -12390,19 +12235,13 @@ namespace giac {
 
   gen::gen(const string & s,GIAC_CONTEXT){
     subtype=0;
-    string ss(s);
-    /*
-      string::iterator it=ss.begin(),itend=ss.end();
-      for (;it!=itend;++it)
-      if (*it=='\\')
-      *it=' ';
-      */
     type=_INT_;
-    if (s==string(s.size(),' ')){
+    if (s.find_first_not_of(' ')==string::npos){
       *this=undef;
       return;
     }
     if (protected_giac_yyparse(s,*this,contextptr)){
+      string ss(s);
       if (ss.empty())
 	ss="""""";
       if (ss[0]!='"')
@@ -12504,35 +12343,20 @@ namespace giac {
 
   /* I/O: Print routines */
 int sprint_int(char * s,int r){
-  char * ptr=s;
-  if (r<0){
-    *ptr='-';
-    ++ptr;
-    r=-r;
-  }
-  int i;
-  if (r==0){
-    *ptr='0';
-    *(ptr+1)=0;
-    return 1;
-  }
-  *(ptr+10)=0;
-  for (i=9;r;--i){
-    *(ptr+i)='0'+r%10;
-    r/=10;
-  }
-  ++i;
-  if (i>0){ // shift left i char
-    char * buf;
-    for (buf=ptr+i;buf<=ptr+9;++buf){
-      *(buf-i)=*buf;
-    }
-    *(buf-i)=0;
-    ptr=buf-i;
-  }
-  else
-    ptr += 10;
-  return ptr-s;
+  // Form the magnitude in unsigned arithmetic, including INT_MIN.
+  unsigned int n = r<0 ? 0U-unsigned(r) : unsigned(r);
+  char * p=s;
+  if (r<0) *p++='-';
+  char digits[10];
+  int len=0;
+  do {
+    unsigned int q=n/10;
+    digits[len++]=char('0'+n-10*q);
+    n=q;
+  } while (n);
+  while (len) *p++=digits[--len];
+  *p=0;
+  return p-s;
 }
 
 void sprint_double(char * s,double d){
@@ -12546,8 +12370,11 @@ void sprint_double(char * s,double d){
     ++buf;
     d=-d;
   }
-  int i=d;
-  if (i==d && d<1e9){
+  // Bound the conversion before casting. Very large finite values,
+  // infinities and NaNs must never reach an out-of-range integer cast.
+  if (d!=d){ strcpy(buf,"undef"); return; }
+  int i;
+  if (d<1e9 && (i=int(d))==d){
     sprint_int(buf,i);
     return;
   }
@@ -12564,10 +12391,12 @@ void sprint_double(char * s,double d){
     strcpy(buf,"inf");
     return;
   }
-  for (;i>-310 && d<1.0;--i){
+  // Packed subnormals can still be nonzero below 1e-309. The old
+  // cutoff printed zero even when ans retained a nonzero value.
+  for (;i>-325 && d<1.0;--i){
     d=d*10;
   }
-  if (i==-310){
+  if (i==-325){
     strcpy(buf,"0.0");
     return;
   }
@@ -12831,6 +12660,54 @@ void sprint_double(char * s,double d){
   }
 
 
+#if defined(HP39) && defined(HAVE_LIBTOMMATH) && defined(MP_28BIT)
+  // One bounded output string, no stack array sized by the expression or
+  // preliminary radix division. 30103/100000 is an upper bound on log10(2).
+  static string hp39_print_integer(const mpz_t &a, int base){
+    const unsigned bits = mp_count_bits((mp_int *)&a);
+    const char *limit = base == 10 ? "Integer_too_large_for_display" : "Integer_too_large";
+    // convert(...,string) can temporarily raise the general Giac print cap.
+    if (bits > 40000 || MAX_PRINTABLE_ZINT < 4) return limit;
+    const unsigned cap = MAX_PRINTABLE_ZINT < 10000 ? MAX_PRINTABLE_ZINT : 10000;
+    // 0x80000000..0xFFFFFFFF (also octal and binary) deliberately mean
+    // signed 32-bit words in this parser. Keep these big magnitudes decimal
+    // so copying a result cannot turn a positive integer into a negative.
+    if (bits == 32) base = 10;
+    const unsigned shift = base == 16 ? 4 : base == 8 ? 3 : 1;
+    const unsigned digits = base == 10 ? (bits * 30103U) / 100000U + 1 :
+                            bits ? (bits + shift - 1) / shift : 1;
+    const unsigned sign = a.sign == MP_NEG && a.used != 0;
+    unsigned prefix = base == 10 ? 0 : 2;
+    if (digits + sign + 2 > cap) return limit;
+    string out(digits + sign + prefix + 1, '\0');
+    char *raw = &out[prefix];
+    int rc = mp_toradix((mp_int *)&a,raw,base);
+    if (rc == MP_MEM && base == 10 && bits > 112){
+      // Only decimal >4 limbs needs scratch. The existing decimal buffer
+      // then fits the shorter 0x form, which needs no allocation at all.
+      // Never let a failed conversion become a symbolic snapshot value.
+      base = 16;
+      prefix = 2;
+      raw = &out[prefix];
+      rc = mp_toradix((mp_int *)&a,raw,base);
+    }
+    if (rc != MP_OKAY) return limit;
+    const unsigned size = strlen(raw);
+    if (size + 3 > cap) return limit;
+    if (prefix){
+      if (sign) out[0] = '-';
+      out[sign] = '0';
+      out[sign+1] = base == 16 ? 'x' : base == 8 ? 'o' : 'b';
+    }
+    out.resize(prefix + size);
+    return out;
+  }
+
+  string print_ZINT(const mpz_t &a){ return hp39_print_integer(a,10); }
+  string hexa_print_ZINT(const mpz_t &a){ return hp39_print_integer(a,16); }
+  string octal_print_ZINT(const mpz_t &a){ return hp39_print_integer(a,8); }
+  string binary_print_ZINT(const mpz_t &a){ return hp39_print_integer(a,2); }
+#else
   string print_ZINT(const mpz_t & a){
     /*
     char * s =mpz_get_str (NULL, 10,a) ;
@@ -12945,6 +12822,8 @@ void sprint_double(char * s,double d){
 
     return res;
   }
+
+#endif
 
   string printinner_VECT(const vecteur & v, int subtype,GIAC_CONTEXT){
     string s;
@@ -14317,6 +14196,10 @@ void sprint_double(char * s,double d){
 	return hexa_print_ZINT(*_ZINTptr);
       case 8:
 	return octal_print_ZINT(*_ZINTptr);
+#if defined(HP39) && defined(HAVE_LIBTOMMATH) && defined(MP_28BIT)
+      case 2:
+        return binary_print_ZINT(*_ZINTptr);
+#endif
       default:
 	return print_ZINT(*_ZINTptr);
       }
@@ -14328,6 +14211,9 @@ void sprint_double(char * s,double d){
 	return _CPLXptr->print(contextptr);
 #ifndef GIAC_GGB
       if (*complex_display_ptr(*this) &1){
+#ifdef HP39
+	return "polar_complex("+abs(*this,contextptr).print(contextptr)+","+arg(*this,contextptr).print(contextptr)+")";
+#else
 #ifdef BCD
 	if (_CPLXptr->type==_FLOAT_ && (_CPLXptr+1)->type==_FLOAT_)
 #ifdef GIAC_HAS_STO_38	
@@ -14339,6 +14225,7 @@ void sprint_double(char * s,double d){
 #endif
 	// return abs(*this,contextptr).print(contextptr)+"\xe2\x88\xa1"+(angle_radian(contextptr)?arg(*this,contextptr):arg(*this,contextptr)*rad2deg_g).print(contextptr);
 	return abs(*this,contextptr).print(contextptr)+"\xe2\x88\xa1"+arg(*this,contextptr).print(contextptr);
+#endif
       }
 #endif // GIAC_GGB
       if (is_exactly_zero(*_CPLXptr)){

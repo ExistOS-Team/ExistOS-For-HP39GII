@@ -5,6 +5,7 @@
 
 
 #include "ff.h"
+#include <stdlib.h>
 
 
 #if FF_USE_LFN == 3	/* Dynamic memory allocation */
@@ -17,8 +18,8 @@ void* ff_memalloc (	/* Returns pointer to the allocated memory block (null if no
 	UINT msize		/* Number of bytes to allocate */
 )
 {
-	//return malloc(msize);	/* Allocate a new memory block with POSIX API */
-	return pvPortMalloc(msize);	/* Allocate a new memory block with POSIX API */
+	/* Let FatFs return FR_NOT_ENOUGH_CORE on allocation failure. */
+	return malloc(msize);
 }
 
 
@@ -30,8 +31,7 @@ void ff_memfree (
 	void* mblock	/* Pointer to the memory block to free (nothing to do if null) */
 )
 {
-	//free(mblock);	/* Free the memory block with POSIX API */
-	vPortFree(mblock);	/* Free the memory block with POSIX API */
+	free(mblock);
 }
 
 #endif

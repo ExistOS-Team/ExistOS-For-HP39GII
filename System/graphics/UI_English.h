@@ -1,40 +1,73 @@
-// Coding: UTF-8
+// Coding: UTF-8 (pure ASCII)
 
 #pragma once
 
-#define TEST_STRING_EN               "I can eat glass, it doesn't hurt me."
+#define UI_APP_TITLE             "ExistOS"
 
-#define MAIN_WIN_TITLE_EN            "Exist OS"
-#define MAIN_WIN_FKEY_BAR_EN         "APP|CONS| | |FILE|CONF|"
-#define MAIN_WIN_FKEY_BAR2_EN        "APP|CONS|<|>|FILE|CONF|"
-#define MAIN_WIN_FKEY_BARFILE_EN "APP|CONS|||DEL|CONF|"
+/* Top-level 6-key tabs */
+#define UI_TAB_APPS              "Apps"
+#define UI_TAB_FILES             "Files"
+#define UI_TAB_TERM              "Term"
+#define UI_TAB_SYS               "Sys"
+#define UI_TAB_SET               "Set"
+#define UI_TAB_INFO              "Info"
 
-#define UI_Yes_EN "Yes"
-#define UI_No_EN "No"
+/* Contextual softkeys */
+#define UI_SK_TOP                "Top"
+#define UI_SK_PGUP               "PgUp"
+#define UI_SK_PGDN               "PgDn"
+#define UI_SK_BACK               "Back"
+#define UI_SK_DONE               "Done"
 
-#define UI_TEMPERRATURE_EN           "Temp."
-#define UI_MEMUSED_EN                "MEM USED"
-#define UI_BATTERY_EN                "Battery"
-#define UI_CHARGING_EN               "Charging"
-#define UI_TIME_EN                   "Time"
+/* Common */
+#define UI_YES                   "Yes"
+#define UI_NO                    "No"
 
-#define UI_Power_Save_Mode_EN        "Power Save Mode .."
-#define UI_Enable_Charge_EN          "Enable Charge ...."
+/* Home launcher */
+#define UI_APPS_SUB_CAS          "CAS & Plot"
 
-#define UI_LANGUAGE_EN               "Language"
-#define UI_LANGUAGE_ENGLISH_EN       "EN"
+/* File manager & text viewer */
+#define UI_FILES_ITEMS           "items"
+#define UI_FILES_EMPTY           "Empty folder"
+#define UI_FILES_NO_FS           "Storage not mounted"
+#define UI_FILES_READ_ERR        "Unable to read folder"
+#define UI_FILES_PATH_LONG       "Path is too long"
+#define UI_FILES_DELETE_ERR      "Delete failed"
+#define UI_FILES_OOM             "Not enough memory"
+#define UI_DEL_FILE_TITLE        "Delete File"
+#define UI_DEL_DIR_TITLE         "Delete Folder"
+#define UI_DEL_CONFIRM_HINT      "[ENTER] Delete  [VIEWS] Cancel"
+#define UI_WAIT_TEXT             "Please wait..."
+#define UI_VIEWER_EMPTY          "(Empty file)"
+#define UI_VIEWER_ERR            "Unable to preview file"
 
-#define UI_Hours_EN                  "H"
-#define UI_Minutes_EN                "M"
-#define UI_Seconds_EN                "S"
+/* System dashboard */
+#define UI_SYS_RAM               "RAM"
+#define UI_SYS_ZRAM              "ZRAM"
+#define UI_SYS_DISK              "Disk"
+#define UI_SYS_CPU               "CPU"
+#define UI_SYS_TEMP              "Temp"
+#define UI_SYS_BATT              "Batt"
+#define UI_SYS_HEAP              "Heap"
 
-#define UI_Storage_Space_EN          "Storage Space"
-#define UI_ONF5Format_EN             "[ON]+[F5] enter format menu"
+/* Settings */
+#define UI_SET_PWR               "Power Save"
+#define UI_SET_PWR_OFF           "Off"
+#define UI_SET_PWR_SAVE          "Save (S)"
+#define UI_SET_PWR_LOW           "Low (L)"
+#define UI_SET_CONTRAST          "LCD Contrast"
+#define UI_SET_AUTOOFF           "Auto Off"
+#define UI_SET_SWAP              "Memory Swap"
+#define UI_SET_SWAP_REBOOT       "Reboot"
+#define UI_SET_AUTO_CAS          "Auto Start"
+#define UI_SET_CLOCK             "Clock"
+#define UI_SET_CHARGE            "USB Charge"
+#define UI_SET_LOCKED_OFF        "Locked OFF"
 
-#define UI_Allocate_Mem_EN           "Allocate MEM"
-#define UI_PhyMem_EN                 "Allocate zRAM"
-#define UI_Compression_rate_EN       "Compression rate"
+/* Shutdown & storage */
+#define UI_SHUTDOWN_MSG          "Shutting down..."
+#define UI_SYNC_FAIL_MSG         "Flash sync failed"
+#define UI_RETRY_CANCEL          "[ENTER] Retry  [VIEWS] Cancel"
 
-#define UI_SRAM_Heap_Pre_Allocated_EN "SRAM Heap Pre-allocated"
-#define UI_Swap_Heap_Pre_Allocated_EN "Swap Heap Pre-allocated"
-#define UI_Enable_Mem_Swap_EN "Enable Memory Swap"
+/* About */
+#define UI_INFO_PROJECT          "Open Source Firmware"

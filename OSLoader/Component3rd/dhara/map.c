@@ -125,6 +125,8 @@ static int trace_path(struct dhara_map *m, dhara_sector_t target,
 		      dhara_page_t *loc, uint8_t *new_meta,
 		      dhara_error_t *err)
 {
+	const dhara_page_t total_pages =
+		m->journal.nand->num_blocks << m->journal.nand->log2_ppb;
 	uint8_t meta[DHARA_META_SIZE];
 	int depth = 0;
 	dhara_page_t p = dhara_journal_root(&m->journal);
@@ -134,6 +136,11 @@ static int trace_path(struct dhara_map *m, dhara_sector_t target,
 
 	if (p == DHARA_PAGE_NONE)
 		goto not_found;
+
+	if (p >= total_pages) {
+		dhara_set_error(err, DHARA_E_CORRUPT_MAP);
+		return -1;
+	}
 
 	if (dhara_journal_read_meta(&m->journal, p, meta, err) < 0)
 		return -1;
@@ -152,6 +159,11 @@ static int trace_path(struct dhara_map *m, dhara_sector_t target,
 			if (p == DHARA_PAGE_NONE) {
 				depth++;
 				goto not_found;
+			}
+
+			if (p >= total_pages) {
+				dhara_set_error(err, DHARA_E_CORRUPT_MAP);
+				return -1;
 			}
 
 			if (dhara_journal_read_meta(&m->journal, p,
@@ -450,6 +462,11 @@ static int try_delete(struct dhara_map *m, dhara_sector_t s,
 	/* Rewrite the cousin with an up-to-date path which doesn't
 	 * point to the original node.
 	 */
+	if (alt_page >= (m->journal.nand->num_blocks << m->journal.nand->log2_ppb)) {
+		dhara_set_error(err, DHARA_E_CORRUPT_MAP);
+		return -1;
+	}
+
 	if (dhara_journal_read_meta(&m->journal, alt_page, alt_meta, err) < 0)
 		return -1;
 

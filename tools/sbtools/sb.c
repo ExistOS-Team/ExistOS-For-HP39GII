@@ -21,6 +21,10 @@
 #include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <ctype.h>
 #include <stdarg.h>
 #include "misc.h"
@@ -29,6 +33,9 @@
 
 #define ALIGN_DOWN(n, a)    (((n)/(a))*(a))
 #define ALIGN_UP(n, a)      ALIGN_DOWN((n)+((a)-1),a)
+
+/* Unix timestamp of 2000-01-01 00:00:00 UTC */
+#define SB_EPOCH_2000_UTC   946684800LL
 
 static void fill_gaps(struct sb_file_t *sb)
 {
@@ -147,13 +154,10 @@ static void compute_sb_offsets(struct sb_file_t *sb, void *u, generic_printf_t c
 
 uint64_t sb_generate_timestamp(void)
 {
-    struct tm tm_base;
-    memset(&tm_base, 0, sizeof(tm_base));
-    /* 2000/1/1 0:00:00 */
-    tm_base.tm_mday = 1;
-    tm_base.tm_year = 100;
-    time_t t = time(NULL) - mktime(&tm_base);
-    return (uint64_t)t * 1000000L;
+    int64_t now = (int64_t)time(NULL);
+    if(now <= SB_EPOCH_2000_UTC)
+        return 0;
+    return (uint64_t)(now - SB_EPOCH_2000_UTC) * 1000000ULL;
 }
 
 static uint16_t swap16(uint16_t t)
@@ -196,10 +200,12 @@ static void produce_sb_header(struct sb_file_t *sb, struct sb_header_t *sb_hdr)
         memcpy(&sb_hdr->rand_pad0[2], "sgtl", 4);
 
     sb_hdr->timestamp = sb->timestamp;
-    sb_hdr->product_ver = sb->product_ver;
-    fix_version(&sb_hdr->product_ver);
-    sb_hdr->component_ver = sb->component_ver;
-    fix_version(&sb_hdr->component_ver);
+    struct sb_version_t product_ver = sb->product_ver;
+    fix_version(&product_ver);
+    sb_hdr->product_ver = product_ver;
+    struct sb_version_t component_ver = sb->component_ver;
+    fix_version(&component_ver);
+    sb_hdr->component_ver = component_ver;
     sb_hdr->drive_tag = sb->drive_tag;
 
     sha_1_init(&sha_1_params);
@@ -288,10 +294,28 @@ enum sb_error_t sb_write_file(struct sb_file_t *sb, const char *filename, void *
     struct crypto_key_t real_key;
     real_key.method = CRYPTO_KEY;
     byte crypto_iv[16];
-    byte (*cbc_macs)[16] = xmalloc(16 * g_nr_keys);
-    /* init CBC-MACs */
-    for(int i = 0; i < g_nr_keys; i++)
-        memset(cbc_macs[i], 0, 16);
+    byte (*cbc_macs)[16] = NULL;
+    byte *buf = NULL;
+    byte *tmp_data = NULL;
+    struct sha_1_params_t file_sha1;
+    file_sha1.object = NULL;
+
+    #define cleanup_return(ret_code) \
+        do { \
+            free(tmp_data); \
+            sha_1_finish(&file_sha1); \
+            free(buf); \
+            free(cbc_macs); \
+            return (ret_code); \
+        } while(0)
+
+    if(g_nr_keys > 0)
+    {
+        cbc_macs = xmalloc(16 * (size_t)g_nr_keys);
+        /* init CBC-MACs */
+        for(int i = 0; i < g_nr_keys; i++)
+            memset(cbc_macs[i], 0, 16);
+    }
     /* fill gaps */
     fill_gaps(sb);
     /* find first bootable section */
@@ -305,7 +329,7 @@ enum sb_error_t sb_write_file(struct sb_file_t *sb, const char *filename, void *
     if(sb->first_boot_sec == -1)
     {
         cprintf(u, true, GREY, "Image contains no bootable section, I cannot handle that.\n");
-        return SB_ERROR;
+        cleanup_return(SB_ERROR);
     }
     /* compute section offsets */
     compute_sb_offsets(sb, u, cprintf);
@@ -313,21 +337,25 @@ enum sb_error_t sb_write_file(struct sb_file_t *sb, const char *filename, void *
     generate_random_data(real_key.u.key, 16);
 
     /* global SHA-1 */
-    struct sha_1_params_t file_sha1;
     sha_1_init(&file_sha1);
     /* produce and write header */
     struct sb_header_t sb_hdr;
     produce_sb_header(sb, &sb_hdr);
     /* allocate image */
-    byte *buf = xmalloc(sb_hdr.image_size * BLOCK_SIZE);
+    uint64_t image_bytes = (uint64_t)sb_hdr.image_size * BLOCK_SIZE;
+    if(image_bytes > SIZE_MAX)
+    {
+        cprintf(u, true, GREY, "SB image size overflow\n");
+        cleanup_return(SB_ERROR);
+    }
+    buf = xmalloc((size_t)image_bytes);
     byte *buf_p = buf;
     #define write(p, sz) do { memcpy(buf_p, p, sz); buf_p += sz; } while(0)
     #define check_crypto(expr) \
         do { int err = expr; \
             if(err != CRYPTO_ERROR_SUCCESS) { \
-                free(cbc_macs); \
                 cprintf(u, true, GREY, "Crypto error: %d\n", err); \
-                return SB_CRYPTO_ERROR; } } while(0)
+                cleanup_return(SB_CRYPTO_ERROR); } } while(0)
 
     sha_1_update(&file_sha1, (byte *)&sb_hdr, sizeof(sb_hdr));
     write(&sb_hdr, sizeof(sb_hdr));
@@ -388,19 +416,26 @@ enum sb_error_t sb_write_file(struct sb_file_t *sb, const char *filename, void *
     }
     /* the first section might not start right after the header, pad with
      * random data */
-    unsigned init_gap = (sb->sections[0].file_offset - 1) * BLOCK_SIZE - (buf_p - buf);
+    size_t first_tag_off = (size_t)(sb->sections[0].file_offset - 1) * BLOCK_SIZE;
+    if(first_tag_off < (size_t)(buf_p - buf))
+    {
+        cprintf(u, true, GREY, "Internal error: section offset overlaps header\n");
+        cleanup_return(SB_ERROR);
+    }
+    size_t init_gap = first_tag_off - (size_t)(buf_p - buf);
     if(init_gap > 0)
     {
-        byte *data = xmalloc(init_gap);
-        generate_random_data(data, init_gap);
-        sha_1_update(&file_sha1, data, init_gap);
-        write(data, init_gap);
-        free(data);
+        tmp_data = xmalloc(init_gap);
+        generate_random_data(tmp_data, init_gap);
+        sha_1_update(&file_sha1, tmp_data, init_gap);
+        write(tmp_data, init_gap);
+        free(tmp_data);
+        tmp_data = NULL;
     }
     /* setup real key */
     check_crypto(crypto_setup(&real_key));
     /* produce sections data */
-    for(int i = 0; i< sb_hdr.nr_sections; i++)
+    for(int i = 0; i < sb_hdr.nr_sections; i++)
     {
         /* produce tag command */
         struct sb_instruction_tag_t tag_cmd;
@@ -435,28 +470,39 @@ enum sb_error_t sb_write_file(struct sb_file_t *sb, const char *filename, void *
             if(inst->inst == SB_INST_LOAD || inst->inst == SB_INST_DATA)
             {
                 uint32_t sz = inst->size + inst->padding_size;
-                byte *data = xmalloc(sz);
-                memcpy(data, inst->data, inst->size);
-                memcpy(data + inst->size, inst->padding, inst->padding_size);
-                if(g_nr_keys > 0 && !sb->sections[i].is_cleartext)
+                if(sz > 0)
                 {
-                    check_crypto(crypto_apply(data, data, sz / BLOCK_SIZE,
-                        cur_cbc_mac, &cur_cbc_mac, true));
+                    tmp_data = xmalloc(sz);
+                    if(inst->size > 0)
+                        memcpy(tmp_data, inst->data, inst->size);
+                    if(inst->padding_size > 0)
+                        memcpy(tmp_data + inst->size, inst->padding, inst->padding_size);
+                    if(g_nr_keys > 0 && !sb->sections[i].is_cleartext)
+                    {
+                        check_crypto(crypto_apply(tmp_data, tmp_data, (int)(sz / BLOCK_SIZE),
+                            cur_cbc_mac, &cur_cbc_mac, true));
+                    }
+                    sha_1_update(&file_sha1, tmp_data, sz);
+                    write(tmp_data, sz);
+                    free(tmp_data);
+                    tmp_data = NULL;
                 }
-                sha_1_update(&file_sha1, data, sz);
-                write(data, sz);
-                free(data);
             }
         }
         /* pad section with random data or NOP */
         uint32_t pad_size = sb->sections[i].pad_size;
         if(sb->sections[i].is_data)
         {
-            byte *data = xmalloc(pad_size * BLOCK_SIZE);
-            generate_random_data(data, pad_size * BLOCK_SIZE);
-            sha_1_update(&file_sha1, data, pad_size * BLOCK_SIZE);
-            write(data, pad_size * BLOCK_SIZE);
-            free(data);
+            if(pad_size > 0)
+            {
+                size_t pad_bytes = (size_t)pad_size * BLOCK_SIZE;
+                tmp_data = xmalloc(pad_bytes);
+                generate_random_data(tmp_data, pad_bytes);
+                sha_1_update(&file_sha1, tmp_data, pad_bytes);
+                write(tmp_data, pad_bytes);
+                free(tmp_data);
+                tmp_data = NULL;
+            }
         }
         else
         {
@@ -486,35 +532,45 @@ enum sb_error_t sb_write_file(struct sb_file_t *sb, const char *filename, void *
     write(final_sig, 32);
 
     free(cbc_macs);
+    cbc_macs = NULL;
 
-    if(buf_p - buf != sb_hdr.image_size * BLOCK_SIZE)
+    if((size_t)(buf_p - buf) != (size_t)image_bytes)
     {
-        free(buf);
         printf(GREY, "Internal error: SB image buffer was not entirely filled !\n");
-        printf(GREY, "Internal error: expected %u blocks, got %u\n",
-            (buf_p - buf) / BLOCK_SIZE, sb_hdr.image_size);
+        printf(GREY, "Internal error: expected %u blocks, got %zu\n",
+            sb_hdr.image_size, (size_t)(buf_p - buf) / BLOCK_SIZE);
         cprintf(u, true, GREY, "Internal error\n");
-        return SB_ERROR;
+        cleanup_return(SB_ERROR);
     }
 
     FILE *fd = fopen(filename, "wb");
     if(fd == NULL)
-        return SB_OPEN_ERROR;
-    int cnt = fwrite(buf, sb_hdr.image_size * BLOCK_SIZE, 1, fd);
-    if(cnt != 1)
-        printf(GREY, "Write error: %m\n");
+    {
+        cprintf(u, true, GREY, "Cannot open '%s' for writing: %s\n", filename, strerror(errno));
+        cleanup_return(SB_OPEN_ERROR);
+    }
+    size_t cnt = fwrite(buf, 1, (size_t)image_bytes, fd);
+    if(cnt != (size_t)image_bytes)
+        cprintf(u, true, GREY, "Write error: %s\n", strerror(errno));
     free(buf);
-    fclose(fd);
-    if(cnt != 1)
+    buf = NULL;
+    if(fclose(fd) != 0 && cnt == (size_t)image_bytes)
+    {
+        cprintf(u, true, GREY, "Close error: %s\n", strerror(errno));
+        return SB_WRITE_ERROR;
+    }
+    if(cnt != (size_t)image_bytes)
         return SB_WRITE_ERROR;
 
     return SB_SUCCESS;
+    #undef write
     #undef check_crypto
+    #undef cleanup_return
     #undef printf
 }
 
 static struct sb_section_t *read_section(bool data_sec, uint32_t id, byte *buf,
-    int size, const char *indent, void *u, generic_printf_t cprintf, enum sb_error_t *err)
+    size_t size, const char *indent, void *u, generic_printf_t cprintf, enum sb_error_t *err)
 {
     #define printf(c, ...) cprintf(u, false, c, __VA_ARGS__)
     #define fatal(e, ...) \
@@ -528,7 +584,7 @@ static struct sb_section_t *read_section(bool data_sec, uint32_t id, byte *buf,
     memset(sec, 0, sizeof(struct sb_section_t));
     sec->identifier = id;
     sec->is_data = data_sec;
-    sec->sec_size = ROUND_UP(size, BLOCK_SIZE) / BLOCK_SIZE;
+    sec->sec_size = (uint32_t)((size + BLOCK_SIZE - 1) / BLOCK_SIZE);
 
     if(data_sec)
     {
@@ -536,15 +592,18 @@ static struct sb_section_t *read_section(bool data_sec, uint32_t id, byte *buf,
         sec->insts = xmalloc(sizeof(struct sb_inst_t));
         memset(sec->insts, 0, sizeof(struct sb_inst_t));
         sec->insts->inst = SB_INST_DATA;
-        sec->insts->size = size;
-        sec->insts->data = memdup(buf, size);
+        sec->insts->size = (uint32_t)size;
+        sec->insts->data = size > 0 ? memdup(buf, size) : NULL;
         return sec;
     }
 
     /* Pretty print the content */
-    int pos = 0;
+    size_t pos = 0;
     while(pos < size)
     {
+        if(size - pos < BLOCK_SIZE)
+            fatal(SB_FORMAT_ERROR, "Truncated instruction at offset 0x%zx\n", pos);
+
         struct sb_inst_t inst;
         memset(&inst, 0, sizeof(inst));
 
@@ -564,9 +623,11 @@ static struct sb_section_t *read_section(bool data_sec, uint32_t id, byte *buf,
         if(hdr->opcode == SB_INST_LOAD)
         {
             struct sb_instruction_load_t *load = (struct sb_instruction_load_t *)&buf[pos];
-            inst.size = load->len;
-            inst.addr = load->addr;
-            inst.data = memdup(load + 1, load->len);
+            size_t data_off = pos + sizeof(struct sb_instruction_load_t);
+            uint64_t padded_len = ((uint64_t)load->len + (BLOCK_SIZE - 1)) & ~((uint64_t)BLOCK_SIZE - 1);
+            if(padded_len > (uint64_t)INT_MAX || padded_len > (uint64_t)(size - data_off))
+                fatal(SB_FORMAT_ERROR, "LOAD instruction length 0x%08x exceeds section bounds\n",
+                    load->len);
 
             printf(RED, "LOAD");
             printf(OFF, " | ");
@@ -576,8 +637,7 @@ static struct sb_section_t *read_section(bool data_sec, uint32_t id, byte *buf,
             printf(OFF, " | ");
             printf(YELLOW, "crc=0x%08x", load->crc);
             /* data is padded to 16-byte boundary with random data and crc'ed with it */
-            uint32_t computed_crc = crc(&buf[pos + sizeof(struct sb_instruction_load_t)],
-                ROUND_UP(load->len, 16));
+            uint32_t computed_crc = crc(&buf[data_off], (int)padded_len);
             if(load->crc == computed_crc)
                 printf(RED, "  Ok\n");
             else
@@ -586,7 +646,11 @@ static struct sb_section_t *read_section(bool data_sec, uint32_t id, byte *buf,
                 fatal(SB_CHECKSUM_ERROR, "Instruction data crc error\n");
             }
 
-            pos += load->len + sizeof(struct sb_instruction_load_t);
+            inst.size = load->len;
+            inst.addr = load->addr;
+            inst.data = load->len > 0 ? memdup(load + 1, load->len) : NULL;
+
+            pos = data_off + (size_t)padded_len;
         }
         else if(hdr->opcode == SB_INST_FILL)
         {
@@ -638,7 +702,7 @@ static struct sb_section_t *read_section(bool data_sec, uint32_t id, byte *buf,
         else if(hdr->opcode == SB_INST_NOP)
         {
             printf(RED, "NOOP\n");
-            pos += sizeof(struct sb_instruction_mode_t);
+            pos += sizeof(struct sb_instruction_nop_t);
         }
         else
         {
@@ -647,7 +711,6 @@ static struct sb_section_t *read_section(bool data_sec, uint32_t id, byte *buf,
         }
 
         sec->insts = augment_array(sec->insts, sizeof(struct sb_inst_t), sec->nr_insts++, &inst, 1);
-        pos = ROUND_UP(pos, BLOCK_SIZE);
     }
 
     return sec;
@@ -697,13 +760,35 @@ struct sb_file_t *sb_read_file_ex(const char *filename, size_t offset, size_t si
     void *buf = NULL;
     if(f == NULL)
         fatal(SB_OPEN_ERROR, "Cannot open file for reading\n");
-    fseek(f, 0, SEEK_END);
-    size_t read_size = ftell(f);
-    fseek(f, offset, SEEK_SET);
-    if(size != (size_t)-1)
-        read_size = size;
+    if(fseek(f, 0, SEEK_END) != 0)
+    {
+        fclose(f);
+        fatal(SB_READ_ERROR, "Cannot seek file\n");
+    }
+    long file_len = ftell(f);
+    if(file_len < 0)
+    {
+        fclose(f);
+        fatal(SB_READ_ERROR, "Cannot determine file size\n");
+    }
+    if(offset > (size_t)file_len)
+    {
+        fclose(f);
+        fatal(SB_READ_ERROR, "Offset exceeds file size\n");
+    }
+    if(fseek(f, (long)offset, SEEK_SET) != 0)
+    {
+        fclose(f);
+        fatal(SB_READ_ERROR, "Cannot seek file\n");
+    }
+    size_t read_size = (size == (size_t)-1) ? ((size_t)file_len - offset) : size;
+    if(read_size == 0)
+    {
+        fclose(f);
+        fatal(SB_FORMAT_ERROR, "Empty SB file\n");
+    }
     buf = xmalloc(read_size);
-    if(fread(buf, read_size, 1, f) != 1)
+    if(fread(buf, 1, read_size, f) != read_size)
     {
         fclose(f);
         fatal(SB_READ_ERROR, "Cannot read file\n");
@@ -758,7 +843,13 @@ struct sb_file_t *sb_read_memory(void *_buf, size_t filesize, unsigned flags, vo
                 fatal(SB_CRYPTO_ERROR, "Crypto error: %d\n", err); } while(0)
 
     struct sha_1_params_t sha_1_params;
-    byte (*cbcmacs)[16] = xmalloc(16 * g_nr_keys);
+    byte (*cbcmacs)[16] = NULL;
+    if(buf == NULL || filesize < sizeof(struct sb_header_t) + 32)
+        fatal(SB_FORMAT_ERROR, "File too small (must be at least %zu bytes)\n",
+            sizeof(struct sb_header_t) + 32);
+
+    if(g_nr_keys > 0)
+        cbcmacs = xmalloc(16 * (size_t)g_nr_keys);
     sb_file = xmalloc(sizeof(struct sb_file_t));
     memset(sb_file, 0, sizeof(struct sb_file_t));
     struct sb_header_t *sb_header = (struct sb_header_t *)buf;
@@ -771,20 +862,30 @@ struct sb_file_t *sb_read_memory(void *_buf, size_t filesize, unsigned flags, vo
 
     if(memcmp(sb_header->signature, "STMP", 4) != 0)
         fatal(SB_FORMAT_ERROR, "Bad signature\n");
-    if(sb_header->image_size * BLOCK_SIZE > filesize)
-        fatal(SB_FORMAT_ERROR, "File too small (should be at least %d bytes)\n",
-            sb_header->image_size * BLOCK_SIZE);
-    if(sb_header->header_size * BLOCK_SIZE != sizeof(struct sb_header_t))
+    uint64_t image_bytes = (uint64_t)sb_header->image_size * BLOCK_SIZE;
+    if(image_bytes < sizeof(struct sb_header_t) + 32)
+        fatal(SB_FORMAT_ERROR, "Image size too small (%" PRIu64 " bytes)\n", image_bytes);
+    if(image_bytes > (uint64_t)filesize)
+        fatal(SB_FORMAT_ERROR, "File too small (should be at least %" PRIu64 " bytes)\n",
+            image_bytes);
+    if((uint64_t)sb_header->header_size * BLOCK_SIZE != sizeof(struct sb_header_t))
         fatal(SB_FORMAT_ERROR, "Bad header size\n");
-    if(sb_header->sec_hdr_size * BLOCK_SIZE != sizeof(struct sb_section_header_t))
+    if((uint64_t)sb_header->sec_hdr_size * BLOCK_SIZE != sizeof(struct sb_section_header_t))
         fatal(SB_FORMAT_ERROR, "Bad section header size\n");
 
-    if(filesize > sb_header->image_size * BLOCK_SIZE)
+    if((uint64_t)filesize > image_bytes)
     {
-        printf(GREY, "[Restrict file size from %lu to %d bytes]\n", filesize,
-            sb_header->image_size * BLOCK_SIZE);
-        filesize = sb_header->image_size * BLOCK_SIZE;
+        printf(GREY, "[Restrict file size from %zu to %" PRIu64 " bytes]\n", filesize,
+            image_bytes);
+        filesize = (size_t)image_bytes;
     }
+
+    uint64_t sec_hdrs_end = (uint64_t)sizeof(struct sb_header_t)
+        + (uint64_t)sb_header->nr_sections * sizeof(struct sb_section_header_t);
+    uint64_t key_dict_end = sec_hdrs_end
+        + (uint64_t)sb_header->nr_keys * sizeof(struct sb_key_dictionary_entry_t);
+    if(key_dict_end > (uint64_t)(filesize - 32))
+        fatal(SB_FORMAT_ERROR, "Header, section table, or key dictionary exceeds file size\n");
 
     printf(BLUE, "Basic info:\n");
     printf(GREEN, "  SB version: ");
@@ -828,16 +929,17 @@ struct sb_file_t *sb_read_memory(void *_buf, size_t filesize, unsigned flags, vo
     print_hex(YELLOW, sb_header->rand_pad1, sizeof(sb_header->rand_pad1), true);
 
     uint64_t micros = sb_header->timestamp;
-    time_t seconds = (micros / (uint64_t)1000000L);
-    struct tm tm_base;
-    memset(&tm_base, 0, sizeof(tm_base));
-    /* 2000/1/1 0:00:00 */
-    tm_base.tm_mday = 1;
-    tm_base.tm_year = 100;
-    seconds += mktime(&tm_base);
-    struct tm *time = gmtime(&seconds);
+    int64_t sec64 = (int64_t)(micros / 1000000ULL) + SB_EPOCH_2000_UTC;
+    time_t seconds = (time_t)sec64;
+    struct tm *tm_val = gmtime(&seconds);
     printf(GREEN, "  Creation date/time = ");
-    printf(YELLOW, "%s", asctime(time));
+    if(tm_val != NULL)
+    {
+        const char *str = asctime(tm_val);
+        printf(YELLOW, "%s", str ? str : "(invalid timestamp)\n");
+    }
+    else
+        printf(YELLOW, "(invalid timestamp)\n");
     sb_file->timestamp = sb_header->timestamp;
 
     struct sb_version_t product_ver = sb_header->product_ver;
@@ -969,27 +1071,40 @@ struct sb_file_t *sb_read_memory(void *_buf, size_t filesize, unsigned flags, vo
     if(!(flags & SB_RAW_MODE))
     {
         sb_file->nr_sections = sb_header->nr_sections;
-        sb_file->sections = xmalloc(sb_file->nr_sections * sizeof(struct sb_section_t));
-        memset(sb_file->sections, 0, sb_file->nr_sections * sizeof(struct sb_section_t));
+        if(sb_file->nr_sections > 0)
+        {
+            sb_file->sections = xmalloc((size_t)sb_file->nr_sections * sizeof(struct sb_section_t));
+            memset(sb_file->sections, 0, (size_t)sb_file->nr_sections * sizeof(struct sb_section_t));
+        }
         printf(BLUE, "Sections\n");
         for(int i = 0; i < sb_header->nr_sections; i++)
         {
-            uint32_t ofs = sb_header->header_size * BLOCK_SIZE + i * sizeof(struct sb_section_header_t);
+            size_t ofs = (size_t)sb_header->header_size * BLOCK_SIZE
+                + (size_t)i * sizeof(struct sb_section_header_t);
             struct sb_section_header_t *sec_hdr = (struct sb_section_header_t *)&buf[ofs];
 
             char name[5];
             sb_fill_section_name(name, sec_hdr->identifier);
-            int pos = sec_hdr->offset * BLOCK_SIZE;
-            int size = sec_hdr->size * BLOCK_SIZE;
+            uint64_t pos64 = (uint64_t)sec_hdr->offset * BLOCK_SIZE;
+            uint64_t size64 = (uint64_t)sec_hdr->size * BLOCK_SIZE;
             int data_sec = !(sec_hdr->flags & SECTION_BOOTABLE);
             int encrypted = !(sec_hdr->flags & SECTION_CLEARTEXT) && sb_header->nr_keys > 0;
+
+            if(pos64 > (uint64_t)(filesize - 32) || size64 > (uint64_t)(filesize - 32) - pos64)
+                fatal(SB_FORMAT_ERROR, "Section '%s' bounds (0x%" PRIx64 " + 0x%" PRIx64 ") exceed file size\n",
+                    name, pos64, size64);
+            if(encrypted && sec_hdr->size > (uint32_t)INT_MAX)
+                fatal(SB_FORMAT_ERROR, "Section '%s' block count exceeds limit\n", name);
+
+            size_t pos = (size_t)pos64;
+            size_t size = (size_t)size64;
 
             printf(GREEN, "  Section ");
             printf(YELLOW, "'%s'\n", name);
             printf(GREEN, "    pos   = ");
-            printf(YELLOW, "%8x - %8x\n", pos, pos+size);
+            printf(YELLOW, "%8zx - %8zx\n", pos, pos + size);
             printf(GREEN, "    len   = ");
-            printf(YELLOW, "%8x\n", size);
+            printf(YELLOW, "%8zx\n", size);
             printf(GREEN, "    flags = ");
             printf(YELLOW, "%8x", sec_hdr->flags);
             if(data_sec)
@@ -1008,43 +1123,49 @@ struct sb_file_t *sb_read_memory(void *_buf, size_t filesize, unsigned flags, vo
             }
 
             /* save it */
-            byte *sec = xmalloc(size);
-            if(encrypted)
-                check_crypto(crypto_apply(buf + pos, sec, size / BLOCK_SIZE, buf, NULL, false));
-            else
-                memcpy(sec, buf + pos, size);
+            byte *sec = xmalloc(size > 0 ? size : 1);
+            if(size > 0)
+            {
+                if(encrypted)
+                    check_crypto(crypto_apply(buf + pos, sec, (int)(size / BLOCK_SIZE), buf, NULL, false));
+                else
+                    memcpy(sec, buf + pos, size);
+            }
 
+            enum sb_error_t sec_err = SB_ERROR;
             struct sb_section_t *s = read_section(data_sec, sec_hdr->identifier,
-                sec, size, "      ", u, cprintf, out_err);
+                sec, size, "      ", u, cprintf, &sec_err);
             free(sec);
             if(s)
             {
                 s->other_flags = sec_hdr->flags & ~SECTION_STD_MASK;
                 s->is_cleartext = !encrypted;
-                s->alignment = guess_alignment(pos);
+                s->alignment = guess_alignment((uint32_t)pos);
                 memcpy(&sb_file->sections[i], s, sizeof(struct sb_section_t));
                 free(s);
             }
             else
-                fatal(*out_err, "Error reading section\n");
+                fatal(sec_err, "Error reading section\n");
         }
     }
     else if(valid_key)
     {
         /* advanced raw mode */
         printf(BLUE, "Commands\n");
-        uint32_t offset = sb_header->first_boot_tag_off * BLOCK_SIZE;
+        uint64_t offset = (uint64_t)sb_header->first_boot_tag_off * BLOCK_SIZE;
         byte iv[16];
         const char *indent = "    ";
         while(true)
         {
+            if(offset > (uint64_t)(filesize - 32) || (uint64_t)(filesize - 32) - offset < BLOCK_SIZE)
+                fatal(SB_FORMAT_ERROR, "Raw command offset 0x%" PRIx64 " out of bounds\n", offset);
             /* restart with IV */
             memcpy(iv, buf, 16);
             byte cmd[BLOCK_SIZE];
             if(sb_header->nr_keys > 0)
-                check_crypto(crypto_apply(buf + offset, cmd, 1, iv, &iv, false));
+                check_crypto(crypto_apply(buf + (size_t)offset, cmd, 1, iv, NULL, false));
             else
-                memcpy(cmd, buf + offset, BLOCK_SIZE);
+                memcpy(cmd, buf + (size_t)offset, BLOCK_SIZE);
             struct sb_instruction_header_t *hdr = (struct sb_instruction_header_t *)cmd;
             printf(OFF, "%s", indent);
             uint8_t checksum = instruction_checksum(hdr);
@@ -1076,17 +1197,26 @@ struct sb_file_t *sb_read_memory(void *_buf, size_t filesize, unsigned flags, vo
 
                 char name[5];
                 sb_fill_section_name(name, tag->identifier);
-                int pos = offset;
-                int size = tag->len * BLOCK_SIZE;
+                uint64_t pos64 = offset;
+                uint64_t size64 = (uint64_t)tag->len * BLOCK_SIZE;
                 int data_sec = !(tag->flags & SECTION_BOOTABLE);
                 int encrypted = !(tag->flags & SECTION_CLEARTEXT) && sb_header->nr_keys > 0;
+
+                if(pos64 > (uint64_t)(filesize - 32) || size64 > (uint64_t)(filesize - 32) - pos64)
+                    fatal(SB_FORMAT_ERROR, "Raw section '%s' bounds (0x%" PRIx64 " + 0x%" PRIx64 ") exceed file size\n",
+                        name, pos64, size64);
+                if(encrypted && tag->len > (uint32_t)INT_MAX)
+                    fatal(SB_FORMAT_ERROR, "Raw section '%s' block count exceeds limit\n", name);
+
+                size_t pos = (size_t)pos64;
+                size_t size = (size_t)size64;
 
                 printf(GREEN, "%sSection ", indent);
                 printf(YELLOW, "'%s'\n", name);
                 printf(GREEN, "%s  pos   = ", indent);
-                printf(YELLOW, "%8x - %8x\n", pos, pos+size);
+                printf(YELLOW, "%8zx - %8zx\n", pos, pos + size);
                 printf(GREEN, "%s  len   = ", indent);
-                printf(YELLOW, "%8x\n", size);
+                printf(YELLOW, "%8zx\n", size);
                 printf(GREEN, "%s  flags = ", indent);
                 printf(YELLOW, "%8x", tag->flags);
                 if(data_sec)
@@ -1101,41 +1231,46 @@ struct sb_file_t *sb_read_memory(void *_buf, size_t filesize, unsigned flags, vo
                 if(encrypted && !valid_key)
                 {
                     printf(GREY, "  Skipping section content (no valid key)\n");
-                    offset += size;
+                    offset += size64;
                     continue;
                 }
 
                 /* save it */
-                byte *sec = xmalloc(size);
-                if(encrypted)
-                    check_crypto(crypto_apply(buf + pos, sec, size / BLOCK_SIZE, buf, NULL, false));
-                else
-                    memcpy(sec, buf + pos, size);
+                byte *sec = xmalloc(size > 0 ? size : 1);
+                if(size > 0)
+                {
+                    if(encrypted)
+                        check_crypto(crypto_apply(buf + pos, sec, (int)(size / BLOCK_SIZE), buf, NULL, false));
+                    else
+                        memcpy(sec, buf + pos, size);
+                }
 
+                enum sb_error_t sec_err = SB_ERROR;
                 struct sb_section_t *s = read_section(data_sec, tag->identifier,
-                    sec, size, "      ", u, cprintf, out_err);
+                    sec, size, "      ", u, cprintf, &sec_err);
                 free(sec);
                 if(s)
                 {
                     s->other_flags = tag->flags & ~SECTION_STD_MASK;
                     s->is_cleartext = !encrypted;
-                    s->alignment = guess_alignment(pos);
+                    s->alignment = guess_alignment((uint32_t)pos);
                     sb_file->sections = augment_array(sb_file->sections,
                         sizeof(struct sb_section_t), sb_file->nr_sections++,
                         s, 1);
                     free(s);
                 }
                 else
-                    fatal(*out_err, "Error reading section\n");
+                    fatal(sec_err, "Error reading section\n");
 
                 /* last one ? */
                 if(tag->hdr.flags & SB_INST_LAST_TAG)
                     break;
-                offset += size;
+                offset += size64;
             }
             else
             {
-                fatal(SB_FORMAT_ERROR, "Unknown instruction %d at address 0x%08lx\n", hdr->opcode, (long)offset);
+                fatal(SB_FORMAT_ERROR, "Unknown instruction %d at address 0x%" PRIx64 "\n",
+                    hdr->opcode, offset);
                 break;
             }
         }
@@ -1184,6 +1319,8 @@ struct sb_file_t *sb_read_memory(void *_buf, size_t filesize, unsigned flags, vo
         fatal(SB_CHECKSUM_ERROR, "File SHA-1 error\n");
     }
 
+    if(out_err)
+        *out_err = SB_SUCCESS;
     free(cbcmacs);
     return sb_file;
     #undef printf
@@ -1258,20 +1395,27 @@ void sb_dump(struct sb_file_t *file, void *u, generic_printf_t cprintf)
     printf(TEXT, "%08x (%s)\n", file->first_boot_sec_id, name);
     printf(TREE, "+-");
     printf(HEADER, "Timestamp: ");
-    printf(TEXT, "%#llx", file->timestamp);
+    printf(TEXT, "%#llx", (unsigned long long)file->timestamp);
     {
         uint64_t micros = file->timestamp;
-        time_t seconds = (micros / (uint64_t)1000000L);
-        struct tm tm_base;
-        memset(&tm_base, 0, sizeof(tm_base));
-        /* 2000/1/1 0:00:00 */
-        tm_base.tm_mday = 1;
-        tm_base.tm_year = 100;
-        seconds += mktime(&tm_base);
-        struct tm *time = gmtime(&seconds);
-        char *str = asctime(time);
-        str[strlen(str) - 1] = 0;
-        printf(TEXT2, " (%s)\n", str);
+        int64_t sec64 = (int64_t)(micros / 1000000ULL) + SB_EPOCH_2000_UTC;
+        time_t seconds = (time_t)sec64;
+        struct tm *tm_val = gmtime(&seconds);
+        if(tm_val != NULL)
+        {
+            char *str = asctime(tm_val);
+            if(str != NULL)
+            {
+                size_t len = strlen(str);
+                if(len > 0 && str[len - 1] == '\n')
+                    str[len - 1] = 0;
+                printf(TEXT2, " (%s)\n", str);
+            }
+            else
+                printf(TEXT2, " (invalid)\n");
+        }
+        else
+            printf(TEXT2, " (invalid)\n");
     }
 
     if(file->override_real_key)

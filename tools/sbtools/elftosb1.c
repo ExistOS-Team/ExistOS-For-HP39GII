@@ -211,11 +211,30 @@ static void *load_file(const char *filename, int *size)
         bug("cannot open '%s' for reading\n", filename);
     if(g_debug)
         printf("Loading binary file '%s'...\n", filename);
-    fseek(fd, 0, SEEK_END);
-    *size = ftell(fd);
-    fseek(fd, 0, SEEK_SET);
-    void *data = xmalloc(*size);
-    fread(data, 1, *size, fd);
+    if(fseek(fd, 0, SEEK_END) != 0)
+    {
+        fclose(fd);
+        bugp("cannot seek '%s'", filename);
+    }
+    long file_len = ftell(fd);
+    if(file_len < 0)
+    {
+        fclose(fd);
+        bugp("cannot determine size of '%s'", filename);
+    }
+    if(fseek(fd, 0, SEEK_SET) != 0)
+    {
+        fclose(fd);
+        bugp("cannot seek '%s'", filename);
+    }
+    *size = (int)file_len;
+    void *data = xmalloc(*size > 0 ? (size_t)*size : 1);
+    if(*size > 0 && fread(data, 1, (size_t)*size, fd) != (size_t)*size)
+    {
+        free(data);
+        fclose(fd);
+        bug("cannot read '%s'\n", filename);
+    }
     fclose(fd);
     return data;
 }

@@ -4642,12 +4642,17 @@ namespace giac {
     else
       return calc_mode(contextptr)==1?symbolic(at_ggb_ang,g):symbolic(at_polar_complex,g);
   }
+#ifdef HP39
+  static const char _polar_complex_s[]="polar_complex";
+  static define_unary_function_eval (__polar_complex,&_polar_complex,_polar_complex_s);
+#else
 #ifdef BCD
   static const char _polar_complex_s[]="\xe2\x88\xa1";
 #else
   static const char _polar_complex_s[]="∡"; // " polar_complex ";
 #endif
   static define_unary_function_eval4 (__polar_complex,&_polar_complex,_polar_complex_s,&printsommetasoperator,&texprintsommetasoperator); 
+#endif
   define_unary_function_ptr5( at_polar_complex ,alias_at_polar_complex,&__polar_complex,0,T_MOD);  
 
   static const char _ggb_ang_s []="ggb_ang"; // prefixed version of polar complex

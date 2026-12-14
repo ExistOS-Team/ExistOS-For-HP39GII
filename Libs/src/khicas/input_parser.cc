@@ -117,7 +117,7 @@ namespace giac {
 // therefore I redefine YYINITDEPTH to 4000 (max size is YYMAXDEPTH)
 // instead of 200
 // Feel free to change if you need but then readjust YYMAXDEPTH
-#if defined RTOS_THREADX || defined NSPIRE || defined NSPIRE_NEWLIB || defined NUMWORKS
+#if defined RTOS_THREADX || defined NSPIRE || defined NSPIRE_NEWLIB || defined NUMWORKS || defined HP39
 #ifdef RTOS_THREADX
 #define YYINITDEPTH 100
 #define YYMAXDEPTH 101

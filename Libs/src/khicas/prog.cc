@@ -7765,7 +7765,9 @@ namespace giac {
   }
 
   gen os_nary_workaround(const gen & g){
-#ifdef KHICAS
+    // HP39 passes native Giac syntax. Its [[a,b]] is a one-row matrix,
+    // not an OS wrapper around multiple arguments.
+#if defined(KHICAS) && !defined(HP39)
     if (g.type==_VECT && g._VECTptr->size()==1 && g._VECTptr->front().type==_VECT)
       return change_subtype(g._VECTptr->front(),_SEQ__VECT);
 #endif

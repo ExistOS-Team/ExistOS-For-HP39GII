@@ -1,3 +1,4 @@
+#include <stdint.h>
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -14,40 +15,54 @@
 
 #include "../debug.h"
 
+static uint32_t ticks_to_ms_clamped(TickType_t ticks)
+{
+    uint32_t period_ms = (uint32_t)portTICK_PERIOD_MS;
+    if (period_ms == 0U) {
+        period_ms = 1U;
+    }
+    if ((uint32_t)ticks > (UINT32_MAX / period_ms)) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)ticks * period_ms;
+}
+
 bool driverWaitTrueF(bool (*f)(), TickType_t timeout)
 {
-    while(((*f)()) == false)
-    {
-        //vTaskDelay(1);
-        portDelayus(1);
-        if(timeout != portMAX_DELAY)
-        {
-            if(timeout >= 1)
-            {
-                timeout -= 1;
-            }else{
+    if (f == NULL) {
+        return true;
+    }
+
+    uint32_t start_ms = portBoardGetTime_ms();
+    uint32_t timeout_ms = ticks_to_ms_clamped(timeout);
+
+    while (((*f)()) == false) {
+        if (timeout != portMAX_DELAY) {
+            if ((uint32_t)(portBoardGetTime_ms() - start_ms) >= timeout_ms) {
                 return true;
             }
         }
+        portDelayus(1);
     }
     return false;
 }
 
 bool driverWaitFalseF(bool (*f)(), TickType_t timeout)
 {
-    while(((*f)()) == true)
-    {
-        //vTaskDelay(1);
-        portDelayus(1);
-        if(timeout != portMAX_DELAY)
-        {
-            if(timeout >= 1)
-            {
-                timeout -= 1;
-            }else{
+    if (f == NULL) {
+        return true;
+    }
+
+    uint32_t start_ms = portBoardGetTime_ms();
+    uint32_t timeout_ms = ticks_to_ms_clamped(timeout);
+
+    while (((*f)()) == true) {
+        if (timeout != portMAX_DELAY) {
+            if ((uint32_t)(portBoardGetTime_ms() - start_ms) >= timeout_ms) {
                 return true;
             }
         }
+        portDelayus(1);
     }
     return false;
 }
@@ -55,30 +70,34 @@ bool driverWaitFalseF(bool (*f)(), TickType_t timeout)
 void boardInit(void)
 {
     INFO("portBoardInit\n");
-    
+
+    /* 1. Initialize ICOLL first so SFTRST does not wipe later IRQ enables */
+    IRQInit();
+
+    /* 2. Reset and initialize LRADC before power init samples battery voltage */
+    portLRADC_init();
+
+    /* 3. Raise VDDD and configure power rails before enabling PLL / boosting clocks */
+    portPowerInit();
+
+    /* 4. Enable PLL and configure CPU/HCLK/USB clocks once power rails are stable */
     CLKCtrlInit();
 
-    
-
+    /* 5. Initialize remaining SoC DMA, flash, display, USB PHY, and RTC blocks */
     portBoardInit();
 
+    /* 6. Initialize UART and remaining peripheral interfaces */
     uartInit();
-    
-    IRQInit();
-    
+
     MTD_InterfaceInit();
-    
+
     Display_InterfaceInit();
-    
+
     portKeyboardGPIOInit();
 
-    
     rtc_init();
 
-    
 #ifdef ENABLE_AUIDIOOUT
     stmp_audio_init();
 #endif
 }
-
- 

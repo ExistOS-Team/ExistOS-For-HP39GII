@@ -25,144 +25,117 @@
  * 1 tab == 4 spaces!
  */
 
-
 /*-----------------------------------------------------------
- * Components that can be compiled to either ARM or THUMB mode are
- * contained in port.c  The ISR routines, which can only be compiled
- * to ARM mode, are contained in this file.
+ * ARM-mode porting helpers for FreeRTOS on ARM926EJ-S.
+ * Compiled in ARM mode (kernel target uses -marm) and callable
+ * safely from both ARM and Thumb code via ARMv5TE interworking.
  *----------------------------------------------------------*/
-
-/*
-*/
 
 /* Scheduler includes. */
 #include "FreeRTOS.h"
 #include "task.h"
 
 /* Constants required to handle critical sections. */
-#define portNO_CRITICAL_NESTING		( ( uint32_t ) 0 )
+#define portNO_CRITICAL_NESTING     ( ( uint32_t ) 0UL )
 
 volatile uint32_t ulCriticalNesting = 9999UL;
 
-
-
 /*-----------------------------------------------------------*/
 
-/* 
- * The scheduler can only be started from ARM mode, hence the inclusion of this
- * function here.
- */
 void vPortISRStartFirstTask( void );
-/*-----------------------------------------------------------*/
 
-void vPortISRStartFirstTask( void )
+void __attribute__((target("arm"))) vPortISRStartFirstTask( void )
 {
-	/* Simply start the scheduler.  This is included here as it can only be
-	called from ARM mode. */
-	asm volatile (														\
-	"LDR		R0, =pxCurrentTCB								\n\t"	\
-	"LDR		R0, [R0]										\n\t"	\
-	"LDR		LR, [R0]										\n\t"	\
-																		\
-	/* The critical nesting depth is the first item on the stack. */	\
-	/* Load it into the ulCriticalNesting variable. */					\
-	"LDR		R0, =ulCriticalNesting							\n\t"	\
-	"LDMFD	LR!, {R1}											\n\t"	\
-	"STR		R1, [R0]										\n\t"	\
-																		\
-	/* Get the SPSR from the stack. */									\
-	"LDMFD	LR!, {R0}											\n\t"	\
-	"MSR		SPSR, R0										\n\t"	\
-																		\
-	/* Restore all system mode registers for the task. */				\
-	"LDMFD	LR, {R0-R14}^										\n\t"	\
-	"NOP														\n\t"	\
-																		\
-	/* Restore the return address. */									\
-	"LDR		LR, [LR, #+60]									\n\t"	\
-																		\
-	/* And return - correcting the offset in the LR to obtain the */	\
-	/* correct address. */												\
-	"SUBS PC, LR, #4											\n\t"	\
-	);			
+    /* Simply start the scheduler. Executed in ARM SVC mode. */
+    __asm volatile (
+        "LDR    R0, =pxCurrentTCB       \n\t"
+        "LDR    R0, [R0]                \n\t"
+        "LDR    LR, [R0]                \n\t"
+        "LDR    R0, =ulCriticalNesting  \n\t"
+        "LDMFD  LR!, {R1}               \n\t"
+        "STR    R1, [R0]                \n\t"
+        "LDMFD  LR!, {R0}               \n\t"
+        "MSR    SPSR_cxsf, R0           \n\t"
+        "LDMFD  LR, {R0-R14}^           \n\t"
+        "NOP                            \n\t"
+        "LDR    LR, [LR, #+60]          \n\t"
+        "SUBS   PC, LR, #4              \n\t"
+        :
+        :
+        : "r0", "r1", "memory"
+    );
 }
 
-/*
- * The interrupt management utilities can only be called from ARM mode.  When
- * THUMB_INTERWORK is defined the utilities are defined as functions here to
- * ensure a switch to ARM mode.  When THUMB_INTERWORK is not defined then
- * the utilities are defined as macros in portmacro.h - as per other ports.
- */
-#ifdef THUMB_INTERWORK
+/*-----------------------------------------------------------
+ * ARM-mode helpers unconditionally provided for Thumb callers
+ * (HAL, drivers, TinyUSB, Dhara, VmMgr are compiled with -mthumb).
+ *----------------------------------------------------------*/
 
-	void vPortDisableInterruptsFromThumb( void ) __attribute__ ((naked));
-	void vPortEnableInterruptsFromThumb( void ) __attribute__ ((naked));
-
-	void vPortDisableInterruptsFromThumb( void )
-	{
-		asm volatile ( 
-			"STMDB	SP!, {R0}		\n\t"	/* Push R0.									*/
-			"MRS	R0, CPSR		\n\t"	/* Get CPSR.								*/
-			"ORR	R0, R0, #0xC0	\n\t"	/* Disable IRQ, FIQ.						*/
-			"MSR	CPSR, R0		\n\t"	/* Write back modified value.				*/
-			"LDMIA	SP!, {R0}		\n\t"	/* Pop R0.									*/
-			"BX		R14" );					/* Return back to thumb.					*/
-	}
-			
-	void vPortEnableInterruptsFromThumb( void )
-	{
-		asm volatile ( 
-			"STMDB	SP!, {R0}		\n\t"	/* Push R0.									*/	
-			"MRS	R0, CPSR		\n\t"	/* Get CPSR.								*/	
-			"BIC	R0, R0, #0xC0	\n\t"	/* Enable IRQ, FIQ.							*/	
-			"MSR	CPSR, R0		\n\t"	/* Write back modified value.				*/	
-			"LDMIA	SP!, {R0}		\n\t"	/* Pop R0.									*/
-			"BX		R14" );					/* Return back to thumb.					*/
-	}
-
-#endif /* THUMB_INTERWORK */
-/*-----------------------------------------------------------*/
-#if 1
-void vPortEnterCritical( void )
+void __attribute__((target("arm"), noinline)) vPortYieldFromThumb( void )
 {
-	/* Disable interrupts as per portDISABLE_INTERRUPTS(); 							*/
-	asm volatile ( 
-		"STMDB	SP!, {R0}			\n\t"	/* Push R0.								*/
-		"MRS	R0, CPSR			\n\t"	/* Get CPSR.							*/
-		"ORR	R0, R0, #0xC0		\n\t"	/* Disable IRQ, FIQ.					*/
-		"MSR	CPSR, R0			\n\t"	/* Write back modified value.			*/
-		"LDMIA	SP!, {R0}" );				/* Pop R0.								*/
-
-	/* Now interrupts are disabled ulCriticalNesting can be accessed 
-	directly.  Increment ulCriticalNesting to keep a count of how many times
-	portENTER_CRITICAL() has been called. */
-	ulCriticalNesting++;
+    __asm volatile ( "SWI 0xECFE" ::: "memory" );
 }
+
+void __attribute__((target("arm"), noinline)) vPortDisableInterruptsFromThumb( void )
+{
+    uint32_t ulCpsr;
+    __asm volatile (
+        "MRS    %0, CPSR        \n\t"
+        "ORR    %0, %0, #0xC0   \n\t"
+        "MSR    CPSR_c, %0"
+        : "=&r"( ulCpsr )
+        :
+        : "memory"
+    );
+}
+
+void __attribute__((target("arm"), noinline)) vPortEnableInterruptsFromThumb( void )
+{
+    uint32_t ulCpsr;
+    __asm volatile (
+        "MRS    %0, CPSR        \n\t"
+        "BIC    %0, %0, #0xC0   \n\t"
+        "MSR    CPSR_c, %0"
+        : "=&r"( ulCpsr )
+        :
+        : "memory"
+    );
+}
+
 /*-----------------------------------------------------------*/
 
-void vPortExitCritical( void )
+void __attribute__((target("arm"))) vPortEnterCritical( void )
 {
-	if( ulCriticalNesting > portNO_CRITICAL_NESTING )
-	{
-		/* Decrement the nesting count as we are leaving a critical section. */
-		ulCriticalNesting--;
+    uint32_t ulCpsr;
+    __asm volatile (
+        "MRS    %0, CPSR        \n\t"
+        "ORR    %0, %0, #0xC0   \n\t"
+        "MSR    CPSR_c, %0"
+        : "=&r"( ulCpsr )
+        :
+        : "memory"
+    );
 
-		/* If the nesting level has reached zero then interrupts should be
-		re-enabled. */
-		if( ulCriticalNesting == portNO_CRITICAL_NESTING )
-		{
-			/* Enable interrupts as per portEXIT_CRITICAL().					*/
-			asm volatile ( 
-				"STMDB	SP!, {R0}		\n\t"	/* Push R0.						*/	
-				"MRS	R0, CPSR		\n\t"	/* Get CPSR.					*/	
-				"BIC	R0, R0, #0xC0	\n\t"	/* Enable IRQ, FIQ.				*/	
-				"MSR	CPSR, R0		\n\t"	/* Write back modified value.	*/	
-				"LDMIA	SP!, {R0}" );			/* Pop R0.						*/
-		}
-	}
+    ulCriticalNesting++;
 }
-#endif
 
+void __attribute__((target("arm"))) vPortExitCritical( void )
+{
+    if( ulCriticalNesting > portNO_CRITICAL_NESTING )
+    {
+        ulCriticalNesting--;
 
-
-
+        if( ulCriticalNesting == portNO_CRITICAL_NESTING )
+        {
+            uint32_t ulCpsr;
+            __asm volatile (
+                "MRS    %0, CPSR        \n\t"
+                "BIC    %0, %0, #0xC0   \n\t"
+                "MSR    CPSR_c, %0"
+                : "=&r"( ulCpsr )
+                :
+                : "memory"
+            );
+        }
+    }
+}

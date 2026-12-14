@@ -32,7 +32,7 @@
 
 const char crypto_key[16] = "SanDiskSlotRadi";
 
-static void rsrc_crypt(void *buf, int size)
+static void __attribute__((unused)) rsrc_crypt(void *buf, int size)
 {
     if(size % 16)
         printf("Size must be a multiple of 16 !\n");

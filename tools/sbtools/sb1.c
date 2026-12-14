@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
+#include <string.h>
+#include <errno.h>
 #include <ctype.h>
 #include "misc.h"
 #include "crypto.h"
@@ -97,12 +99,14 @@ enum sb1_error_t sb1_write_file(struct sb1_file_t *sb, const char *filename)
     header->image_size = image_size + sb->userdata_size;
     header->header_size = sizeof(struct sb1_header_t);
     header->userdata_offset = sb->userdata ? image_size : 0;
-    memcpy(&header->product_ver, &sb->product_ver, sizeof(sb->product_ver));
-    fix_version(&header->product_ver);
-    memcpy(&header->component_ver, &sb->component_ver, sizeof(sb->component_ver));
-    fix_version(&header->component_ver);
+    struct sb1_version_t product_ver = sb->product_ver;
+    fix_version(&product_ver);
+    memcpy(&header->product_ver, &product_ver, sizeof(product_ver));
+    struct sb1_version_t component_ver = sb->component_ver;
+    fix_version(&component_ver);
+    memcpy(&header->component_ver, &component_ver, sizeof(component_ver));
     header->drive_tag = sb->drive_tag;
-    strncpy((void *)header->signature, "STMP", 4);
+    memcpy(header->signature, "STMP", 4);
 
     struct sb1_cmd_header_t *cmd = (void *)(header + 1);
     for(int i = 0; i < sb->nr_insts; i++)
@@ -278,14 +282,16 @@ bool sb1_brute_force(const char *filename, void *u, generic_printf_t cprintf,
     FILE *f = fopen(filename, "rb");
     if(f == NULL)
     {
-        printf("Cannot open file '%s' for reading: %m\n", filename);
-        *err = SB1_OPEN_ERROR;
+        cprintf(u, true, GREY, "Cannot open file '%s' for reading: %s\n", filename, strerror(errno));
+        if(err)
+            *err = SB1_OPEN_ERROR;
         return false;
     }
     if(fread(sector, sizeof(sector), 1, f) != 1)
     {
-        printf("Cannot read file '%s': %m\n", filename);
-        *err = SB1_READ_ERROR;
+        cprintf(u, true, GREY, "Cannot read file '%s': %s\n", filename, strerror(errno));
+        if(err)
+            *err = SB1_READ_ERROR;
         fclose(f);
         return false;
     }

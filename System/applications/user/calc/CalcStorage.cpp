@@ -1,0 +1,291 @@
+#include "CalcStorage.h"
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+
+constexpr char MAGIC[] = "#Calc1 ";
+constexpr size_t GENERATION_OFFSET = sizeof(MAGIC) - 1;
+constexpr size_t CHECKSUM_OFFSET = GENERATION_OFFSET + 9;
+constexpr size_t HEADER_SIZE = CHECKSUM_OFFSET + 9;
+
+enum class SlotState { Missing, Invalid, IoError, Legacy, Candidate, Complete };
+
+struct Slot {
+    SlotState state;
+    uint32_t generation = 0;
+    uint32_t hash = 0;
+    uint32_t expected = 0;
+    bool matches = false;
+    FIL *file = nullptr;
+
+    bool close() {
+        if (!file) return true;
+        const FRESULT res = f_close(file);
+        file = nullptr;
+        return res == FR_OK;
+    }
+};
+
+// Same reflected CRC-32 as #Calc1. The table is evaluated at build time
+// in VROM, not charged to the task stack, heap or static writable RAM.
+struct CrcBytes {
+    uint32_t lut[256]{};
+    constexpr CrcBytes() {
+        for (uint32_t i=0; i<256; ++i) {
+            uint32_t v=i;
+            for (int k=0; k<8; ++k) v=(v>>1) ^ ((v&1) ? 0xedb88320U : 0);
+            lut[i]=v;
+        }
+    }
+    inline __attribute__((always_inline)) uint32_t step(uint32_t h, char c) const {
+        return (h>>8) ^ lut[(h ^ static_cast<unsigned char>(c)) & 255U];
+    }
+};
+
+uint32_t checksum(uint32_t hash, const char *data, size_t size) {
+    static constexpr CrcBytes bytes{};
+    while (size >= 4) {
+        hash = bytes.step(hash, data[0]);
+        hash = bytes.step(hash, data[1]);
+        hash = bytes.step(hash, data[2]);
+        hash = bytes.step(hash, data[3]);
+        data += 4;
+        size -= 4;
+    }
+    while (size--) hash = bytes.step(hash, *data++);
+    return hash;
+}
+
+bool readHex(const char *text, uint32_t &value) {
+    value = 0;
+    for (int i = 0; i < 8; ++i) {
+        unsigned digit = static_cast<unsigned>(text[i] - '0');
+        if (digit > 9) {
+            digit = static_cast<unsigned>(text[i] - 'a') + 10U;
+            if (text[i] < 'a' || digit > 15) return false;
+        }
+        value = (value << 4) | digit;
+    }
+    return true;
+}
+
+void writeHex(char *text, uint32_t value) {
+    for (int i = 7; i >= 0; --i) {
+        text[i] = "0123456789abcdef"[value & 15U];
+        value >>= 4;
+    }
+}
+
+bool readAll(FIL *file, char *data, UINT size) {
+    UINT read = 0;
+    return f_read(file, data, size, &read) == FR_OK && read == size;
+}
+
+bool writeAll(FIL *file, const char *data, UINT size) {
+    UINT written = 0;
+    return f_write(file, data, size, &written) == FR_OK && written == size;
+}
+
+Slot readHeader(FIL *file, size_t max_payload, bool allow_legacy) {
+    const FSIZE_t size = f_size(file);
+    if (size >= HEADER_SIZE && size - HEADER_SIZE > max_payload) return {SlotState::Invalid};
+
+    char header[HEADER_SIZE];
+    const UINT header_read = size < HEADER_SIZE ? static_cast<UINT>(size) : HEADER_SIZE;
+    if (header_read > 0 && !readAll(file, header, header_read)) return {SlotState::IoError};
+
+    const size_t prefix_size = header_read < GENERATION_OFFSET ? header_read : GENERATION_OFFSET;
+    if (prefix_size == 0 || memcmp(header, MAGIC, prefix_size) != 0) {
+        return {allow_legacy && size <= max_payload ? SlotState::Legacy : SlotState::Invalid};
+    }
+    uint32_t generation, expected;
+    if (header_read != HEADER_SIZE || header[CHECKSUM_OFFSET - 1] != ' ' ||
+        header[HEADER_SIZE - 1] != '\n' ||
+        !readHex(header + GENERATION_OFFSET, generation) ||
+        !readHex(header + CHECKSUM_OFFSET, expected)) {
+        return {SlotState::Invalid};
+    }
+
+    return {SlotState::Candidate, generation, checksum(UINT32_MAX, header, CHECKSUM_OFFSET), expected};
+}
+
+Slot inspect(FIL *file, const char *path, size_t max_payload, bool allow_legacy) {
+    const FRESULT res = f_open(file, path, FA_READ);
+    if (res == FR_NO_FILE) return {SlotState::Missing};
+    if (res != FR_OK) return {SlotState::IoError};
+    Slot slot = readHeader(file, max_payload, allow_legacy);
+    slot.file = file;
+    return slot;
+}
+
+// Allocate only the selected candidate, never capacity bytes for an empty
+// device. A fallback discards the previous (invalid) candidate first.
+bool allocatePayload(char **data, size_t n) {
+    free(*data);
+    *data = n < SIZE_MAX ? (char *)malloc(n + 1) : nullptr;
+    if (!*data) return false;
+    (*data)[n] = 0;
+    return true;
+}
+
+void verify(Slot &slot, const char *compare, size_t compare_size, char **data,
+            const CalcStorageReader *reader) {
+    if (slot.state != SlotState::Candidate) return;
+    char chunk[128];
+    const FSIZE_t payload = f_size(slot.file) - HEADER_SIZE;
+    if (data && !allocatePayload(data, payload)) {
+        slot.state = SlotState::IoError;
+        return;
+    }
+    if (reader && reader->consume) reader->consume(reader->user, nullptr, 0);
+    bool matches = compare != nullptr && payload == compare_size;
+    for (FSIZE_t remaining = payload; remaining > 0;) {
+        UINT limit = reader ? reader->capacity : sizeof(chunk);
+        const UINT count = data || remaining < limit ? static_cast<UINT>(remaining) : limit;
+        char *dst = data ? *data : reader ? reader->chunk : chunk;
+        if (!readAll(slot.file, dst, count)) {
+            slot.state = SlotState::IoError;
+            return;
+        }
+        slot.hash = checksum(slot.hash, dst, count);
+        if (reader && reader->consume) reader->consume(reader->user, dst, count);
+        if (matches) matches = memcmp(compare + (payload - remaining), dst, count) == 0;
+        remaining -= count;
+    }
+    slot.state = (slot.hash ^ UINT32_MAX) == slot.expected ? SlotState::Complete : SlotState::Invalid;
+    slot.matches = slot.state == SlotState::Complete && matches;
+}
+
+bool preferAlternate(const Slot &primary, const Slot &alternate) {
+    if (alternate.state != SlotState::Candidate) return false;
+    if (primary.state != SlotState::Candidate) return true;
+    const uint32_t distance = alternate.generation - primary.generation;
+    return distance != 0 && distance < 0x80000000U;
+}
+
+struct Snapshots {
+    Slot primary;
+    Slot alternate;
+
+    Slot &latest(const char *compare = nullptr, size_t size = 0, char **data = nullptr,
+                 const CalcStorageReader *reader = nullptr) {
+        // Header generations only determine validation order. A failed CRC
+        // must never disqualify the other slot, even across generation wrap.
+        const bool alt = preferAlternate(primary, alternate);
+        Slot &first = alt ? alternate : primary;
+        Slot &second = alt ? primary : alternate;
+        verify(first, compare, size, data, reader);
+        if (first.state == SlotState::Complete) return first;
+        verify(second, compare, size, data, reader);
+        return second.state == SlotState::Complete ? second : primary;
+    }
+
+    bool ioError() const {
+        return primary.state == SlotState::IoError || alternate.state == SlotState::IoError;
+    }
+};
+
+CalcLoadStatus loadSnapshot(FIL *file, const CalcStoragePaths &paths, size_t max_payload,
+                            char **data, size_t *size, const CalcStorageReader *reader = nullptr) {
+    using Result = CalcLoadStatus;
+    FIL other{};
+    Snapshots slots{inspect(file, paths.primary, max_payload, true),
+                    inspect(&other, paths.alternate, max_payload, false)};
+    const bool missing = slots.primary.state == SlotState::Missing &&
+                         slots.alternate.state == SlotState::Missing;
+    Slot &selected = slots.latest(nullptr, 0, data, reader);
+    Slot &unused = &selected == &slots.primary ? slots.alternate : slots.primary;
+    // CRC failure permits the last verified generation. An I/O failure is
+    // ambiguous: the inaccessible file could be newer than the fallback.
+    if (!unused.close() || slots.ioError()) {
+        selected.close();
+        return Result::Failed;
+    }
+    if (selected.state != SlotState::Complete && selected.state != SlotState::Legacy) {
+        if (!selected.close() || slots.ioError()) return Result::Failed;
+        selected = inspect(file, paths.legacy_temp, max_payload, true);
+        if (selected.state != SlotState::Legacy) {
+            if (!selected.close()) return Result::Failed;
+            return missing && selected.state == SlotState::Missing ? Result::Missing : Result::Failed;
+        }
+    }
+
+    const bool legacy = selected.state == SlotState::Legacy;
+    const FSIZE_t payload = f_size(selected.file) - (legacy ? 0 : HEADER_SIZE);
+    bool ok = true;
+    if (legacy) {
+        ok = f_lseek(selected.file, 0) == FR_OK;
+        if (data) {
+            ok = ok && allocatePayload(data, payload) &&
+                 (!payload || readAll(selected.file, *data, payload));
+        } else {
+            reader->consume(reader->user, nullptr, 0);
+            for (FSIZE_t left = payload; ok && left;) {
+                UINT n = left < reader->capacity ? static_cast<UINT>(left) : reader->capacity;
+                ok = readAll(selected.file, reader->chunk, n);
+                if (ok) reader->consume(reader->user, reader->chunk, n);
+                left -= n;
+            }
+        }
+    }
+    if (!selected.close() || !ok) return Result::Failed;
+    if (size) *size = payload;
+    return Result::Loaded;
+}
+
+} // namespace
+
+CalcLoadStatus calcStorageStream(FIL *file, const CalcStoragePaths &paths,
+                                size_t limit, const CalcStorageReader &reader) {
+    if (!reader.chunk || !reader.capacity || !reader.consume) return CalcLoadStatus::Failed;
+    return loadSnapshot(file, paths, limit, nullptr, nullptr, &reader);
+}
+
+CalcLoadStatus calcStorageLoad(FIL *file, const CalcStoragePaths &paths, char *&data,
+                               size_t capacity, size_t &size) {
+    size = 0;
+    data = nullptr;
+    const auto status = loadSnapshot(file, paths, capacity, &data, &size);
+    if (status != CalcLoadStatus::Loaded) {
+        free(data);
+        data = nullptr;
+    }
+    return status;
+}
+
+bool calcStorageSave(FIL *file, const CalcStoragePaths &paths, const char *data,
+                     size_t size, size_t max_payload, char *scratch, UINT capacity) {
+    if (size > max_payload || (size && !data)) return false;
+    FIL other{};
+    Snapshots slots{inspect(file, paths.primary, max_payload, true),
+                    inspect(&other, paths.alternate, max_payload, false)};
+    const CalcStorageReader verifier{scratch, capacity, nullptr, nullptr};
+    const Slot &selected = slots.latest(data, size, nullptr, scratch && capacity ? &verifier : nullptr);
+    const bool primary_closed = slots.primary.close();
+    if (!slots.alternate.close() || !primary_closed || slots.ioError()) return false;
+    if (selected.matches) return true;
+
+    const bool keep_primary = &selected == &slots.primary &&
+        (selected.state == SlotState::Complete || selected.state == SlotState::Legacy);
+    const char *path = keep_primary ? paths.alternate : paths.primary;
+    const uint32_t generation = selected.state == SlotState::Complete ? selected.generation + 1 : 1;
+
+    char header[HEADER_SIZE];
+    memcpy(header, MAGIC, GENERATION_OFFSET);
+    writeHex(header + GENERATION_OFFSET, generation);
+    header[CHECKSUM_OFFSET - 1] = ' ';
+    uint32_t hash = checksum(UINT32_MAX, header, CHECKSUM_OFFSET);
+    hash = checksum(hash, data, size) ^ UINT32_MAX;
+    writeHex(header + CHECKSUM_OFFSET, hash);
+    header[HEADER_SIZE - 1] = '\n';
+
+    if (f_open(file, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
+    const bool synced = writeAll(file, header, sizeof(header)) &&
+                        (size == 0 || writeAll(file, data, static_cast<UINT>(size))) &&
+                        f_sync(file) == FR_OK;
+    const FRESULT closed = f_close(file);
+    return synced && closed == FR_OK;
+}

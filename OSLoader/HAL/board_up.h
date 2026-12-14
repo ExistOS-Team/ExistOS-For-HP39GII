@@ -16,12 +16,26 @@ void portDelayms(uint32_t ms);
 
 void boardInit(void);
 
-void portPowerInit();
-uint32_t portGetBatterVoltage_mv();
+typedef enum {
+    PWR_PERF_LOW = 0,   /* Conservative low-battery tier: 1300 mV, 144 MHz max */
+    PWR_PERF_MID = 1,   /* Balanced battery tier:         1375 mV, 288 MHz max */
+    PWR_PERF_HIGH = 2,  /* Full performance tier:         1475 mV, 432 MHz max */
+} PowerPerfLevel_t;
+
+void portPowerInit(void);
+uint32_t portGetBatterVoltage_mv(void);
 uint32_t portLRADCConvCh(uint32_t ch, uint32_t samples);
-uint32_t portGetBatteryMode();
-uint32_t portGetPWRSpeed();
+uint32_t portGetBatteryMode(void);
+uint32_t portGetPWRSpeed(void);
 void portChargeEnable(bool enable);
+uint32_t portGetChargeStatus(void);
+PowerPerfLevel_t portPowerGetProfile(void);
+uint32_t portPowerGetVdddTargetMv(void);
+void portPowerGetBrownoutCounts(uint32_t *vddd, uint32_t *vddio,
+                                uint32_t *vdda, uint32_t *batt);
+void portPowerCompleteBoot(void);
+bool portPowerService100ms(void);
+bool portPowerUpdateForBattery(uint32_t batt_mv);
 
 
 uint32_t portBoardGetTime_us(void);

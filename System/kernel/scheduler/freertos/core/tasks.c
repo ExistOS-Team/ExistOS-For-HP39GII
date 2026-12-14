@@ -393,6 +393,18 @@ const volatile UBaseType_t uxTopUsedPriority = configMAX_PRIORITIES - 1U;
  * when the scheduler is unsuspended.  The pending ready list itself can only be
  * accessed from a critical section. */
 PRIVILEGED_DATA static volatile UBaseType_t uxSchedulerSuspended = ( UBaseType_t ) pdFALSE;
+PRIVILEGED_DATA static volatile BaseType_t xDrainingPendedTicks = pdFALSE;
+
+/* True while scheduler is explicitly suspended or pended ISR state has not yet been drained. */
+static inline BaseType_t prvSchedulerEffectivelySuspended( void )
+{
+    return ( ( uxSchedulerSuspended != ( UBaseType_t ) pdFALSE ) ||
+             ( ( xDrainingPendedTicks == pdFALSE ) &&
+               ( ( xPendedTicks != ( TickType_t ) 0U ) ||
+                 ( listLIST_IS_EMPTY( &xPendingReadyList ) == pdFALSE ) ) ) )
+               ? pdTRUE
+               : pdFALSE;
+}
 
 #if ( configGENERATE_RUN_TIME_STATS == 1 )
 
@@ -1957,7 +1969,7 @@ static void prvAddNewTaskToReadyList( TCB_t * pxNewTCB )
                 traceTASK_RESUME_FROM_ISR( pxTCB );
 
                 /* Check the ready lists can be accessed. */
-                if( uxSchedulerSuspended == ( UBaseType_t ) pdFALSE )
+                if( prvSchedulerEffectivelySuspended() == pdFALSE )
                 {
                     /* Ready lists can be accessed so move the task from the
                      * suspended list to the ready list directly. */
@@ -2285,6 +2297,7 @@ BaseType_t xTaskResumeAll( void )
 
                     if( xPendedCounts > ( TickType_t ) 0U )
                     {
+                        xDrainingPendedTicks = pdTRUE;
                         do
                         {
                             if( xTaskIncrementTick() != pdFALSE )
@@ -2300,6 +2313,7 @@ BaseType_t xTaskResumeAll( void )
                         } while( xPendedCounts > ( TickType_t ) 0U );
 
                         xPendedTicks = 0;
+                        xDrainingPendedTicks = pdFALSE;
                     }
                     else
                     {
@@ -2330,6 +2344,45 @@ BaseType_t xTaskResumeAll( void )
     taskEXIT_CRITICAL();
 
     return xAlreadyYielded;
+}
+/*-----------------------------------------------------------*/
+
+void vTaskResumeAllFast( void )
+{
+    configASSERT( uxSchedulerSuspended );
+
+    /* Fast nested unlock: scheduler remains suspended, no critical section needed. */
+    if( uxSchedulerSuspended > ( UBaseType_t ) 1U )
+    {
+        --uxSchedulerSuspended;
+        return;
+    }
+
+    /* Single-core lock-free fast unlock for hot allocator paths (malloc/free):
+     * avoids SWI critical section (~99.9%+ of calls) when no tick or ISR-readied
+     * task arrived while suspended. prvSchedulerEffectivelySuspended() keeps ISRs
+     * and context switches deferred while pended work is non-empty, so any tick
+     * landing in the re-check window is safely drained via full xTaskResumeAll(). */
+    if( ( xPendedTicks == ( TickType_t ) 0U ) &&
+        ( listLIST_IS_EMPTY( &xPendingReadyList ) != pdFALSE ) &&
+        ( xYieldPending == pdFALSE ) )
+    {
+        uxSchedulerSuspended = ( UBaseType_t ) 0U;
+        __asm volatile( "" ::: "memory" );
+
+        if( ( xPendedTicks == ( TickType_t ) 0U ) &&
+            ( listLIST_IS_EMPTY( &xPendingReadyList ) != pdFALSE ) &&
+            ( xYieldPending == pdFALSE ) )
+        {
+            return;
+        }
+
+        vTaskSuspendAll();
+        ( void ) xTaskResumeAll();
+        return;
+    }
+
+    ( void ) xTaskResumeAll();
 }
 /*-----------------------------------------------------------*/
 
@@ -2748,7 +2801,7 @@ BaseType_t xTaskIncrementTick( void )
      * tasks to be unblocked. */
     traceTASK_INCREMENT_TICK( xTickCount );
 
-    if( uxSchedulerSuspended == ( UBaseType_t ) pdFALSE )
+    if( prvSchedulerEffectivelySuspended() == pdFALSE )
     {
         /* Minor optimisation.  The tick count cannot change in this
          * block. */
@@ -3024,7 +3077,7 @@ BaseType_t xTaskIncrementTick( void )
 
 void vTaskSwitchContext( void )
 {
-    if( uxSchedulerSuspended != ( UBaseType_t ) pdFALSE )
+    if( prvSchedulerEffectivelySuspended() != pdFALSE )
     {
         /* The scheduler is currently suspended - do not allow a context
          * switch. */
@@ -3199,7 +3252,7 @@ BaseType_t xTaskRemoveFromEventList( const List_t * const pxEventList )
     configASSERT( pxUnblockedTCB );
     ( void ) uxListRemove( &( pxUnblockedTCB->xEventListItem ) );
 
-    if( uxSchedulerSuspended == ( UBaseType_t ) pdFALSE )
+    if( prvSchedulerEffectivelySuspended() == pdFALSE )
     {
         ( void ) uxListRemove( &( pxUnblockedTCB->xStateListItem ) );
         prvAddTaskToReadyList( pxUnblockedTCB );
@@ -5074,7 +5127,7 @@ TickType_t uxTaskResetEventItemValue( void )
                 /* The task should not have been on an event list. */
                 configASSERT( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) == NULL );
 
-                if( uxSchedulerSuspended == ( UBaseType_t ) pdFALSE )
+                if( prvSchedulerEffectivelySuspended() == pdFALSE )
                 {
                     ( void ) uxListRemove( &( pxTCB->xStateListItem ) );
                     prvAddTaskToReadyList( pxTCB );
@@ -5165,7 +5218,7 @@ TickType_t uxTaskResetEventItemValue( void )
                 /* The task should not have been on an event list. */
                 configASSERT( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) == NULL );
 
-                if( uxSchedulerSuspended == ( UBaseType_t ) pdFALSE )
+                if( prvSchedulerEffectivelySuspended() == pdFALSE )
                 {
                     ( void ) uxListRemove( &( pxTCB->xStateListItem ) );
                     prvAddTaskToReadyList( pxTCB );

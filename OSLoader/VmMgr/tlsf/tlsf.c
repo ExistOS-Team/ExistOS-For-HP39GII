@@ -128,8 +128,8 @@
 /* Unlike the preview TLSF versions, now they are statics */
 #define BLOCK_ALIGN (sizeof(void *) * 2)
 
-#define MAX_FLI		(30)
-#define MAX_LOG2_SLI	(5)
+#define MAX_FLI		(18)
+#define MAX_LOG2_SLI	(4)
 #define MAX_SLI		(1 << MAX_LOG2_SLI)     /* MAX_SLI = 2^MAX_LOG2_SLI */
 
 #define FLI_OFFSET	(6)     /* tlsf structure just will manage blocks bigger */
@@ -145,6 +145,7 @@
 
 #define GET_NEXT_BLOCK(_addr, _r) ((bhdr_t *) ((char *) (_addr) + (_r)))
 #define	MEM_ALIGN		  ((BLOCK_ALIGN) - 1)
+#define MAX_ALIGNED_REQUEST       (((size_t)1U << MAX_FLI) - BLOCK_ALIGN)
 #define ROUNDUP_SIZE(_r)          (((_r) + MEM_ALIGN) & ~MEM_ALIGN)
 #define ROUNDDOWN_SIZE(_r)        ((_r) & ~MEM_ALIGN)
 #define ROUNDUP(_x, _v)           ((((~(_x)) + 1) & ((_v)-1)) + (_x))
@@ -252,59 +253,36 @@ static __inline__ bhdr_t *process_area(void *area, size_t size);
 static __inline__ void *get_new_area(size_t * size);
 #endif
 
-static const int table[] = {
-    -1, 0, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4,
-    4, 4,
-    4, 4, 4, 4, 4, 4, 4,
-    5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
-    5,
-    5, 5, 5, 5, 5, 5, 5,
-    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
-    6,
-    6, 6, 6, 6, 6, 6, 6,
-    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
-    6,
-    6, 6, 6, 6, 6, 6, 6,
-    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
-    7,
-    7, 7, 7, 7, 7, 7, 7,
-    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
-    7,
-    7, 7, 7, 7, 7, 7, 7,
-    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
-    7,
-    7, 7, 7, 7, 7, 7, 7,
-    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
-    7,
-    7, 7, 7, 7, 7, 7, 7
-};
+#if defined(__arm__) && defined(__thumb__)
+__attribute__((target("arm"), noinline))
+static u32_t tlsf_clz32(u32_t x)
+#else
+static __inline__ u32_t tlsf_clz32(u32_t x)
+#endif
+{
+    return (u32_t)__builtin_clz(x);
+}
 
 static __inline__ int ls_bit(int i)
 {
-    unsigned int a;
-    unsigned int x = i & -i;
-
-    a = x <= 0xffff ? (x <= 0xff ? 0 : 8) : (x <= 0xffffff ? 16 : 24);
-    return table[x >> a] + a;
+    u32_t x = (u32_t)i & (0U - (u32_t)i);
+    return (x == 0U) ? -1 : (31 - (int)tlsf_clz32(x));
 }
 
 static __inline__ int ms_bit(int i)
 {
-    unsigned int a;
-    unsigned int x = (unsigned int) i;
-
-    a = x <= 0xffff ? (x <= 0xff ? 0 : 8) : (x <= 0xffffff ? 16 : 24);
-    return table[x >> a] + a;
+    u32_t x = (u32_t)i;
+    return (x == 0U) ? -1 : (31 - (int)tlsf_clz32(x));
 }
 
 static __inline__ void set_bit(int nr, u32_t * addr)
 {
-    addr[nr >> 5] |= 1 << (nr & 0x1f);
+    addr[nr >> 5] |= 1U << (nr & 0x1f);
 }
 
 static __inline__ void clear_bit(int nr, u32_t * addr)
 {
-    addr[nr >> 5] &= ~(1 << (nr & 0x1f));
+    addr[nr >> 5] &= ~(1U << (nr & 0x1f));
 }
 
 static __inline__ void MAPPING_SEARCH(size_t * _r, int *_fl, int *_sl)
@@ -342,14 +320,17 @@ static __inline__ void MAPPING_INSERT(size_t _r, int *_fl, int *_sl)
 
 static __inline__ bhdr_t *FIND_SUITABLE_BLOCK(tlsf_t * _tlsf, int *_fl, int *_sl)
 {
-    u32_t _tmp = _tlsf->sl_bitmap[*_fl] & (~0 << *_sl);
+    if (*_fl < 0 || *_fl >= REAL_FLI || *_sl < 0 || *_sl >= MAX_SLI) {
+        return NULL;
+    }
+    u32_t _tmp = _tlsf->sl_bitmap[*_fl] & (~0U << *_sl);
     bhdr_t *_b = NULL;
 
     if (_tmp) {
         *_sl = ls_bit(_tmp);
         _b = _tlsf->matrix[*_fl][*_sl];
     } else {
-        *_fl = ls_bit(_tlsf->fl_bitmap & (~0 << (*_fl + 1)));
+        *_fl = ls_bit(_tlsf->fl_bitmap & (~0U << (*_fl + 1)));
         if (*_fl > 0) {         /* likely */
             *_sl = ls_bit(_tlsf->sl_bitmap[*_fl]);
             _b = _tlsf->matrix[*_fl][*_sl];
@@ -460,7 +441,9 @@ size_t init_memory_pool(size_t mem_pool_size, void *mem_pool)
     tlsf_t *tlsf;
     bhdr_t *b, *ib;
 
-    if (!mem_pool || !mem_pool_size || mem_pool_size < sizeof(tlsf_t) + BHDR_OVERHEAD * 8) {
+    const size_t header_size = ROUNDUP_SIZE(sizeof(tlsf_t));
+    if (!mem_pool || mem_pool_size < header_size + BHDR_OVERHEAD * 8 ||
+        mem_pool_size - header_size >= ((size_t)1U << MAX_FLI)) {
         ERROR_MSG("init_memory_pool (): memory_pool invalid\n");
         return -1;
     }
@@ -486,8 +469,8 @@ size_t init_memory_pool(size_t mem_pool_size, void *mem_pool)
 
     TLSF_CREATE_LOCK(&tlsf->lock);
 
-    ib = process_area(GET_NEXT_BLOCK
-                      (mem_pool, ROUNDUP_SIZE(sizeof(tlsf_t))), ROUNDDOWN_SIZE(mem_pool_size - sizeof(tlsf_t)));
+    /* The end sentinel must fit even if the pool size is not block-aligned. */
+    ib = process_area(GET_NEXT_BLOCK(mem_pool, header_size), mem_pool_size - header_size);
     b = GET_NEXT_BLOCK(ib->ptr.buffer, ib->size & BLOCK_SIZE);
     free_ex(b->ptr.buffer, tlsf);
     tlsf->area_head = (area_info_t *) ib->ptr.buffer;
@@ -701,10 +684,16 @@ void *malloc_ex(size_t size, void *mem_pool)
     int fl, sl;
     size_t tmp_size;
 
+    if (size == 0U || size > MAX_ALIGNED_REQUEST) {
+        return NULL;
+    }
     size = (size < MIN_BLOCK_SIZE) ? MIN_BLOCK_SIZE : ROUNDUP_SIZE(size);
 
     /* Rounding up the requested size and calculating fl and sl */
     MAPPING_SEARCH(&size, &fl, &sl);
+    if (fl < 0 || fl >= REAL_FLI) {
+        return NULL;
+    }
 
     /* Searching a free block, recall that this function changes the values of fl and sl,
        so they are not longer valid when the function fails */
@@ -804,6 +793,10 @@ void *realloc_ex(void *ptr, size_t new_size, void *mem_pool)
     int fl, sl;
     size_t tmp_size;
 
+    /* Check before ROUNDUP_SIZE can turn an oversized request into a shrink. */
+    if (new_size > MAX_ALIGNED_REQUEST)
+        return NULL;
+
     if (!ptr) {
         if (new_size)
             return (void *) malloc_ex(new_size, mem_pool);
@@ -886,7 +879,7 @@ void *calloc_ex(size_t nelem, size_t elem_size, void *mem_pool)
 /******************************************************************/
     void *ptr;
 
-    if (nelem <= 0 || elem_size <= 0)
+    if (nelem == 0 || elem_size == 0 || nelem > ((size_t)-1) / elem_size)
         return NULL;
 
     if (!(ptr = malloc_ex(nelem * elem_size, mem_pool)))

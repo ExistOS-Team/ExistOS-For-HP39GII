@@ -1195,7 +1195,7 @@ namespace giac {
 #ifdef NUMWORKS
       return string_pi;
 #endif
-#if !defined KHICAS 
+#if !defined KHICAS || defined HP39
       if (abs_calc_mode(contextptr)==38)
 #endif
 	return "π";

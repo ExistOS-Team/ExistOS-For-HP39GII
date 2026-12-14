@@ -125,7 +125,41 @@ inline int mpz_gcd_ui(mpz_t * c,const mpz_t & a,unsigned B){
 }
 inline int mpz_set_str(mpz_t &  z,char * s,int base){return mp_read_radix(&z,s,base);}
 inline int mpz_get_str(char * s,int base,const mpz_t &  z){return mp_toradix((mp_int *)&z,s,base);}
-inline double mpz_get_d(const mpz_t & z){ 
+#ifdef HP39
+// Convert a sign/magnitude LibTomMath integer directly to binary64.
+// Keep 53 bits and round ties to even using the first discarded bit and
+// all lower limbs. No decimal scratch buffer, reparsing or heap allocation.
+// Dividing by 2^64 first also keeps a huge denominator finite when its
+// reciprocal is a representable subnormal (see evalf_FRAC).
+inline double hp39_scaled_double(const mpz_t &z,int down) {
+  const int bits=mp_count_bits(const_cast<mp_int *>(&z));
+  if (!bits) return 0.0;
+  const bool neg=z.sign==MP_NEG;
+  if (bits>1024+down)
+    return neg ? -__builtin_huge_val() : __builtin_huge_val();
+  const int cut=bits>53 ? bits-53 : 0;
+  const int last=cut/DIGIT_BIT, shift=cut%DIGIT_BIT;
+  unsigned long long mantissa=0;
+  for (int i=z.used-1;i>last;--i)
+    mantissa=(mantissa<<DIGIT_BIT)|z.dp[i];
+  mantissa=(mantissa<<(DIGIT_BIT-shift))|(z.dp[last]>>shift);
+  if (cut) {
+    const int k=(cut-1)/DIGIT_BIT;
+    const mp_digit half=mp_digit(1)<<((cut-1)%DIGIT_BIT);
+    if (z.dp[k]&half) {
+      bool round=(mantissa&1) || (z.dp[k]&(half-1));
+      for (int i=0;!round && i<k;++i) round=z.dp[i]!=0;
+      if (round) ++mantissa;
+    }
+  }
+  const double value=__builtin_ldexp(double(mantissa),cut-down);
+  return neg ? -value : value;
+}
+inline __attribute__((noinline)) double mpz_get_d(const mpz_t &z) {
+  return hp39_scaled_double(z,0);
+}
+#else
+inline double mpz_get_d(const mpz_t & z){
   if (mp_count_bits((mp_int *)&z)>1023) {
 #if defined NSPIRE || defined FXCG || defined HP39
     return 1e300/1e-300;
@@ -142,6 +176,7 @@ inline double mpz_get_d(const mpz_t & z){
   return strtod(s,0);
 #endif
 }
+#endif
 inline void mpz_set_d(mpz_t & z,double d){ 
 #if 1
   unsigned long long u=*(unsigned long long*)(&d);

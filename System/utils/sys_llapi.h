@@ -12,7 +12,7 @@
 #endif
 
 #define DECDEF_LLSWI(ret, name, pars, SWINum)   \
-    ret NAKED name pars;
+    ret name pars;
 
 #ifdef __cplusplus
     extern "C" {
@@ -26,6 +26,8 @@ DECDEF_LLSWI(uint32_t,     ll_get_time_us,        (void)                        
 DECDEF_LLSWI(uint32_t,     ll_get_time_ms,        (void)                                  ,LL_FAST_SWI_GET_TIME_MS        );
 DECDEF_LLSWI(void,         ll_vm_sleep_ms,        (uint32_t ms)                           ,LL_FAST_SWI_VM_SLEEP_MS        );
 DECDEF_LLSWI(uint32_t,     ll_vm_check_key,       (void)                                  ,LL_FAST_SWI_CHECK_KEY          );
+DECDEF_LLSWI(uint32_t,     ll_vm_pop_key,         (void)                                  ,LL_FAST_SWI_POP_KEY            );
+DECDEF_LLSWI(uint32_t,     ll_vm_is_key_down,     (uint32_t key)                          ,LL_FAST_SWI_IS_KEY_DOWN        );
 DECDEF_LLSWI(void,         ll_set_keyboard,       (bool enable_report)                    ,LL_SWI_SET_KEY_REPORT          );
 DECDEF_LLSWI(void,         ll_set_serial,         (bool enable)                           ,LL_SWI_SET_SERIALPORT          );
 DECDEF_LLSWI(void,         ll_set_timer,          (bool enbale, uint32_t period_ms)       ,LL_SWI_ENABLE_TIMER            );
@@ -42,6 +44,10 @@ DECDEF_LLSWI(void,         ll_disp_put_area,      (uint8_t *vbuffer,
                                                    uint32_t x1, uint32_t y1)              ,LL_SWI_DISPLAY_FLUSH           );
 
 DECDEF_LLSWI(void,         ll_disp_set_indicator, (int indicateBit, int BatInt)           ,LL_SWI_DISPLAY_SET_INDICATION  );
+DECDEF_LLSWI(void,         ll_disp_put_area_4bpp, (const uint8_t *fb4bpp,
+                                                   uint32_t x0, uint32_t y0,
+                                                   uint32_t x1, uint32_t y1)              ,LL_SWI_DISPLAY_FLUSH_4BPP      );
+DECDEF_LLSWI(void,         ll_disp_set_contrast,  (uint32_t contrast)                     ,LL_SWI_DISPLAY_SET_CONTRAST    );
 
 DECDEF_LLSWI(uint32_t,     ll_serial_getch,       (void)                                  ,LL_SWI_SERIAL_GETCH            );
 DECDEF_LLSWI(uint32_t,     ll_serial_rx_count,    (void)                                  ,LL_SWI_SERIAL_RX_COUNT          );
@@ -54,13 +60,14 @@ DECDEF_LLSWI(int,          ll_flash_page_read,    (uint32_t start_page, uint32_t
                                                    uint8_t *buffer)                       ,LL_SWI_FLASH_PAGE_READ          );
 DECDEF_LLSWI(int,          ll_flash_page_write,   (uint32_t start_page, uint32_t pages,
                                                    uint8_t *buffer)                       ,LL_SWI_FLASH_PAGE_WRITE         );
-DECDEF_LLSWI(void,         ll_flash_page_trim,    (uint32_t page)                         ,LL_SWI_FLASH_PAGE_TRIM          );
+DECDEF_LLSWI(int,          ll_flash_page_trim,    (uint32_t page)                         ,LL_SWI_FLASH_PAGE_TRIM          );
 
-DECDEF_LLSWI(void,         ll_flash_sync,         (void)                                  ,LL_SWI_FLASH_SYNC               );
+DECDEF_LLSWI(int,          ll_flash_sync,         (void)                                  ,LL_SWI_FLASH_SYNC               );
 DECDEF_LLSWI(uint32_t,     ll_flash_get_pages,    (void)                                  ,LL_SWI_FLASH_PAGE_NUM           );
 DECDEF_LLSWI(uint32_t,     ll_flash_get_page_size,(void)                                  ,LL_SWI_FLASH_PAGE_SIZE_B        );
 
 DECDEF_LLSWI(uint32_t,     ll_power_off,          (void)                                  ,LL_SWI_PWR_POWEROFF             );
+DECDEF_LLSWI(uint32_t,     ll_power_reset,        (void)                                  ,LL_SWI_PWR_RESET                );
 
 DECDEF_LLSWI(uint32_t,     ll_get_bat_voltage,          (void)                                  ,LL_FAST_SWI_PWR_VOLTAGE                );
 DECDEF_LLSWI(uint32_t,     ll_get_pwrspeed  ,           (void)                                  ,LL_SWI_PWR_SPEED                       );
