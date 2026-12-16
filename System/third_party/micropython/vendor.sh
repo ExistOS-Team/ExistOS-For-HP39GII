@@ -11,6 +11,8 @@ trap 'rm -rf "$stage"' EXIT HUP INT TERM
 tar -xf "$archive" -C "$stage"
 root="$stage/micropython-1.28.0"
 patch -d "$root" -p1 < hp39-guards.patch
+patch -d "$root" -p1 < hp39-parser.patch
+patch -d "$root" --fuzz=0 -p1 < hp39-first.patch
 mkdir "$root/hp39_embed"
 cp mpconfigport.h "$root/hp39_embed"
 cat > "$root/hp39_embed/Makefile" <<'MAKE'

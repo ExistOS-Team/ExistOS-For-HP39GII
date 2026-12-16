@@ -107,4 +107,127 @@ static Status inspect(const giac::gen &g, double &value) {
     return status;
 }
 
+// A completed scalar from normal/simplify can suffer catastrophic
+// cancellation at the *last* evalf, even if its exact algebra is correct.
+// Admit only a flat sum of <=4 integer-weighted roots with one common
+// integer divisor. No calls, variables, approximate terms or parsing.
+static const giac::vecteur *pair(const giac::gen &g,const giac::unary_function_ptr *op) {
+    if (!g.is_symb_of_sommet(op)) return nullptr;
+    const auto &v=g._SYMBptr->feuille;
+    return v.type==giac::_VECT && v._VECTptr->size()==2 ? v._VECTptr : nullptr;
+}
+
+static bool integer(const giac::gen &g) {
+    return (g.type==giac::_INT_ && !g.subtype) || g.type==giac::_ZINT;
+}
+
+static bool bounded(const giac::gen &g) {
+    return g.type==giac::_INT_ ? g.val!=INT32_MIN :
+           mpz_sizeinbase(*g._ZINTptr,2)<=128;
+}
+
+static giac::gen coefficient(const giac::gen &g, bool neg, bool &over) {
+    if (!bounded(g)) {
+        over=true;
+        return 0;
+    }
+    return neg ? -g : g;
+}
+
+static bool term(const giac::gen &arg, giac::gen &weight, int &root, bool &over) {
+    const bool neg=arg.is_symb_of_sommet(giac::at_neg);
+    const giac::gen *g=neg ? &arg._SYMBptr->feuille : &arg;
+    if (integer(*g)) {
+        weight=coefficient(*g,neg,over);
+        root=1;
+        return true;
+    }
+    weight=neg ? -1 : 1;
+    if (const auto *v=pair(*g,giac::at_prod)) {
+        const int i=integer(v->front()) ? 0 : 1;
+        if (!integer((*v)[i])) return false;
+        weight=coefficient((*v)[i],neg,over);
+        g=&(*v)[1-i];
+    }
+    const auto *v=pair(*g,giac::at_pow);
+    if (!v || v->back().type!=giac::_FRAC) return false;
+    const auto &f=*v->back()._FRACptr;
+    if (f.num.type!=giac::_INT_ || f.num.subtype || f.num.val!=1 ||
+        f.den.type!=giac::_INT_ || f.den.subtype || f.den.val!=2 ||
+        v->front().type!=giac::_INT_ || v->front().subtype) return false;
+    root=v->front().val;
+    if (root>32767) over=true;
+    return root>0;
+}
+
+static __attribute__((noinline)) Status rounded(const giac::gen &g,double &value) {
+    const giac::gen *sum=&g;
+    giac::gen divisor=1;
+    if (const auto *v=pair(g,giac::at_prod)) {
+        const int i=v->front().is_symb_of_sommet(giac::at_plus) ? 0 : 1;
+        const auto &scale=(*v)[1-i];
+        if (scale.is_symb_of_sommet(giac::at_inv)) divisor=scale._SYMBptr->feuille;
+        else if (scale.type==giac::_FRAC && giac::is_one(scale._FRACptr->num))
+            divisor=scale._FRACptr->den;
+        else return Status::Unsupported;
+        if (!integer(divisor)) return Status::Unsupported;
+        sum=&(*v)[i];
+    }
+    if (!sum->is_symb_of_sommet(giac::at_plus) ||
+        sum->_SYMBptr->feuille.type!=giac::_VECT) return Status::Unsupported;
+    const auto &terms=*sum->_SYMBptr->feuille._VECTptr;
+    if (terms.size()<2 || terms.size()>4) return Status::Unsupported;
+    bool over=false;
+    giac::gen w[4];
+    int root[4];
+    for (unsigned i=0;i<terms.size();++i)
+        if (!term(terms[i],w[i],root[i],over)) return Status::Unsupported;
+    if (over || !bounded(divisor) || !giac::is_strictly_positive(divisor,giac::context0))
+        return Status::Unstable;
+
+    // Before multiplying: <=128-bit weights and divisor; four <=15-bit
+    // radicands. At most 527 bits per isqrt input, 264 per root, 394
+    // for their weighted sum. No recursive walk or precision retry.
+    // q <= 2^256 sqrt(r) < q+1; verify the integer inequalities before
+    // using either bound and reverse the endpoints for a negative term.
+    giac::gen unit=65536;
+    for (int i=0;i<4;++i) unit=unit*unit;
+    const giac::gen square=unit*unit;
+    giac::gen low=0,high=0;
+    for (unsigned i=0;i<terms.size();++i) {
+        if (giac::ctrl_c || giac::interrupted) return Status::Unstable;
+        if (root[i]==1) {
+            const giac::gen c=w[i]*unit;
+            low=low+c;
+            high=high+c;
+            continue;
+        }
+        const giac::gen d=root[i]*square,q=giac::isqrt(d),next=q+1;
+        if (q.type!=giac::_ZINT || !giac::is_strictly_positive(q,giac::context0) ||
+            !giac::is_positive(d-q*q,giac::context0) ||
+            !giac::is_strictly_positive(next*next-d,giac::context0)) return Status::Unstable;
+        const giac::gen n=w[i]*q;
+        low=low+n;
+        high=high+n;
+        if (giac::is_positive(w[i],giac::context0)) high=high+w[i];
+        else low=low+w[i];
+    }
+    // Integer division may truncate either way. Widen by one quantum
+    // and verify the outward bounds by exact cross multiplication.
+    if (giac::ctrl_c || giac::interrupted) return Status::Unstable;
+    const giac::gen lo=giac::iquo(low,divisor)-1, hi=giac::iquo(high,divisor)+1;
+    if (lo.type!=giac::_ZINT || hi.type!=giac::_ZINT ||
+        !giac::is_positive(low-lo*divisor,giac::context0) ||
+        !giac::is_positive(hi*divisor-high,giac::context0)) return Status::Unstable;
+    // Each accepted endpoint is a nonzero integer times 2^-256.
+    // Round guard/sticky bits to even, then scale exactly: both
+    // binary exponents are in [-256,139], far from subnormals.
+    const double a=hp39_scaled_double(*lo._ZINTptr,256);
+    const double b=hp39_scaled_double(*hi._ZINTptr,256);
+    if (a!=b || !std::isfinite(a) || std::fabs(a)<DBL_MIN) return Status::Unstable;
+    // Giac's packed gen still uses its usual reduced precision on store.
+    value=a;
+    return Status::Ready;
+}
+
 } // namespace calc_radical

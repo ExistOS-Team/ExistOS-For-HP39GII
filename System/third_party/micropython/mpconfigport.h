@@ -33,3 +33,8 @@ extern const struct _mp_obj_fun_builtin_var_t hp39_show_data_obj;
 #define MICROPY_VM_HOOK_INIT hp39_mpy_checkpoint();
 #define MICROPY_VM_HOOK_LOOP hp39_mpy_checkpoint();
 void hp39_mpy_checkpoint(void);
+
+#ifdef HP39_VM_QSTR_HINT
+// The upstream map.c implementation remains authoritative on every miss.
+#define MICROPY_WRAP_MP_MAP_LOOKUP(f) hp39_map_uncached
+#endif

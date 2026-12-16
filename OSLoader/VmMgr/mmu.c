@@ -69,6 +69,28 @@ void mmu_clean_invalidated_cache_index(uint32_t index)
     __asm volatile("mcr p15, 0, %0, c7, c14, 2" : : "r"(index) : "memory");
 }
 
+/* The pager walks 32 lines per pass. Keep the exact MVA sequence,
+ * including clipped end-of-address-space ranges; batching must not
+ * change D/I ordering or write-buffer drains. Both ptr and end are
+ * unsigned, so the last 1 KiB may end at zero. */
+#if defined(HP39_MMU_LINES)
+#define MMU_PAGE_LINES(op) do {                                              \
+    if (last_line - ptr == 31U * CACHE_LINE_SIZE) {                          \
+        const uint32_t end = ptr + 32U * CACHE_LINE_SIZE;                    \
+        do {                                                                 \
+            __asm volatile(op : : "r"(ptr) : "memory");                      \
+            __asm volatile(op : : "r"(ptr + CACHE_LINE_SIZE) : "memory");    \
+            __asm volatile(op : : "r"(ptr + 2U * CACHE_LINE_SIZE) : "memory");\
+            __asm volatile(op : : "r"(ptr + 3U * CACHE_LINE_SIZE) : "memory");\
+            ptr += 4U * CACHE_LINE_SIZE;                                     \
+        } while (ptr != end);                                                \
+        return;                                                              \
+    }                                                                        \
+} while (0)
+#else
+#define MMU_PAGE_LINES(op) ((void)0)
+#endif
+
 void mmu_clean_invalidated_dcache(uint32_t buffer, uint32_t size)
 {
     if (size == 0U) {
@@ -79,6 +101,7 @@ void mmu_clean_invalidated_dcache(uint32_t buffer, uint32_t size)
     uint32_t last = ((size - 1U) > (0xFFFFFFFFU - buffer)) ? 0xFFFFFFFFU : (buffer + (size - 1U));
     uint32_t last_line = last & ~(CACHE_LINE_SIZE - 1U);
 
+    MMU_PAGE_LINES("mcr p15, 0, %0, c7, c14, 1");
     for (;;) {
         __asm volatile("mcr p15, 0, %0, c7, c14, 1" : : "r"(ptr) : "memory");
         if (ptr == last_line) {
@@ -123,6 +146,7 @@ void mmu_invalidate_dcache(uint32_t buffer, uint32_t size)
     uint32_t last = ((size - 1U) > (0xFFFFFFFFU - buffer)) ? 0xFFFFFFFFU : (buffer + (size - 1U));
     uint32_t last_line = last & ~(CACHE_LINE_SIZE - 1U);
 
+    MMU_PAGE_LINES("mcr p15, 0, %0, c7, c6, 1");
     for (;;) {
         __asm volatile("mcr p15, 0, %0, c7, c6, 1" : : "r"(ptr) : "memory");
         if (ptr == last_line) {
@@ -185,6 +209,7 @@ void mmu_invalidate_icache_range(uint32_t buffer, uint32_t size)
     uint32_t last = ((size - 1U) > (0xFFFFFFFFU - buffer)) ? 0xFFFFFFFFU : (buffer + (size - 1U));
     uint32_t last_line = last & ~(CACHE_LINE_SIZE - 1U);
 
+    MMU_PAGE_LINES("mcr p15, 0, %0, c7, c5, 1");
     for (;;) {
         __asm volatile("mcr p15, 0, %0, c7, c5, 1" : : "r"(ptr) : "memory");
         if (ptr == last_line) {
@@ -365,6 +390,24 @@ static volatile uint32_t *mmu_get_l2_table(uint32_t seg, uint32_t *out_l1_type)
     }
 
 #if USE_HARDWARE_DFLPT
+#if (VM_ROM_NUM_SEG + VM_RAM_NUM_SEG) <= (HW_MPTE_SLOT_MAX - HW_MPTE_SLOT_MIN + 1U)
+    /* All VM ROM + VM RAM segments permanently fit in HW MPTE slots 1..5
+     * without eviction, so resolve their L2 tables in O(1) with zero MMIO reads. */
+    const uint32_t rom_seg0 = VADDR_TO_L1SEGn(VM_ROM_BASE);
+    if ((seg >= rom_seg0) && (seg < (rom_seg0 + VM_ROM_NUM_SEG))) {
+        if (out_l1_type != NULL) {
+            *out_l1_type = (VROM_PAGE_SIZE == 1024U) ? L1PTE_INTERPRET_FINE : L1PTE_INTERPRET_COARSE;
+        }
+        return (volatile uint32_t *)VROM_L2_TABLE(seg - rom_seg0);
+    }
+    const uint32_t ram_seg0 = VADDR_TO_L1SEGn(VM_RAM_BASE);
+    if ((seg >= ram_seg0) && (seg < (ram_seg0 + VM_RAM_NUM_SEG))) {
+        if (out_l1_type != NULL) {
+            *out_l1_type = L1PTE_INTERPRET_FINE;
+        }
+        return (volatile uint32_t *)VRAM_L2_TABLE(seg - ram_seg0);
+    }
+#endif
     uint32_t table_idx = MAX_SEG_SUPPORTED;
     for (uint32_t i = 0U; i < MAX_SEG_SUPPORTED; i++) {
         if (MPTE_Table[i].seg == seg) {
@@ -700,7 +743,7 @@ bool mmu_is_user_range_mapped(uint32_t addr, uint32_t len, bool need_write)
 
 void mmu_init(void)
 {
-    extern uint8_t __text_end__[];
+    extern uint8_t __data_start__[];
     extern uint8_t __cached_bss_start__[];
     extern uint8_t __cached_bss_end__[];
 
@@ -723,12 +766,14 @@ void mmu_init(void)
     /*
      * Map Seg 0 (512 KB internal SRAM: 0x00000000..0x0007FFFF) via Coarse L2 (4 KB pages).
      * Enable I/D-Cache (C=1, B=1) ONLY on:
-     *   - complete 4 KB pages strictly inside .init.text/.text (< __text_end__ rounded down),
+     *   - complete 4 KB pages strictly inside immutable .init.text/.text/.rodata
+     *     (< __data_start__ rounded down; read-only cache lines are never dirty,
+     *     preserving USB DMA-read coherency while caching veneers & libgcc div),
      *   - CPU-only .cached_bss (ZRAM, MiniLZO buffers, VM metadata tables).
-     * Keep .rodata (USB descriptors), .data, DMA buffers, CachePageTotal, mmu_tables, and heap
+     * Keep .data, DMA buffers, CachePageTotal, mmu_tables, and heap
      * non-cacheable (C=0, B=0) for 100% DMA & VIVT coherency.
      */
-    uint32_t text_cached_end = ((uint32_t)(uintptr_t)__text_end__) & ~0xFFFU;
+    uint32_t text_cached_end = ((uint32_t)(uintptr_t)__data_start__) & ~0xFFFU;
     uint32_t cbss_start = ((uint32_t)(uintptr_t)__cached_bss_start__) & ~0xFFFU;
     uint32_t cbss_end = ((uint32_t)(uintptr_t)__cached_bss_end__) & ~0xFFFU;
     uint32_t seg0_ap = ((AP_SYSRW_USROR & 0x3U) << 4) |

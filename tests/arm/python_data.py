@@ -72,7 +72,10 @@ class Reports:
         self.rows=[]
         self.alloc=[]
         self.w=w
-        a=w.c.sym['_ZN10stats_view4drawEP10UI_DisplayRK9CalcStats9StatsPagejiRNS_5TraceE']&~1
+        # The optional residuals cache is the last argument. Preserve the
+        # pre-cache ABI when this suite is used for a two-image comparison.
+        name='_ZN10stats_view4drawEP10UI_DisplayRK9CalcStats9StatsPagejiRNS_5TraceE'
+        a=w.c.sym[name+'Pc' if name+'Pc' in w.c.sym else name]&~1
         w.u.hook_add(UC_HOOK_CODE,self.inspect,begin=a,end=a)
         a=w.c.sym['_malloc_r']&~1
         w.u.hook_add(UC_HOOK_CODE,self.allocate,begin=a,end=a)

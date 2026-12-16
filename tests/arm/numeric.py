@@ -115,8 +115,13 @@ def sums(path):
         assert answer(c, expr) == expected, expr
     # With x bound, the original Giac fallback returns infinity, not a finite sum.
     assert answer(c, 'sum(1/x,x,-1,1)', True) == 'infinity'
-    assert 'try DEC' in answer(c, 'sum(sin(x),x,1,1001)', status=4)
-    assert 'limit 10000' in answer(c, 'sum(sin(x),x,1,10001)', True, status=4)
+    # Proved progressions bypass the *stream* ceiling, not the global
+    # list bound. Keep both the exact angle and a numeric oracle.
+    assert answer(c, 'sum(sin(x),x,1,1001)') == 'sin(501)*sin(1001/2)/sin(1/2)'
+    actual = float(answer(c, 'sum(sin(x),x,1,10001)', True))
+    assert math.isclose(actual, math.fsum(map(math.sin, range(1, 10002))), rel_tol=8e-12)
+    assert 'try DEC' in answer(c, 'sum(sqrt(x),x,1,1001)', status=4)
+    assert 'limit 10000' in answer(c, 'sum(1/x,x,1,10001)', True, status=4)
     for term, f, n, deg in [('sin(x)', math.sin, 1001, False),
                             ('sin(x)', math.sin, 10000, False),
                             ('sin(x)', lambda x: math.sin(math.radians(x % 360)), 10000, True),

@@ -36,6 +36,31 @@ struct Center {
     double mean, residual, sum2, low, high;
 };
 
+inline int exponent(const CalcStatsColumn &out) {
+    int power=0;
+    std::frexp(-out.low>out.high ? -out.low : out.high,&power);
+    return power;
+}
+
+// Shared by summary and on-demand residuals. Original pair data is read-only.
+inline void coordinates(double *a,int n,const CalcStatsColumn &out,Center &z) {
+    z.mean = std::ldexp(out.mean, -z.power);
+    Sum offset;
+    for (int i=0; i<n; ++i) {
+        a[i] = std::ldexp(a[i], -z.power) - z.mean;
+        offset.add(a[i]);
+    }
+    z.residual = offset.get()/n;
+    Sum squares;
+    for (int i=0; i<n; ++i) {
+        a[i] -= z.residual;
+        squares.add(a[i]*a[i]);
+    }
+    z.low = (std::ldexp(out.low, -z.power) - z.mean) - z.residual;
+    z.high = (std::ldexp(out.high, -z.power) - z.mean) - z.residual;
+    z.sum2 = squares.get();
+}
+
 // Scale by a power of two so neither opposing large numbers nor tiny
 // deviations overflow/underflow on squaring. Subtract the rounded mean,
 // then remove its remaining error: the true center may lie between adjacent
@@ -54,8 +79,7 @@ inline Center center(double *a, int n, CalcStatsColumn &out) {
         for (int i=0; i<n; ++i) a[i] = 0;
         return z;
     }
-    const double peak = -out.low > out.high ? -out.low : out.high;
-    std::frexp(peak, &z.power);
+    z.power=exponent(out);
     // Preserve small contributions after large opposite terms cancel.
     // Leave enough headroom for a sum of at most 24 binary64 numbers.
     const int down = z.power > 1019 ? 5 : 0;
@@ -64,21 +88,7 @@ inline Center center(double *a, int n, CalcStatsColumn &out) {
     out.mean = std::ldexp(total.get()/n, down);
     if (out.mean > out.high) out.mean = out.high;
     if (out.mean < out.low) out.mean = out.low;
-    z.mean = std::ldexp(out.mean, -z.power);
-    Sum offset;
-    for (int i=0; i<n; ++i) {
-        a[i] = std::ldexp(a[i], -z.power) - z.mean;
-        offset.add(a[i]);
-    }
-    z.residual = offset.get()/n;
-    Sum squares;
-    for (int i=0; i<n; ++i) {
-        a[i] -= z.residual;
-        squares.add(a[i]*a[i]);
-    }
-    z.low = (std::ldexp(out.low, -z.power) - z.mean) - z.residual;
-    z.high = (std::ldexp(out.high, -z.power) - z.mean) - z.residual;
-    z.sum2 = squares.get();
+    coordinates(a,n,out,z);
     out.population = std::ldexp(std::sqrt(z.sum2/n), z.power);
     out.sample = std::ldexp(std::sqrt(z.sum2/(n-1)), z.power);
     if (z.sum2 && !out.population) out.population = HUGE_VAL; // below binary64
@@ -88,6 +98,69 @@ inline Center center(double *a, int n, CalcStatsColumn &out) {
 
 inline uint8_t unit(double t) {
     return t <= 0 ? 0 : t >= 1 ? 255 : uint8_t(t*255.0 + 0.5);
+}
+
+// Integer samples with a small spread: never multiply a rounded slope by
+// a large absolute x. This is a translated least-squares fit, not a test
+// for a perfect line. Keep graph coordinates on the existing centered path.
+struct SmallFit {
+    int d,p,e;
+    int64_t offset;
+};
+
+inline bool integerMoments(const CalcStats &s,SmallFit &out) {
+    const int n=s.n;
+    const double x0=s.x.low, y0=s.y.low, exact=9007199254740992.0;
+    if (n<2 || n>24 || x0 < -exact || y0 < -exact ||
+        s.x.high>exact || s.y.high>exact) return false;
+    const int span=16384/n;
+    if (s.x.high-x0>span || s.y.high-y0>span) return false;
+    const int64_t ix=int64_t(x0), iy=int64_t(y0);
+    if (double(ix)!=x0 || double(iy)!=y0) return false;
+    int sx=0,sy=0,xx=0,xy=0,yy=0;
+    for (int i=0; i<n; ++i) {
+        const double *v=s.pair[i];
+        const int x=int(v[0]-x0), y=int(v[1]-y0);
+        // Check the original values, not just the rounded differences.
+        if (x0+x!=v[0] || y0+y!=v[1]) return false;
+        sx+=x; sy+=y; xx+=x*x; xy+=x*y; yy+=y*y;
+    }
+    // n*span <= 2^14; uncentered products <= 2^28. The centered
+    // determinants are bounded by 2^26 (variance <= span^2/4).
+    const int d=n*xx-sx*sx, p=n*xy-sx*sy, e=n*yy-sy*sy;
+    if (!d || !e) return false;
+    out={d,p,e,int64_t(sy)*xx-int64_t(sx)*xy};
+    return true;
+}
+
+inline bool integerFit(CalcStats &s) {
+    SmallFit fit;
+    if (!integerMoments(s,fit)) return false;
+    const int d=fit.d,p=fit.p,e=fit.e;
+    const int64_t ix=int64_t(s.x.low),iy=int64_t(s.y.low);
+    const double exact=9007199254740992.0;
+    s.slope=double(p)/d;
+    s.r=double(p)/std::sqrt(double(d)*e);
+
+    // b*d = iy*d - ix*p + sy*xx - sx*xy. Split each origin so the
+    // large products can cancel exactly in signed 64-bit arithmetic.
+    const int base=1<<27;
+    int64_t hi=(iy/base)*d-(ix/base)*p;
+    int64_t lo=(iy%base)*d-(ix%base)*p+fit.offset;
+    hi+=lo/base;
+    lo%=base;
+    if (hi > -base/2 && hi < base/2) {
+        s.intercept=double(hi*base+lo)/d;
+    } else {
+        const int64_t tail=(hi%d)*base+lo;
+        const double upper=double(hi/d)*base, lower=double(int(tail/d));
+        const double fraction=double(int(tail%d))/d;
+        // Below 2^53 the integer sum is exact. Above it, retain the
+        // residue on the low word before rounding the final addition.
+        const double whole=upper+lower;
+        s.intercept=std::fabs(whole)<exact ? whole+fraction : upper+(lower+fraction);
+    }
+    return true;
 }
 
 // x and y are private worker scratch and are consumed in place.
@@ -124,14 +197,16 @@ inline bool summarize(double *x, double *y, unsigned count, unsigned ySlot, Calc
         out.intercept = out.y.mean;
     } else {
         double m = cross.get()/a.sum2;
-        out.r = cross.get()/std::sqrt(a.sum2*b.sum2);
-        if (out.r < -1) out.r = -1;
-        if (out.r > 1) out.r = 1;
-        out.slope = std::ldexp(m, b.power-a.power);
-        if (!out.slope && m) out.slope = std::copysign(HUGE_VAL, m);
-        const double c = (b.mean - m*a.mean) + (b.residual - m*a.residual);
-        out.intercept = std::ldexp(c, b.power);
-        if (!out.intercept && c) out.intercept = std::copysign(HUGE_VAL, c);
+        if (!integerFit(out)) {
+            out.r = cross.get()/std::sqrt(a.sum2*b.sum2);
+            if (out.r < -1) out.r = -1;
+            if (out.r > 1) out.r = 1;
+            out.slope = std::ldexp(m, b.power-a.power);
+            if (!out.slope && m) out.slope = std::copysign(HUGE_VAL, m);
+            const double c = (b.mean - m*a.mean) + (b.residual - m*a.residual);
+            out.intercept = std::ldexp(c, b.power);
+            if (!out.intercept && c) out.intercept = std::copysign(HUGE_VAL, c);
+        }
         y0 = (m*a.low-b.low)*unitY;
         y1 = (m*a.high-b.low)*unitY;
     }

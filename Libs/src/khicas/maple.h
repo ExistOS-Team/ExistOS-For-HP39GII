@@ -105,6 +105,7 @@ namespace giac {
   gen product(const polynome & P,const vecteur & v,const gen & n,gen & remains,GIAC_CONTEXT);
   gen _seqsolve(const gen & args,GIAC_CONTEXT);
   gen _rsolve(const gen & args,GIAC_CONTEXT);
+  extern const unary_function_ptr * const at_rsolve;
   gen _array(const gen & g,GIAC_CONTEXT);
   gen _makemod(const gen & args,GIAC_CONTEXT);
   gen _hexprint(const gen & g,GIAC_CONTEXT);

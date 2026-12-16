@@ -1,6 +1,7 @@
 #include "SurfaceApp.h"
 #include "SurfacePlot.h"
 #include "../calc/CalcDecimal.h"
+#include "../calc/CalcPairs.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "SystemUI.h"
@@ -22,9 +23,9 @@ static const char *const examples[]={
 enum { GraphTop=14, GraphBottom=99, DisplayRight=255 };
 
 struct Reciprocals {
-    uint16_t q16[195]{};
+    int32_t q23[128]{};
     constexpr Reciprocals() {
-        for (unsigned d=2;d<195;++d) q16[d]=65536U/d;
+        for (int d=1; d<128; ++d) q23[d]=((1<<23)+d-1)/d;
     }
 };
 
@@ -32,17 +33,18 @@ struct Painter {
     UI_Display::RasterBatch &pixels;
     bool lines, mustClip;
 
-    // One multiply and a correction give exactly the old signed quotient.
-    // Projected neighbor distances are bounded, so this normally needs no divide.
+    // Exact trunc(dx*256/d) for |dx|<=255 and 1<=d<128, no division.
+    // Rounding the reciprocal UP gives an error of less than 255/32768,
+    // smaller than the least nonzero gap 1/d to the next integer. The
+    // largest product, 255 * 2^23, still fits a signed 32-bit word.
+    static inline CALC_PLOT_OPT_O2 int pixelSlope(int dx,int d) {
+        static constexpr Reciprocals r;
+        return (dx*r.q23[d])/32768;
+    }
+
     static inline CALC_PLOT_OPT_O2 int slope(int dx,int d) {
-        static constexpr Reciprocals reciprocals;
-        const int n=dx*256;
-        if (d==1) return n;
-        const unsigned mag=n<0 ? -n : n;
-        if (unsigned(d)>=195 || mag>=65536U) return n/d;
-        unsigned q=(mag*reciprocals.q16[d])>>16;
-        q+=(mag-q*d>=unsigned(d));
-        return n<0 ? -int(q) : int(q);
+        if (unsigned(dx+255)>=511 || unsigned(d)>=128) return dx*256/d;
+        return pixelSlope(dx,d);
     }
 
     static inline int lower(int a,int b) { return a<b ? a : b; }
@@ -92,8 +94,82 @@ struct Painter {
         }
     };
 
+    // a..c is the shared diagonal, sorted top to bottom; b and e are
+    // the other two corners in ascending y. If BOTH outer vertices
+    // overhang the same end, the two intervals can be disjoint.
+    CALC_PLOT_ARM_O2 bool sharedRows(const Point &a,const Point &b,const Point &c,
+                                  const Point &e,int shade) {
+        static_assert(DisplayRight==255 && GraphBottom-GraphTop<128,
+                      "Q8 endpoint and reciprocal bounds");
+        const int first=lower(a.y,b.y),last=upper(c.y,e.y);
+        if (e.y<a.y || b.y>c.y || first<GraphTop || last>GraphBottom ||
+            unsigned(a.x|b.x|c.x|e.x)>DisplayRight) return false;
+        UI_Display::RasterBatch::FullRows ink(pixels,first,last,shade);
+        if (!ink.ready()) return false;
+
+        // Q8 + half a pixel. Each monotone edge stays inside its x
+        // endpoints; the accumulated slope error is <128 Q8 units, so
+        // even a shared vertex reached by a different edge rounds exactly.
+        int diag=a.x*256+128;
+        int u=diag,v=diag,du=0,dv=0;
+        if (b.y<a.y) {
+            // Only triangle abc exists above the diagonal. Carry b->c
+            // into the common rows instead of restarting the slope.
+            int side=b.x*256+128;
+            u=side;
+            du=pixelSlope(c.x-b.x,c.y-b.y);
+            const int sideStep=pixelSlope(a.x-b.x,a.y-b.y);
+            for (int y=b.y; y<a.y; ++y) {
+                ink.span(lower(side,u)>>8,upper(side,u)>>8);
+                side+=sideStep; u+=du;
+            }
+        } else if (a.y<b.y) du=pixelSlope(b.x-a.x,b.y-a.y);
+        if (a.y<e.y) dv=pixelSlope(e.x-a.x,e.y-a.y);
+
+        if (a.y==c.y) {
+            // Both ends of the horizontal diagonal belong to this row.
+            int lo=lower(a.x,c.x),hi=upper(a.x,c.x);
+            if (b.y==a.y) { lo=lower(lo,b.x); hi=upper(hi,b.x); }
+            if (e.y==c.y) { lo=lower(lo,e.x); hi=upper(hi,e.x); }
+            ink.span(lo,hi);
+            v+=dv;
+        } else {
+            // Both intervals contain diag. Join those three edge samples
+            // only; never take the hull of an arbitrary four-corner face.
+            const int step=pixelSlope(c.x-a.x,c.y-a.y);
+            for (int y=a.y; y<=c.y; ++y) {
+                if (y==b.y) {
+                    u=b.x*256+128;
+                    du=b.y<c.y ? pixelSlope(c.x-b.x,c.y-b.y) : 0;
+                }
+                if (y==e.y) {
+                    v=e.x*256+128;
+                    dv=e.y<c.y ? pixelSlope(c.x-e.x,c.y-e.y) : 0;
+                }
+                const int lo=lower(diag,lower(u,v)),hi=upper(diag,upper(u,v));
+                ink.span(lo>>8,hi>>8);
+                diag+=step; u+=du; v+=dv;
+            }
+        }
+
+        if (e.y>c.y) {
+            // Only triangle ace remains below the diagonal.
+            int side=c.x*256+128;
+            const int sideStep=pixelSlope(e.x-c.x,e.y-c.y);
+            for (int y=c.y+1; y<=e.y; ++y) {
+                side+=sideStep;
+                ink.span(lower(side,v)>>8,upper(side,v)>>8);
+                v+=dv;
+            }
+        }
+        return true;
+    }
+
     CALC_PLOT_ARM_O2 void fill(const Point &a,const Point &b,const Point &c,
                               const Point &e,int shade) {
+        const Point &top=a.y>c.y ? c:a, &bottom=a.y>c.y ? a:c;
+        const Point &early=b.y>e.y ? e:b, &late=b.y>e.y ? b:e;
+        if (sharedRows(top,early,bottom,late,shade)) return;
         Triangle u,v;
         u.init(a,b,c); v.init(a,c,e);
         const int first=lower(u.first,v.first),last=upper(u.last,v.last);
@@ -139,16 +215,20 @@ static CALC_PLOT_ARM_O2 void renderMesh(UI_Display *d,const Mesh &mesh,const Cam
     d->resetClip();
 }
 
-static void keys(UI_Display *d,const char *a,const char *b,const char *c,
-                 const char *e,const char *f,const char *g) {
-    const char *names[]={a,b,c,e,f,g};
-    d->draw_rect(0,112,256,15,-1,UI_COL_SURFACE);
-    d->draw_hline(0,255,112,UI_COL_BORDER);
-    for (int i=0;i<6;++i) {
-        int x=i*256/6;
-        if (i) d->draw_vline(x,115,124,UI_COL_BORDER);
-        d->draw_text_centered(x,116,42,8,UI_COL_INK,-1,names[i]);
+static CALC_PLOT_ARM_O2 void renderPreview(UI_Display *d,const Mesh &mesh,const Camera &view,bool wire) {
+    d->setClip(0,GraphTop,DisplayRight,GraphBottom);
+    {
+        UI_Display::RasterBatch pixels(*d);
+        Painter paint={pixels,wire,view.zoom>3};
+        paintPreview(mesh,view,paint);
     }
+    d->resetClip();
+}
+
+static void keys(UI_Display *d,const char *a,const char *b,const char *c,
+                 const char *e,const char *f,const char *g,int active=-1,bool sh=false) {
+    const char *names[]={a,b,c,e,f,g};
+    UI_SoftBar::paint(d,names,active,sh);
 }
 
 // Cross-sections use the committed mesh, never the staging floats or
@@ -199,17 +279,50 @@ struct App {
     Mesh mesh;
     Camera view;
     bool editing, trace, wire, shift, replace, help, redraw, traceOnly, progressOnly, cameraOnly, marker, traceSwitch;
-    bool section, alongY;
+    bool section, alongY, resumeTrace;
+    int8_t editColumn;  // -1: the committed row was still selected for replacement
+    uint8_t editArrows, fresh;
+    EditorMarks marks;
+    EditorClosers generated;
+    static_assert(ExprBytes<=CALC_EXPR_MAX, "3D generated closer capacity");
     int col, row, demo, nextDemo, caret, firstChar;
     Point anchor;
     uint8_t underlay[49];
+    // Trace and Edit are mutually exclusive. Entering either initializes
+    // the last visible line before any incremental update can read it.
     char readout[42];
-    char draft[ExprBytes], limits[40];
+    enum { EditDirty=1, ShiftDirty=2 };
+    uint8_t dirty, savedSpan;
+    // One session-local return slot, independent of both the input draft
+    // and sampling scratch. A zero span means no custom surface yet.
+    char savedUser[ExprBytes], draft[ExprBytes], limits[40];
+    // One byte in the padding before message. Decisions last for a single
+    // held-arrow gesture. Tap, Trace, editing, slice, zoom, resample and
+    // preset keys never use the approximation.
+    enum Orbit : uint8_t { Idle, Full, Preview } orbit;
+
+    void endOrbit() {
+        if (orbit==Preview) cameraOnly=true;
+        orbit=Idle;
+    }
+
+    void repeatOrbit(unsigned held) {
+        if (!cameraOnly || redraw || trace || traceSwitch || editing || help ||
+            section || dirty || message || mesh.busy || !mesh.ready) return;
+        if (held!=KEY_LEFT && held!=KEY_RIGHT && held!=KEY_UP && held!=KEY_DOWN) return;
+        // At the end stop the next repeat has no work to do. Already
+        // display the final mesh, so a release causes no redundant flush.
+        if ((held==KEY_UP && view.elevation==5) || (held==KEY_DOWN && view.elevation==1))
+            orbit=Full;
+        if (orbit==Idle) orbit=previewSuitable(mesh) ? Preview : Full;
+    }
     const char *message;
 
     void init() {
         view.reset();
         col=row=Half;
+        savedSpan=0;
+        orbit=Idle;
         wire=redraw=true;
         mesh.start(examples[0],4);
     }
@@ -218,8 +331,26 @@ struct App {
         strcpy(draft,mesh.ready ? mesh.shown.text : examples[0]);
         caret=strlen(draft); firstChar=0;
         editing=replace=true;
+        fresh=0;
+        generated.clear();
+        resumeTrace=trace;
         trace=false;
     }
+
+    void closeEdit() {
+        editing=false;
+        trace=resumeTrace;
+    }
+
+    enum { DemoCount=sizeof(examples)/sizeof(examples[0]) };
+
+    bool hasRecall() const { return demo>=0 && savedSpan; }
+
+    bool recall(bool sh) const {
+        return hasRecall() && (sh || demo==DemoCount-1);
+    }
+
+    const char *demoLabel() const { return recall(shift) ? "Recall" : "Demo"; }
 
     void plot(const char *text,int radius,int example) {
         if (!mesh.start(text,radius)) {
@@ -244,33 +375,94 @@ struct App {
         editing=trace=section=false;
         demo=nextDemo;
         col=row=Half;
-        snprintf(limits,sizeof(limits),"XY +/-%d  Z %.3g..%.3g",mesh.span,
-                 double(mesh.low),double(mesh.high));
+        // Orbit has 26 glyphs after the camera readout. A cut-off
+        // exponent or two identically rounded endpoints hides the range.
+        const int n=mesh.localZ ? 0 :
+            snprintf(limits,sizeof(limits),"XY +/-%d  Z %.3g..%.3g",mesh.span,mesh.low,mesh.high);
+        if (mesh.localZ || n>26) {
+            if (mesh.high>mesh.low)
+                snprintf(limits,sizeof(limits),"XY +/-%d  Zspan %.4g",mesh.span,mesh.high-mesh.low);
+            else
+                snprintf(limits,sizeof(limits),"XY +/-%d  Z %.6g",mesh.span,mesh.origin);
+        }
+    }
+
+    // Same pairing provenance as Calc. Only editor-generated closers
+    // can be stepped over. A literal ')' in a stored formula stays literal.
+    int adjacent() const {
+        const char l=caret ? draft[caret-1] : 0, r=draft[caret];
+        return l=='(' ? caret-1 : r=='(' || r==')' ? caret : l==')' ? caret-1 : -1;
     }
 
     void insert(const char *s) {
-        int n=replace ? 0 : strlen(draft), k=strlen(s);
-        if (n+k>=ExprBytes) { message="Expression full"; return; }
-        if (replace) { draft[0]=0; caret=0; replace=false; }
-        memmove(draft+caret+k,draft+caret,n-caret+1);
-        memcpy(draft+caret,s,k);
-        caret+=k;
+        const int n=replace ? 0 : strlen(draft), at=replace ? 0 : caret, k=strlen(s);
+        if (*s==')' && !replace && generated.has(at) && editorMate(draft,n,at)>=0) {
+            generated.remove(at);
+            ++caret;
+            return;
+        }
+        const bool pair=s[k-1]=='(' && (replace || !editorCanWrap(draft+at,n-at));
+        const int count=k+int(pair);
+        if (n+count>=ExprBytes) { message="Expression full"; return; }
+        if (replace) { draft[0]=0; generated.clear(); replace=false; }
+        generated.insert(at,n,count);
+        memmove(draft+at+count,draft+at,n-at+1);
+        memcpy(draft+at,s,k);
+        caret=at+k;
+        if (pair) {
+            draft[caret]=')';
+            generated.add(caret);
+            fresh=count;
+        }
+    }
+
+    void erase(int undo) {
+        const int n=strlen(draft);
+        const bool opener=draft[caret-1]=='(';
+        const bool pair=opener && generated.has(caret);
+        if (opener && !pair && generated.count) {
+            const int m=editorMate(draft,n,caret-1);
+            if (m>=0 && generated.has(m)) generated.remove(m);
+        }
+        const int count=pair ? (undo ? undo : 2) : 1;
+        caret+=int(pair)-count;
+        generated.erase(caret,n,count);
+        memmove(draft+caret,draft+caret+count,n-caret-count+1);
     }
 
     void editKey(int k,bool sh) {
+        const int undo=fresh;
+        fresh=0;
         if (k==KEY_F6 || k==KEY_ON) {
-            if (mesh.ready) editing=false;
+            if (mesh.ready) closeEdit();
             else message="HOME: return to menu";
             return;
         }
         if (k==KEY_ENTER || k==KEY_F5 || k==KEY_PLOT) {
             replace=false;
-            plot(draft,mesh.ready ? mesh.span : 4,-1);
+            // The sampler is pure: while editing, neither the domain nor
+            // the radian convention changes. Preserve even a demo's identity
+            // and the exact Trace point when just inspecting its formula.
+            if (mesh.ready && !strcmp(draft,mesh.shown.text)) closeEdit();
+            else {
+                const bool starter=!mesh.ready && !strcmp(draft,examples[0]);
+                plot(draft,mesh.ready ? mesh.span : 4,starter ? 0 : -1);
+            }
             return;
         }
         if (k==KEY_F4 || (k==KEY_BACKSPACE && (replace || sh))) {
             replace=false;
             draft[0]=0; caret=0;
+            generated.clear();
+            return;
+        }
+        if (k==KEY_F2 && sh) {
+            int at=adjacent();
+            if (at<0) at=editorEnclosing(draft,caret);
+            const int other=at<0 ? -1 : editorMate(draft,strlen(draft),at);
+            if (other<0) { message="No matching pair"; return; }
+            replace=false;
+            caret=at<other ? other+int(other==at+1) : other+1;
             return;
         }
         if (k==KEY_LEFT || k==KEY_RIGHT || k==KEY_UP || k==KEY_DOWN || k==KEY_BACKSPACE) {
@@ -279,10 +471,7 @@ struct App {
             if (k==KEY_RIGHT && draft[caret]) ++caret;
             if (k==KEY_UP) caret=0;
             if (k==KEY_DOWN) caret=strlen(draft);
-            if (k==KEY_BACKSPACE && caret) {
-                memmove(draft+caret-1,draft+caret,strlen(draft+caret)+1);
-                --caret;
-            }
+            if (k==KEY_BACKSPACE && caret) erase(undo);
             return;
         }
         static const uint8_t digits[]={KEY_0,KEY_1,KEY_2,KEY_3,KEY_4,KEY_5,KEY_6,KEY_7,KEY_8,KEY_9};
@@ -339,7 +528,7 @@ struct App {
         if (k==KEY_HOME) return SURFACE_HOME;
         if (k==KEY_APPS) return SURFACE_CALC;
         if (k==KEY_ON && sh) return SURFACE_SHUTDOWN;
-        if (k==KEY_SHIFT) { shift=!sh; redraw=true; return -1; }
+        if (k==KEY_SHIFT) { shift=!sh; dirty|=ShiftDirty; return -1; }
         if (mesh.busy) {
             if (k==KEY_ON || k==KEY_F6) {
                 shift=false; redraw=true;
@@ -349,14 +538,16 @@ struct App {
             }
             return -1;
         }
-        redraw|=shift || message;
+        if (sh) dirty|=ShiftDirty;
+        redraw|=message!=NULL;
         shift=false; message=NULL;
         if (help) { help=false; redraw=true; return -1; }
         if (k==KEY_MATH || k==KEY_VIEWS) { help=true; redraw=true; return -1; }
         if (editing) {
             if (!mesh.ready && (k==KEY_F6 || k==KEY_ON)) return SURFACE_HOME;
-            redraw=true;
             editKey(k,sh);
+            if (editing) dirty|=EditDirty;
+            else redraw=true;
             return -1;
         }
         if (section) { sectionKey(k); return -1; }
@@ -392,8 +583,16 @@ struct App {
         } else if (k==KEY_F1 || k==KEY_SYMB) {
             beginEdit(); redraw=true; return -1;
         } else if (k==KEY_F2) {
-            const int example=(demo+1)%(sizeof(examples)/sizeof(examples[0]));
-            plot(examples[example],4,example);
+            if (recall(sh)) {
+                plot(savedUser,savedSpan,-1);
+            } else {
+                if (demo<0 && mesh.ready) {
+                    strcpy(savedUser,mesh.shown.text);
+                    savedSpan=mesh.span;
+                }
+                const int example=(demo+1)%DemoCount;
+                plot(examples[example],4,example);
+            }
             redraw=true; return -1;
         } else if (k==KEY_F3) {
             wire=!wire; redraw=true; return -1;
@@ -413,27 +612,78 @@ struct App {
                 before.zoom!=view.zoom;
         return -1;
     }
-    void drawEdit(UI_Display *d) {
-        d->draw_text_raw(6,22,12,UI_COL_INK,-1,"z =");
+
+    void drawField(UI_Display *d,bool partial) {
         enum { Chars=33 };
+        static_assert(Chars+1<=sizeof(readout), "3D edit row");
         if (caret<firstChar) firstChar=caret;
         if (caret>firstChar+Chars) firstChar=caret-Chars;
-        int n=strlen(draft+firstChar);
-        char screen[Chars+1];
+        if (caret==firstChar+Chars && (draft[caret]=='(' || draft[caret]==')')) ++firstChar;
+        const int n=strlen(draft+firstChar);
         const int shown=n<Chars ? n : Chars;
-        memcpy(screen,draft+firstChar,shown); screen[shown]=0;
-        d->draw_rect(28,18,227,21,UI_COL_INK,replace ? UI_COL_FOCUS_BG : UI_COL_WHITE);
-        const int color=replace ? UI_COL_WHITE : UI_COL_INK;
-        if (firstChar) d->draw_text_raw(30,22,12,color,-1,"<");
-        if (n>shown) d->draw_text_raw(244,22,12,color,-1,">");
-        d->draw_text_raw(39,22,12,color,-1,screen);
-        if (!replace) d->draw_vline(39+6*(caret-firstChar),21,35,UI_COL_INK);
-        d->draw_text_raw(7,46,8,UI_COL_TEXT,-1,replace ? "Type to replace; left/right to edit"
-                                                    : "Arrows: move   UP/DOWN: start/end");
+        const int column=replace ? -1 : caret-firstChar;
+        const int arrows=(firstChar!=0) | ((n>shown)<<1);
+        const bool patch=partial && arrows==editArrows && !replace && editColumn>=0;
+        const int at=replace ? -1 : adjacent();
+        EditorMarks now{-1,-1};
+        if (at>=0) {
+            auto visible=[&](int i)->int8_t {
+                return i<firstChar || i>=firstChar+shown ? -1 : i-firstChar;
+            };
+            const int mate=editorMate(draft,firstChar+n,at);
+            now.first=visible(at);
+            now.second=mate<0 ? -2 : visible(mate);
+        }
+        // Bit 7 lives only in the row cache. Draft, program and recall
+        // contain plain ASCII even for an implicitly confirmed closer.
+        char screen[Chars+1];
+        for (int i=0;i<shown;++i) {
+            const int pos=firstChar+i;
+            screen[i]=draft[pos] | (generated.has(pos) ? 128 : 0);
+        }
+        screen[shown]=0;
+        if (partial && arrows==editArrows && column==editColumn &&
+            !(now!=marks) && !strcmp(screen,readout)) return;
+        if (patch) {
+            // The one-pixel caret straddles the 12px text row.
+            d->draw_vline(39+6*editColumn,21,35,UI_COL_WHITE);
+        } else {
+            d->draw_rect(28,18,227,21,UI_COL_INK,replace ? UI_COL_FOCUS_BG : UI_COL_WHITE);
+            const int color=replace ? UI_COL_WHITE : UI_COL_INK;
+            if (firstChar) d->draw_text_raw(30,22,12,color,-1,"<");
+            if (n>shown) d->draw_text_raw(244,22,12,color,-1,">");
+        }
+        if (replace) d->draw_text_raw(39,22,12,UI_COL_WHITE,-1,screen);
+        else {
+            const int was=patch ? strlen(readout) : 0;
+            for (int i=0;i<shown || i<was;++i) {
+                if (i!=editColumn && i<shown && i<was && screen[i]==readout[i] &&
+                    now.style(i)==marks.style(i)) continue;
+                const unsigned cell=i<shown ? uint8_t(screen[i]) : ' ';
+                d->drawEditorCell(39+6*i,22,cell&127,false,now.style(i),cell&128);
+            }
+            d->draw_vline(39+6*column,21,35,UI_COL_INK);
+        }
+        marks=now;
+        if (!partial || (editColumn<0)!=replace) {
+            if (partial) d->draw_rect(7,46,210,8,-1,UI_COL_WHITE);
+            d->draw_text_raw(7,46,8,UI_COL_TEXT,-1,replace ? "Type to replace; left/right to edit"
+                                                         : "Up/down: edges   SH+F2: jump pair");
+        }
+        memcpy(readout,screen,shown+1);
+        editColumn=column; editArrows=arrows;
+    }
+
+    const char *editLabel() const { return shift ? "abs" : "sqrt"; }
+    const char *graphLabel() const { return shift ? "Slice" : trace ? "Orbit" : "Trace"; }
+
+    void drawEdit(UI_Display *d) {
+        d->draw_text_raw(6,22,12,UI_COL_INK,-1,"z =");
+        drawField(d,false);
         d->draw_text_raw(7,59,8,UI_COL_MUTED,-1,"Use x*y, x^2, sin(x), sqrt(x+y)");
         d->draw_text_raw(7,72,8,UI_COL_MUTED,-1,"SH+LN: exp   SH+F3: abs   a b/c: pi");
         d->draw_text_raw(7,85,8,UI_COL_MUTED,-1,"Use radians. ENTER: plot   ON: back");
-        keys(d,"x","y",shift ? "abs" : "sqrt","Clear","Draw","Back");
+        keys(d,"x",shift ? "Pair" : "y",editLabel(),"Clear","Draw","Back",4,shift);
     }
 
     void restoreMarker(UI_Display *d) {
@@ -484,7 +734,18 @@ struct App {
         char xs[32],ys[32],zs[32],buf[48];
         calc_decimal::format(xs,x,4);
         calc_decimal::format(ys,y,4);
-        if (valid) calc_decimal::format(zs,z,6);
+        if (valid && mesh.localZ) {
+            // Read the absolute double from the original program; a local
+            // coordinate is a storage detail. Keep both axes and "off".
+            const int room=41-8-int(strlen(xs)+strlen(ys))-(marker ? 0 : 4);
+            int digits=(mesh.high-mesh.low)<fabs(mesh.low)*1e-9 ? 17 : 12;
+            do {
+                calc_decimal::format(zs,z,digits);
+                int extra=int(strlen(zs))-room;
+                if (extra<=0) break;
+                digits-=extra;
+            } while (digits>=6);
+        } else if (valid) calc_decimal::format(zs,z,6);
         int n=0;
         const char *parts[]={"x=",xs," y=",ys," z=",valid ? zs : "undefined",
                              valid && !marker ? " off" : ""};
@@ -513,19 +774,65 @@ struct App {
             char angle[24];
             snprintf(angle,sizeof(angle),"A%d E%d %d%%",view.azimuth*15,view.elevation*15,view.zoom*25);
             d->draw_text_raw(4,101,8,UI_COL_INK,-1,angle);
-            d->draw_text_clipped(92,101,160,8,UI_COL_MUTED,-1,limits);
+            d->draw_text_clipped(92,101,160,8,UI_COL_MUTED,-1,
+                orbit==Preview ? "Preview   Release for full mesh" : limits);
         }
     }
 
     void graphKeys(UI_Display *d) {
-        keys(d,"Edit","Demo",wire ? "Shade" : "Mesh","Range",shift ? "Slice" : trace ? "Orbit" : "Trace",
-             trace ? "Back" : "Home");
+        keys(d,"Edit",demoLabel(),wire ? "Shade" : "Mesh","Range",graphLabel(),
+             trace ? "Back" : "Home",-1,shift);
+    }
+
+    void drawIndicator(UI_Display *d) {
+        if (shift) d->draw_text_raw(209,3,8,UI_COL_WHITE,-1,"SH");
+    }
+
+    void graphTitle(UI_Display *d) {
+        // A long expression must never enter the Shift / RAD cluster.
+        d->draw_text_clipped(37,3,166,8,UI_COL_WHITE,-1,mesh.shown.text);
+    }
+
+    static void updateKey(UI_Display *d,int slot,const char *label,int cells) {
+        // Same bearings as the shared bar. Keep the changed caption and
+        // rule in disjoint damage transactions (no mesh redraw on Shift).
+        const int w=cells*6;
+        const int x=(UI_SoftBar::left(slot)+UI_SoftBar::left(slot+1)-w)/2;
+        d->beginFrame();
+        d->draw_rect(x,UI_SOFTKEY_Y+1,w,12,-1,UI_COL_SURFACE);
+        UI_SoftBar::label(d,slot,label,false);
+        d->endFrame();
+    }
+
+    void drawShift(UI_Display *d) {
+        d->beginFrame();
+        d->draw_rect(209,3,12,8,-1,UI_COL_INK);
+        drawIndicator(d);
+        d->endFrame();
+        d->beginFrame();
+        d->draw_hline(0,255,UI_SOFTKEY_Y,shift ? UI_COL_INK : UI_COL_BORDER);
+        if (editing) d->draw_hline(UI_SoftBar::left(4),UI_SoftBar::left(5)-1,UI_SOFTKEY_Y,UI_COL_INK);
+        d->endFrame();
+        if (editing) updateKey(d,1,shift ? "Pair" : "y",4);
+        else if (hasRecall() && !recall(false)) updateKey(d,1,demoLabel(),6);
+        if (editing) updateKey(d,2,editLabel(),4);
+        else updateKey(d,4,graphLabel(),5);
     }
 
     void draw(UI_Display *d) {
         const bool camera=cameraOnly, switched=traceSwitch;
-        const bool full=redraw || (switched && camera);
+        // One FIFO drain can cross pages or combine a Shift edge with
+        // another kind of damage. Let the full compositor win on conflicts.
+        const int parts=dirty;
+        dirty=0;
+        const bool full=redraw || (switched && camera) ||
+            (parts && (mesh.busy || help || section || message || switched || camera || traceOnly));
         redraw=traceOnly=progressOnly=cameraOnly=traceSwitch=false;
+        if (!full && parts) {
+            if (parts&ShiftDirty) drawShift(d);
+            if (parts&EditDirty) { d->beginFrame(); drawField(d,true); d->endFrame(); }
+            return;
+        }
         if (!full && !camera && !mesh.busy && (section || trace || switched)) {
             // Entering and leaving Trace do not change the base image.
             // Do not join a tiny marker and the footer into one large dirty box.
@@ -548,7 +855,8 @@ struct App {
             if (mesh.busy) d->draw_progress_bar(34,53,188,9,100*mesh.row/Side);
             else if (camera) {
                 d->draw_rect(0,GraphTop,256,112-GraphTop,-1,UI_COL_WHITE);
-                renderMesh(d,mesh,view,wire);
+                if (orbit==Preview) renderPreview(d,mesh,view,wire);
+                else renderMesh(d,mesh,view,wire);
                 drawInfo(d);
             }
             d->endFrame();
@@ -558,7 +866,8 @@ struct App {
         d->clear(UI_COL_WHITE);
         d->draw_rect(0,0,256,14,-1,UI_COL_INK);
         d->draw_text_raw(5,3,8,UI_COL_WHITE,-1,"3D");
-        d->draw_text_raw(197,3,8,UI_COL_SURFACE,-1,shift ? "SH  RAD" : "RAD MATH?");
+        d->draw_text_raw(232,3,8,UI_COL_SURFACE,-1,"RAD");
+        drawIndicator(d);
         if (mesh.busy) {
             d->draw_text_clipped(25,3,175,8,UI_COL_WHITE,-1,mesh.next.text);
             d->draw_text_centered(0,34,256,12,UI_COL_INK,-1,"Building 25 x 25 surface");
@@ -569,7 +878,9 @@ struct App {
             const char *rows[]={"Orbit: arrows   Zoom: +/-   BS: reset",
                 "4/6: turn 90 deg   2/8: low/high tilt",
                 "F5: trace (LEFT/RIGHT x, UP/DOWN y)", "F4: XY +/-1, 2, 4, 8, 16; Z auto",
-                "F1: edit   F2: demo   F3: mesh/shade", "Type * for x*y. Angles in radians.",
+                "F1: edit   F2: demo   F3: mesh/shade",
+                !editing && hasRecall() ? "SHIFT+F2: recall your surface (RAD)" :
+                                          "Use * for x*y. Auto-pairs. RAD.",
                 "ON: back   HOME: menu   APPS: Calc", "PLOT: slice through the traced point"};
             const char *cuts[]={"F1 X-Z: fix y     F2 Y-Z: fix x",
                 "Left/right: trace    Up/down: move cut",
@@ -581,6 +892,7 @@ struct App {
                 "MATH / VIEWS: help   Any key: close"};
             d->draw_text_raw(25,3,8,UI_COL_WHITE,-1,section ? "Slice controls" : "Surface controls");
             for (int i=0;i<8;++i) d->draw_text_raw(7,18+i*12,8,UI_COL_TEXT,-1,section ? cuts[i] : rows[i]);
+            keys(d,"","","","","","Back",5);
         } else if (section) {
             const int fixed=alongY ? col : row;
             char value[32];
@@ -590,13 +902,13 @@ struct App {
             d->draw_text_centered(4,16,248,8,UI_COL_MUTED,-1,limits);
             Section{mesh,fixed,alongY}.paint(d);
             drawTrace(d,false);
-            keys(d,alongY ? "X-Z" : "[X-Z]",alongY ? "[Y-Z]" : "Y-Z","First","Last","Trace","Back");
+            keys(d,"X-Z","Y-Z","First","Last","Trace","Back",alongY?1:0);
         } else if (editing) {
             d->draw_text_raw(25,3,8,UI_COL_WHITE,-1,"Edit surface");
             drawEdit(d);
         } else if (mesh.ready) {
             d->draw_text_raw(25,3,8,UI_COL_SURFACE,-1,"z=");
-            d->draw_text_clipped(37,3,164,8,UI_COL_WHITE,-1,mesh.shown.text);
+            graphTitle(d);
             renderMesh(d,mesh,view,wire);
             drawInfo(d);
             graphKeys(d);
@@ -627,12 +939,13 @@ int RunSurfaceApp(UI_Display *display) {
     int result=-1;
     while (result<0) {
         SystemUICheckSuspendPoint();
-        if (UIForceRefresh) { UIForceRefresh=false; a->redraw=true; held=~0U; }
+        if (UIForceRefresh) { UIForceRefresh=false; a->endOrbit(); a->redraw=true; held=~0U; }
         uint32_t ev;
         while (result<0 && (ev=ll_vm_pop_key())!=~0U) {
             uint32_t k=ev&0xffffU;
-            if (!(ev>>16)) { if (held==k) held=~0U; continue; }
+            if (!(ev>>16)) { if (held==k) { held=~0U; a->endOrbit(); } continue; }
             SystemNotifyUserActivity();
+            a->endOrbit();
             result=a->key(k);
             held=(k==KEY_UP || k==KEY_DOWN || k==KEY_LEFT || k==KEY_RIGHT ||
                   (a->editing && k==KEY_BACKSPACE)) && !a->mesh.busy ? k : ~0U;
@@ -641,15 +954,25 @@ int RunSurfaceApp(UI_Display *display) {
         if (result>=0) break;
         if (held!=~0U) {
             uint32_t now=ll_get_time_ms();
-            if (!ll_vm_is_key_down(held)) held=~0U;
+            if (!ll_vm_is_key_down(held)) { held=~0U; a->endOrbit(); }
             else if (int32_t(now-next)>=0) {
                 SystemNotifyUserActivity();
                 a->key(held);
+                a->repeatOrbit(held);
                 next=now+75;
             }
         }
-        if (a->mesh.busy) a->advance();
-        if (a->redraw || a->traceOnly || a->progressOnly || a->cameraOnly || a->traceSwitch) a->draw(display);
+        if (a->mesh.busy) {
+            uint32_t t0 = ll_get_time_ms();
+            int batch = 0;
+            do {
+                a->advance();
+                batch++;
+            } while (a->mesh.busy && batch < 5 &&
+                     (uint32_t)(ll_get_time_ms() - t0) < 10U &&
+                     !ll_vm_is_key_down(KEY_ON));
+        }
+        if (a->redraw || a->traceOnly || a->progressOnly || a->cameraOnly || a->traceSwitch || a->dirty) a->draw(display);
         uint32_t current=ll_rtc_get_sec();
         if (current!=sec) {
             sec=current;

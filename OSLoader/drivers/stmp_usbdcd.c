@@ -259,7 +259,7 @@ typedef struct {
     dcd_qtd_t qtd[QHD_MAX] TU_ATTR_ALIGNED(32); // for portability, TinyUSB only queue 1 TD for each Qhd
 } dcd_data_t;
 
-CFG_TUSB_MEM_SECTION TU_ATTR_ALIGNED(2048) static dcd_data_t _dcd_data;
+static dcd_data_t _dcd_data __attribute__((section(".usb_dcd_bss"), aligned(2048)));
 static volatile bool _bus_reset_pending = false;
 
 //--------------------------------------------------------------------+
@@ -373,8 +373,11 @@ bool usb_phy_power_usb_detect(void) {
 void usb_phy_enable(bool on) {
     if (on) {
         usb_phy_clkctrl_enable(true);
+        BF_CLR(USBPHY_CTRL, SFTRST);
+        BF_CLR(USBPHY_CTRL, CLKGATE);
         usb_phy_pwr_enable(true);
         usb_phy_enable_usb_controller(true);
+        portDelayus(50);
     } else {
         usb_phy_enable_usb_controller(false);
         usb_phy_pwr_enable(false);

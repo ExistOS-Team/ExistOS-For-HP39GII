@@ -19,6 +19,7 @@
 
 using namespace std;
 #include "rpn.h"
+#include "hp_factorial_scope.h"
 #include "symbolic.h"
 #include "unary.h"
 #include <algorithm>
@@ -920,6 +921,10 @@ namespace giac {
 	  if (it==itend)
 	    return gensizeerr(gettext("Bad index")+indice.print(contextptr));
 	  m._MAPptr->erase(it);
+#ifdef HP39
+          // Indexed purge changes a shared container, not the table size.
+          HpFactorialScope::changedShared(contextptr);
+#endif
 	  return 1;
 	}
 	if (m.type==_VECT && indice.type==_INT_){
@@ -927,6 +932,10 @@ namespace giac {
 	  int i=indice.val;
 	  if (i>=0 && i<v.size()){
 	    v.erase(v.begin()+i);
+#ifdef HP39
+            // Indexed purge changes a shared container, not the table size.
+            HpFactorialScope::changedShared(contextptr);
+#endif
 	    return 1;
 	  }
 	  return gendimerr(contextptr);

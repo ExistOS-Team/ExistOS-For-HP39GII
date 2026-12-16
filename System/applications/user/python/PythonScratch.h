@@ -1,24 +1,65 @@
 #pragma once
 #include "../KeyChars.h"
 #include <cstring>
+#include "PythonLens.h"
 
 namespace pyapp {
+
+// Fixed-width 6x8 status line. No printf parser or temporary heap use on
+// a per-keystroke path. Always terminate even when a notice is truncated.
+struct Caption {
+    char text[42];
+    unsigned len=0;
+
+    void add(const char *s) {
+        while (*s && len+1<sizeof(text)) text[len++]=*s++;
+        text[len]=0;
+    }
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    void count(unsigned n) {
+        char buf[11];
+        char *p=buf+sizeof(buf);
+        *--p=0;
+        do { *--p=char('0'+n%10u); n/=10u; } while (n);
+        add(p);
+    }
+};
 
 // One optional RAM copy, owned by the Python foreground loop. Once Run is
 // submitted it is immutable through Job::collect(). No file name or writer.
 struct Scratch {
     enum { Capacity=1024, Width=39, Height=10, None=-1, Drop=-2, Clear=-3 };
-    enum Action { Repaint, Row, Execute, Back };
+    enum Action { Repaint, Row, Execute, Back, Earlier, Later };
     char text[Capacity+1];
+    uint16_t firstTint;
     int len, pos, preferred=-1, top, left;
     int alpha, palette, choice, pending=None;
     int returnTop, returnError;
     unsigned returnLine;
-    bool library, dirty, armed;
+    bool library, dirty, armed, numbered;
     const char *warn, *returnNotice;
-    // Valid only between paints of the same viewport/active row.
+    // Valid after the last complete editor paint. A one-row edit leaves
+    // both the prefix before the line and the suffix after it unchanged.
+    // Motion to a neighbouring row leaves the whole draft unchanged.
+    unsigned short oldLine, oldStart, oldTrail;
     char oldStatus[42], oldText[Width+1];
     unsigned char oldCaret, oldArrows;
+    bool oldShift = false;
+    uint16_t lastTint;
+
+    void status(Caption &c,bool shift,int line,int col) const {
+        if (warn) { c.add(warn); return; }
+        if (shift) c.add("S ");
+        c.add(alpha==1 ? "abc" : alpha==2 ? "ABC" : "123");
+        c.add("   L"); c.count(line+1);
+        c.add(" C"); c.count(col+1);
+        c.add("   "); c.count(len);
+        c.add("/1024 B");
+        static_assert(Capacity==1024,"Update the draft status limit");
+        if (dirty) c.add(" *");
+    }
 
     bool load(const char *s,int bytes) {
         if (bytes<0 || bytes>Capacity || (!s && bytes)) return false;
@@ -60,17 +101,19 @@ struct Scratch {
     }
     // Only one line can have a horizontal offset. Other rows always
     // show their beginning, even when editing a very long expression.
-    int scroll(int row) {
+    int scroll(int row) { return scroll(row,start(pos),end(pos)); }
+    int scroll(int row,int begin,int stop) {
         if (row<top) top=row;
         if (row>=top+Height) top=row-Height+1;
-        const int col=pos-start(pos);
+        const int col=pos-begin;
+        const int visible=width();
         if (left) {
-            const int span=col+end(pos)-pos;
-            if (span<=Width) left=0;
-            else if (left>span-Width) left=span-Width;
+            const int span=stop-begin;
+            if (span<=visible) left=0;
+            else if (left>span-visible) left=span-visible;
         }
         if (col<left) left=col;
-        if (col>left+Width) left=col-Width;
+        if (col>left+visible) left=col-visible;
         return col;
     }
 
@@ -115,8 +158,57 @@ struct Scratch {
     static char symbol(int i) {
         return "=:_'\"%[]<>#!{}\\;@~&|^/+-*(),. "[i];
     }
+    int width() const {return numbered ? int(lens::Columns) : int(Width);}
+    int lineCount() const {
+        int n=1;
+        for (int i=0;i<len;++i) n+=text[i]=='\n';
+        return n;
+    }
+    int target() const {return choice<0?-choice:choice;}
+    // The preview is read-only. A negative selection is not a typed number:
+    // pressing a digit replaces it, including after a page move.
+    Action chooseLine(int key,char number) {
+        if (key==KEY_ON || key==KEY_F6 || key==KEY_NUM) {palette=0;return Repaint;}
+        if (key==KEY_BACKSPACE) {
+            choice=choice<0?0:choice/10;
+            return Repaint;
+        }
+        if (number>='0' && number<='9') {
+            const int next=(choice>0?choice:0)*10+number-'0';
+            if (next<=9999) choice=next;
+            else warn="4 digits max. BS erases one digit.";
+            return Repaint;
+        }
+        const int n=lineCount();
+        if (key==KEY_ENTER || key==KEY_F5) {
+            if (target()<=0 || target()>n) {warn="No such line. BS to correct.";return Repaint;}
+            locate(unsigned(target()));left=0;
+            numbered=true;palette=0;return Repaint;
+        }
+        const int d=key==KEY_UP?-1:key==KEY_DOWN?1:key==KEY_LEFT?-Height:key==KEY_RIGHT?Height:0;
+        if (d || key==KEY_F1 || key==KEY_F2) {
+            const int at=key==KEY_F1?1:key==KEY_F2?n:target()+d;
+            choice=-(at<1?1:at>n?n:at);
+        }
+        return Repaint;
+    }
+    Action starter(int key) {
+        const int d=key==KEY_UP || key==KEY_LEFT ? -1 :
+                    key==KEY_RIGHT || key==KEY_DOWN ? 1 : 0;
+        if (key==KEY_ON || key==KEY_F6) palette=0;
+        else if (key==KEY_ENTER || key==KEY_F5) {
+            if (len) {warn="Open an empty draft first";return Repaint;}
+            const char *code=lens::sample(choice).code;
+            if (insert(code,int(strlen(code)))) {
+                palette=alpha=left=top=pos=0;numbered=true;preferred=-1;
+            }
+        } else choice=(choice+lens::Examples+d)%lens::Examples;
+        return Repaint;
+    }
     Action edit(int k,bool shift,char numeric) {
         warn=nullptr;
+        if (palette==4) return chooseLine(k,numeric);
+        if (palette==5) return starter(k);
         if (palette==3) { palette=0; return Repaint; }
         if (palette) {
             const int cols=palette==1 ? 6 : 3;
@@ -133,6 +225,20 @@ struct Scratch {
                 palette=alpha=0;
             } else choice=(choice+delta+5*cols)%(5*cols);
             return Repaint;
+        }
+        if (k==KEY_NUM) {
+            if (shift) {palette=4;choice=-(line()+1);}
+            else numbered=!numbered;
+            return Repaint;
+        }
+        if (k==KEY_PLOT) {
+            const auto pair=lens::locate(text,len,pos);
+            if (!pair.live()) {warn="No clear pair by the cursor";return Row;}
+            pos=pair.mate; preferred=-1; numbered=true;
+            return Repaint;
+        }
+        if (k==KEY_F4 && shift) {
+            palette=5;choice=0;return Repaint;
         }
         if (k==KEY_UP || k==KEY_DOWN) {
             const int a=start(pos);
@@ -152,15 +258,15 @@ struct Scratch {
                 pos=at+preferred<last ? at+preferred : last;
             }
             left=0;
-            return Repaint;
+            return shift ? Repaint : k==KEY_UP ? Earlier : Later;
         }
         preferred=-1;
         if (k==KEY_LEFT || k==KEY_RIGHT) {
             if (shift) pos=k==KEY_LEFT ? start(pos) : end(pos);
             else if (k==KEY_LEFT && pos) {
-                if (text[--pos]=='\n') { left=0; return Repaint; }
+                if (text[--pos]=='\n') { left=0; return Earlier; }
             } else if (k==KEY_RIGHT && pos<len) {
-                if (text[pos++]=='\n') { left=0; return Repaint; }
+                if (text[pos++]=='\n') { left=0; return Later; }
             }
             return Row;
         }

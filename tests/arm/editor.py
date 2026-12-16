@@ -119,9 +119,13 @@ def edges(path):
     for p in (3,10):
         assert t[p].frame == t[p+2].frame != t[p+1].frame
         assert 0 < t[p+1].pixels <= 96
-        # Blinking on a simultaneous SHIFT/top-bar frame cannot be dropped.
-        assert t[p+3].frame[14*128:] == t[p+1].frame[14*128:]
-        assert t[p+4].frame[14*128:] == t[p].frame[14*128:]
+        # Blinking on a simultaneous SHIFT/top-bar frame cannot be dropped,
+        # while the bottom softkey strip flips to the SHIFT layer and back.
+        assert t[p+3].frame[14*128:112*128] == t[p+1].frame[14*128:112*128]
+        assert t[p+4].frame[14*128:112*128] == t[p].frame[14*128:112*128]
+        assert t[p+3].frame[112*128:] != t[p+1].frame[112*128:]
+        assert t[p+3].frame[112*128:] == t[p+4].frame[112*128:]
+        assert t[p+5].frame[112*128:] == t[p].frame[112*128:]
     print('blink blocks/pixels', [(t[k].work, t[k].pixels) for k in (4,11)])
     keys = 'LP '*11+'2 ENTER . . SH 5 1 ENTER . .'
     _, h = replay(path, keys, True)

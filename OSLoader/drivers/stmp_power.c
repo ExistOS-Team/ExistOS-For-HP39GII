@@ -12,6 +12,7 @@
 #include "hw_irq.h"
 #include "regsrtc.h"
 #include "rtc_up.h"
+#include "services.h"
 
 #include "../debug.h"
 
@@ -98,6 +99,36 @@ static uint32_t __attribute__((target("arm"), noinline)) power_read_cpsr(void)
     return cpsr;
 }
 
+static uint32_t __attribute__((target("arm"), noinline)) power_irq_save(void)
+{
+    uint32_t cpsr;
+    uint32_t tmp;
+    __asm volatile(
+        "mrs %0, cpsr\n\t"
+        "orr %1, %0, #0x80\n\t"
+        "msr cpsr_c, %1\n\t"
+        : "=&r"(cpsr), "=&r"(tmp)
+        :
+        : "memory"
+    );
+    return cpsr;
+}
+
+static void __attribute__((target("arm"), noinline)) power_irq_restore(uint32_t saved_cpsr)
+{
+    uint32_t cur;
+    __asm volatile(
+        "mrs %0, cpsr\n\t"
+        "bic %0, %0, #0x80\n\t"
+        "and %1, %1, #0x80\n\t"
+        "orr %0, %0, %1\n\t"
+        "msr cpsr_c, %0\n\t"
+        : "=&r"(cur), "+r"(saved_cpsr)
+        :
+        : "memory"
+    );
+}
+
 static void __attribute__((target("arm"), noinline)) power_disable_irqs(void)
 {
     uint32_t cpsr;
@@ -161,6 +192,11 @@ static bool power_has_valid_5v(void)
            (HW_POWER_STS.B.VDD5V_FAULT == 0U);
 }
 
+bool portPowerHas5V(void)
+{
+    return power_has_valid_5v();
+}
+
 static uint32_t power_profile_vddd_mv(PowerPerfLevel_t prof)
 {
     if (prof == PWR_PERF_HIGH) {
@@ -204,7 +240,9 @@ static void power_set_vddd_and_dcfuncv(uint32_t target_mv)
         HW_POWER_CTRL_CLR(BM_POWER_CTRL_ENIRQ_VDDD_BO);
     }
 
+    uint32_t irq_state = power_irq_save();
     HW_POWER_VDDDCTRL.B.BO_OFFSET = POWER_VDDD_BO_OFFSET;
+    power_irq_restore(irq_state);
 
     /* Step VDDD by 25 mV (1 step) every 100 us to minimize boost inrush spikes */
     while (cur_trg != dst_trg) {
@@ -213,7 +251,9 @@ static void power_set_vddd_and_dcfuncv(uint32_t target_mv)
         } else {
             cur_trg--;
         }
+        irq_state = power_irq_save();
         BF_WR(POWER_VDDDCTRL, TRG, cur_trg);
+        power_irq_restore(irq_state);
         portDelayus(100);
     }
 
@@ -347,7 +387,7 @@ static void power_ack_5v_irqs(uint32_t ctrl)
             HW_POWER_CHARGE_SET(BM_POWER_CHARGE_PWD_BATTCHRG);
             g_chargeEnable = false;
             HW_POWER_VDDDCTRL.B.DISABLE_FET = 0;
-            HW_POWER_5VCTRL.B.ENABLE_DCDC = 1;
+            HW_POWER_5VCTRL_SET(BM_POWER_5VCTRL_ENABLE_DCDC);
             clkctrl_set_brownout_floor_isr(2U);
         }
         g_pwr_5v_change_pending = 1U;
@@ -622,9 +662,9 @@ void portPowerInit(void)
     HW_POWER_5VCTRL.B.PWDN_5VBRNOUT = 0;
 
     if (has_5v) {
-        HW_POWER_5VCTRL.B.ENABLE_DCDC = 0;
+        HW_POWER_5VCTRL_CLR(BM_POWER_5VCTRL_ENABLE_DCDC);
     } else {
-        HW_POWER_5VCTRL.B.ENABLE_DCDC = 1;
+        HW_POWER_5VCTRL_SET(BM_POWER_5VCTRL_ENABLE_DCDC);
     }
 
     portDelayus(100);
@@ -659,6 +699,7 @@ void portPowerInit(void)
     HW_POWER_VDDACTRL.B.ENABLE_LINREG = 1;
     HW_POWER_VDDDCTRL.B.LINREG_OFFSET = 0;
     HW_POWER_VDDDCTRL.B.ALKALINE_CHARGE = 0;
+    portDelayus(50);
 
     /*
      * On 5V USB power, disable VDDD DC-DC FET so 5V linear regulators supply rails
@@ -751,24 +792,35 @@ bool portPowerService100ms(void)
     bool changed = false;
 
     if (g_pwr_5v_change_pending != 0U) {
-        /* Clear pending flag before sampling 5V so a concurrent edge IRQ re-arms it
-         * for the next tick and this pass always acts on the post-clear rail state. */
+        /* Atomically sample 5V and switch FET/DCDC with IRQs masked so a concurrent
+         * 5V-unplug ISR cannot race with HW_POWER_VDDDCTRL software RMW. */
+        uint32_t irq_state = power_irq_save();
         g_pwr_5v_change_pending = 0U;
-        __asm volatile("" ::: "memory");
         bool has_5v_now = power_has_valid_5v();
+        if (has_5v_now) {
+            if (HW_POWER_STS.B.LINREG_OK != 0U) {
+                HW_POWER_VDDDCTRL.B.DISABLE_FET = 1;
+                HW_POWER_5VCTRL_CLR(BM_POWER_5VCTRL_ENABLE_DCDC);
+            } else {
+                HW_POWER_VDDDCTRL.B.DISABLE_FET = 0;
+                HW_POWER_5VCTRL_SET(BM_POWER_5VCTRL_ENABLE_DCDC);
+                g_pwr_5v_change_pending = 1U;
+            }
+        } else {
+            HW_POWER_VDDDCTRL.B.DISABLE_FET = 0;
+            HW_POWER_5VCTRL_SET(BM_POWER_5VCTRL_ENABLE_DCDC);
+        }
+        power_irq_restore(irq_state);
+
         if (has_5v_now) {
             g_pwr_bo_locked_on_batt = 0U;
             g_pwr_bo_recent_events = 0U;
             g_pwr_crit_bo_streak = 0U;
             g_pwr_bo_cooldown_100ms = 0U;
-            HW_POWER_VDDDCTRL.B.DISABLE_FET = 1;
-            HW_POWER_5VCTRL.B.ENABLE_DCDC = 0;
             clkctrl_clear_brownout_floor();
             changed |= power_apply_profile(PWR_PERF_HIGH, true);
             power_arm_healthy_bo_irqs(true, portGetBatterVoltage_mv());
         } else {
-            HW_POWER_VDDDCTRL.B.DISABLE_FET = 0;
-            HW_POWER_5VCTRL.B.ENABLE_DCDC = 1;
             (void)portLRADCConvCh(7, 2);
             uint32_t batt_mv = portGetBatterVoltage_mv();
             changed |= power_apply_profile(power_select_batt_profile(false, batt_mv), true);
@@ -778,6 +830,7 @@ bool portPowerService100ms(void)
             power_arm_healthy_bo_irqs(false, batt_mv);
             changed = true;
         }
+        usb_service_notify_5v(has_5v_now);
     }
 
     bool has_5v = power_has_valid_5v();

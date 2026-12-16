@@ -1,4 +1,5 @@
 #include <tommath.h>
+#include "hp39_digit_lease.h"
 #ifdef BN_MP_INIT_C
 /* LibTomMath, multiple-precision integer library -- Tom St Denis
  *
@@ -18,18 +19,15 @@
 /* init a new mp_int */
 int mp_init (mp_int * a)
 {
-  int i;
 
   /* allocate memory required and clear it */
-  a->dp = OPT_CAST(mp_digit) XMALLOC (sizeof (mp_digit) * MP_PREC);
+  a->dp = s_hp_digits(MP_PREC);
   if (a->dp == NULL) {
     return MP_MEM;
   }
 
   /* set the digits to zero */
-  for (i = 0; i < MP_PREC; i++) {
-      a->dp[i] = 0;
-  }
+  s_hp_zero_all(a->dp,MP_PREC);
 
   /* set the used to zero, allocated digits to the default precision
    * and sign to positive */

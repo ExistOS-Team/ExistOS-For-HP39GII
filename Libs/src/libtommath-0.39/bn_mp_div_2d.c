@@ -34,22 +34,28 @@ int mp_div_2d (mp_int * a, int b, mp_int * c, mp_int * d)
 
   t_used = a==d;
 
-  if (t_used && (res = mp_init (&t)) != MP_OKAY) {
-    return res;
-  }
-
-  /* get the remainder */
-  if (d != NULL) {
-    if ((res = mp_mod_2d (a, b, t_used?&t:d)) != MP_OKAY) {
+  /* HP39: the 2^p-d reduction passes (a, p, q, a). Copy the quotient
+   * source first (LibTomMath 1.3), then mask the dividend in-place. Only
+   * reuse the current buffer when it has exactly the old temporary's
+   * capacity and no copy can need growth. Keep 0.39 behavior otherwise. */
+  if (t_used && c != a && a->alloc == MP_PREC && c->alloc >= a->used) {
+    if ((res = mp_copy (a, c)) != MP_OKAY) return res;
+    if ((res = mp_mod_2d (a, b, d)) != MP_OKAY) return res;
+    /* The old mp_init + mp_exch gave the remainder a zeroed tail. */
+    for (x = d->used; x < d->alloc; ++x) d->dp[x] = 0;
+    t_used = 0;
+  } else {
+    if (t_used && (res = mp_init (&t)) != MP_OKAY) return res;
+    if (d != NULL) {
+      if ((res = mp_mod_2d (a, b, t_used?&t:d)) != MP_OKAY) {
+        if (t_used) mp_clear (&t);
+        return res;
+      }
+    }
+    if ((res = mp_copy (a, c)) != MP_OKAY) {
       if (t_used) mp_clear (&t);
       return res;
     }
-  }
-
-  /* copy */
-  if ((res = mp_copy (a, c)) != MP_OKAY) {
-    if (t_used) mp_clear (&t);
-    return res;
   }
 
   /* shift by as many digits in the bit count */
@@ -68,18 +74,17 @@ int mp_div_2d (mp_int * a, int b, mp_int * c, mp_int * d)
     /* shift for lsb */
     shift = DIGIT_BIT - D;
 
-    /* alias */
-    tmpc = c->dp + (c->used - 1);
+    /* Start one past the used digits; never form dp - 1 for zero. */
+    tmpc = c->dp + c->used;
 
     /* carry */
     r = 0;
     for (x = c->used - 1; x >= 0; x--) {
       /* get the lower  bits of this word in a temp */
-      rr = *tmpc & mask;
+      rr = *--tmpc & mask;
 
       /* shift the current word and mix in the carry bits from the previous word */
       *tmpc = (*tmpc >> D) | (r << shift);
-      --tmpc;
 
       /* set the carry to the carry bits of the current word found above */
       r = rr;

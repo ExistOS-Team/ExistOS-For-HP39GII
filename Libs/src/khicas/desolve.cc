@@ -38,6 +38,9 @@ using namespace std;
 #include "lin.h"
 #include "intgab.h"
 #include "giacintl.h"
+#ifdef HP39
+#include "CalcDefaultEpsilon.h"
+#endif
 #if defined GIAC_HAS_STO_38 || defined NSPIRE || defined NSPIRE_NEWLIB || defined FXCG || defined GIAC_GGB || defined USE_GMP_REPLACEMENTS || defined KHICAS
 #else
 #include "signalprocessing.h"
@@ -78,6 +81,161 @@ namespace giac {
     return t;
   }
 
+#if defined(HP39) && defined(__GNUC__)
+#include "hp39_laplace_words.h"
+  namespace hp39_lap {
+    static bool plain_name(const gen &x,GIAC_CONTEXT) {
+      if (x.type!=_IDNT || x.subtype) return false;
+      const char *s=x._IDNTptr->id_name;
+      return s && *s && *s!=' ' && __builtin_strcmp(s,"assumptions") &&
+        contextptr->tabptr->find(s)==contextptr->tabptr->end();
+    }
+    static inline bool stop() { return ctrl_c || interrupted || kbd_interrupted; }
+    static bool integer(const gen &x) {
+      return x.type==_INT_ && !x.subtype && x.val>=-2147483647;
+    }
+    static bool constant(const gen &g,Ratio &a) {
+      if (integer(g)) { a=Ratio{g.val,1}; return true; }
+      if (g.type!=_FRAC || g.subtype || !integer(g._FRACptr->num) ||
+          !integer(g._FRACptr->den) || g._FRACptr->den.val<=0) return false;
+      a=Ratio{g._FRACptr->num.val,g._FRACptr->den.val};
+      return true;
+    }
+    static bool binary(const gen &g) {
+      return g.type==_VECT && g.subtype==_SEQ__VECT && g._VECTptr->size()==2;
+    }
+    struct Reader {
+      const gen &x;
+      Term t;
+      unsigned budget;
+      bool variable(const gen &g) const { return g.type==_IDNT && !g.subtype && g==x; }
+      static bool multiply(Ratio &a,const Ratio &b) {
+        return narrow(Wide(a.num)*b.num,a.num) && narrow(Wide(a.den)*b.den,a.den);
+      }
+      static bool invert(Ratio &a) {
+        if (!a.num) return false;
+        const int num=a.num;
+        a.num=num<0?-a.den:a.den;
+        a.den=num<0?-num:num;
+        return true;
+      }
+      bool linear(const gen &g,Ratio &a,bool &seen,unsigned depth) {
+        if (!depth || !budget || stop()) return false;
+        --budget;
+        if (variable(g)) {
+          if (seen) return false;
+          seen=true;
+          return true;
+        }
+        Ratio b;
+        if (constant(g,b)) return multiply(a,b);
+        if (g.type!=_SYMB) return false;
+        const gen &f=g._SYMBptr->feuille;
+        const unary_function_ptr &op=g._SYMBptr->sommet;
+        if (op==at_neg) {
+          a.num=-a.num;
+          return linear(f,a,seen,depth-1);
+        }
+        if (op==at_inv) return constant(f,b) && invert(b) && multiply(a,b);
+        if (op!=at_prod || f.type!=_VECT || f.subtype!=_SEQ__VECT || f._VECTptr->size()<2)
+          return false;
+        for (const auto &v:*f._VECTptr)
+          if (!linear(v,a,seen,depth-1)) return false;
+        return true;
+      }
+      bool slope(const gen &g,Ratio &a) {
+        bool seen=false;
+        a=Ratio{1,1};
+        return linear(g,a,seen,6) && seen && a.num!=0;
+      }
+      bool exponential(const gen &f,int sign) {
+        Ratio a;
+        if (!slope(f,a)) return false;
+        const Wide value=Wide(a.num)*t.shift.den*sign+Wide(t.shift.num)*a.den;
+        return narrow(value,t.shift.num) && narrow(Wide(a.den)*t.shift.den,t.shift.den);
+      }
+      bool read(const gen &g,unsigned depth) {
+        if (!depth || !budget || stop()) return false;
+        --budget;
+        if (variable(g)) return ++t.power<=max_order;
+        Ratio a;
+        if (constant(g,a)) return multiply(t.scale,a);
+        if (g.type!=_SYMB) return false;
+        const gen &f=g._SYMBptr->feuille;
+        const unary_function_ptr &op=g._SYMBptr->sommet;
+        if (op==at_neg) { t.scale.num=-t.scale.num; return read(f,depth-1); }
+        if (op==at_exp) return exponential(f,1);
+        if (op==at_inv) {
+          if (constant(f,a)) return invert(a) && multiply(t.scale,a);
+          return f.is_symb_of_sommet(at_exp) && exponential(f._SYMBptr->feuille,-1);
+        }
+        if (op==at_sin || op==at_cos) {
+          if (t.kind!=plain || !slope(f,t.freq)) return false;
+          t.kind=op==at_sin?sine:cosine;
+          return true;
+        }
+        if (op==at_pow && binary(f) && variable(f._VECTptr->front())) {
+          const gen &e=f._VECTptr->back();
+          if (!integer(e) || e.val<=0 || e.val>max_order-t.power) return false;
+          t.power+=e.val;
+          return true;
+        }
+        if (op!=at_prod || f.type!=_VECT || f.subtype!=_SEQ__VECT || f._VECTptr->size()<2) return false;
+        for (const auto &v:*f._VECTptr) if (!read(v,depth-1)) return false;
+        return true;
+      }
+    };
+    static gen emit(const gen &s,const int *a,int n) {
+      vecteur v;
+      for (int i=n;i>=0;--i) {
+        if (!a[i]) continue;
+        if (!i) { v.push_back(a[i]); continue; }
+        gen term=i==1?s:gen(symb_pow(s,i));
+        if (a[i]!=1) term=gen(a[i])*term;
+        v.push_back(term);
+      }
+      if (v.empty()) return zero;
+      return v.size()==1?v.front():gen(symbolic(at_plus,gen(v,_SEQ__VECT)));
+    }
+    static __attribute__((noinline)) bool transform(
+        const gen &g,const gen &x,const gen &s,const gen &t,gen &out,GIAC_CONTEXT) {
+      if (!contextptr || contextptr->previous || contextptr->globalcontextptr!=contextptr ||
+          !contextptr->tabptr || stop() ||
+          (contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()) ||
+          approx_mode(contextptr) || complex_mode(contextptr) || complex_variables(contextptr) ||
+          auto_assume(contextptr) || step_infolevel(contextptr) || debug_infolevel ||
+          calc_mode(contextptr) || xcas_mode(contextptr) || rpn_mode(contextptr) ||
+          python_compat(contextptr) || keep_algext(contextptr) || !convert_rootof(contextptr) ||
+          !hpDefaultEpsilon(contextptr) || autosimplify(contextptr)!="regroup" ||
+          !angle_radian(contextptr) || !plain_name(x,contextptr) || !plain_name(s,contextptr) ||
+          !tab16 || !tab24 || !tab32 || freeslotmem()<20u*1024u) return false;
+      Reader r={x,{{1,1},{0,1},{0,1},0,plain},30};
+      Result res;
+      if (!r.read(g,8) || !res.compute(r.t) || stop()) return false;
+      // Retain Giac's convergence-assumption and cleanup lifecycle, same-name
+      // substitution and rational normal form, but skip the general integrator.
+      if (!assume_t_in_ab(t,plus_inf,plus_inf,true,true,contextptr)) {
+        out=gensizeerr(contextptr);
+        return true;
+      }
+      gen num=emit(t,res.N,r.t.power+1);
+      gen den=emit(t,res.D,2);
+      if (r.t.power) den=pow(den,r.t.power+1);
+      if (res.scalar!=1) den=gen(res.scalar)*den;
+      out=rdiv(num,den,contextptr);
+      purgenoassume(t,contextptr);
+      if (s==x) out=subst(out,t,x,false,contextptr);
+      out=ratnormal(out,contextptr);
+      // With auto_assume off, _integrate normally records the empty
+      // auto-assumption list. It is visible both in Calc and on reopening.
+      // Publish that same normal-result state only after the stop checks.
+      if (!stop() && !is_undef(out))
+        sto(vecteur(),identificateur("assumptions"),contextptr);
+      return true;
+    }
+  }
+#endif
+
   gen laplace(const gen & f0,const gen & x,const gen & s,GIAC_CONTEXT){
     if (x.type!=_IDNT)
       return gensizeerr(contextptr);
@@ -102,6 +260,13 @@ namespace giac {
       t=identificateur(" t");
 #endif
     }
+#if defined(HP39) && defined(__GNUC__)
+    if (hp39_lap::transform(f0,x,s,t,pt,contextptr)) return pt;
+    // The recognizer delegates on a stop as well as on a domain miss.
+    // A pending ON is not a reason to start the general integrator, which
+    // would install an empty assumptions entry even on an aborted request.
+    if (hp39_lap::stop()) return undef;
+#endif
     // check for negative powers of x in f
     gen f(f0);
     vecteur v(1,x);

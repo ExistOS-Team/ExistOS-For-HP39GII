@@ -231,10 +231,19 @@ namespace giac {
   // class for memory efficient indices
   //*****************************************
 
+#if defined(HP39) && defined(GIAC_NO_OPTIMIZATIONS)
+#include "hp39_degrees.h"
+#endif
   class ref_index_t {
   public:
     ref_count_t ref_count;
+#if defined(HP39) && defined(GIAC_NO_OPTIMIZATIONS)
+    hp39_degrees i;
+    static void * operator new(size_t);
+    static void operator delete(void *) noexcept;
+#else
     index_t i;
+#endif
     ref_index_t():ref_count(1) {}
     ref_index_t(int s):ref_count(1),i(s) {}
     ref_index_t(const index_t & I):ref_count(1),i(I) {}
@@ -281,6 +290,9 @@ namespace giac {
     }
     // copy
     const index_m & operator = (const index_m & other){
+#if defined(HP39) && defined(GIAC_NO_OPTIMIZATIONS)
+      if (riptr==other.riptr) return *this;
+#endif
       --riptr->ref_count;
       if (!riptr->ref_count)
 	delete riptr;

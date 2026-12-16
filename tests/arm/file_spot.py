@@ -1,0 +1,85 @@
+"""UI_Task / file listing: find from the cached snapshot, never execute
+a script or delete an entry. All service calls use the standard FAT model."""
+import argparse,hashlib
+from pathlib import Path
+from desktop_panel import Desktop,Volume,listing,KEYS
+
+def check(elf,capture=None):
+    KEYS.update(ALPHA=56,LOG=36,ABC=26,VARS=24,COMMA=48)
+    results={}
+    def route(name,entries,steps,selection,no_read=True):
+        disk=Volume({b'/':entries})
+        d=Desktop(elf,disk)
+        records={}
+        def tick(key,tag=None):
+            frame=d.verify(key)
+            if tag and capture:capture(name,tag,frame)
+            records[str(len(records))+':'+key]=hashlib.sha256(frame).hexdigest()
+            return frame
+        initial=tick('F2','listing')
+        calls=list(disk.calls)
+        names=d.rows()
+        assert len(names)==min(256,len(entries)),(name,len(names))
+        for key,position,tag in steps:
+            result=tick(key,tag)
+            if position is not None:assert d.num('fm_sel')==position,(name,key,position,d.num('fm_sel'))
+            if tag=='cancelled':assert result==initial
+            assert not disk.writes and not disk.dirs and not disk.handles
+        if selection is not None:
+            assert d.num('curPage')==1
+            assert d.num('fm_sel')==selection
+            assert d.rows()==names
+            assert not d.num('viewer_active')
+        if no_read:assert disk.calls==calls,(name,disk.calls)
+        tick('HOME')
+        assert not d.num('fm_entries') and not d.num('fm_path_buf') and not disk.writes
+        assert 0<d.stack<4096
+        print('PASS',name,len(records),'frames, selection',selection,'stack',d.stack,flush=True)
+        results[name]=records
+
+    route('numeric',listing(256),[
+        ('MATH',0,'all'),('COS LOG LP SIN',0,'letters'),('NUM 2 5 5',0,'digits'),
+        ('ENTER',255,'found'),('MATH',255,'last'),('LEFT UP RIGHT',255,None),
+        ('VIEWS',255,'restored'),('MATH F4 BS',255,'empty'),('ON',255,None)],255)
+    route('nomatch',listing(256),[
+        ('MATH',0,None),('3',0,'none'),('ENTER BS',0,'recovered'),
+        ('ALPHA 9 9 9',0,'empty2'),('ENTER F5',0,'unavailable'),('F6',0,'cancelled')],0)
+    route('cursors',listing(256),[
+        ('MATH RIGHT RIGHT DOWN',0,'ninth'),('UP',0,'eighth'),('F5',8,None),
+        ('MATH F4 NUM 2',8,'count2'),('F1 BS RIGHT RIGHT RIGHT',8,None),('F5',12,None)],12)
+    samples=[(b'a.py',100,False),(b'Model.PY',145,False),(b'99.PY.backup',250,False),
+             (b'plots.py',1,True),(b'Sets',1,True),(b'x.py',56,False)]
+    # Sorted: plots.py/, Sets/, 99.PY.backup, a.py, Model.PY, x.py.
+    route('scripts',samples,[
+        ('PLOT',0,'scripts'),('DOWN',0,'model'),('ENTER',4,'found'),
+        ('MATH F3 DOWN',4,'folders'),('ENTER',1,None),('MATH F2 1',1,'x'),
+        ('F5',5,None)],5)
+    route('long',[(b'A'*205+b'_Orbit.PY',4,False),(b'\x81\x90B.py',2,False)],[
+        ('PLOT',0,'escaped'),('NEG COMMA 9 MATH',0,'suffix'),('F5',0,None),
+        ('MATH '+'VARS '*22,0,'capped'),('F6',0,'cancelled')],0)
+    route('truncated',listing(260,'reverse'),[
+        ('MATH',0,'available'),('NUM 2 5 9',0,'hit'),('F5',255,'end')],255)
+    route('cancel',samples,[('PLOT DOWN MATH BS',0,None),('ON',0,'cancelled')],0)
+    route('home',samples,[('PLOT DOWN HOME',None,'home')],None)
+    route('blank',[],[('PLOT MATH',0,None)],0)
+    # Selecting an entry in the overlay must not execute/open it. A second
+    # Enter is independent. Check viewer/search memory lifetime both ways.
+    disk=Volume({b'/':[(b'A.txt',5,False),(b'Z.py',9,False)]},{b'/A.txt':b'hello'})
+    d=Desktop(elf,disk)
+    a=d.verify('F2')
+    before=list(disk.calls)
+    assert d.verify('MATH VARS ENTER')==a and before==disk.calls
+    viewer=d.verify('ENTER')
+    assert d.num('viewer_active') and not disk.writes
+    assert d.verify('VIEWS')==a
+    q=d.verify('PLOT')
+    assert q!=a and not d.num('viewer_active')
+    assert d.verify('F6')==a and d.verify('ENTER')==viewer
+    d.verify('F6 HOME')
+    assert not disk.writes and not d.num('fm_entries')
+    results['viewer']=[hashlib.sha256(x).hexdigest()for x in (a,viewer,q)]
+    return results
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('elf',type=Path)
+    check(p.parse_args().elf)

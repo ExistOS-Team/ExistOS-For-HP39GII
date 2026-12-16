@@ -1115,6 +1115,13 @@ namespace giac {
 	}
 	int ieo=is_even_odd(g,x,contextptr);
 	if (ieo==2){
+#ifdef HP39
+          // A rational tail ~ c/x is not integrable even if g tends to 0.
+          if (rational && (!singu.empty() || !is_zero(limit(x*g,*x._IDNTptr,b,-1,contextptr)))){
+            res=undef;
+            return true;
+          }
+#endif
 	  res=0;
 	  return true;
 	}
@@ -1297,11 +1304,24 @@ namespace giac {
       return true;
     }
     if (eo==2){
-#if 0 // set to 1 if you want to check for singularities before returning 0
-      vecteur sp=find_singularities(g,*x._IDNTptr,false,contextptr);
-      for (int i=0;i<sp.size();++i){
-	if (is_greater(sp[i],a,contextptr) && is_greater(b,sp[i],contextptr))
-	  return false;
+#ifdef HP39
+      // Odd symmetry alone proves only a principal value at a pole.
+      // Defer rational denominators and plain tan to one-sided limits.
+      // A blanket ban on nested inv would also lose the exact cancellation
+      // of removable zeros such as sin(x)^3/x^2.
+      if ((rational && has_op(g0,*at_inv)) || g0.is_symb_of_sommet(at_tan))
+        return false;
+      if (!rational && has_op(g0,*at_inv)){
+        const gen center=(a+b)/2;
+        // Do not cancel a simple (or stronger) pole at the midpoint.
+        // An undetermined or oscillating limit is not a pole certificate:
+        // cos(1/x)/x, for instance, is conditionally integrable.
+        const gen lead=limit((x-center)*g0,*x._IDNTptr,center,1,contextptr);
+        if (lead==plus_inf || lead==minus_inf ||
+            ((lead.type==_INT_ || lead.type==_ZINT || lead.type==_FRAC) && !is_zero(lead))){
+          res=undef;
+          return true;
+        }
       }
 #endif
       res=0;

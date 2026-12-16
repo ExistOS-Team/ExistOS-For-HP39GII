@@ -317,6 +317,16 @@ struct InputLine {
     char text[HP39_MPY_INPUT_MAX+1];
     unsigned char len, cursor, alpha;
     const char *notice;
+    // Small snapshot, never a second copy of the user's reply. A single
+    // accepted edit is either motion or one insertion/deletion/clear.
+    static_assert(HP39_MPY_INPUT_MAX==64,"Update the prompt status limit");
+    unsigned char oldLen, oldCursor, oldAlpha;
+    bool oldShift, oldNotice;
+
+    void snapshot(bool shift,bool single) {
+        oldLen=single ? len : 255;
+        oldCursor=cursor; oldAlpha=alpha; oldShift=shift; oldNotice=notice;
+    }
 
     static char number(int k) {
         switch (k) {
@@ -373,12 +383,23 @@ struct App {
     int bytes;
     Page page, previous;
     int leave;
-    bool direct, shift, redraw, scrollOnly;
-    bool asking, shown, inputOnly, traceOnly, draftRow;
+    bool direct, shift, redraw;
+    enum { RowsDirty=1, NavDirty=2 };
+    uint8_t navDamage;
+    bool asking, shown, inputOnly, traceOnly, timerOnly;
+    unsigned char draftPaint;
+    uint8_t promptKeys;
+    uint8_t replyKeys;
     Scratch *draft;
+    // Data is visible only after the VM worker has finished. Use the
+    // foreground text bytes (not Job::reply) for a short-lived fit cache;
+    // every subsequent prompt first reinitializes the entire input line.
     InputLine input;
+    static_assert(sizeof(InputLine::text)>sizeof(calc_stats::ResidualMap),
+                  "Room for the fit model without using the final NUL byte");
     const char *notice;
     uint32_t lastTick;
+    uint32_t shownSec;
 
     void scan() {
         // The root catalog is intentionally bounded; Files also handles
@@ -505,10 +526,32 @@ struct App {
         draft->~Scratch();
         free(draft); draft=nullptr;
     }
+    // Keep the decision local to the RAM draft. ENTER is not a choice.
+    enum { HeldF5=1, HeldF6=2, HeldOn=4, Returning=8 };
+    bool staleChoice(uint32_t k,bool down) {
+        if (promptKeys==Returning) return true;
+        const uint8_t bit=k==KEY_F5 ? HeldF5 : k==KEY_F6 ? HeldF6 : k==KEY_ON ? HeldOn : 0;
+        if (!down) promptKeys&=~bit;
+        return (promptKeys&bit)!=0;
+    }
+    void afterPaint() {
+        const bool opening=draft && draft->pending!=Scratch::None && !draft->armed && !job.task;
+        if (!opening && promptKeys!=Returning) return;
+        // The full question (or page we returned to) has passed endFrame.
+        // Discard its in-flight FIFO tail. Only keys held across this
+        // boundary require their own release; no timed lockout.
+        while (ll_vm_pop_key()!=~0U) {}
+        promptKeys=0;
+        if (ll_vm_is_key_down(KEY_F5)) promptKeys|=HeldF5;
+        if (ll_vm_is_key_down(KEY_F6)) promptKeys|=HeldF6;
+        if (ll_vm_is_key_down(KEY_ON)) promptKeys|=HeldOn;
+        if (opening) draft->armed=true;
+    }
     void confirm(int k) {
         if (job.task || !draft->armed) return;
         if (k!=KEY_F5 && k!=KEY_F6 && k!=KEY_ON) return;
         const int action=draft->pending;
+        promptKeys=Returning; // do not send the rest of this burst to the restored page
         draft->pending=Scratch::None;
         refresh();
         if (k!=KEY_F5) return;
@@ -522,7 +565,7 @@ struct App {
             if (draft->dirty) draft->ask(Scratch::Drop);
             else closeDraft();
         } else if (action==Scratch::Execute) run();
-        else if (action==Scratch::Row && single) draftRow=true;
+        else if (single) draftPaint=action;
     }
 
     void run() {
@@ -548,7 +591,9 @@ struct App {
     }
     void refresh() {
         redraw=true;
-        draftRow=traceOnly=scrollOnly=inputOnly=false;
+        draftPaint=Scratch::Repaint;
+        traceOnly=inputOnly=timerOnly=false;
+        navDamage=0;
     }
     void scroll(int k,int diff) {
         int last=(page==Result ? job.out.used() : lineCount)-Rows;
@@ -557,7 +602,10 @@ struct App {
         if (next<0) next=0;
         if (next>last) next=last;
         if (next==top) return;
-        if (!redraw) { oldTop=top; scrollOnly=true; }
+        if ((!redraw || navDamage) && !(navDamage&RowsDirty)) {
+            oldTop=top;
+            navDamage|=RowsDirty;
+        }
         top=next;
         redraw=true;
     }
@@ -572,25 +620,33 @@ struct App {
             return;
         }
         if (asking && k!=KEY_HOME && k!=KEY_APPS && k!=KEY_ON && k!=KEY_F6) {
-            if (!shown) return; // a queued Run/ENTER must not answer a new prompt
             if (k==KEY_ENTER || k==KEY_F5 || (k==KEY_F4 && !input.len)) {
+                if (!shown || (replyKeys&replyBit(k))) return;
                 asking=false;
                 job.respond(input.text,k==KEY_F4 ? -1 : input.len);
                 refresh();
             } else {
+                input.snapshot(sh,!redraw);
                 if (k==KEY_SHIFT) shift=!sh;
                 else input.edit(k,sh);
                 if (!redraw) inputOnly=redraw=true;
             }
             return;
         }
-        if (page==Data && job.data->page==STAT_GRAPH &&
-            stats_view::move(k,job.data->report.n,job.data->point)) {
+        if (page==Data && stats_view::move(k,job.data->report,job.data->page,
+                                           job.data->point,job.data->trace)) {
             if (!redraw) { traceOnly=job.data->trace.valid; redraw=true; }
             return;
         }
+        // A Shift edge may arrive together with a page movement. Even at
+        // the first/last row, consume Shift and restore the actual F1 label.
+        if ((page==Library || page==Source || page==Result) && (sh || k==KEY_SHIFT)) {
+            if (!redraw || navDamage) { navDamage|=NavDirty; redraw=true; }
+            if (k==KEY_SHIFT) { shift=!sh; return; }
+        }
         const int step=page==Library ? MenuRows : Rows;
-        const int diff=k==KEY_UP ? -1 : k==KEY_DOWN ? 1 :
+        const int stride=sh ? step : 1;
+        const int diff=k==KEY_UP ? -stride : k==KEY_DOWN ? stride :
                        k==KEY_LEFT ? -step : k==KEY_RIGHT ? step : 0;
         if ((page==Source || page==Result) && (diff || k==KEY_F2 || k==KEY_F3)) {
             scroll(k,diff);
@@ -598,13 +654,18 @@ struct App {
         }
         const bool single=!redraw;
         refresh();
-        if (k==KEY_SHIFT) { shift=!sh; return; }
+        if (k==KEY_SHIFT) {
+            shift=!sh;
+            if (single && page==Editor) draftPaint=Scratch::Row;
+            return;
+        }
         if (k==KEY_HOME) { quit(PY_HOME); return; }
         if (k==KEY_APPS) { quit(PY_CALC); return; }
         if (k==KEY_ON && sh) { quit(PY_SHUTDOWN); return; }
         if (page==Editor) { editKey(k,sh,single); return; }
         if ((page==Library || page==Source) &&
-            (k==KEY_SYMB || (k==KEY_F1 && (sh || (page==Source && errorRow<0))))) {
+            (k==KEY_SYMB || (page==Source && k==KEY_ENTER) ||
+             (k==KEY_F1 && (sh || (page==Source && errorRow<0))))) {
             openDraft(page==Library);
             return;
         }
@@ -672,6 +733,38 @@ struct App {
         }
     }
 
+    enum { Send=1, SoftSend=2, Eof=4 };
+    static uint8_t replyBit(int k) {
+        return k==KEY_ENTER ? Send : k==KEY_F5 ? SoftSend : k==KEY_F4 ? Eof : 0;
+    }
+    void readKeys(uint32_t &held,uint32_t &next) {
+        uint32_t ev;
+        while (leave<0 && (ev=ll_vm_pop_key())!=~0U) {
+            uint32_t k=ev&0xffff;
+            if (promptKeys && staleChoice(k,ev>>16)) continue;
+            if (!(ev>>16)) {
+                if (held==k) held=~0U;
+                if (asking && replyKeys) replyKeys&=~replyBit(k);
+                continue;
+            }
+            SystemNotifyUserActivity();
+            key(k);
+            held=(k==KEY_UP || k==KEY_DOWN || k==KEY_LEFT || k==KEY_RIGHT) ? k : ~0U;
+            next=ll_get_time_ms()+280;
+        }
+    }
+    void armInput(uint32_t &held,uint32_t &next) {
+        // First full input() frame has passed endFrame. Keep edits and
+        // STOP, but no in-flight Send/EOF can answer this question.
+        readKeys(held,next);
+        if (!asking) return;
+        replyKeys=0;
+        if (ll_vm_is_key_down(KEY_ENTER)) replyKeys|=Send;
+        if (ll_vm_is_key_down(KEY_F5)) replyKeys|=SoftSend;
+        if (ll_vm_is_key_down(KEY_F4)) replyKeys|=Eof;
+        shown=true;
+    }
+
     void tick() {
         if (page!=Running) return;
         if (job.collect()) {
@@ -689,22 +782,41 @@ struct App {
                 refresh();
             }
         } else if (uint32_t(ll_get_time_ms()-lastTick)>=250U) {
-            refresh();
+            uint32_t secNow=(ll_get_time_ms()-job.start)/1000U;
             lastTick=ll_get_time_ms();
+            if (secNow!=shownSec) {
+                shownSec=secNow;
+                if (!redraw) { timerOnly=true; redraw=true; }
+            }
         }
     }
 
     static void keys(UI_Display *d,const char *a,const char *b,const char *c,
-                     const char *e,const char *f,const char *g) {
+                     const char *e,const char *f,const char *g,int active=-1,bool sh=false) {
         const char *labels[]={a,b,c,e,f,g};
-        d->draw_rect(0,112,256,15,-1,UI_COL_SURFACE);
-        d->draw_hline(0,255,112,UI_COL_BORDER);
-        for (int i=0; i<6; ++i) {
-            int x=i*256/6;
-            if (i) d->draw_vline(x,115,124,UI_COL_BORDER);
-            d->draw_text_centered(x,116,42,8,UI_COL_INK,-1,labels[i]);
+        UI_SoftBar::paint(d,labels,active,sh);
+    }
+    // Source Enter opens a RAM copy, never executes a file. In Result,
+    // even Shift+F1 locates the error first; only Source can edit it.
+    void navKeys(UI_Display *d) const {
+        if (page==Library) {
+            keys(d,shift ? "New" : "View","Files","Reload","Help","Run","Back",0,shift);
+        } else {
+            const bool more=(page==Result ? job.out.used() : lineCount)>Rows;
+            const bool data=page==Result && job.data;
+            const char *f1=errorRow>=0 ? (page==Source && shift ? "Edit" : "Locate") :
+                           draft && job.status==1 && job.errorLine ? "Fix" :
+                           page==Result && !draft ? "Source" : (src || draft) ? "Edit" : "";
+            keys(d,f1,more ? "Top" : "",more ? "End" : "",data ? "Data" : "Help",
+                 (src || draft) ? (page==Result ? "Again" : "Run") : "", "Back",
+                 -1,shift && page==Source && errorRow>=0);
         }
     }
+    void navShift(UI_Display *d) const {
+        d->draw_rect(77,3,12,8,-1,UI_COL_INK);
+        if (shift) d->draw_text_raw(77,3,8,UI_COL_WHITE,-1,"SH");
+    }
+
     // Reuse only rows of the same immutable source/output. Help, VM state,
     // force-refresh and file changes invalidate the whole frame. The thumb
     // travels with a scanline copy and must be explicitly cleared afterwards.
@@ -733,84 +845,211 @@ struct App {
         }
         if (total>Rows) d->draw_scrollbar(250,27,83,total,Rows,top);
     }
-    void drawInput(UI_Display *d) {
-        const int start=input.cursor>37 ? input.cursor-37 : 0;
-        char buf[Cols+1];
-        d->draw_rect(0,78,256,34,-1,UI_COL_WHITE);
-        d->draw_round_rect(6,78,244,16,UI_COL_INK,UI_COL_WHITE);
-        if (start) d->draw_text_raw(0,82,8,UI_COL_INK,-1,"<");
-        if (input.len>start+38) d->draw_text_raw(250,82,8,UI_COL_INK,-1,">");
-        snprintf(buf,sizeof(buf),"%.38s",input.text+start);
-        d->draw_text_raw(12,82,8,UI_COL_INK,-1,buf);
-        d->draw_vline(11+(input.cursor-start)*6,81,90,UI_COL_INK);
-        snprintf(buf,sizeof(buf),"%s%s  %u/%u  Arrows: edit  SH+BS: clear",
-                 shift ? "S " : "",input.alpha==1 ? "ABC" : input.alpha ? "abc" : "123",
-                 unsigned(input.len),HP39_MPY_INPUT_MAX);
-        d->draw_text_raw(5,99,8,UI_COL_MUTED,-1,input.notice ? input.notice : buf);
+    void drawInput(UI_Display *d,bool partial=false) {
+        const auto &a=input;
+        const int start=a.cursor>37 ? a.cursor-37 : 0;
+        const int stop=a.len>start+38 ? start+38 : a.len;
+        const int oldStart=a.oldCursor>37 ? a.oldCursor-37 : 0;
+        // A batch or a viewport/arrow change invalidates the field shape.
+        partial=partial && a.oldLen!=255 && start==oldStart &&
+                ((a.oldLen>start+38)==(a.len>start+38));
+        const bool changed=a.len!=a.oldLen;
+        if (!partial || changed || a.oldCursor!=a.cursor) {
+            int first=start;
+            if (!partial) {
+                d->draw_rect(0,78,256,34,-1,UI_COL_WHITE);
+                d->draw_round_rect(6,78,244,16,UI_COL_INK,UI_COL_WHITE);
+                if (start) d->draw_text_raw(0,82,8,UI_COL_INK,-1,"<");
+                if (a.len>stop) d->draw_text_raw(250,82,8,UI_COL_INK,-1,">");
+            } else {
+                // The ten-pixel caret overlaps the final column of the
+                // previous eight-pixel glyph. Restore it, not the border.
+                d->draw_vline(11+(a.oldCursor-start)*6,81,90,UI_COL_WHITE);
+                first=changed && a.cursor<a.oldCursor ? a.cursor : a.oldCursor;
+                if (first>start) --first;
+                const int to=a.oldLen>start+38 ? start+38 : a.oldLen;
+                const int end=changed ? (to>stop ? to : stop) : a.oldCursor;
+                if (end>first) d->draw_rect(12+6*(first-start),82,6*(end-first),8,-1,UI_COL_WHITE);
+            }
+            const int end=partial && !changed ? a.oldCursor : stop;
+            if (end>first) {
+                char buf[39];
+                memcpy(buf,a.text+first,end-first);
+                buf[end-first]=0;
+                d->draw_text_raw(12+6*(first-start),82,8,UI_COL_INK,-1,buf);
+            }
+            d->draw_vline(11+(a.cursor-start)*6,81,90,UI_COL_INK);
+        }
+        const bool same=partial && a.oldShift==shift && a.oldAlpha==a.alpha &&
+                        !a.oldNotice && !a.notice;
+        if (same && !changed) return;
+        Caption c;
+        if (partial) { d->endFrame(); d->beginFrame(); }
+        if (same && ((a.oldLen<10)==(a.len<10))) {
+            // The digit count did not change; preserve the usage hint.
+            c.count(a.len);
+            const int x=5+6*(shift ? 7 : 5);
+            d->draw_rect(x,99,6*c.len,8,-1,UI_COL_WHITE);
+            d->draw_text_raw(x,99,8,UI_COL_MUTED,-1,c.text);
+            return;
+        }
+        if (a.notice) c.add(a.notice);
+        else {
+            if (shift) c.add("S ");
+            c.add(a.alpha==1 ? "ABC" : a.alpha ? "abc" : "123");
+            c.add("  "); c.count(a.len);
+            c.add("/64  Arrows: edit  SH+BS: clear");
+        }
+        if (partial) d->draw_rect(5,99,246,8,-1,UI_COL_WHITE);
+        d->draw_text_raw(5,99,8,UI_COL_MUTED,-1,c.text);
     }
 
+    static void numberCell(UI_Display *d,int y,int line,bool active) {
+        Caption value;value.count(unsigned(line));
+        const int fg=active ? UI_COL_WHITE : UI_COL_TEXT;
+        d->draw_rect(0,y,28,8,-1,active ? UI_COL_INK : UI_COL_ALT_ROW);
+        d->draw_text_raw(26-6*value.len,y,8,fg,-1,value.text);
+    }
+    void drawLineMap(UI_Display *d) const {
+        const Scratch &a=*draft;
+        const int n=a.lineCount(),want=a.target();
+        Caption mode;
+        mode.add("Go to line ");mode.count(unsigned(want));
+        mode.add(" / ");mode.count(unsigned(n));
+        d->draw_text_raw(5,17,8,UI_COL_INK,-1,mode.text);
+        d->draw_text_raw(177,17,8,UI_COL_MUTED,-1,"L/R: 10 rows");
+        int top=want-3;
+        if (top>n-6) top=n-6;
+        if (top<1) top=1;
+        int p=0;
+        for (int i=1;i<top;++i) p=a.end(p)+1;
+        for (int k=0;k<7 && p<=a.len;++k) {
+            const int stop=a.end(p),y=28+k*10;
+            const bool selected=top+k==want;
+            const int count=stop-p<36?stop-p:36;
+            char row[37];memcpy(row,a.text+p,count);row[count]=0;
+            numberCell(d,y,top+k,selected);
+            if (selected) d->draw_rect(29,y-1,227,10,-1,UI_COL_INK);
+            d->draw_text_raw(33,y,8,selected ? UI_COL_WHITE : UI_COL_INK,-1,row);
+            if (count<stop-p) d->draw_text_raw(249,y,8,selected ? UI_COL_WHITE : UI_COL_MUTED,-1,">");
+            p=stop+1;
+        }
+        d->draw_text_raw(5,101,8,UI_COL_TEXT,-1,a.warn ? a.warn :
+                want<1 || want>n ? "Outside draft. BS to edit." : "Digits: line   Enter: go   ON: cancel");
+        keys(d,"Top","End","","","Go","Back",4);
+    }
+    void drawStarters(UI_Display *d) const {
+        const Scratch &a=*draft;
+        d->draw_text_raw(5,17,8,UI_COL_INK,-1,"Python starters");
+        d->draw_text_raw(166,17,8,UI_COL_MUTED,-1,"Review, then F5");
+        for (int i=0;i<lens::Examples;++i) {
+            const int y=28+i*14;
+            const bool selected=i==a.choice;
+            char digit[2]={char('1'+i),0};
+            d->draw_rect(4,y,248,13,-1,selected ? UI_COL_INK : UI_COL_ALT_ROW);
+            d->draw_text_raw(10,y+2,8,selected ? UI_COL_WHITE : UI_COL_MUTED,-1,digit);
+            d->draw_text_raw(30,y+2,8,selected ? UI_COL_WHITE : UI_COL_INK,-1,lens::sample(i).title);
+        }
+        d->draw_text_raw(6,101,8,UI_COL_TEXT,-1,a.warn?a.warn:a.len ?
+                         "Requires an empty RAM draft" : lens::sample(a.choice).aim);
+        keys(d,"","","","",a.len?"":"Insert","Back");
+    }
+    // Coordinates refer to the last completed paint. Reconstruct both
+    // marked glyphs before moving scanlines or patching individual bytes.
+    static void tintCell(UI_Display *d,uint16_t code,bool show) {
+        if (!code) return;
+        const int x=lens::Origin+6*lens::column(code),y=17+8*lens::row(code);
+        const char token[]={lens::glyph(code),0};
+        d->draw_rect(x,y,6,8,-1,show?UI_COL_INK:UI_COL_WHITE);
+        d->draw_text_raw(x,y,8,show?UI_COL_WHITE:UI_COL_INK,-1,token);
+    }
+    static uint16_t mark(const Scratch &a,int index,int begin,int end,int active) {
+        int row=active;
+        if (index<begin) {
+            do {
+                if (!row || !begin) return 0;
+                --row;begin=a.start(begin-1);
+            } while (index<begin);
+        } else if (index>=end) {
+            do {
+                if (row+1>=Scratch::Height || end==a.len) return 0;
+                ++row;begin=end+1;end=a.end(begin);
+            } while (index>=end);
+        }
+        return lens::cell(row,index-begin-(row==active?a.left:0),lens::symbol(a.text[index]));
+    }
     void draftLine(UI_Display *d,int index,int start,int stop,int left,int cursor,bool partial=false) {
         const int y=17+8*index;
+        const bool numbered=draft->numbered;
+        const int x=numbered ? int(lens::Origin) : 8;
+        const int limit=draft->width();
+        if (numbered && !partial) numberCell(d,y,draft->top+index+1,cursor>=0);
         char row[Scratch::Width+1];
         const int n=stop-start-left;
-        const int take=n>Scratch::Width ? Scratch::Width : n;
+        const int take=n>limit ? limit : n;
         memcpy(row,draft->text+start+left,take);
         row[take]=0;
         const int arrows=(left>0) | ((take<n)<<1);
         auto &a=*draft;
         bool ready=false;
         if (partial && a.oldArrows==arrows) {
+            if (cursor-left==a.oldCaret && !strcmp(row,a.oldText)) return;
             // The old caret falls in the last column of its preceding
             // glyph, or in the white left margin. Reconstruct that cell
             // even when its character is unchanged.
             if (a.oldCaret) a.oldText[a.oldCaret-1]=1;
-            else d->draw_vline(7,y,y+7,UI_COL_WHITE);
-            ready=d->updateLabel8(8,y,a.oldText,row);
+            else d->draw_vline(x-1,y,y+7,UI_COL_WHITE);
+            ready=d->updateLabel8(x,y,a.oldText,row);
         }
         if (!ready) {
-            if (partial) d->draw_rect(0,y,256,8,-1,UI_COL_WHITE);
-            d->draw_text_raw(8,y,8,UI_COL_INK,-1,row);
-            if (left) d->draw_text_raw(0,y,8,UI_COL_MUTED,-1,"<");
+            if (partial) d->draw_rect(numbered?28:0,y,numbered?228:256,8,-1,UI_COL_WHITE);
+            d->draw_text_raw(x,y,8,UI_COL_INK,-1,row);
+            if (left) d->draw_text_raw(x-8,y,8,UI_COL_MUTED,-1,"<");
             if (take<n) d->draw_text_raw(249,y,8,UI_COL_MUTED,-1,">");
         }
         if (cursor>=0) {
             a.oldCaret=cursor-left;
             a.oldArrows=arrows;
             memcpy(a.oldText,row,take+1);
-            d->draw_vline(7+6*a.oldCaret,y,y+7,UI_COL_BLACK);
+            d->draw_vline(x-1+6*a.oldCaret,y,y+7,UI_COL_BLACK);
         }
     }
 
     void drawDraft(UI_Display *d) {
         Scratch &a=*draft;
         const bool confirm=a.pending!=Scratch::None;
-        const bool partial=draftRow && !a.palette && !confirm;
-        draftRow=false;
+        const bool partial=draftPaint!=Scratch::Repaint && !a.palette && !confirm;
+        const int delta=(draftPaint==Scratch::Later)-(draftPaint==Scratch::Earlier);
+        draftPaint=Scratch::Repaint;
         if (!partial) {
             d->clear();
             d->draw_rect(0,0,256,14,-1,UI_COL_INK);
-            d->draw_text_raw(5,3,8,UI_COL_WHITE,-1,"Python  /  RAM only");
-            d->draw_text_raw(177,3,8,UI_COL_WHITE,-1,"VIEWS: help");
+            d->draw_text_raw(5,3,8,UI_COL_WHITE,-1,a.numbered?"Py  /  RAM only":"Python  /  RAM only");
+            if (a.numbered) d->draw_text_raw(113,3,8,UI_COL_WHITE,-1,"SH NUM: go   PLOT: pair");
+            else d->draw_text_raw(177,3,8,UI_COL_WHITE,-1,"VIEWS: help");
         }
         if (confirm) {
             const bool wipe=a.pending==Scratch::Clear;
             d->draw_text_centered(0,39,256,12,UI_COL_INK,-1,
                                   wipe ? "Clear the editor?" : "Discard your RAM edits?");
             d->draw_text_centered(0,60,256,8,UI_COL_TEXT,-1,"This never writes to disk.");
-            keys(d,"","","","",wipe ? "Clear" : "Drop","Keep");
-            a.armed=true;
+            keys(d,"","","","",wipe ? "Clear" : "Drop","Keep",5);
             return;
         }
+        if (a.palette==4) {drawLineMap(d);return;}
+        if (a.palette==5) {drawStarters(d);return;}
         if (a.palette==3) {
             const char *help[]={"F1 / ALPHA: abc, ABC, numbers",
                 "F2: space   SH+F2: four spaces",
-                "F3: symbols   F4: code templates",
-                "VARS: =    X: x   x^y: **   SH+x^y: ^",
-                "ENTER: new line  (: adds four spaces)",
+                "F3: symbols  F4: code  SH+F4: starters",
+                "VARS: =   X: x   x^y: **   SH+x^y: ^",
+                "ENTER: newline, indent after colon",
                 "SH+arrows: line / file ends",
+                "NUM: line numbers    SH+NUM: go to",
+                "PLOT: jump to matching bracket",
                 "SH+BS: clear   F5: run   F6: back",
                 "No saving. Power-off drops the draft."};
-            for (int i=0;i<8;++i) d->draw_text_raw(7,18+11*i,8,UI_COL_TEXT,-1,help[i]);
+            for (int i=0;i<10;++i) d->draw_text_raw(7,18+9*i,8,UI_COL_TEXT,-1,help[i]);
             keys(d,"","","","","","Back");
             return;
         }
@@ -827,38 +1066,70 @@ struct App {
             }
             d->draw_text_raw(6,100,8,UI_COL_MUTED,-1,
                 a.palette==1 ? "ENTER: insert symbol" : Scratch::snippet(a.choice).code);
-            keys(d,"","","Sym","Code","Insert","Back");
+            keys(d,"","","Sym","Code","Insert","Back",4);
             return;
         }
-        const int line=a.line();
-        const int col=a.scroll(line);
+        // Only a single event after a clean paint takes this path. Merged
+        // FIFO edits, prompts, help, newlines and force-refresh repaint.
+        const bool erased=partial && (a.firstTint || a.lastTint);
+        if (erased) {tintCell(d,a.firstTint,false);tintCell(d,a.lastTint,false);}
+        a.firstTint=a.lastTint=0;
+        const bool same=partial && !delta;
+        const int line=partial ? int(a.oldLine)+delta : a.line();
+        const int begin=same ? int(a.oldStart) : a.start(a.pos);
+        const int stop=same ? a.len-a.oldTrail : a.end(a.pos);
+        const int top=a.top;
+        const int col=a.scroll(line,begin,stop);
         const int active=line-a.top;
-        if (partial) {
-            // Row keys never change the line count or vertical viewport.
-            // scroll() already determined the row start; reuse it when
-            // changing a single line, including horizontally scrolled text.
-            draftLine(d,active,a.pos-col,a.end(a.pos),a.left,col,true);
-            d->endFrame(); d->beginFrame();
+        const int slide=a.top-top;
+        if (same) {
+            draftLine(d,active,begin,stop,a.left,col,true);
+        } else if (partial && (!slide ||
+                   d->moveScanlines(17+(slide>0 ? 8 : 0),17+(slide<0 ? 8 : 0),
+                                    (Scratch::Height-1)*8))) {
+            // The active line changes by exactly one. The previous caret
+            // row remains on screen but must lose its horizontal scroll.
+            const int prev=int(a.oldLine)-a.top;
+            d->draw_rect(0,17+8*(prev<active ? prev : active),256,16,-1,UI_COL_WHITE);
+            draftLine(d,prev,a.oldStart,a.len-a.oldTrail,0,-1);
+            draftLine(d,active,begin,stop,a.left,col);
         } else {
-            int at=0;
-            for (int j=0;j<a.top;++j) at=a.end(at)+1;
+            if (partial) d->draw_rect(0,17,256,Scratch::Height*8,-1,UI_COL_WHITE);
+            int at=begin;
+            for (int j=0;j<active;++j) at=a.start(at-1);
             for (int j=0;j<Scratch::Height && at<=a.len;++j) {
-                const int end=a.end(at);
+                const int end=j==active ? stop : a.end(at);
                 draftLine(d,j,at,end,j==active ? a.left : 0,j==active ? col : -1);
                 at=end+1;
             }
         }
-        char pos[sizeof(a.oldStatus)];
-        if (a.warn) snprintf(pos,sizeof(pos),"%s",a.warn);
-        else snprintf(pos,sizeof(pos),"%s%s   L%d C%d   %d/%d B%s",shift ? "S " : "",
-                 a.alpha==1 ? "abc" : a.alpha==2 ? "ABC" : "123",
-                 line+1,col+1,a.len,Scratch::Capacity,a.dirty ? " *" : "");
-        if (!partial || !d->updateLabel8(6,100,a.oldStatus,pos)) {
-            if (partial) d->draw_rect(0,99,256,11,-1,UI_COL_WHITE);
-            d->draw_text_raw(6,100,8,UI_COL_INK,-1,pos);
+        if (a.numbered) {
+            const auto pair=lens::locate(a.text,a.len,a.pos);
+            if (pair.live()) {
+                a.firstTint=mark(a,pair.at,begin,stop,active);
+                a.lastTint=mark(a,pair.mate,begin,stop,active);
+                tintCell(d,a.firstTint,true);tintCell(d,a.lastTint,true);
+            }
+            if (erased || pair.live()) {
+                const int y=17+8*active;
+                d->draw_vline(lens::Origin-1+6*(col-a.left),y,y+7,UI_COL_BLACK);
+            }
         }
-        memcpy(a.oldStatus,pos,strlen(pos)+1);
-        if (!partial) keys(d,"Alpha","Space","Sym","Code","Run","Back");
+        a.oldLine=line; a.oldStart=begin; a.oldTrail=a.len-stop;
+        if (partial) { d->endFrame(); d->beginFrame(); }
+        Caption pos;
+        a.status(pos,shift,line,col);
+        static_assert(sizeof(a.oldStatus)==sizeof(pos.text),"Draft status cache");
+        if (!partial || !d->updateLabel8(6,100,a.oldStatus,pos.text)) {
+            if (partial) d->draw_rect(0,99,256,11,-1,UI_COL_WHITE);
+            d->draw_text_raw(6,100,8,UI_COL_INK,-1,pos.text);
+        }
+        memcpy(a.oldStatus,pos.text,pos.len+1);
+        if (!partial || a.oldShift!=shift) {
+            if (partial) { d->endFrame(); d->beginFrame(); }
+            keys(d,"Alpha",shift ? "Tab" : "Space","Sym",shift ? "Start" : "Code","Run","Back",-1,shift);
+        }
+        a.oldShift=shift;
     }
 
     void draw(UI_Display *d) {
@@ -873,19 +1144,35 @@ struct App {
         if (traceOnly) {
             traceOnly=false;
             auto &v=*job.data;
-            stats_view::cursor(d,v.report,v.point,v.trace,true);
+            stats_view::repaint(d,v.report,v.page,v.point,v.trace,input.text);
             d->endFrame();
             return;
         }
         if (inputOnly && asking) {
             inputOnly=false;
-            drawInput(d);
+            drawInput(d,true);
             d->endFrame();
             return;
         }
-        if (scrollOnly) {
-            scrollOnly=false;
-            if (oldTop!=top) drawRows(d,top-oldTop);
+        if (navDamage) {
+            if ((navDamage&RowsDirty) && oldTop!=top) drawRows(d,top-oldTop);
+            d->endFrame();
+            if (navDamage&NavDirty) {
+                d->beginFrame();
+                navShift(d);
+                d->endFrame();
+                if (page==Library || (page==Source && errorRow>=0)) navKeys(d);
+            }
+            navDamage=0;
+            return;
+        }
+        if (timerOnly && page==Running && !asking) {
+            timerOnly=false;
+            char tbuf[Cols+1];
+            shownSec=(ll_get_time_ms()-job.start)/1000U;
+            snprintf(tbuf,sizeof(tbuf),"%lus  /  30s budget",(unsigned long)shownSec);
+            d->draw_rect(0,46,256,16,-1,UI_COL_WHITE);
+            d->draw_text_centered(0,48,256,12,UI_COL_TEXT,-1,tbuf);
             d->endFrame();
             return;
         }
@@ -906,12 +1193,13 @@ struct App {
             snprintf(buf,sizeof(buf),"%s   %lums",status,(unsigned long)job.elapsed);
         }
         d->draw_text_raw(250-d->measure_text_px(buf,8),3,8,UI_COL_WHITE,-1,buf);
+        if (page==Library || page==Source || page==Result) navShift(d);
         if (page==Data) {
             auto &v=*job.data;
             const bool paired=v.report.ySlot;
-            stats_view::draw(d,v.report,v.page,v.point,0,v.trace);
+            stats_view::draw(d,v.report,v.page,v.point,0,v.trace,input.text);
             keys(d,stats_view::axisKey(0,v.page,paired),stats_view::axisKey(1,v.page,paired),
-                 paired ? "Fit" : "",paired ? "Plot" : "","Again","Back");
+                 paired ? "Fit" : "",paired ? stats_view::plotKey(v.page) : "","Again","Back");
         } else if (asking) {
             // The worker is parked. No output row can change until respond().
             const int used=job.out.used();
@@ -922,8 +1210,7 @@ struct App {
             d->draw_rect(0,64,256,13,-1,UI_COL_ALT_ROW);
             d->draw_text_raw(5,67,8,UI_COL_INK,-1,*prompt ? prompt : "Enter text:");
             drawInput(d);
-            keys(d,"Alpha","Space","e","EOF","Send","Stop");
-            shown=true;
+            keys(d,"Alpha","Space","e","EOF","Send","Stop",4);
         } else if (page==Library) {
             for (int i=0; i<MenuRows && first+i<=count; ++i) {
                 int id=first+i, y=16+16*i;
@@ -941,7 +1228,7 @@ struct App {
                 hint=buf;
             }
             d->draw_text_raw(5,100,8,UI_COL_MUTED,-1,hint);
-            keys(d,shift ? "New" : "View","Files","Reload","Help","Run","Back");
+            navKeys(d);
         } else if (page==Help) {
             const char *help[]={"1. Save hello.py as UTF-8, up to 8 KiB.",
                 "2. Power on holding F2 (USB data disk).",
@@ -959,8 +1246,8 @@ struct App {
                                  notice ? notice : (page==Result && job.out.dropped ?
                                  "Earlier output omitted (last 64 rows)" : draft ? "Scratch / RAM only" : title));
             if (page==Running) {
-                snprintf(buf,sizeof(buf),"%lus  /  30s budget",
-                         (unsigned long)((ll_get_time_ms()-job.start)/1000));
+                shownSec=(ll_get_time_ms()-job.start)/1000U;
+                snprintf(buf,sizeof(buf),"%lus  /  30s budget",(unsigned long)shownSec);
                 d->draw_text_centered(0,48,256,12,UI_COL_TEXT,-1,buf);
                 d->draw_text_centered(0,74,256,8,UI_COL_MUTED,-1,"ON / F6: stop");
                 keys(d,"","","","","","Stop");
@@ -969,11 +1256,7 @@ struct App {
                 if (data && job.out.used()==1 && !job.out.col)
                     d->draw_text_centered(0,60,256,12,UI_COL_TEXT,-1,"F4: view script data");
                 else drawRows(d);
-                const bool more=(page==Result ? job.out.used() : lineCount)>Rows;
-                const char *f1=errorRow>=0 ? "Locate" : draft && job.status==1 && job.errorLine ? "Fix" :
-                               page==Result && !draft ? "Source" : (src || draft) ? "Edit" : "";
-                keys(d,f1,more ? "Top" : "",more ? "End" : "",data ? "Data" : "Help",
-                     (src || draft) ? (page==Result ? "Again" : "Run") : "", "Back");
+                navKeys(d);
             }
         }
         d->endFrame();
@@ -998,25 +1281,26 @@ int RunPythonApp(UI_Display *display,const char *path) {
     uint32_t sec=ll_rtc_get_sec(), held=~0U, next=0;
     while (a->leave<0 || a->job.task) {
         SystemUICheckSuspendPoint();
-        if (UIForceRefresh) { UIForceRefresh=false; a->refresh(); held=~0U; }
-        a->tick();
-        uint32_t ev;
-        while (a->leave<0 && (ev=ll_vm_pop_key())!=~0U) {
-            uint32_t k=ev&0xffff;
-            if (!(ev>>16)) { if (held==k) held=~0U; continue; }
-            SystemNotifyUserActivity();
-            a->key(k);
-            held=(k==KEY_UP || k==KEY_DOWN || k==KEY_LEFT || k==KEY_RIGHT) ? k : ~0U;
-            next=ll_get_time_ms()+280;
+        if (UIForceRefresh) {
+            UIForceRefresh=false; a->refresh(); held=~0U;
+            if (a->draft) a->draft->armed=false;
+            a->shown=false;
         }
+        a->tick();
+        a->readKeys(held,next);
         if (a->leave>=0 && !a->job.task) break;
         if (held!=~0U) {
             if (!ll_vm_is_key_down(held)) held=~0U;
             else if (int32_t(ll_get_time_ms()-next)>=0) {
+                SystemNotifyUserActivity();
                 a->key(held); next=ll_get_time_ms()+80;
             }
         }
-        if (a->redraw) a->draw(display);
+        if (a->redraw) {
+            a->draw(display);
+            if (a->asking && !a->shown && display->hasBuffer()) a->armInput(held,next);
+            if (display->hasBuffer()) a->afterPaint();
+        }
         uint32_t now=ll_rtc_get_sec();
         if (sec!=now) {
             sec=now;

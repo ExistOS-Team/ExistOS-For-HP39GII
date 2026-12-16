@@ -46,6 +46,16 @@ using namespace std;
 #include "rpn.h"
 #include "modpoly.h"
 #include "giacintl.h"
+#ifdef HP39
+#include "CalcDefaultEpsilon.h"
+#include "hp_series.h"
+#include "hp_sqrt_sum.h"
+#include "hp_dec_stream.h"
+#include "hp_log_sum.h"
+#include "hp_harmonic.h"
+#include "hp_reciprocal.h"
+#include "hp_prefix90.h"
+#endif
 #ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
@@ -65,6 +75,22 @@ using namespace std;
 #ifndef NO_NAMESPACE_GIAC
 namespace giac {
 #endif // ndef NO_NAMESPACE_GIAC
+
+  // Two independent conditions gate a step display. With steps switched
+  // off, gprintf would discard the entire payload, but eager construction
+  // can compute an extra primitive, two linearizations or square-free
+  // decomposition just to print it. Keep all actual math and all explicit
+  // step calls; restrict this change to ordinary HP39 sessions.
+  static inline bool integral_trace_enabled(int mode,GIAC_CONTEXT) {
+    if (mode & 2) return false;
+#ifdef HP39
+    if (contextptr && !debug_infolevel && !step_infolevel(contextptr))
+      return false;
+#else
+    (void)contextptr;
+#endif
+    return true;
+  }
 
   // Left redimension p to degree n, i.e. size n+1
   void lrdm(modpoly & p,int n){
@@ -340,7 +366,27 @@ namespace giac {
   }
 
   // eval N at X=e with e=x*exp(i*dephasage*pi/n) and returns N*ln(X-e)+conj
-  static gen substconj_(const gen & N,const gen & X,const gen & x,const gen & dephasage_,bool residue_only,GIAC_CONTEXT){
+  // A radius produced from exact rational data can itself be a
+  // positive radical or a product of positive factors. Check only
+  // this small literal grammar; never ask assumptions or evaluate it.
+  static bool hpPositiveRadius(const gen &g,unsigned depth){
+    if (!depth) return false;
+    if (g.type==_INT_) return !g.subtype && g.val>0;
+    if (g.type==_FRAC)
+      return g._FRACptr->num.type==_INT_ && g._FRACptr->num.val>0 &&
+             g._FRACptr->den.type==_INT_ && g._FRACptr->den.val>0;
+    if (g.type!=_SYMB) return false;
+    const gen &u=g._SYMBptr->feuille;
+    if (g.is_symb_of_sommet(at_inv) || g.is_symb_of_sommet(at_sqrt))
+      return hpPositiveRadius(u,depth-1);
+    if (u.type!=_VECT || u.subtype!=_SEQ__VECT || u._VECTptr->size()!=2) return false;
+    const vecteur &z=*u._VECTptr;
+    if (g.is_symb_of_sommet(at_prod))
+      return hpPositiveRadius(z.front(),depth-1) && hpPositiveRadius(z.back(),depth-1);
+    return g.is_symb_of_sommet(at_pow) && z.back().type==_FRAC &&
+           hpPositiveRadius(z.back(),depth-1) && hpPositiveRadius(z.front(),depth-1);
+  }
+  static gen substconj_(const gen & N,const gen & X,const gen & x,const gen & dephasage_,bool residue_only,GIAC_CONTEXT,bool real_phase=false){
     int mode=angle_mode(contextptr);
     gen pi=cst_pi;
     gen dephasage(dephasage_);
@@ -368,20 +414,24 @@ namespace giac {
     if (residue_only)
       return N2*sign(s*x,contextptr);
     gen res=normal_norootof(rb,contextptr)*symbolic(at_ln,pow(X,2)+ratnormal(-2*c*x,contextptr)*X+x.squarenorm(contextptr)); 
-    gen atanterm=pi/cst_pi*symbolic(at_atan,(X-c*x)/(s*x));
+    // A real root pair at a rational multiple of pi. The derivative
+    // of atan in mode K carries K/pi, so the primitive needs pi/K.
+    // Preserve mixed phases, symbolic radii and tan substitutions.
+    const bool radians = real_phase && X.type==_IDNT && hpPositiveRadius(x,5);
+    gen atanterm=(radians?cst_pi/pi:pi/cst_pi)*symbolic(at_atan,(X-c*x)/(s*x));
     if (X.is_symb_of_sommet(at_tan))
       atanterm += pi*sign(s*x,contextptr)*symbolic(at_floor,X._SYMBptr->feuille/pi+plus_one_half);
     res=res+N2*atanterm;
     return res;
   }
 
-  static gen substconj(const gen & N,const gen & X,const gen & x,const gen & dephasage,bool residue_only,GIAC_CONTEXT){
+  static gen substconj(const gen & N,const gen & X,const gen & x,const gen & dephasage,bool residue_only,GIAC_CONTEXT,bool real_phase=false){
     if (has_i(N)){
       gen Nr,Ni;
       reim(N,Nr,Ni,contextptr);
       return substconj_(Nr,X,x,dephasage,residue_only,contextptr)+cst_i*substconj_(Ni,X,x,dephasage,residue_only,contextptr);
     }
-    return substconj_(N,X,x,dephasage,residue_only,contextptr);
+    return substconj_(N,X,x,dephasage,residue_only,contextptr,real_phase);
   }
 
   gen surd(const gen & c,int n,GIAC_CONTEXT){
@@ -438,7 +488,7 @@ namespace giac {
   static define_unary_function_eval (__surd,&_surd,_surd_s);
   define_unary_function_ptr5( at_surd ,alias_at_surd,&__surd,0,true);
 
-  static gen makelnatan(const gen & N,const gen & X,const gen & c0,int n,bool residue_only,GIAC_CONTEXT){
+  static gen makelnatan(const gen & N,const gen & X,const gen & c0,int n,bool residue_only,GIAC_CONTEXT,bool real_phase=false){
     gen c(c0),res(0);
     if (n%2){
       if (is_positive(-c,contextptr))
@@ -448,7 +498,7 @@ namespace giac {
       if (!residue_only)
 	res += subst(N,X,c,false,contextptr)*lnabs(X-c,contextptr);
       for (int i=1;i<=n/2;++i)
-	res += substconj(N,X,c,gen(2*i)/n*cst_pi,residue_only,contextptr);
+	res += substconj(N,X,c,gen(2*i)/n*cst_pi,residue_only,contextptr,real_phase);
       return res;
     }
     if (is_positive(c,contextptr) ){
@@ -459,7 +509,7 @@ namespace giac {
       if (!residue_only)
 	res += normal_norootof(subst(N,X,c,false,contextptr),contextptr)*lnabs2(X-c,X,contextptr)+normal_norootof(subst(N,X,-c,false,contextptr),contextptr)*lnabs2(X+c,X,contextptr);
       for (int i=1;i<n/2;++i)
-	res += substconj(N,X,c,gen(2*i)/n*cst_pi,residue_only,contextptr);
+	res += substconj(N,X,c,gen(2*i)/n*cst_pi,residue_only,contextptr,real_phase);
     }
     else {
       if (n==2) 
@@ -467,7 +517,7 @@ namespace giac {
       else
 	c=pow(-c,inv(n,contextptr),contextptr);
       for (int i=0;i<n/2;++i)
-	res += substconj(N,X,c,gen(2*i+1)/n*cst_pi,residue_only,contextptr);
+	res += substconj(N,X,c,gen(2*i+1)/n*cst_pi,residue_only,contextptr,real_phase);
     }
     return res;
   }
@@ -606,6 +656,9 @@ namespace giac {
     }
     return false;
   }
+
+  // Private intmode opt-in; bits 0..3 are already in use.
+  static const int REAL_PRIMITIVE_PHASE = 1 << 4;
 
   // integration of cyclotomic-type denominators
   static bool integrate_deno_length_2(const polynome & num,const vecteur & v,const vecteur & l,const vecteur & lprime,gen & res,bool residue_only,int intmode,GIAC_CONTEXT){
@@ -748,7 +801,7 @@ namespace giac {
 	}
 	return true;
       }
-      res += makelnatan(N,X,c,n,residue_only,contextptr);
+      res += makelnatan(N,X,c,n,residue_only,contextptr,(intmode & REAL_PRIMITIVE_PHASE)!=0);
       return true;
     }
   }
@@ -869,7 +922,7 @@ namespace giac {
     gen res;
     const identificateur & id_x=*gen_x._IDNTptr;
     lin(e,vexp,contextptr); // vexp = coeff, arg of exponential
-    if ( (intmode &2)==0 ){
+    if ( integral_trace_enabled(intmode,contextptr) ){
       gen tmp=unlin(vexp,contextptr);
       if (vexp.size()>2 || !is_zero(ratnormal(tmp-e,contextptr)))
 	gprintf(step_linearizable,gettext("Integrate linearizable expression %gen -> %gen"),makevecteur(e,tmp),contextptr);
@@ -981,7 +1034,7 @@ namespace giac {
 	reaxb=rea*gen_x+reb;
       }
       tlin(coeff,vtrig,contextptr); // vtrig = coeff , sin/cos(arg)/1
-      if ( (intmode &2)==0 ){
+      if ( integral_trace_enabled(intmode,contextptr) ){
 	gen tmp=tunlin(vtrig,contextptr);
 	if (vtrig.size()>2 || !is_zero(ratnormal(tmp-coeff,contextptr)))
 	  gprintf(step_triglinearizable,gettext("Integrate trigonometric linearizable expression %gen -> %gen"),makevecteur(coeff,tmp),contextptr);
@@ -1176,7 +1229,11 @@ namespace giac {
       if (frdconst){
 	// multiply denominator by conjugate
 	identificateur tmpx(" x");
-	gen e1=complex_subst(e,rvar.back(),tmpx,contextptr); // sqrt(argument,contextptr)
+	// The extension variable satisfies t^2=argument.  An explicit
+        // argument^(-1/2) is 1/t, not t. Keep inverse powers in the
+        // denominator so the existing conjugate reduction can see them.
+        gen e1=complex_subst(e,rvar.back(),d==2 && exponum==-1 ?
+                             inv(gen(tmpx),contextptr) : gen(tmpx),contextptr);
 	vecteur lv(1,tmpx);
 	lvar(e1,lv);
 	gen e2=e2r(e1,lv,contextptr),num,den;
@@ -1992,7 +2049,7 @@ namespace giac {
 	return integrate_rational(r2e(fraction(num,den),l,contextptr),x,remains_to_integrate,xvar,intmode,contextptr);
       }
     }
-    if ( (intmode & 2)==0)
+    if ( integral_trace_enabled(intmode,contextptr))
       gprintf(step_ratfracsqrfree,gettext("Integrate rational fraction %gen"),makevecteur(_sqrfree(e,contextptr)),contextptr);
     vecteur lf=*l.front()._VECTptr;
     lf.front()=xvar;
@@ -2011,7 +2068,7 @@ namespace giac {
       if (it->den.lexsorted_degree()==0) 
 	continue;
       const pf<gen> & single =intreduce_pf(*it,intdecomp);
-      if ( (it->mult>1) && (intmode & 2)==0){
+      if ( (it->mult>1) && integral_trace_enabled(intmode,contextptr)){
 	gen fact1=pow(r2e(it->fact,l,contextptr),it->mult,contextptr);
 	gen fact2=it->den/pow(it->fact,it->mult);
 	gprintf(step_ratfrachermite,gettext("Partial fraction %gen -> Hermite reduction -> integrate squarefree part %gen"),makevecteur(inv(r2sym(fact2,l,contextptr),contextptr)*r2e(it->num,l,contextptr)/fact1,r2e(single.num,l,contextptr)/r2e(single.den,l,contextptr)),contextptr);
@@ -2747,7 +2804,7 @@ namespace giac {
     // unary op only
     int s=equalposcomp(primitive_tab_op,u);
     if (s && is_linear_wrt(f,gen_x,a,b,contextptr) ){
-      if ( (intmode & 2)==0)
+      if ( integral_trace_enabled(intmode,contextptr))
 	gprintf(step_funclinear,gettext("Integrate %gen: function %gen applied to a linear expression u=%gen, result %gen"),makevecteur(e,primitive_tab_op[s-1],a*gen_x+b,primitive_tab_primitive[s-1](a*gen_x+b,contextptr)/a),contextptr);      
       return rdiv(primitive_tab_primitive[s-1](f,contextptr),a,contextptr);
     }
@@ -3480,7 +3537,7 @@ namespace giac {
       return res+symbolic(at_integrate,gen(makevecteur(remains_to_integrate,x),_SEQ__VECT));
   }
 
-  static gen integrate0_(const gen & e,const identificateur & x,gen & remains_to_integrate,GIAC_CONTEXT){
+  static gen integrate0_(const gen & e,const identificateur & x,gen & remains_to_integrate,GIAC_CONTEXT,int intmode){
     if (step_infolevel(contextptr))
       gprintf(step_integrate_header,gettext("===== Step/step primitive of %gen with respect to %gen ====="),makevecteur(e,x),contextptr);
     if (e.type==_VECT){
@@ -3492,7 +3549,7 @@ namespace giac {
     }
     gen ee=rewrite_hyper(e,contextptr),tmprem;
     ee=rewrite_minmax(ee,true,contextptr);
-    gen res=linear_integrate(ee,x,tmprem,0,contextptr);
+    gen res=linear_integrate(ee,x,tmprem,intmode,contextptr);
     if (!is_zero(tmprem)){
       ee = tmprem;
       gen k=extract_cst(ee,x,contextptr);
@@ -3507,10 +3564,10 @@ namespace giac {
     return res;
   }
 
-  static gen integrate0(const gen & e,const identificateur & x,gen & remains_to_integrate,GIAC_CONTEXT){
+  static gen integrate0(const gen & e,const identificateur & x,gen & remains_to_integrate,GIAC_CONTEXT,int intmode){
     bool b_acosh=keep_acosh_asinh(contextptr);
     keep_acosh_asinh(true,contextptr);
-    gen res=integrate0_(e,x,remains_to_integrate,contextptr);
+    gen res=integrate0_(e,x,remains_to_integrate,contextptr,intmode);
     keep_acosh_asinh(b_acosh,contextptr);
     return res;
   }
@@ -3620,15 +3677,530 @@ namespace giac {
   }
 #endif
 
+  // Only literal integers and nonzero-denominator fractions. Cross products
+  // of two such components fit in signed 32 bits without approximation.
+  static bool hpLiteral(const gen &g){
+    return g.type==_INT_ && !g.subtype && g.val>=-32767 && g.val<=32767;
+  }
+  static const vecteur *hpBinary(const gen &g,const unary_function_ptr *op){
+    if (!g.is_symb_of_sommet(op)) return 0;
+    const gen &v=g._SYMBptr->feuille;
+    return v.type==_VECT && v.subtype==_SEQ__VECT && v._VECTptr->size()==2?v._VECTptr:0;
+  }
+  static bool hpEndpoint(const gen &g,int &num,int &den){
+    if (hpLiteral(g)){ num=g.val; den=1; return true; }
+    const vecteur *q=hpBinary(g,at_division);
+    if (!q || !hpLiteral(q->front()) || !hpLiteral(q->back())) return false;
+    num=q->front().val;
+    den=q->back().val;
+    return den>0;
+  }
+
+  // Inspect the original four-argument AST, before evaluation, mode changes
+  // or interval assumptions can mask a binding. No symbolic predicates.
+  // c/(m^2+x^2) is regular on R; c/sqrt(m^2-x^2) requires -m<a,b<m.
+  // A proof for a whole interval also covers its two subsets. Propagate
+  // it only across a checked exact interior split, not across substitutions.
+  static bool hpRealSplit(const gen &lo,const gen &mid,const gen &hi){
+    int n[3],d[3];
+    const gen *v[]={&lo,&mid,&hi};
+    for (int j=0;j<3;++j){
+      const gen &x=*v[j];
+      if (hpLiteral(x)){n[j]=x.val;d[j]=1;}
+      else {
+        if (x.type!=_FRAC || !hpLiteral(x._FRACptr->num) ||
+            !hpLiteral(x._FRACptr->den) || x._FRACptr->den.val<=0) return false;
+        n[j]=x._FRACptr->num.val;d[j]=x._FRACptr->den.val;
+      }
+    }
+    return n[0]*d[1]<n[1]*d[0] && n[1]*d[2]<n[2]*d[1];
+  }
+#ifdef HP39
+  static bool hpRealArea(const gen &,const gen &,const gen &,char);
+#endif
+  static bool hpRealInterval(const gen &args,GIAC_CONTEXT){
+    if (args.type!=_VECT || args.subtype!=_SEQ__VECT ||
+        !contextptr || contextptr->previous || !contextptr->tabptr) return false;
+    const int mode=angle_mode(contextptr);
+    if ((mode!=1 && mode!=2) || approx_mode(contextptr) || complex_mode(contextptr) ||
+        complex_variables(contextptr) || auto_assume(contextptr) || calc_mode(contextptr) ||
+        xcas_mode(contextptr) || python_compat(contextptr)) return false;
+    const vecteur &v=*args._VECTptr;
+    const vecteur *eq=v.size()==2?hpBinary(v[1],at_equal):0;
+    const vecteur *range=eq?hpBinary(eq->back(),at_interval):0;
+    if (!range && v.size()!=4) return false;
+    const gen &x=range?eq->front():v[1];
+    if (x.type!=_IDNT || x.subtype) return false;
+    const char *name=x._IDNTptr->id_name;
+    if (!name || *name<'a' || *name>'z' || *name=='e' || *name=='i' || name[1] ||
+        contextptr->tabptr->find(name)!=contextptr->tabptr->end()) return false;
+#ifdef HP39
+    if (!step_infolevel(contextptr) && autosimplify(contextptr)=="regroup" &&
+        hpRealArea(v[0],range?range->front():v[2],range?range->back():v[3],*name)) return true;
+#endif
+    if (range) return false;
+    const vecteur *ratio=hpBinary(v[0],at_division);
+    if (!ratio || !hpLiteral(ratio->front()) || !ratio->front().val) return false;
+    const gen &d=ratio->back();
+    const bool root=d.is_symb_of_sommet(at_sqrt);
+    const vecteur *sum=hpBinary(root?d._SYMBptr->feuille:d,at_plus);
+    if (!sum) return false;
+    // Also x^2+m^2, by inspecting the two original children only.
+    const bool swapped=!root && hpLiteral(sum->back());
+    const gen &constant=swapped?sum->back():sum->front();
+    if (!hpLiteral(constant)) return false;
+    const int square=constant.val;
+    int m=1;
+    while (m<=32 && m*m<square) ++m;
+    if (m>32 || m*m!=square) return false;
+    const gen &term=swapped?sum->front():sum->back();
+    if (root && !term.is_symb_of_sommet(at_neg)) return false;
+    const vecteur *p=hpBinary(root?term._SYMBptr->feuille:term,at_pow);
+    if (!p || p->front().type!=_IDNT || p->front().subtype ||
+        !hpLiteral(p->back()) || p->back().val!=2) return false;
+    const char *var=p->front()._IDNTptr->id_name;
+    if (!var || *var!=*name || var[1]) return false;
+    int a,b,r,s;
+    if (!hpEndpoint(v[2],a,r) || !hpEndpoint(v[3],b,s) || a*s==b*r ||
+        (root && (a<=-m*r || a>=m*r || b<=-m*s || b>=m*s))) return false;
+    return autosimplify(contextptr)=="regroup";
+  }
+#ifdef HP39
+  // Exact, single-variable polynomial certificate. No calls or arithmetic
+  // on user expressions. Each accepted subtree represents a*x^2+b*x+c.
+  // |coefficient| <=8191: three products fit int32; |D| <=5*8191^2.
+  struct HpIntegralQuad { int a,b,c; };
+  static bool hpIntegralQuad(const gen &g,char x,HpIntegralQuad &out,unsigned depth,unsigned &left){
+    if (!left || !depth) return false;
+    --left;
+    if (hpLiteral(g)){
+      if (g.val < -8191 || g.val>8191) return false;
+      out={0,0,g.val};
+      return true;
+    }
+    if (g.type==_IDNT && !g.subtype){
+      const char *s=g._IDNTptr->id_name;
+      if (!s || *s!=x || s[1]) return false;
+      out={0,1,0};
+      return true;
+    }
+    if (g.type!=_SYMB) return false;
+    HpIntegralQuad p,q;
+    if (g.is_symb_of_sommet(at_neg)){
+      if (!hpIntegralQuad(g._SYMBptr->feuille,x,p,depth-1,left)) return false;
+      out={-p.a,-p.b,-p.c};
+      return true;
+    }
+    const bool plus=g.is_symb_of_sommet(at_plus), square=g.is_symb_of_sommet(at_pow);
+    const vecteur *args=hpBinary(g,plus?at_plus:(square?at_pow:at_prod));
+    if (!args || !hpIntegralQuad(args->front(),x,p,depth-1,left)) return false;
+    if (square){
+      if (!hpLiteral(args->back()) || args->back().val!=2) return false;
+      q=p;
+    } else if (!hpIntegralQuad(args->back(),x,q,depth-1,left)) return false;
+    if (plus) out={p.a+q.a,p.b+q.b,p.c+q.c};
+    else {
+      if ((p.a && (q.a || q.b)) || (q.a && p.b)) return false;
+      out={p.a*q.c+p.b*q.b+p.c*q.a,p.b*q.c+p.c*q.b,p.c*q.c};
+    }
+    return out.a>=-8191 && out.a<=8191 && out.b>=-8191 && out.b<=8191 &&
+      out.c>=-8191 && out.c<=8191;
+  }
+  // A local real-domain proof for angle-independent algebraic integrands.
+  // This does NOT integrate the expression. It grants the ordinary rational
+  // integrator permission to use pi/K * atan(...) for real conjugate pairs.
+  // No symbolic properties, substitutions or assumptions are invoked here.
+  struct HpRealArea {
+    char x;
+    int a,r,b,t;
+    unsigned left;
+    bool phase,edge;
+    static long long value(const HpIntegralQuad &q,int p,int d){
+      // |q| <=8191; |p|,|d| <=32767. Each sum fits signed 64 bits.
+      return (long long)q.a*p*p+(long long)q.b*p*d+(long long)q.c*d*d;
+    }
+    bool root(const gen &g,bool inverse=false){
+      HpIntegralQuad q;
+      if (!hpIntegralQuad(g,x,q,7,left) || q.a>=0) return false;
+      // Strict concavity + nonnegative endpoints proves positivity on
+      // the open interval. A zero at either end is necessarily simple.
+      const long long lo=value(q,a,r),hi=value(q,b,t);
+      if (lo<0 || hi<0) return false;
+      // A reciprocal is integrable at a simple zero, not necessarily
+      // its square or a product of several such reciprocal factors.
+      if (inverse && (!lo || !hi)){
+        if (edge) return false;
+        edge=true;
+      }
+      phase=true;
+      return true;
+    }
+    bool divisor(const gen &g){
+      if (hpLiteral(g)) return g.val!=0;
+      if (g.is_symb_of_sommet(at_sqrt)) return root(g._SYMBptr->feuille,true);
+      HpIntegralQuad q;
+      if (hpIntegralQuad(g,x,q,7,left)){
+        if (q.a>0 && 4*q.a*q.c>q.b*q.b){phase=true;return true;}
+        if (q.a) return false;
+        const long long lo=value(q,a,r),hi=value(q,b,t);
+        return (lo>0 && hi>0) || (lo<0 && hi<0);
+      }
+      const vecteur *sum=hpBinary(g,at_plus);
+      if (!sum) return false;
+      const bool first=hpLiteral(sum->front());
+      const gen &c=first?sum->front():sum->back();
+      if (!hpLiteral(c) || c.val<=0) return false;
+      const vecteur *pw=hpBinary(first?sum->back():sum->front(),at_pow);
+      if (!pw || !hpLiteral(pw->back()) || pw->back().val!=4 ||
+          !hpIntegralQuad(pw->front(),x,q,5,left) || q.a) return false;
+      phase=true;
+      return true;
+    }
+    bool safe(const gen &g,unsigned depth){
+      if (!depth || !left || ctrl_c || interrupted) return false;
+      --left;
+      if (hpLiteral(g)) return true;
+      if (g.type==_IDNT && !g.subtype){
+        const char *s=g._IDNTptr->id_name;
+        return s && *s==x && !s[1];
+      }
+      if (g.type!=_SYMB) return false;
+      if (g.is_symb_of_sommet(at_neg)) return safe(g._SYMBptr->feuille,depth-1);
+      if (g.is_symb_of_sommet(at_sqrt)) return root(g._SYMBptr->feuille);
+      if (const vecteur *v=hpBinary(g,at_pow)){
+        if (hpLiteral(v->back()) && v->back().val>=1 && v->back().val<=6){
+          const bool before=edge;
+          return safe(v->front(),depth-1) && (v->back().val==1 || edge==before);
+        }
+        const vecteur *exp=hpBinary(v->back(),at_division);
+        if (!exp || !hpLiteral(exp->front()) || !hpLiteral(exp->back()) ||
+            (exp->front().val!=1 && exp->front().val!=-1) || exp->back().val!=2) return false;
+        return root(v->front(),exp->front().val<0);
+      }
+      if (const vecteur *v=hpBinary(g,at_division))
+        return divisor(v->back()) && safe(v->front(),depth-1);
+      if (const vecteur *v=hpBinary(g,g.is_symb_of_sommet(at_plus)?at_plus:at_prod))
+        return safe(v->front(),depth-1) && safe(v->back(),depth-1);
+      return false;
+    }
+  };
+  static bool hpRealArea(const gen &f,const gen &lo,const gen &hi,char x){
+    HpRealArea p={};p.x=x;p.left=40;
+    return hpEndpoint(lo,p.a,p.r) && hpEndpoint(hi,p.b,p.t) &&
+           p.a*p.t!=p.b*p.r && p.safe(f,7) && p.phase;
+  }
+  static int hpIntegralSquare(int value){
+    if (value<=0) return 0;
+    int lo=1,hi=32767;
+    while (lo<=hi){
+      const int m=(lo+hi)/2, sq=m*m;
+      if (sq==value) return m;
+      if (sq<value) lo=m+1;
+      else hi=m-1;
+    }
+    return 0;
+  }
+  static bool hpInverseHalf(const gen &g){
+    if (g.type==_FRAC){
+      const fraction &f=*g._FRACptr;
+      return hpLiteral(f.num) && hpLiteral(f.den) && f.num.val==-1 && f.den.val==2;
+    }
+    const bool neg=g.is_symb_of_sommet(at_neg);
+    const vecteur *v=hpBinary(neg?g._SYMBptr->feuille:g,at_division);
+    if (!v || !hpLiteral(v->back()) || v->back().val!=2) return false;
+    return hpLiteral(v->front()) && v->front().val==(neg?1:-1);
+  }
+  // For a=-n^2<0, D=b^2-4ac=s^2>0 and u=(2n^2*x-b)/s, we have
+  // 1-u^2=4n^2*Q/s^2. For a>0, s^2=4ac-b^2>0, u=(2a*x+b)/s,
+  // 1+u^2=4a*Q/s^2. Only positive constant square roots are removed.
+  // Choose the same centered primitive as the general real integrator.
+  __attribute__((noinline)) static gen hpCertifiedPrimitive(int a,int b,int k,int s,int n,const gen &x,GIAC_CONTEXT){
+    // For a shifted primitive keep the reduced common denominator
+    // outside the linear expression, just as regroup would print it.
+    const int p=2*a,d=b?gcd(gcd(p,b<0?-b:b),s):p;
+    const gen u=rdiv(d,s,contextptr)*((p/d)*x+(b/d));
+    // u is non-constant, real-affine in an unbound identifier. Its value
+    // is not an exceptional algebraic constant. Do not start the general
+    // inverse-trigonometric recognizer on it.
+    return (n?rdiv(k,n,contextptr):rdiv(2*k,s,contextptr)) *
+      symbolic(n?at_asin:at_atan,u);
+  }
+  // For rational endpoints the only rational arguments with rational
+  // multiples of pi needed here are 0, +/-1/2, +/-1 (asin), 0, +/-1 (atan).
+  // Encode those in twelfths of pi. 7 denotes an unevaluated inverse angle.
+  static int hpAreaPhase(int p,int d,bool root){
+    if (!p) return 0;
+    const int z=p<0?-1:1;
+    if (z*p==d) return z*(root?6:3);
+    if (root && z*2*p==d) return z*2;
+    return 7;
+  }
+  static gen hpAreaAngle(int p,int d,int phase,bool root,int mode,GIAC_CONTEXT){
+    if (phase!=7) return rdiv(phase,12,contextptr)*cst_pi;
+    const gen t=symbolic(root?at_asin:at_atan,rdiv(p<0?-p:p,d,contextptr));
+    // A definite integral of an algebraic integrand cannot change with
+    // the angle unit. Convert only the remaining unevaluated inverse.
+    const gen r=mode?rdiv(cst_pi,mode==1?180:200,contextptr)*t:t;
+    return p<0?-r:r;
+  }
+  // u(lo)=a/r, u(hi)=b/t. Monotonicity proves the whole interval is
+  // inside the real branch. At u=+/-1 take the finite one-sided limits;
+  // at no point is the singular integrand evaluated at the endpoint.
+  __attribute__((noinline)) static gen hpCertifiedArea(int a,int r,int b,int t,int k,int s,int n,GIAC_CONTEXT){
+    const int lo=hpAreaPhase(a,r,n),hi=hpAreaPhase(b,t,n);
+    const int m=n?k:2*k,d=n?n:s;
+    if (lo!=7 && hi!=7)
+      return rdiv(m*(hi-lo),12*d,contextptr)*cst_pi;
+    const int mode=angle_mode(contextptr);
+    return rdiv(m,d,contextptr)*
+      (hpAreaAngle(b,t,hi,n,mode,contextptr)-hpAreaAngle(a,r,lo,n,mode,contextptr));
+  }
+  // For -A*x^2+B*x+C=Q, A=n^2>0, D=B^2+4*A*C=s^2>0 and
+  // u=(2*A*x-B)/s, Q=D*(1-u^2)/(4*A). Thus
+  // integral sqrt(Q) dx = D/(8*n^3) * (asin(u)+u*sqrt(1-u^2)).
+  // An endpoint term here is on the positive real branch, in radians.
+  // With a reduced |p|<=d<=32767 all products in this helper fit int32.
+  static gen hpArcEdge(int p,int d,GIAC_CONTEXT){
+    if (!p || p==d || p==-d) return 0;
+    const int diff=d*d-p*p,m=hpIntegralSquare(diff);
+    if (m) return rdiv(p*m,d*d,contextptr);
+    return rdiv(p,d*d,contextptr)*symbolic(at_sqrt,diff);
+  }
+  static bool hpArcUnit(int &p,int &d,int a,int b,int s){
+    // Unreduced numerator <=3*8191*32767, denominator <=18315*32767.
+    p=2*a*p-b*d;d*=s;
+    const int g=gcd(p<0?-p:p,d);
+    p/=g;d/=g;
+    return d<=32767 && p>=-d && p<=d;
+  }
+  static const gen *hpRootBody(const gen &g,bool &inverse){
+    if (g.is_symb_of_sommet(at_sqrt)) return &g._SYMBptr->feuille;
+    const vecteur *p=hpBinary(g,at_pow);
+    if (!p) return 0;
+    if (hpInverseHalf(p->back())){
+      if (inverse) return 0;
+      inverse=true;return &p->front();
+    }
+    if (p->back().type==_FRAC){
+      const fraction &f=*p->back()._FRACptr;
+      if (hpLiteral(f.num) && hpLiteral(f.den) && f.num.val==1 && f.den.val==2)
+        return &p->front();
+      return 0;
+    }
+    const vecteur *v=hpBinary(p->back(),at_division);
+    if (!v || !hpLiteral(v->front()) || v->front().val!=1 ||
+        !hpLiteral(v->back()) || v->back().val!=2) return 0;
+    return &p->front();
+  }
+  // For two nearby endpoints on the same side of zero, evaluating
+  // asin(u1)-asin(u0) and then subtracting the two edge terms can lose
+  // several displayed digits. With vi=sqrt(1-ui^2) and
+  // z=(u1-u0)/(v0+v1)=tan((asin(u1)-asin(u0))/2), the *same exact*
+  // difference is 2 atan(z)+z*(1+v0*v1-u0^2-u1^2-u0*u1).
+  // Here |ui|<=1, the endpoints differ, and v0+v1>0. Neither inverse
+  // angle crosses a branch. All raw products have factors <=32767.
+  __attribute__((noinline)) static gen hpShortArc(int p,int d,int q,int t,GIAC_CONTEXT){
+    const int a=d*d-p*p,b=t*t-q*q;
+    const gen y=a?symbolic(at_sqrt,a):gen(0),w=b?symbolic(at_sqrt,b):gen(0);
+    const gen z=rdiv(q*d-p*t,t*y+d*w,contextptr);
+    const gen u=rdiv(a,d*d,contextptr)-rdiv(q*q,t*t,contextptr)+
+      rdiv(y*w-p*q,d*t,contextptr);
+    const int mode=angle_mode(contextptr);
+    const gen scale=mode?rdiv(cst_pi,mode==1?90:100,contextptr):gen(2);
+    return scale*symbolic(at_atan,z)+z*u;
+  }
+  // DEC definite areas need no symbolic substitution or adaptive quadrature.
+  // Q=-A*x^2+B*x+C, D=B^2+4*A*C. For u_i=(2*A*x_i-B)/sqrt(D),
+  // v_i=sqrt(1-u_i^2), theta_i=asin(u_i), let h=theta_1-theta_0.
+  // h=2*atan2(u1-u0,v0+v1), including (-1,1) and reversed.
+  // h+u1*v1-u0*v0=(h-sin h)+(1-u0*u1+v0*v1)*sin h.
+  // Form the small positive terms from *integer* differences before any
+  // conversion. No loss of the cap near a tangent or nearly equal limits.
+  // |A,B,C|<=8191, |p,d,q,t|<=32767. D*d*t and 4*A*Q*d^2 fit int64,
+  // as does the difference D*d*t-(2*A*p-B*d)*(2*A*q-B*t).
+  __attribute__((noinline)) static double hpArcDecimal(const HpIntegralQuad &f,
+                               int p,int d,int q,int t,bool inv){
+    const int a=-f.a,b=f.b,D=b*b+4*a*f.c;
+    const int x=2*a*p-b*d,y=2*a*q-b*t;
+    const double r=std::sqrt(double(4*a*HpRealArea::value(f,p,d)));
+    const double s=std::sqrt(double(4*a*HpRealArea::value(f,q,t)));
+    const double dy=2.*a*(q*d-p*t),dx=t*r+d*s;
+    const double h=2*std::atan2(dy,dx),n=std::sqrt(double(a));
+    if (inv) return h/n;
+    const double sh=2*dx*dy/(dx*dx+dy*dy);
+    const long long dt=(long long)D*d*t;
+    const double c=(double(dt-(long long)x*y)+r*s)/double(dt);
+    double rem=h-sh;
+    if (h>=-1 && h<=1){
+      // Through h^17: the omitted alternating tail is <=|h|^19/19!.
+      const double h2=h*h;
+      rem=h*h2*(1./6-h2*(1./120-h2*(1./5040-h2*(1./362880-h2*
+         (1./39916800-h2*(1./6227020800.-h2*(1./1307674368000.-
+          h2/355687428096000.)))))));
+    }
+    return D/(8.*a*n)*(rem+c*sh);
+  }
+  static bool hpArcArea(const vecteur &v,gen &out,GIAC_CONTEXT,
+                        double *preview=0,bool known_inverse=false){
+    const vecteur *eq=v.size()==2?hpBinary(v[1],at_equal):0;
+    const vecteur *range=eq?hpBinary(eq->back(),at_interval):0;
+    if (!range && v.size()!=4) return false;
+    const gen &x=range?eq->front():v[1];
+    if (x.type!=_IDNT || x.subtype) return false;
+    const gen *p=&v[0];
+    int k=1,m=1;
+    bool inv=false;
+    if (p->is_symb_of_sommet(at_neg)){k=-1;p=&p->_SYMBptr->feuille;}
+    if (const vecteur *prod=hpBinary(*p,at_prod)){
+      const bool first=hpLiteral(prod->front());
+      const gen &c=first?prod->front():prod->back();
+      if (!hpLiteral(c) || !c.val) return false;
+      k*=c.val;p=first?&prod->back():&prod->front();
+    } else if (const vecteur *ratio=hpBinary(*p,at_division)){
+      if (hpLiteral(ratio->front()) && ratio->front().val){
+        inv=true;k*=ratio->front().val;p=&ratio->back();
+      } else {
+        if (!hpLiteral(ratio->back()) || ratio->back().val<1) return false;
+        m=ratio->back().val;p=&ratio->front();
+      }
+    }
+    if (p->is_symb_of_sommet(at_neg)){k=-k;p=&p->_SYMBptr->feuille;}
+    const gen *q=hpRootBody(*p,inv);
+    if (!q || !contextptr || contextptr->previous || !contextptr->tabptr ||
+        (unsigned)angle_mode(contextptr)>2 ||
+        complex_mode(contextptr) || complex_variables(contextptr) ||
+        auto_assume(contextptr) || calc_mode(contextptr) || xcas_mode(contextptr) ||
+        python_compat(contextptr) || step_infolevel(contextptr) ||
+        autosimplify(contextptr)!="regroup" || ctrl_c || interrupted) return false;
+    const char *name=x._IDNTptr->id_name;
+    if (!name || *name<'a' || *name>'z' || *name=='e' || *name=='i' || name[1] ||
+        contextptr->tabptr->find(name)!=contextptr->tabptr->end()) return false;
+    int p0,d0,p1,d1;unsigned left=22;
+    HpIntegralQuad f;
+    if (!hpEndpoint(range?range->front():v[2],p0,d0) ||
+        !hpEndpoint(range?range->back():v[3],p1,d1) || p0*d1==p1*d0 ||
+        !hpIntegralQuad(*q,*name,f,7,left) || f.a>=0) return false;
+    if (HpRealArea::value(f,p0,d0)<0 || HpRealArea::value(f,p1,d1)<0){
+      // Keep the numerical complex integral and the native RAD branch.
+      if (preview || !angle_mode(contextptr) || approx_mode(contextptr)) return false;
+      out=gensizeerr("Non-real interval: use RAD");return true;
+    }
+    if (approx_mode(contextptr)){
+      if (preview || decimal_digits(contextptr)>14 || ctrl_c || interrupted) return false;
+      sto(vecteur(),identificateur("assumptions"),contextptr);
+      out=(double(k)/m)*hpArcDecimal(f,p0,d0,p1,d1,inv);
+      return true;
+    }
+    if (inv && !(preview && known_inverse)) return false; // own exact path
+    const int raw0=p0,raw1=p1,den0=d0,den1=d1;
+    const int a=-f.a,n=hpIntegralSquare(a),s=hpIntegralSquare(f.b*f.b+4*a*f.c);
+    if (!n || !s || !hpArcUnit(p0,d0,a,f.b,s) || !hpArcUnit(p1,d1,a,f.b,s) ||
+        ctrl_c || interrupted) return false;
+    if (preview){
+      *preview=(double(k)/m)*hpArcDecimal(f,raw0,den0,raw1,den1,inv);
+      return true;
+    }
+    sto(vecteur(),identificateur("assumptions"),contextptr);
+    const gen scale=rdiv(k,m,contextptr)*rdiv(s*s,8*n*n*n,contextptr);
+    const int delta=p1*d0-p0*d1;
+    if (p0*p1>0 && (long long)(delta<0?-delta:delta)*64<=d0*d1)
+      out=scale*hpShortArc(p0,d0,p1,d1,contextptr);
+    else {
+      const gen angle=hpCertifiedArea(p0,d0,p1,d1,1,1,1,contextptr);
+      const gen edges=hpArcEdge(p1,d1,contextptr)-hpArcEdge(p0,d0,contextptr);
+      out=scale*(angle+edges);
+    }
+    return true;
+  }
+  // For an unconverted direct EXACT answer only. Re-prove from the raw
+  // expression, without parsing a displayed string or mutating history.
+  bool hpArcPreview(const gen &args,bool known_inverse,double &value,GIAC_CONTEXT){
+    if (args.type!=_VECT || args.subtype!=_SEQ__VECT) return false;
+    gen unused;
+    return hpArcArea(*args._VECTptr,unused,contextptr,&value,known_inverse);
+  }
+  bool hpQuadraticPrimitive(const gen &args,gen &out,GIAC_CONTEXT){
+    if (args.type!=_VECT || args.subtype!=_SEQ__VECT ||
+        (args._VECTptr->size()!=2 && args._VECTptr->size()!=4) ||
+        !contextptr || contextptr->previous || !contextptr->tabptr ||
+        (unsigned)angle_mode(contextptr)>2 || (args._VECTptr->size()==2 && angle_mode(contextptr)) ||
+        approx_mode(contextptr) || complex_mode(contextptr) ||
+        complex_variables(contextptr) ||
+        auto_assume(contextptr) || calc_mode(contextptr) || xcas_mode(contextptr) ||
+        python_compat(contextptr) || step_infolevel(contextptr) || ctrl_c || interrupted) return false;
+    const vecteur &v=*args._VECTptr;
+    const gen &x=v[1];
+    if (x.type!=_IDNT || x.subtype) return false;
+    const char *name=x._IDNTptr->id_name;
+    if (!name || *name<'a' || *name>'z' || *name=='i' || *name=='e' || name[1] ||
+        contextptr->tabptr->find(name)!=contextptr->tabptr->end()) return false;
+    const gen *p=&v[0];
+    int k=1;
+    if (p->is_symb_of_sommet(at_neg)){k=-1;p=&p->_SYMBptr->feuille;}
+    bool root=false;
+    if (const vecteur *ratio=hpBinary(*p,at_division)){
+      if (!hpLiteral(ratio->front()) || !ratio->front().val) return false;
+      k*=ratio->front().val;
+      p=&ratio->back();
+      if (p->is_symb_of_sommet(at_sqrt)){root=true;p=&p->_SYMBptr->feuille;}
+    } else {
+      const vecteur *power=hpBinary(*p,at_pow);
+      if (!power || !hpInverseHalf(power->back())) return false;
+      root=true;p=&power->front();
+    }
+    unsigned nodes=22;
+    HpIntegralQuad q;
+    if (!hpIntegralQuad(*p,*name,q,7,nodes) || (root?q.a>=0:q.a<=0)) return false;
+    const int n=root?hpIntegralSquare(-q.a):0;
+    if (root && !n) return false;
+    const int d=q.b*q.b-4*q.a*q.c, s=hpIntegralSquare(root?d:-d);
+    if (!s || autosimplify(contextptr)!="regroup" || ctrl_c || interrupted) return false;
+    if (v.size()==4){
+      int a,r,b,t;
+      if (!hpEndpoint(v[2],a,r) || !hpEndpoint(v[3],b,t)) return false;
+      if (a*t==b*r){ // includes a degenerate interval at a root
+        sto(vecteur(),identificateur("assumptions"),contextptr);
+        out=0;
+        return true;
+      }
+      // Linear numerator <=3*8191*32767, including the sign; even
+      // doubling for the half-angle test fits int32. s<=18315.
+      const int p=root?-2*q.a:2*q.a,h=root?-q.b:q.b;
+      a=p*a+h*r; r*=s;
+      b=p*b+h*t; t*=s;
+      if (root && (a < -r || a>r || b < -t || b>t)){
+        // A real interval certificate does not license continuation
+        // through a branch point. The generic complex logarithm path
+        // uses radian phases; its DEG/GRAD answer may be near zero.
+        if (!angle_mode(contextptr)) return false;
+        out=gensizeerr("Non-real interval: use RAD");
+        return true;
+      }
+      sto(vecteur(),identificateur("assumptions"),contextptr);
+      out=hpCertifiedArea(a,r,b,t,k,s,n,contextptr);
+      return true;
+    }
+    // hpIntegrate clears the recorded auto-assumptions even when disabled.
+    // This user-visible effect must still occur for successful proofs.
+    sto(vecteur(),identificateur("assumptions"),contextptr);
+    out=hpCertifiedPrimitive(root?-q.a:q.a,root?-q.b:q.b,k,s,n,x,contextptr);
+    return true;
+  }
+#endif
+
+
+  // Internal rewrites start without permission. Only the numeric interval
+  // branch and its strict interior split at zero can carry the proof.
+  static gen hpIntegrate(const gen &args,GIAC_CONTEXT,bool real_interval=false);
 #ifdef NO_STDEXCEPT
-  inline gen protect_integrate(const gen & args,GIAC_CONTEXT){
-    return _integrate(args,contextptr);
+  inline gen protect_integrate(const gen & args,GIAC_CONTEXT,bool real_interval=false){
+    return hpIntegrate(args,contextptr,real_interval);
   }
 #else
-  gen protect_integrate(const gen & args,GIAC_CONTEXT){
+  gen protect_integrate(const gen & args,GIAC_CONTEXT,bool real_interval=false){
     gen res;
     try {
-      res=_integrate(args,contextptr);
+      res=hpIntegrate(args,contextptr,real_interval);
     } catch (std::runtime_error & err){
       last_evaled_argptr(contextptr)=NULL;
       res=string2gen(err.what(),false);
@@ -3637,15 +4209,15 @@ namespace giac {
     return res;
   }
 #endif
-  gen integrate_chknum(const gen & v0,const gen & x,gen & rem,GIAC_CONTEXT){
+  gen integrate_chknum(const gen & v0,const gen & x,gen & rem,GIAC_CONTEXT,int intmode=0){
     gen primitive;
     if (has_num_coeff(v0)){
-      primitive=integrate0(exact(v0,contextptr),*x._IDNTptr,rem,contextptr);
+      primitive=integrate0(exact(v0,contextptr),*x._IDNTptr,rem,contextptr,intmode);
       primitive=evalf(primitive,1,contextptr);
       rem=evalf(rem,1,contextptr);
     }
     else 
-      primitive=integrate0(v0,*x._IDNTptr,rem,contextptr);
+      primitive=integrate0(v0,*x._IDNTptr,rem,contextptr,intmode);
     return primitive;
   }
 
@@ -3865,7 +4437,167 @@ namespace giac {
     return r;
   }
 
-  gen _integrate_(const gen &args,GIAC_CONTEXT){
+#if defined(HP39) && defined(__GNUC__)
+  static inline bool hp39_osc_stop() { return ctrl_c || interrupted || kbd_interrupted; }
+#include "hp39_osc_primitive.h"
+
+  namespace hp39_osc {
+    static bool word(const gen &g) {
+      return g.type==_INT_ && !g.subtype && g.val>=-2147483647;
+    }
+    static bool scalar(const gen &g,Q &z) {
+      if (word(g)) { z=Q{g.val,1}; return true; }
+      if (g.type!=_FRAC || g.subtype || !word(g._FRACptr->num) ||
+          !word(g._FRACptr->den) || g._FRACptr->den.val<=0) return false;
+      z=Q{g._FRACptr->num.val,g._FRACptr->den.val};
+      return true;
+    }
+    static bool seq(const gen &f) {
+      return f.type==_VECT && f.subtype==_SEQ__VECT && f._VECTptr->size()>=2;
+    }
+    struct Reader {
+      const gen &x;
+      unsigned budget;
+      const gen *envelope,*phase;
+      Q a,b;
+      bool sine;
+      Polynomial p;
+      explicit Reader(const gen &v) : x(v),budget(72),envelope(0),phase(0),
+        a{0,1},b{0,1},sine(false),p(1) {}
+      bool variable(const gen &g) const { return g.type==_IDNT && !g.subtype && g==x; }
+      bool monomial(const gen &g,Q &c,int &k,unsigned depth) {
+        if (!depth || !budget || hp39_osc_stop()) return false;
+        --budget;
+        if (variable(g)) return ++k<=max_degree;
+        Q t;
+        if (scalar(g,t)) return mul(t,c,c);
+        if (g.type!=_SYMB) return false;
+        const gen &f=g._SYMBptr->feuille;
+        const unary_function_ptr &op=g._SYMBptr->sommet;
+        if (op==at_neg) { c=minus(c); return monomial(f,c,k,depth-1); }
+        if (op==at_inv && scalar(f,t) && t.n)
+          return mul(t.n<0?Q{-t.d,-t.n}:Q{t.d,t.n},c,c);
+        if (!seq(f)) return false;
+        const vecteur &v=*f._VECTptr;
+        if (op==at_pow && v.size()==2 && variable(v.front()) && word(v.back())) {
+          const int d=v.back().val;
+          if (d<=0 || d>max_degree-k) return false;
+          k+=d;
+          return true;
+        }
+        if (op!=at_prod) return false;
+        for (const gen &e:v)
+          if (!monomial(e,c,k,depth-1)) return false;
+        return true;
+      }
+      bool slope(const gen &arg,Q &z) {
+        z=Q{1,1}; int k=0;
+        return monomial(arg,z,k,6) && k==1 && z.n;
+      }
+      bool add_term(const gen &g,Polynomial &r) {
+        Q c={1,1}; int k=0;
+        return monomial(g,c,k,6) && r.accumulate(k,c);
+      }
+      bool factor(const gen &g) {
+        if (!budget || hp39_osc_stop()) return false;
+        --budget;
+        if (g.is_symb_of_sommet(at_exp)) {
+          if (envelope || !slope(g._SYMBptr->feuille,a)) return false;
+          envelope=&g;
+          return true;
+        }
+        if (g.is_symb_of_sommet(at_sin) || g.is_symb_of_sommet(at_cos)) {
+          if (phase || !slope(g._SYMBptr->feuille,b)) return false;
+          phase=&g._SYMBptr->feuille;
+          sine=g.is_symb_of_sommet(at_sin);
+          return true;
+        }
+        Polynomial r;
+        if (g.is_symb_of_sommet(at_plus)) {
+          const gen &f=g._SYMBptr->feuille;
+          if (!seq(f)) return false;
+          for (const gen &term:*f._VECTptr)
+            if (!add_term(term,r)) return false;
+        }
+        else if (!add_term(g,r)) return false;
+        return p.multiply(r);
+      }
+      bool read(const gen &g) {
+        const gen &f=g._SYMBptr->feuille;
+        if (!seq(f)) return false;
+        for (const gen &fac:*f._VECTptr)
+          if (!factor(fac)) return false;
+        return (envelope || phase) && (p.degree || p.coeff[0].n);
+      }
+    };
+    static gen emit(const Q *p,int n,const gen &x,GIAC_CONTEXT) {
+      gen value=0;
+      for (int i=n;i>=0;--i) if (p[i].n) {
+        gen term=p[i].d==1?gen(p[i].n):rdiv(gen(p[i].n),gen(p[i].d),contextptr);
+        if (i) term=term*(i==1?x:gen(symb_pow(x,i)));
+        value=value+term;
+      }
+      return value;
+    }
+    static __attribute__((noinline)) bool primitive(const gen &g,const gen &x,gen &out,GIAC_CONTEXT) {
+      if (!contextptr || contextptr->previous || contextptr->globalcontextptr!=contextptr ||
+          !contextptr->tabptr || hp39_osc_stop() ||
+          (contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()) ||
+          approx_mode(contextptr) || complex_mode(contextptr) || complex_variables(contextptr) ||
+          auto_assume(contextptr) || step_infolevel(contextptr) || debug_infolevel ||
+          calc_mode(contextptr) || xcas_mode(contextptr) || rpn_mode(contextptr) ||
+          python_compat(contextptr) || keep_algext(contextptr) || !convert_rootof(contextptr) ||
+          !hpDefaultEpsilon(contextptr) || autosimplify(contextptr)!="regroup" ||
+          !angle_radian(contextptr) || x.type!=_IDNT || x.subtype ||
+          !tab16 || !tab24 || !tab32 || freeslotmem()<20u*1024u) return false;
+      const char *name=x._IDNTptr->id_name;
+      if (!name || !*name || *name==' ' || contextptr->tabptr->find(name)!=contextptr->tabptr->end())
+        return false;
+      Reader r(x);
+      Primitive plan;
+      if (!r.read(g) || !plan.compute(r.p.coeff,r.p.degree,r.a,r.b)) return false;
+      // The exact certificate is complete before constructing a Giac object.
+      gen value=emit(plan.re,r.p.degree,x,contextptr);
+      if (r.phase) {
+        const gen sym=emit(plan.im,r.p.degree,x,contextptr);
+        const gen c=cos(*r.phase,contextptr),s=sin(*r.phase,contextptr);
+        value=r.sine ? sym*c+value*s : value*c-sym*s;
+      }
+      if (r.envelope) value=(*r.envelope)*value;
+      if (hp39_osc_stop()) return false;
+      out=value;
+      return true;
+    }
+  }
+#endif
+
+#ifdef HP39
+  // On a symmetric finite interval, classify sin(x)/(x^(2k)+c)
+  // before splitting at the base of the power. Do not apply oddness
+  // blindly: a negative offset can hide two non-central real poles.
+  static int hpSineDenominator(const gen &g,const gen &x,const gen &b){
+    const vecteur *q=hpBinary(g,at_division);
+    if (!q || !q->front().is_symb_of_sommet(at_sin) ||
+        q->front()._SYMBptr->feuille!=x) return 0;
+    const vecteur *s=hpBinary(q->back(),at_plus);
+    if (!s) return 0;
+    const bool first=s->front().is_symb_of_sommet(at_pow);
+    const vecteur *p=hpBinary(first?s->front():s->back(),at_pow);
+    if (!p || p->front()!=x || !hpLiteral(p->back()) ||
+        p->back().val<=0 || (p->back().val&1)) return 0;
+    const gen &c=first?s->back():s->front();
+    const bool neg=c.is_symb_of_sommet(at_neg);
+    int n,d;
+    if (!hpEndpoint(neg?c._SYMBptr->feuille:c,n,d)) return 0;
+    if (neg) n=-n;
+    if (n>0) return 1; // strictly positive denominator everywhere on R
+    // For 0 < -c <= 1 <= b, both roots are simple and in [-b,b].
+    // sin is nonzero there in all supported angle units.
+    return n<0 && -n<=d && hpLiteral(b) && b.val>=1 ? -1 : 0;
+  }
+#endif
+
+  static gen _integrate_(const gen &args,GIAC_CONTEXT,bool real_interval){
 #ifdef LOGINT
     *logptr(contextptr) << gettext("integrate begin") << '\n';
 #endif
@@ -3894,7 +4626,7 @@ namespace giac {
 	return gen(v,_POLY1__VECT);
       }
       if (is_algebraic_program(c,a,b) && a.type!=_VECT)
-	return symbolic(at_program,makesequence(a,0,_integrate(gen(makevecteur(b,a),_SEQ__VECT),contextptr)));
+	return symbolic(at_program,makesequence(a,0,hpIntegrate(gen(makevecteur(b,a),_SEQ__VECT),contextptr)));
       if (calc_mode(contextptr)==1)
 	v.push_back(ggb_var(v.front()));
       else
@@ -3905,7 +4637,7 @@ namespace giac {
       return gensizeerr(contextptr);
     if (s>=4 && complex_mode(contextptr)){
       complex_mode(false,contextptr);
-      gen res=_integrate(args,contextptr);
+      gen res=hpIntegrate(args,contextptr);
       complex_mode(true,contextptr);
       return res;
     }
@@ -3914,7 +4646,7 @@ namespace giac {
     if (s==3){ 
       if (calc_mode(contextptr)!=1)
 	// indefinite integration with constant of integration
-	return _integrate(gen(makevecteur(v[0],v[1]),_SEQ__VECT),contextptr)+v[2];
+	return hpIntegrate(gen(makevecteur(v[0],v[1]),_SEQ__VECT),contextptr)+v[2];
       v.insert(v.begin()+1,ggb_var(eval(v.front(),1,contextptr)));
       ++s;
     }
@@ -3928,7 +4660,7 @@ namespace giac {
       x=v[1];
       v[0]=quotesubst(v[0],x,t,contextptr);
       v[1]=t;
-      gen res=_integrate(gen(v,_SEQ__VECT),contextptr);
+      gen res=hpIntegrate(gen(v,_SEQ__VECT),contextptr);
       return quotesubst(res,t,x,contextptr);
     }
     if (x.type!=_IDNT){
@@ -3941,7 +4673,7 @@ namespace giac {
       identificateur t(" t");
       v[0]=quotesubst(v[0],x,t,contextptr);
       v[1]=t;
-      gen res=_integrate(gen(v,_SEQ__VECT),contextptr);
+      gen res=hpIntegrate(gen(v,_SEQ__VECT),contextptr);
       return quotesubst(res,t,x,contextptr);
     }
     int quoted=0;
@@ -3962,8 +4694,10 @@ namespace giac {
 	ggb_num_coeff(v[3]);
     }
 #endif
+    int bound_mode=0;
     if (s>=4){ // take care of boundaries when evaluating
       if (v.back()==at_assume){
+        if (real_interval && s==5) bound_mode=REAL_PRIMITIVE_PHASE;
 	--s;
 	v.pop_back();
       }
@@ -3980,6 +4714,29 @@ namespace giac {
 	  vecteur lv=lop(lvarx(v[0],v[1]),at_pow);
 	  lv=mergevecteur(lv,lop(lvarx(v[0],v[1]),at_surd));
 	  lv=mergevecteur(lv,lop(lvarx(v[0],v[1]),at_NTHROOT));
+#ifdef HP39
+          // A positive integer power of sine has no branch at its zeros.
+          // Splitting there can turn a removable singularity (e.g. sin(x)^2/x)
+          // into two separately unrepresentable endpoint evaluations.
+          if (lv.size()==1 && lv[0].is_symb_of_sommet(at_pow) && a==-b){
+            const int regular=hpSineDenominator(v[0],x,b);
+            if (regular<0){
+              if (x._IDNTptr->quoted) *x._IDNTptr->quoted=quoted;
+              return undef;
+            }
+            const gen &f=lv[0]._SYMBptr->feuille;
+            if (regular) lv.clear();
+            else if (f.type==_VECT && f._VECTptr->size()==2 &&
+                f._VECTptr->front().is_symb_of_sommet(at_sin) &&
+                f._VECTptr->back().type==_INT_ && f._VECTptr->back().val>0){
+              // Only certify sin(k*x); e.g. sin(1/x) is not analytic at 0.
+              const gen &arg=f._VECTptr->front()._SYMBptr->feuille;
+              gen k,d;
+              if (is_linear_wrt(arg,x,k,d,contextptr) && k.type==_INT_ && k.val && is_zero(d))
+                lv.clear();
+            }
+          }
+#endif
 	  if (lv.size()==1 && v[1].type==_IDNT){
 	    gen powarg=lv[0][1];
 	    if (lv[0][0]==at_NTHROOT)
@@ -3988,10 +4745,11 @@ namespace giac {
 	    for (int i=0;i<int(lv.size());++i){
 	      if (is_strictly_greater(lv[i],a,contextptr) && is_strictly_greater(b,lv[i],contextptr)){
 		v[3]=lv[i];
-		gen res1=_integrate(v,contextptr);
+		const bool child=real_interval && hpRealSplit(a,lv[i],b);
+		gen res1=hpIntegrate(v,contextptr,child);
 		v[3]=b;
 		v[2]=lv[i];
-		gen res2=_integrate(v,contextptr);
+		gen res2=hpIntegrate(v,contextptr,child);
 		res2=res1+res2;
 		return neg?-res2:res2;
 	      }
@@ -3999,7 +4757,7 @@ namespace giac {
 	  }
 	  giac_assume(symb_and(symb_superieur_egal(x,a),symb_inferieur_egal(x,b)),contextptr);
 	  v.push_back(at_assume);
-	  gen res=protect_integrate(gen(v,_SEQ__VECT),contextptr);
+	  gen res=protect_integrate(gen(v,_SEQ__VECT),contextptr,real_interval);
 	  restorepurge(xval,x,contextptr);
 	  return neg?-res:res;
 	}
@@ -4117,7 +4875,7 @@ namespace giac {
 	    n1 -= 1;
 	  for (;is_greater(borne_sup,next,contextptr); cur=next,next+=stepx,n1+=stepn){
 	    tmp=quotesubst(v[0],lfloor.front(),n1,contextptr);
-	    res += _integrate(makesequence(tmp,x,cur,next),contextptr);
+	    res += hpIntegrate(makesequence(tmp,x,cur,next),contextptr);
 #ifdef TIMEOUT
 	    control_c();
 #endif
@@ -4130,7 +4888,7 @@ namespace giac {
 	      return res;
 	  }
 	  tmp=quotesubst(v[0],lfloor.front(),n1,contextptr);
-	  res += _integrate(makesequence(tmp,x,cur,borne_sup),contextptr);
+	  res += hpIntegrate(makesequence(tmp,x,cur,borne_sup),contextptr);
 	  return ck_int_numerically(v0orig,x,aorig,borig,res,contextptr);
 	}
       }
@@ -4158,7 +4916,7 @@ namespace giac {
 	    continue;
 	  if (is_one(cond)){
 	    gen tmp=quotesubst(v[0],piece,piecev[2*i+1],contextptr);
-	    res += _integrate(gen(makevecteur(tmp,x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
+	    res += hpIntegrate(gen(makevecteur(tmp,x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
 	    return ck_int_numerically(v0orig,x,aorig,borig,(chsign?-res:res),contextptr);
 	  }
 	  if (is_equal(cond) || cond.is_symb_of_sommet(at_same)){
@@ -4168,7 +4926,7 @@ namespace giac {
 	  if (cond.is_symb_of_sommet(at_different)){
 	    *logptr(contextptr) << gettext("Assuming true condition ") << cond << '\n';
 	    v[0]=quotesubst(v[0],piece,piecev[2*i+1],contextptr);
-	    res += _integrate(gen(makevecteur(v[0],x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
+	    res += hpIntegrate(gen(makevecteur(v[0],x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
 	    return ck_int_numerically(v0orig,x,aorig,borig,(chsign?-res:res),contextptr);
 	  }
 	  if (cond.is_symb_of_sommet(at_superieur_strict) || cond.is_symb_of_sommet(at_superieur_egal)){
@@ -4195,7 +4953,7 @@ namespace giac {
 	    if (positif) // test is false, continue
 	      continue;
 	    // test is true we can compute the integral
-	    res += _integrate(gen(makevecteur(tmp,x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
+	    res += hpIntegrate(gen(makevecteur(tmp,x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
 	    return ck_int_numerically(v0orig,x,aorig,borig,(chsign?-res:res),contextptr);
 	  }
 	  if (ck_is_greater(borne_inf,l,contextptr)){
@@ -4203,23 +4961,23 @@ namespace giac {
 	    if (!positif) // test is false, continue
 	      continue;
 	    // test is true we can compute the integral
-	    res += _integrate(gen(makevecteur(tmp,x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
+	    res += hpIntegrate(gen(makevecteur(tmp,x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
 	    return ck_int_numerically(v0orig,x,aorig,borig,(chsign?-res:res),contextptr);
 	  }
 	  // borne_inf<l<borne_sup
 	  if (positif){
 	    // compute integral between l and borne_sup
-	    res += _integrate(gen(makevecteur(tmp,x,l,borne_sup),_SEQ__VECT),contextptr);
+	    res += hpIntegrate(gen(makevecteur(tmp,x,l,borne_sup),_SEQ__VECT),contextptr);
 	    borne_sup=l; // continue with integral from borne_inf to l
 	    continue;
 	  }
 	  // compute integral between borne_inf and l
-	  res += _integrate(gen(makevecteur(tmp,x,borne_inf,l),_SEQ__VECT),contextptr);
+	  res += hpIntegrate(gen(makevecteur(tmp,x,borne_inf,l),_SEQ__VECT),contextptr);
 	  borne_inf=l; // continue with integral from l to borne_sup
 	}
 	if (vs%2){
 	  v[0]=quotesubst(v[0],piece,piecev[vs-1],contextptr);
-	  res += _integrate(gen(makevecteur(v[0],x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
+	  res += hpIntegrate(gen(makevecteur(v[0],x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
 	}
 	return ck_int_numerically(v0orig,x,aorig,borig,(chsign?-res:res),contextptr); // return chsign?-res:res;
       } // end piecewise
@@ -4264,7 +5022,26 @@ namespace giac {
       }
     }
     if (s==2){
-      primitive=integrate_chknum(v[0],x,rem,contextptr);
+#if defined(HP39) && defined(__GNUC__)
+      if (v[0].is_symb_of_sommet(at_prod)) {
+        if (hp39_osc::primitive(v[0],x,primitive,contextptr)) return primitive;
+        if (hp39_osc_stop()) return undef;
+      }
+#endif
+      // Check the original variable before a root substitution introduces
+      // a fresh dummy. Definite integrals must prove eligibility earlier.
+      const int mode=angle_mode(contextptr);
+      bool real_phase=false;
+      if ((mode==1 || mode==2) && contextptr && !contextptr->previous &&
+          contextptr->tabptr && !complex_mode(contextptr) && !complex_variables(contextptr) &&
+          x.type==_IDNT && !x.subtype &&
+          contextptr->tabptr->find(x._IDNTptr->id_name)==contextptr->tabptr->end() &&
+          taille(v[0],64)<64 && !has_i(v[0])){
+        // Before linear_apply can pull out an unverified parameter.
+        const vecteur names=lidnt(v[0]);
+        real_phase=names.size()==1 && names.front()==x;
+      }
+      primitive=integrate_chknum(v[0],x,rem,contextptr,real_phase?REAL_PRIMITIVE_PHASE:0);
       if (calc_mode(contextptr)==1){
 	++ggb_intcounter;
 	primitive += diffeq_constante(ggb_intcounter,contextptr);
@@ -4280,7 +5057,7 @@ namespace giac {
     if (ordonne){
       gen xval=assumeeval(x,contextptr);
       giac_assume(symb_and(symb_superieur_egal(x,borne_inf),symb_inferieur_egal(x,borne_sup)),contextptr);
-      primitive=integrate_chknum(v[0],x,rem,contextptr);
+      primitive=integrate_chknum(v[0],x,rem,contextptr,bound_mode);
       primitive=eval(primitive,1,contextptr);
       restorepurge(xval,x,contextptr);
       res=limit(primitive,*x._IDNTptr,borne_sup,-1,contextptr)-limit(primitive,*x._IDNTptr,borne_inf,1,contextptr);
@@ -4304,7 +5081,7 @@ namespace giac {
       if (ordonne){
 	gen xval=assumeeval(x,contextptr);
 	giac_assume(symb_and(symb_superieur_egal(x,borne_inf),symb_inferieur_egal(x,borne_sup)),contextptr);
-	primitive=integrate_chknum(v[0],x,rem,contextptr);
+	primitive=integrate_chknum(v[0],x,rem,contextptr,bound_mode);
 	primitive=eval(primitive,1,contextptr);
 	restorepurge(xval,x,contextptr);
 	gen ri=limit(primitive,*x._IDNTptr,borne_inf,1,contextptr);
@@ -4406,7 +5183,50 @@ namespace giac {
     return ck_int_numerically(v0orig,x,aorig,borig,res,contextptr);
   }
   // "unary" version
+#ifdef HP39
+  // With bounds, a raw negative half power enters the interval splitter
+  // differently from 1/sqrt(Q) and can confuse its numerical cross-check.
+  // In the exact grammar below both have the same principal branch away
+  // from the zeros of Q; Giac still decides limits and singularities.
+  static bool hpCanonicalBoundRoot(const gen &args,gen &out,GIAC_CONTEXT){
+    if (args.type!=_VECT || args.subtype!=_SEQ__VECT || args._VECTptr->size()!=4 ||
+        !contextptr || contextptr->previous || !contextptr->tabptr ||
+        approx_mode(contextptr) || complex_mode(contextptr) || complex_variables(contextptr) ||
+        auto_assume(contextptr) || calc_mode(contextptr) || xcas_mode(contextptr) ||
+        python_compat(contextptr) || step_infolevel(contextptr) || ctrl_c || interrupted) return false;
+    const vecteur &v=*args._VECTptr;
+    const vecteur *power=hpBinary(v[0],at_pow);
+    if (!power || !hpInverseHalf(power->back()) || v[1].type!=_IDNT || v[1].subtype) return false;
+    const char *s=v[1]._IDNTptr->id_name;
+    if (!s || *s<'a' || *s>'z' || *s=='e' || *s=='i' || s[1] ||
+        contextptr->tabptr->find(s)!=contextptr->tabptr->end()) return false;
+    unsigned left=22;
+    HpIntegralQuad q;
+    int a,r,b,t;
+    if (!hpIntegralQuad(power->front(),*s,q,7,left) || q.a>=0 ||
+        !hpEndpoint(v[2],a,r) || !hpEndpoint(v[3],b,t) ||
+        autosimplify(contextptr)!="regroup" || ctrl_c || interrupted) return false;
+    const gen root=symbolic(at_sqrt,power->front());
+    const gen ratio=symbolic(at_division,makesequence(1,root));
+    out=makesequence(ratio,v[1],v[2],v[3]);
+    return true;
+  }
+#endif
   gen _integrate(const gen & args,GIAC_CONTEXT){
+#ifdef HP39
+    if (args.type==_VECT && args.subtype==_SEQ__VECT){
+      gen area;
+      if (hpArcArea(*args._VECTptr,area,contextptr)) return area;
+    }
+    if (args.type==_VECT && args._VECTptr->size()==4){
+      gen root;
+      if (hpCanonicalBoundRoot(args,root,contextptr))
+        return hpIntegrate(root,contextptr,hpRealInterval(root,contextptr));
+    }
+#endif
+    return hpIntegrate(args,contextptr,hpRealInterval(args,contextptr));
+  }
+  static gen hpIntegrate(const gen &args,GIAC_CONTEXT,bool real_interval){
     if (complex_variables(contextptr))
       *logptr(contextptr) << gettext("Warning, complex variables is set, this can lead to fairly complex answers. It is recommended to switch off complex variables in the settings or by complex_variables:=0; and declare individual variables to be complex by e.g. assume(a,complex).") << '\n';
     vecteur ass;
@@ -4419,7 +5239,7 @@ namespace giac {
     if (!ass.empty())
       *logptr(contextptr) << "Run purge(" << ass << "); or purge(unquote(assumptions)) to clear auto-assumptions\n" ;
     sto(ass,identificateur("assumptions"),contextptr);
-    gen res=_integrate_(args,contextptr);
+    gen res=_integrate_(args,contextptr,real_interval);
     if (0){
       for (int i=0;i<ass.size();++i){
 	purgenoassume(ass[i],contextptr);
@@ -4601,6 +5421,12 @@ namespace giac {
     }
     i30 = i30*h;
     i30abs = i30abs*h;
+#if defined(HP39) && defined(__GNUC__)
+    // Only the absolute norm uses |h|: reversing limits must not make
+    // ERR/I30ABS negative and accept the first panel unconditionally.
+    if (h.type==_DOUBLE_ && h._DOUBLE_val<0 && __builtin_isfinite(h._DOUBLE_val))
+      i30abs=-i30abs;
+#endif
     i14 = i14*h;
     i6 = i6*h;
     gen err1=_l2norm(i30-i14,contextptr);
@@ -4615,6 +5441,11 @@ namespace giac {
     return true;
   }
 #else // using -1..1 scaling instead of 0..1
+#if defined(HP39) && defined(__GNUC__)
+#include "hp39_scalar_sample.h"
+#endif
+
+
   static bool tegral_util(const gen & f,const gen &x, const gen &a,const gen &b,gen & i30,gen & i30abs, gen &err,GIAC_CONTEXT){
     gen h=evalf_double(b-a,1,contextptr),i14,i6;
     //int s30=15,s14=14,s6=6;
@@ -4623,8 +5454,24 @@ namespace giac {
     long_double b14[]={0.21474028217339757006e-1,0.14373155100418764102e-1,0.92599218105237092609e-1,0.11827741709315709983e-1,0.15847003639679458478,0.38429189419875016111e-2,0.19741290152890658991,0.19741290152890658991,0.38429189419875016111e-2,0.15847003639679458478,0.11827741709315709983e-1,0.92599218105237092608e-1,0.14373155100418764102e-1,0.21474028217339757006e-1};
     long_double b6[]={0.10715760948621577132,0.31130901929813818033e-1,0.36171148858397041065,0,0.36171148858397041065,0.31130901929813818033e-1,0.10715760948621577132};
     vecteur v30(15),v30abs(15);
+#if defined(HP39) && defined(__GNUC__)
+    hp39_samples::Plan<gen> tape;
+    const hp39_samples::Scalar scalar={contextptr,x};
+    bool compiled=scalar.prepare(f,tape);
+#endif
     for (int i=0;i<15;i++){
+#if defined(HP39) && defined(__GNUC__)
+      const gen point=((a+b)+double(c30[i])*h)/2;
+      if (compiled && scalar.finite(point) && tape.sample(point,v30[i],scalar)) {
+        // Keep the original norm calculation, summation and error estimate.
+      }
+      else {
+        compiled=false;
+        v30[i]=evalf_double(eval(subst(f,x,point,false,contextptr),1,contextptr),1,contextptr);
+      }
+#else
       v30[i]=evalf_double(eval(subst(f,x,((a+b)+double(c30[i])*h)/2,false,contextptr),1,contextptr),1,contextptr);
+#endif
       v30abs[i]=_l2norm(v30[i],contextptr);
       if (v30abs[i].type!=_DOUBLE_)
 	return false;
@@ -4651,6 +5498,12 @@ namespace giac {
     }
     i30 = i30*h;
     i30abs = i30abs*h;
+#if defined(HP39) && defined(__GNUC__)
+    // Only the absolute norm uses |h|: reversing limits must not make
+    // ERR/I30ABS negative and accept the first panel unconditionally.
+    if (h.type==_DOUBLE_ && h._DOUBLE_val<0 && __builtin_isfinite(h._DOUBLE_val))
+      i30abs=-i30abs;
+#endif
     i14 = i14*h;
     i6 = i6*h;
     gen err1=_l2norm(i30-i14,contextptr);
@@ -4742,7 +5595,11 @@ namespace giac {
       for (unsigned i=0;i<v.size();++i){
 	if (v[i].type!=_VECT || v[i]._VECTptr->size()<5)
 	  return false;
+#if defined(HP39)
+        const vecteur &w=*v[i]._VECTptr;
+#else
 	vecteur w=*v[i]._VECTptr;
+#endif
 	i30 = i30+w[2]; // += does not work in emscripten
 	I30ABS = I30ABS+w[3];
 	ERR = ERR+w[4];
@@ -5877,7 +6734,10 @@ namespace giac {
     const gen t(n*(n+1)/2);
     if (p==1) return t;
     if (p==2) return iquo(t*gen(2*n+1),3);
-    return t*t;
+    if (p==3) return t*t;
+    if (p==4) return iquo(t*gen(2*n+1)*(6*t-1),15);
+    if (p==5) return iquo(t*t*(4*t-1),3);
+    return iquo(t*gen(2*n+1)*(12*t*t-6*t+1),21);
   }
 
   static bool hpBound(const gen & a,int & n){
@@ -5933,19 +6793,697 @@ namespace giac {
     return true;
   }
 
+  // Optional second pass for products and powers of small polynomials.
+  // No substitution, evaluation of names or cancellation of denominators.
+  struct hpSumPoly {
+    enum { limit=6 };
+    int c[limit+1];
+    hpSumPoly():c{}{}
+
+    bool add(const hpSumPoly &q){
+      for (int j=0;j<=limit;++j){
+        const longlong w=longlong(c[j])+q.c[j];
+        if (w>INT32_MAX || w< -INT32_MAX) return false;
+        c[j]=int(w);
+      }
+      return true;
+    }
+    bool multiply(const hpSumPoly &q){
+      hpSumPoly result;
+      for (int i=0;i<=limit;++i){
+        if (!c[i]) continue;
+        for (int j=0;j<=limit;++j){
+          if (!q.c[j]) continue;
+          if (i+j>limit) return false;
+          const longlong w=longlong(c[i])*q.c[j]+result.c[i+j];
+          if (w>INT32_MAX || w< -INT32_MAX) return false;
+          result.c[i+j]=int(w);
+        }
+      }
+      *this=result;
+      return true;
+    }
+    bool read(const gen &f,const gen &x,unsigned depth,unsigned &budget){
+      if (!depth || !budget || ctrl_c || interrupted) return false;
+      --budget;
+      if (f.type==_INT_ && !f.subtype && f.val!=INT32_MIN){ c[0]=f.val; return true; }
+      if (f.type==_IDNT && f==x){ c[1]=1; return true; }
+      if (f.type!=_SYMB) return false;
+      const gen &a=f._SYMBptr->feuille;
+      if (f.is_symb_of_sommet(at_neg)){
+        if (!read(a,x,depth-1,budget)) return false;
+        for (int j=0;j<=limit;++j) c[j]=-c[j];
+        return true;
+      }
+      if (a.type!=_VECT || a._VECTptr->size()<2) return false;
+      const vecteur &v=*a._VECTptr;
+      if (f.is_symb_of_sommet(at_pow)){
+        if (v.size()!=2 || v[1].type!=_INT_ || v[1].subtype || v[1].val<=0 ||
+            v[1].val>limit || !read(v[0],x,depth-1,budget)) return false;
+        const hpSumPoly base=*this;
+        for (int j=1;j<v[1].val;++j) if (!multiply(base)) return false;
+        return true;
+      }
+      const bool plus=f.is_symb_of_sommet(at_plus);
+      if (!plus && !f.is_symb_of_sommet(at_prod)) return false;
+      if (!read(v[0],x,depth-1,budget)) return false;
+      for (unsigned i=1;i<v.size();++i){
+        hpSumPoly t;
+        if (!t.read(v[i],x,depth-1,budget) || !(plus ? add(t) : multiply(t))) return false;
+      }
+      return true;
+    }
+  };
+
+  // For an unbound upper index, keep the factored Faulhaber formulas.
+  static gen hpSymbolPrefix(const gen &n,int p,GIAC_CONTEXT){
+    if (!p) return n;
+    const gen t=rdiv(n*(n+1),2,contextptr);
+    if (p==1) return t;
+    if (p==2) return rdiv(t*(2*n+1),3,contextptr);
+    if (p==3) return t*t;
+    if (p==4) return rdiv(t*(2*n+1)*(6*t-1),15,contextptr);
+    if (p==5) return rdiv(t*t*(4*t-1),3,contextptr);
+    return rdiv(t*(2*n+1)*(12*t*t-6*t+1),21,contextptr);
+  }
+
+  static __attribute__((noinline)) bool hpExpandedSum(const gen &f,const gen &x,int lo,
+                                                     const gen &hi,gen &out,GIAC_CONTEXT){
+    hpSumPoly q;
+    unsigned budget=48;
+    if (!q.read(f,x,7,budget)) return false;
+    const longlong before=longlong(lo)-1;
+    for (int p=0;p<=q.limit;++p){
+      if (!q.c[p]) continue;
+      const gen high=hi.type==_IDNT ? hpSymbolPrefix(hi,p,contextptr) :
+                     (p ? hpPowerPrefix(hi.val,p) : hi);
+      const gen low=p ? hpPowerPrefix(before,p) : gen(before);
+      out=out+q.c[p]*(high-low);
+    }
+    return true;
+  }
+
+  static bool hpSumLiteralInt(const gen &g){
+    return g.type==_INT_ && !g.subtype && g.val!=INT32_MIN;
+  }
+
+  // Read already exact constants, including a literal p/q in the raw
+  // tree. This is a syntax check only: no evaluation, substitutions, or
+  // resolving a stored name whose current value happens to be rational.
+  static bool hpSumRationalConstant(const gen &g,gen &p,gen &q){
+    if (hpSumLiteralInt(g)){
+      p=g; q=plus_one; return true;
+    }
+    if (g.type==_FRAC && !g.subtype){
+      const gen & a=g._FRACptr->num, & b=g._FRACptr->den;
+      if (!hpSumLiteralInt(a) || !hpSumLiteralInt(b) || !b.val) return false;
+      p=a; q=b; return true;
+    }
+    if (!g.is_symb_of_sommet(at_division)) return false;
+    const gen &leaf=g._SYMBptr->feuille;
+    if (leaf.type!=_VECT || leaf.subtype!=_SEQ__VECT || leaf._VECTptr->size()!=2) return false;
+    const vecteur &a=*leaf._VECTptr;
+    if (!hpSumLiteralInt(a[0]) || !hpSumLiteralInt(a[1]) || !a[1].val) return false;
+    p=a[0]; q=a[1]; return true;
+  }
+
+  // Share the integer-polynomial accumulator. There is at most one
+  // polynomial body and four signed-int32 constants, so multiplying the
+  // exact coefficients does not create an unbounded denominator tree.
+  static __attribute__((noinline)) bool hpRationalPolynomialSum(
+      const gen &f,const gen &x,int lo,int hi,gen &out,GIAC_CONTEXT){
+    const gen *form=&f, *poly=0;
+    gen p=plus_one,q=plus_one;
+    if (form->is_symb_of_sommet(at_neg)){
+      p=-plus_one; form=&form->_SYMBptr->feuille;
+    }
+    const bool quotient=form->is_symb_of_sommet(at_division);
+    if (!quotient && !form->is_symb_of_sommet(at_prod)) return false;
+    const gen &leaf=form->_SYMBptr->feuille;
+    if (leaf.type!=_VECT || leaf.subtype!=_SEQ__VECT) return false;
+    const vecteur &a=*leaf._VECTptr;
+    if (quotient){
+      gen num,den;
+      if (a.size()!=2 || !hpSumRationalConstant(a[1],num,den) || is_exactly_zero(num))
+        return false; // in particular, do not hide an actual zero denominator
+      poly=&a[0]; p=p*den; q=num;
+    } else {
+      if (a.size()<2 || a.size()>4) return false;
+      bool fraction=false;
+      for (unsigned i=0;i<a.size();++i){
+        gen num,den;
+        if (hpSumRationalConstant(a[i],num,den)){
+          p=p*num; q=q*den;
+          fraction=fraction || den!=plus_one;
+        } else {
+          if (poly) return false;
+          poly=&a[i];
+        }
+      }
+      if (!poly || !fraction) return false;
+    }
+    if (hpExpandedSum(*poly,x,lo,gen(hi),out,contextptr)){
+      out=(ctrl_c || interrupted)?undef:rdiv(p*out,q,contextptr);
+      return true;
+    }
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    return false;
+  }
+
+  static bool hpSumLetter(const gen &x){
+    if (x.type!=_IDNT || x.subtype) return false;
+    const char *id=x._IDNTptr->id_name;
+    return id && *id>='a' && *id<='z' && !id[1] && *id!='e' && *id!='i';
+  }
+
+  // Called only on a sum/product. Match one ordinary integer and the
+  // other operand, without evaluating bindings, stores or user calls.
+  static const gen *hpSeriesOperand(const gen &g,int &n){
+    const gen &leaf=g._SYMBptr->feuille;
+    if (leaf.type!=_VECT || leaf.subtype!=_SEQ__VECT || leaf._VECTptr->size()!=2) return 0;
+    const vecteur &a=*leaf._VECTptr;
+    const unsigned i=hp_radical::integer(a[0]) ? 0 : 1;
+    if (!hp_radical::integer(a[i])) return 0;
+    n=a[i].val;
+    return &a[1-i];
+  }
+
+  // First moment of a finite geometric series. Top-level Calc only.
+  // For B(j)=((q-1)*j-q)*q^j, B(j+1)-B(j)=(q-1)^2*j*q^j.
+  // The signed endpoint difference also covers H=lo-1 and H<lo-1.
+  // q=2..16, lo=0..32: the lower numerator is below 2^137.
+  static __attribute__((noinline)) bool hpWeightedSum(const vecteur &v,const gen &hi,
+                int delta,int slope,gen &out,GIAC_CONTEXT){
+    const gen &x=v[1], &args=v[0]._SYMBptr->feuille;
+    if (args.type!=_VECT || args.subtype!=_SEQ__VECT || args._VECTptr->size()!=2)
+      return false;
+    const vecteur &a=*args._VECTptr;
+    const int i=a[0].type==_IDNT ? 0 : 1;
+    if (a[i].type!=_IDNT || a[i].subtype || a[i]!=x || !a[1-i].is_symb_of_sommet(at_pow))
+      return false;
+    const gen &power=a[1-i]._SYMBptr->feuille;
+    if (power.type!=_VECT || power.subtype!=_SEQ__VECT || power._VECTptr->size()!=2)
+      return false;
+    const gen &base=power._VECTptr->front(), &exponent=power._VECTptr->back();
+    if (exponent.type!=_IDNT || exponent.subtype || exponent!=x ||
+        !hp_radical::integer(base) || base.val<2 || base.val>16 ||
+        contextptr->globalcontextptr!=contextptr ||
+        (contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()) ||
+        complex_mode(contextptr) || complex_variables(contextptr) || python_compat(contextptr) ||
+        calc_mode(contextptr) || xcas_mode(contextptr) ||
+        (integer_format(contextptr) && integer_format(contextptr)!=10) ||
+        contextptr->tabptr->find(x._IDNTptr->id_name)!=contextptr->tabptr->end())
+      return false;
+
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    const int q=base.val, lo=v[2].val, d=(q-1)*(q-1);
+    const gen j=hp_series::shifted(hi,slope,delta+1);
+    const gen p=pow(base,j,contextptr);
+    const gen upper=(q-1)*j*p-q*p;
+    // Keep the same promotion boundary as the generic antiderivative.
+    // The first product can require a bignum even if the difference fits int.
+    const gen lowpow=pow(base,static_cast<unsigned long>(lo));
+    const gen lower=(q-1)*lo*lowpow-q*lowpow;
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    // Collect the proven expression in Giac's own term order, including
+    // exact fractions and the original sorted-vector subtypes.
+    const gen result=d==1 ? upper-lower : upper*gen(symb_inv(d))-rdiv(lower,d,contextptr);
+    const gen grouped=simplifier(result,contextptr);
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    // The product q*q^j can generate a second literal in the exponent
+    // (m+1+1). Collect that exponent only; preserve all other factors.
+    if (j.is_symb_of_sommet(at_plus)){
+      const gen step=j+1;
+      out=quotesubst(grouped,step,collect(step,contextptr),contextptr);
+    } else out=grouped;
+    return true;
+  }
+
+  // Top-level Calc only. _sum quotes the body and index, but evaluates
+  // its limits. Only a free letter, an optional literal multiplier and
+  // an optional integer displacement are safe here. The result is a
+  // formal finite sum for integer endpoints, not a rounding operation.
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  // Keep the existing exact list bound. No evaluation of the body, names,
+  // assignments, fractional bounds, steps, reversed ranges or poles here.
+  static bool hpExactReciprocal(const vecteur &v,gen &out,GIAC_CONTEXT){
+    const gen &f=v[0],&x=v[1];
+    if (f.type!=_SYMB || !hpSumLetter(x) || v[2].type!=_INT_ || v[2].subtype ||
+        v[3].type!=_INT_ || v[3].subtype) return false;
+    const int lo=v[2].val,hi=v[3].val;
+    const longlong n=longlong(hi)-lo+1;
+    if (n<8 || n>LIST_SIZE_LIMIT || (lo<=0 && hi>=0) ||
+        lo< -int(hp39series::lastLimit) || hi>int(hp39series::lastLimit)) return false;
+    int e=hpIndexPower(f,x);
+    if (!e && f.is_symb_of_sommet(at_division)){
+      const gen &a=f._SYMBptr->feuille;
+      if (a.type!=_VECT || a.subtype!=_SEQ__VECT || a._VECTptr->size()!=2) return false;
+      const gen &num=a._VECTptr->front();
+      if (num.type!=_INT_ || num.subtype || num.val!=1) return false;
+      const int q=hpIndexPower(a._VECTptr->back(),x);
+      if (q!=1 && q!=2) return false;
+      e=-q;
+    }
+    if ((e!=-1 && e!=-2) || !contextptr || contextptr->previous ||
+        contextptr->globalcontextptr!=contextptr || !contextptr->tabptr ||
+        approx_mode(contextptr) || step_infolevel(contextptr) ||
+        autosimplify(contextptr)!="regroup" || complex_mode(contextptr) ||
+        complex_variables(contextptr) || python_compat(contextptr) ||
+        xcas_mode(contextptr) || calc_mode(contextptr) ||
+        (integer_format(contextptr) && integer_format(contextptr)!=10) ||
+        (contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()) ||
+        contextptr->tabptr->find(x._IDNTptr->id_name)!=contextptr->tabptr->end())
+      return false;
+    out=hp39ScaledHarmonic(hi<0 ? -hi : lo,1,unsigned(n),contextptr,e==-2,hi<0 && e==-1);
+    return true;
+  }
+#endif
+  bool hpClosedSeries(const gen &args,gen &out,GIAC_CONTEXT){
+    if (args.type!=_VECT || args.subtype!=_SEQ__VECT || args._VECTptr->size()!=4)
+      return false;
+    const vecteur &v=*args._VECTptr;
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (hpExactReciprocal(v,out,contextptr)) return true;
+#endif
+    const gen *name=&v[3];
+    int delta=0,slope=1;
+    if (name->is_symb_of_sommet(at_plus)){
+      name=hpSeriesOperand(*name,delta);
+      if (!name || !delta || delta< -32 || delta>32) return false;
+    }
+    if (name->is_symb_of_sommet(at_prod)){
+      name=hpSeriesOperand(*name,slope);
+      if (!name || slope<2 || slope>16) return false;
+    }
+    if (!hpSumLetter(*name) || !hpSumLetter(v[1]) || *name==v[1] ||
+        v[2].type!=_INT_ || v[2].subtype || v[2].val<0 || v[2].val>32 ||
+        v[0].type!=_SYMB || hpIndexPower(v[0],v[1]) ||
+        !contextptr || contextptr->previous || !contextptr->tabptr ||
+        autosimplify(contextptr)!="regroup" || approx_mode(contextptr) ||
+        abs_calc_mode(contextptr)==38 || step_infolevel(contextptr) ||
+        keep_algext(contextptr) || !convert_rootof(contextptr) ||
+        contextptr->tabptr->find(name->_IDNTptr->id_name)!=contextptr->tabptr->end())
+      return false;
+    if (v[0].is_symb_of_sommet(at_prod) &&
+        hpWeightedSum(v,*name,delta,slope,out,contextptr)) return true;
+    // The bounded matcher must actually construct an exact geometric
+    // sum. A syntactic match alone never disables regroup.
+    return hpGeometricSum(v[0],v[1],v[2].val,*name,out,contextptr,delta,slope);
+  }
+
+  // A finite literal sin/cos progression has a three-factor formula.
+  // Only use these integer bounds AFTER the regular unquote/evaluation;
+  // no extra execution or float conversion of a bound is allowed here.
+  static bool hpTrigInteger(const gen &b){
+    // For the packed DOUBLE representation the subtype byte is part of
+    // the number. Only INT/ZINT use it as a semantic tag here.
+    if (b.type==_DOUBLE_)
+      return std::isfinite(b._DOUBLE_val) && std::floor(b._DOUBLE_val)==b._DOUBLE_val;
+    return !b.subtype && (b.type==_INT_ || b.type==_ZINT);
+  }
+
+  static bool hpTrigLimit(const gen & b,unsigned bits){
+    if (b.type!=_ZINT) return b.type==_INT_;
+#ifdef USE_GMP_REPLACEMENTS
+    // The radix-string size includes a trailing NUL and possibly a minus.
+    return unsigned(mp_count_bits((mp_int *)b._ZINTptr))<=bits;
+#else
+    return mpz_sizeinbase(*b._ZINTptr,2)<=bits;
+#endif
+  }
+
+  static double hpTrigIntDouble(const gen & b){
+    return b.type==_INT_ ? double(b.val) : mpz_get_d(*b._ZINTptr);
+  }
+
+  // Integers here count half-degrees; reduce before conversion to radians.
+  // This also gives exact zeros at the half-turns, not sin(rounded pi).
+  static double hpTrigHalfDegrees(int u){
+    u=(u%720+720)%720;
+    int r=u%360;
+    if (r>180) r=360-r;
+    const double s=std::sin(r*0.0087266462599716478846);
+    return u>=360 ? -s : s;
+  }
+
+  static __attribute__((noinline)) bool hpWideTrigSum(const vecteur & v,gen &out,GIAC_CONTEXT){
+    const gen & f=v[0], & x=v[1], & a=v[2], & b=v[3];
+    const bool cosine=f.is_symb_of_sommet(at_cos);
+    if ((!cosine && !f.is_symb_of_sommet(at_sin)) || !hpSumLetter(x) ||
+        f._SYMBptr->feuille.type!=_IDNT || f._SYMBptr->feuille!=x ||
+        !contextptr || contextptr->previous || contextptr->globalcontextptr!=contextptr ||
+        (contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()) ||
+        complex_mode(contextptr) || complex_variables(contextptr) || python_compat(contextptr) ||
+        calc_mode(contextptr) || xcas_mode(contextptr) || step_infolevel(contextptr) ||
+        !hpTrigInteger(a) || !hpTrigInteger(b))
+      return false;
+    const bool degrees=angle_degree(contextptr);
+    if (!degrees && !angle_radian(contextptr)) return false;
+    const bool numeric=approx_mode(contextptr) || a.type==_DOUBLE_ || b.type==_DOUBLE_;
+    int lo,hi;
+    if (hpBound(a,lo) && hpBound(b,hi)){
+      const longlong span=longlong(hi)-lo+1;
+      const int limit=numeric ? 10000 : LIST_SIZE_LIMIT;
+      if (span>=-limit && span<=limit) return false;
+    }
+
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    // Do not turn imprecise user decimal literals into exact endpoints.
+    // Ordinary integral int32-valued floats keep their existing meaning;
+    // wider endpoints must arrive as actual exact Giac integers.
+    if ((a.type==_DOUBLE_ && !hpBound(a,lo)) ||
+        (b.type==_DOUBLE_ && !hpBound(b,hi))){
+      out=gendimerr("sum: enter exact integer bounds");
+      return true;
+    }
+    const gen first=a.type==_DOUBLE_ ? gen(lo) : a;
+    const gen final=b.type==_DOUBLE_ ? gen(hi) : b;
+    if (!hpTrigLimit(first,512) || !hpTrigLimit(final,512)){
+      out=gendimerr("sum: trig bounds too large");
+      return true;
+    }
+    // Signed inclusive term count. H=L-1 is empty; H<L-1 represents
+    // minus the sum over H+1 .. L-1. No int overflow, rounding or trim.
+    gen count=final-first+plus_one;
+    if (is_exactly_zero(count)){ out=zero; return true; }
+    if (numeric && !degrees && (!hpTrigLimit(first,52) || !hpTrigLimit(final,52))){
+      out=gendimerr("sum: DEC angles too large; use EXACT");
+      return true;
+    }
+    gen middle=first+final;
+    if (degrees){
+      count=smod(count,gen(720));
+      middle=smod(middle,gen(720));
+      if (count.type!=_INT_ || middle.type!=_INT_){
+        out=gendimerr("sum: degree reduction");
+        return true;
+      }
+    }
+    // S = sin(N/2) * sin((L+H)/2)/sin(1/2) [cos at the midpoint for
+    // cos sums]. The product identity is valid also for N<0.
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    if (numeric){
+      double v;
+      if (degrees)
+        v=hpTrigHalfDegrees(count.val)*hpTrigHalfDegrees(middle.val+(cosine ? 180 : 0))/
+          hpTrigHalfDegrees(1);
+      else {
+        // |L|,|H| <= 2^52-1 implies L+H and N fit exactly in binary64
+        // and division by two is exact. No loss of one-step alternation.
+        const double mid=0.5*hpTrigIntDouble(middle);
+        v=std::sin(0.5*hpTrigIntDouble(count))*(cosine ? std::cos(mid) : std::sin(mid))/
+          std::sin(0.5);
+      }
+      out=v ? gen(v) : zero;
+    } else if (is_exactly_zero(count) || (!cosine && is_exactly_zero(middle))) {
+      out=zero;
+    } else {
+      const gen step=rdiv(plus_one,plus_two,contextptr);
+      // Keep exact angles. In particular, do not evaluate or reconstruct
+      // giant radian phases from their binary64 approximations.
+      const gen oscillation(symbolic(at_sin,rdiv(count,plus_two,contextptr)));
+      const gen center=cosine && is_exactly_zero(middle) ? plus_one :
+                        gen(symbolic(cosine ? at_cos : at_sin,rdiv(middle,plus_two,contextptr)));
+      out=rdiv(oscillation*center,gen(symbolic(at_sin,step)),contextptr);
+    }
+    if (ctrl_c || interrupted) out=undef;
+    return true;
+  }
+
+  // A restricted syntax matcher for literal integer k*x+c. Do not
+  // normalize products, evaluate bindings or follow a quoted user call.
+  static bool hpTrigAffineSlope(const gen &arg,const gen &x,int &k){
+    const gen *p=&arg;
+    int sign=1;
+    if (p->is_symb_of_sommet(at_neg)){
+      p=&p->_SYMBptr->feuille;
+      sign=-1;
+    }
+    if (*p==x){ k=sign; return true; }
+    if (!p->is_symb_of_sommet(at_prod)) return false;
+    const gen &a=p->_SYMBptr->feuille;
+    if (a.type!=_VECT || a.subtype!=_SEQ__VECT || a._VECTptr->size()!=2) return false;
+    const vecteur &v=*a._VECTptr;
+    const unsigned i=v[0].type==_INT_?0:1;
+    if (v[i].type!=_INT_ || v[i].subtype || v[i].val==INT32_MIN || v[1-i]!=x)
+      return false;
+    k=sign*v[i].val;
+    return true;
+  }
+
+  static bool hpTrigAffinePhase(const gen &a,const gen &x,int &k,gen &c){
+    if (a==x) return false; // keep the original plain sin(x)/cos(x) route
+    c=0;
+    if (hpTrigAffineSlope(a,x,k)) return true;
+    if (!a.is_symb_of_sommet(at_plus)) return false;
+    const gen &b=a._SYMBptr->feuille;
+    if (b.type!=_VECT || b.subtype!=_SEQ__VECT || b._VECTptr->size()!=2) return false;
+    const vecteur &v=*b._VECTptr;
+    const unsigned i=(v[0].type==_INT_ || v[0].type==_ZINT)?0:1;
+    if ((v[i].type!=_INT_ && v[i].type!=_ZINT) || v[i].subtype ||
+        !hpTrigAffineSlope(v[1-i],x,k)) return false;
+    c=v[i];
+    return true;
+  }
+
+  // Return twice the exactly known value, or 3 for a general angle.
+  // The cosine case is the same period with a 90 degree shift.
+  static int hpTrigAffineDegreeKnown(int half,bool cosine){
+    const int p=((half+(cosine?180:0))%720+720)%720;
+    if (p==0 || p==360) return 0;
+    if (p==180) return 2;
+    if (p==540) return -2;
+    if (p==60 || p==300) return 1;
+    if (p==420 || p==660) return -1;
+    return 3;
+  }
+
+  static gen hpTrigAffineExactDegree(int half,bool cosine,GIAC_CONTEXT){
+    const int known=hpTrigAffineDegreeKnown(half,cosine);
+    if (known!=3) return rdiv(gen(known),plus_two,contextptr);
+    // Keep generic exact-result F<>D away from cancellation at 180/360
+    // degrees: an equivalent acute sine has stable relative evaluation.
+    const int phase=((half+(cosine?180:0))%720+720)%720;
+    int acute=phase%360;
+    if (acute>180) acute=360-acute;
+    const gen term(symbolic(at_sin,rdiv(gen(acute),plus_two,contextptr)));
+    return phase>=360?-term:term;
+  }
+
+  static double hpTrigAffineDecDegree(int half,bool cosine){
+    const int known=hpTrigAffineDegreeKnown(half,cosine);
+    return known!=3 ? known*0.5 : hpTrigHalfDegrees(half+(cosine?180:0));
+  }
+
+  static __attribute__((noinline)) bool hpAffineTrigSum(const vecteur &v,gen &out,GIAC_CONTEXT){
+    const gen &f=v[0], &x=v[1], &a=v[2], &b=v[3];
+    const bool cosine=f.is_symb_of_sommet(at_cos);
+    if ((!cosine && !f.is_symb_of_sommet(at_sin)) || !hpSumLetter(x) ||
+        !contextptr || contextptr->previous || contextptr->globalcontextptr!=contextptr ||
+        (contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()) ||
+        complex_mode(contextptr) || complex_variables(contextptr) || python_compat(contextptr) ||
+        calc_mode(contextptr) || xcas_mode(contextptr) || step_infolevel(contextptr) ||
+        !hpTrigInteger(a) || !hpTrigInteger(b))
+      return false;
+    int k; gen c;
+    if (!hpTrigAffinePhase(f._SYMBptr->feuille,x,k,c)) return false;
+    const bool degree=angle_degree(contextptr);
+    if (!degree && !angle_radian(contextptr)) return false;
+    const bool dec=approx_mode(contextptr) || a.type==_DOUBLE_ || b.type==_DOUBLE_;
+    int lo,hi;
+    if (hpBound(a,lo) && hpBound(b,hi)){
+      const longlong n=longlong(hi)-lo+1;
+      const int small=dec?10000:LIST_SIZE_LIMIT;
+      if (n>=-small && n<=small) return false;
+    }
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    if ((a.type==_DOUBLE_ && !hpBound(a,lo)) || (b.type==_DOUBLE_ && !hpBound(b,hi))){
+      out=gendimerr("sum: enter exact integer bounds"); return true;
+    }
+    const gen L=a.type==_DOUBLE_?gen(lo):a, H=b.type==_DOUBLE_?gen(hi):b;
+    if (!hpTrigLimit(L,512) || !hpTrigLimit(H,512) || !hpTrigLimit(c,512)){
+      out=gendimerr("sum: trig bounds too large"); return true;
+    }
+    const gen N=H-L+plus_one;
+    if (is_exactly_zero(N)){ out=zero; return true; }
+
+    if (degree){
+      const gen bias=smod(c,gen(360));
+      if (bias.type!=_INT_){ out=gendimerr("sum: degree reduction"); return true; }
+      const int step=k%720, shift=2*bias.val;
+      // k an integral full revolution: the entire progression is the
+      // same value. Never enter the quotient with a zero denominator.
+      if (k%360==0){
+        if (dec){
+          const double v=hpTrigAffineDecDegree(shift,cosine)*hpTrigIntDouble(N);
+          out=v?gen(v):zero;
+        } else out=N*hpTrigAffineExactDegree(shift,cosine,contextptr);
+      } else {
+        const gen n=smod(N,gen(720)), m=smod(L+H,gen(720));
+        if (n.type!=_INT_ || m.type!=_INT_){
+          out=gendimerr("sum: degree reduction"); return true;
+        }
+        // Exact small modular products; signed N keeps reversed semantics.
+        const int count=(step*n.val)%720, mid=(step*m.val+shift)%720;
+        if (dec){
+          const double v=hpTrigAffineDecDegree(count,false)*hpTrigAffineDecDegree(mid,cosine)/
+                         hpTrigAffineDecDegree(step,false);
+          out=v?gen(v):zero;
+        } else {
+          const gen q=hpTrigAffineExactDegree(count,false,contextptr)*hpTrigAffineExactDegree(mid,cosine,contextptr);
+          out=is_exactly_zero(q)?zero:rdiv(q,hpTrigAffineExactDegree(step,false,contextptr),contextptr);
+        }
+      }
+    } else if (!k) {
+      if (dec){
+        if (!hpTrigLimit(c,52)){
+          out=gendimerr("sum: DEC angles too large; use EXACT"); return true;
+        }
+        const double angle=hpTrigIntDouble(c);
+        const double v=(cosine?std::cos(angle):std::sin(angle))*hpTrigIntDouble(N);
+        out=v?gen(v):zero;
+      } else out=N*(is_exactly_zero(c)?(cosine?plus_one:zero):
+                                     gen(symbolic(cosine?at_cos:at_sin,c)));
+    } else {
+      const gen count=gen(k)*N, mid=gen(k)*(L+H)+plus_two*c;
+      if (ctrl_c || interrupted){ out=undef; return true; }
+      if (!cosine && is_exactly_zero(mid)){ out=zero; return true; }
+      if (dec){
+        // Verify the expanded half-angle numerators, not merely endpoints.
+        // Each must be exact when converted to binary64 before the /2.
+        if (!hpTrigLimit(count,53) || !hpTrigLimit(mid,53)){
+          out=gendimerr("sum: DEC angles too large; use EXACT"); return true;
+        }
+        // For these integral slopes, dist(k/2, pi*Z) >= 0.13; see
+        // the checked rational pi bracket. Avoid an ill-scaled quotient.
+        const int absK=k<0?-k:k;
+        if (absK>32 || absK==19 || absK==25){
+          out=gendimerr("sum: DEC trig slope; use EXACT"); return true;
+        }
+        const double den=std::sin(0.5*double(k));
+        if (!(std::fabs(den)>=0.125)){
+          out=gendimerr("sum: DEC trig slope; use EXACT"); return true;
+        }
+        const double center=0.5*hpTrigIntDouble(mid);
+        const double u=std::sin(0.5*hpTrigIntDouble(count));
+        const double w=cosine?std::cos(center):std::sin(center);
+        const double value=(u*w)/den;
+        if (!value || !std::isfinite(value)){
+          out=gendimerr("sum: DEC trig phase; use EXACT"); return true;
+        }
+        out=gen(value);
+      } else {
+        const gen osc(symbolic(at_sin,rdiv(count,plus_two,contextptr)));
+        const gen center=cosine && is_exactly_zero(mid)?plus_one:
+                  gen(symbolic(cosine?at_cos:at_sin,rdiv(mid,plus_two,contextptr)));
+        const gen divisor(symbolic(at_sin,rdiv(gen(k),plus_two,contextptr)));
+        out=rdiv(osc*center,divisor,contextptr);
+      }
+    }
+    if (ctrl_c || interrupted) out=undef;
+    return true;
+  }
+
+  // DEC reverses a finite sum using a floating first index.  A gen
+  // double can be more compact than binary64; test the actual round trip.
+  static bool hpExactDecIndex(const gen & x){
+    if (!hpTrigLimit(x,52)) return false;
+    const double d=hpTrigIntDouble(x);
+    return gen(d)._DOUBLE_val==d;
+  }
+
+  static bool hpDecReverseBoundary(const vecteur & v,gen & out,GIAC_CONTEXT){
+    if (!approx_mode(contextptr) || v[1].type!=_IDNT) return false;
+    const gen & a=v[2], & b=v[3];
+    if (a.subtype || b.subtype ||
+        (a.type!=_ZINT && b.type!=_ZINT) ||
+        (a.type!=_INT_ && a.type!=_ZINT) || (b.type!=_INT_ && b.type!=_ZINT) ||
+        !is_strictly_greater(a,b,contextptr)) return false;
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    if (a-b==plus_one){ out=zero; return true; }
+    if (hpExactDecIndex(a) && hpExactDecIndex(b) &&
+        hpExactDecIndex(a-plus_one) && hpExactDecIndex(b+plus_one)) return false;
+    out=gendimerr("sum: DEC reversed bounds; use EXACT");
+    return true;
+  }
+
+  static bool hpSqrtSumStopped(){ return ctrl_c || interrupted; }
+
+  static __attribute__((noinline)) gen hpCertifiedSqrtSum(int lo,int hi){
+    hp_sqrt_sum::Box enclosure(0);
+    if (hp_sqrt_sum::enclose(lo,hi,enclosure,hpSqrtSumStopped)){
+      const gen packed((enclosure.lo+enclosure.hi)*0.5);
+      if (hp_sqrt_sum::certifiesDisplay(enclosure,packed._DOUBLE_val))
+        return hpSqrtSumStopped()?undef:packed;
+    }
+    return hpSqrtSumStopped()?undef:gendimerr("sum: sqrt rounding uncertain");
+  }
+
+#ifdef HP39_AUDITED_SQRT_STREAM
+  static __attribute__((noinline)) bool hpTrySqrtStream(int lo,int hi,gen &out){
+    hp_sqrt_sum::Box enclosure(0);
+    if (hp_sqrt_sum::encloseImpl<true>(lo,hi,enclosure,hpSqrtSumStopped)){
+      // Audited libm is faithful to one ulp. The old Neumaier loop,
+      // including the final addition, is strictly within 6u of the
+      // mathematical sum for at most 10000 nonnegative terms (u=2^-53).
+      // For positive numbers Giac's packing is monotone: pack the two
+      // outward bounds to include *every possible* legacy stored value.
+      const double radius=3*std::numeric_limits<double>::epsilon();
+      const double low=gen(hp_sqrt_sum::down(enclosure.lo*(1-radius)))._DOUBLE_val;
+      const double high=gen(hp_sqrt_sum::up(enclosure.hi*(1+radius)))._DOUBLE_val;
+      const hp_sqrt_sum::Box both(low<enclosure.lo?low:enclosure.lo,
+                                 high>enclosure.hi?high:enclosure.hi);
+      double selected=low;
+      bool choose=low==high;
+      // If these packed numbers are adjacent, the midpoint is the only
+      // switch of the closest value. Compensated legacy errors cannot put
+      // the old result outside [low,high]. Refuse when distance ordering
+      // is uncertain rather than changing a more accurate DEC Ans.
+      if (!choose && gen(std::nextafter(high,low))._DOUBLE_val==low){
+        const double middle=low+(high-low)*0.5;
+        if (enclosure.hi<=hp_sqrt_sum::down(middle)) choose=true;
+        else if (enclosure.lo>=hp_sqrt_sum::up(middle)){
+          selected=high;
+          choose=true;
+        }
+      }
+      if (choose && hp_sqrt_sum::certifiesDisplay(both,selected,4)){
+        out=hpSqrtSumStopped()?undef:gen(selected);
+        return true;
+      }
+    }
+    if (hpSqrtSumStopped()){ out=undef; return true; }
+    // A close rounding boundary still uses the original numeric stream.
+    return false;
+  }
+#endif
+
   static bool hpFiniteSum(const vecteur & v,gen & out,GIAC_CONTEXT){
     const gen & f=v[0], & x=v[1];
     int lo,hi;
-    if (x.type!=_IDNT || x.subtype || !hpBound(v[2],lo) || !hpBound(v[3],hi) || hi<lo)
-      return false;
-    const char *id=x._IDNTptr->id_name;
-    if (!id || *id<'a' || *id>'z' || id[1] || *id=='e' || *id=='i') return false;
-    const longlong count=longlong(hi)-lo+1;
+    if (!hpSumLetter(x) || !hpBound(v[2],lo)) return false;
     const bool dec=approx_mode(contextptr);
-    if (hpPolynomial(f,x,lo,hi,out)){
+    const bool exactBounds=v[2].type==_INT_ && v[3].type==_INT_ && !v[3].subtype;
+    if (!dec && v[2].type==_INT_ && v[3].type==_IDNT && !v[3].subtype && v[3]!=x){
+      // Named constants (pi, oo, undef, ...) are not free upper indices.
+      if (!hpSumLetter(v[3])) return false;
+      if (hpExpandedSum(f,x,lo,v[3],out,contextptr)) return true;
+      return hpGeometricSum(f,x,lo,v[3],out,contextptr);
+    }
+    if (!hpBound(v[3],hi)) return false;
+    const longlong count=longlong(hi)-lo+1;
+    if (hi>=lo && (hpPolynomial(f,x,lo,hi,out) ||
+        (exactBounds && hpExpandedSum(f,x,lo,v[3],out,contextptr)) ||
+        (exactBounds && hpGeometricSum(f,x,lo,v[3],out,contextptr)))){
       if (dec) out=evalf(out,1,contextptr);
       return true;
     }
+    if (exactBounds && (count>=1000 || count<=-1000) &&
+        hpRationalPolynomialSum(f,x,lo,hi,out,contextptr)){
+      if (dec && !ctrl_c && !interrupted && !is_undef(out)) out=evalf(out,1,contextptr);
+      return true;
+    }
+    if (hi<lo) return false;
     const int p=hpIndexPower(f,x);
 
     // Stream only demonstrably real unary sums in DEC. Leave reversed
@@ -5977,12 +7515,23 @@ namespace giac {
     // and never raise the global allocation bound used by seq/product.
     const int maxTerms=10000;
     if (!dec || count>maxTerms){
+      // The only admission change is the positive-index literal square root
+      // that would otherwise enter general symbolic fallback.  The old bounded
+      // DEC stream, smaller dispatch, and all proved closed forms stay above.
+      if (kind==Root && count>maxTerms && count>max_sum_add(contextptr)){
+        out=dec ? hpCertifiedSqrtSum(lo,hi) :
+                ((ctrl_c || interrupted) ? undef : gendimerr("sum: sqrt range too long"));
+        return true;
+      }
       if (count>LIST_SIZE_LIMIT && count<=max_sum_add(contextptr)){
         out=gendimerr(count<=maxTerms ? "sum: try DEC" : "sum: DEC limit 10000");
         return true;
       }
       return false;
     }
+#ifdef HP39_AUDITED_SQRT_STREAM
+    if (kind==Root && exactBounds && count>=1000 && hpTrySqrtStream(lo,hi,out)) return true;
+#endif
     double total=0, correction=0;
     for (int i=lo;;++i){
       if (ctrl_c || interrupted){ out=undef; return true; }
@@ -6010,6 +7559,371 @@ namespace giac {
     out=gen(total+correction);
     return true;
   }
+
+  // Only the top-level Calc DEC job is eligible. Do not turn a nested
+  // sum/user call into a multiplied work allowance. Never probe by eval.
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  static bool hpReciprocalMode(GIAC_CONTEXT){
+    return contextptr && !contextptr->previous && contextptr->globalcontextptr==contextptr &&
+      contextptr->tabptr && approx_mode(contextptr) && autosimplify(contextptr)=="regroup" &&
+      !step_infolevel(contextptr) && !complex_mode(contextptr) && !complex_variables(contextptr) &&
+      !python_compat(contextptr) && !xcas_mode(contextptr) && !calc_mode(contextptr) &&
+      (angle_degree(contextptr) || angle_radian(contextptr)) &&
+      (!integer_format(contextptr) || integer_format(contextptr)==10) &&
+      (!contextptr->quoted_global_vars || contextptr->quoted_global_vars->empty());
+  }
+
+  // Integer prefixes are common, including a,b at either side of
+  // a decimal half cell. The proof checks the actual Giac storage grid,
+  // not a binary64 value whose low bits would later be overwritten.
+  static bool hpPackedPrefix(unsigned n,bool square,bool negative,gen &out){
+    if (!hp_reciprocal::strict() || hpSqrtSumStopped()) return false;
+    unsigned whole;hp39prefix::Q r;double v;
+    if (!hp39prefix::fixed(n,square,whole,r) || !hp39prefix::pack(whole,r,v)) return false;
+    if (negative) v=-v;
+    const gen packed(v);
+    if (packed._DOUBLE_val!=v) return false;
+    out=hpSqrtSumStopped()?undef:packed;
+    return true;
+  }
+  static bool hpStoredReciprocal(const hp_reciprocal::Box &b,bool negative,gen &out){
+    const double v=.5*(b.lo+b.hi);
+    const gen packed(negative?-v:v);
+    if (!hp_reciprocal::stable(b,negative?-packed._DOUBLE_val:packed._DOUBLE_val)) return false;
+    out=hpSqrtSumStopped()?undef:packed;
+    return true;
+  }
+
+  // Called only for a literal top-level DEC request: never turn an exact
+  // intermediate into a floating argument of numer, denom, assignment etc.
+  bool hp39DecHarmonic(const gen &call,gen &out,GIAC_CONTEXT){
+    const bool psi=call.is_symb_of_sommet(at_Psi);
+    if ((!psi && !call.is_symb_of_sommet(at_harmonic)) || !hpReciprocalMode(contextptr))
+      return false;
+    const gen &arg=call._SYMBptr->feuille;
+    int n=0,e=1;
+    if (arg.type==_INT_ && !arg.subtype) n=arg.val;
+    else {
+      const gen *pair=&arg;
+      if (psi){
+        if (!arg.is_symb_of_sommet(at_division)) return false;
+        pair=&arg._SYMBptr->feuille;
+      }
+      if (pair->type!=_VECT || pair->subtype!=_SEQ__VECT ||
+          pair->_VECTptr->size()!=2) return false;
+      const gen &a=pair->_VECTptr->front(),&b=pair->_VECTptr->back();
+      if (a.type!=_INT_ || a.subtype || b.type!=_INT_ || b.subtype) return false;
+      n=psi?a.val:b.val;e=psi?b.val:a.val;
+    }
+    hp_reciprocal::Box box(0);
+    if (psi){
+      if (n<96 || e<=0 || e>12 || !hp_reciprocal::psi(n,e,box)) return false;
+    } else {
+      if (n<128 || n>=10000000 || (e!=1 && e!=2)) return false;
+      return hpPackedPrefix(unsigned(n),e==2,false,out);
+    }
+    return hpStoredReciprocal(box,false,out);
+  }
+
+  // Only index powers previously evaluated by the bounded DEC stream.
+  static bool hpDecReciprocal(const gen &x,int e,int lo,int hi,longlong count,
+                              gen &out,GIAC_CONTEXT){
+    if ((e!=1 && e!=2) || count<128 || count>10000 || (lo<=0 && hi>=0) ||
+        !hpReciprocalMode(contextptr)) return false;
+    const auto saved=contextptr->tabptr->find(x._IDNTptr->id_name);
+    if (saved!=contextptr->tabptr->end() &&
+        !(saved->second.type==_INT_ && !saved->second.subtype) &&
+        !(saved->second.type==_DOUBLE_ && std::isfinite(saved->second._DOUBLE_val)))
+      return false;
+    hp_reciprocal::Box box(0);
+    const unsigned first=hi<0 ? unsigned(-longlong(hi)) : unsigned(lo);
+    const bool negative=hi<0 && e==1;
+    if (first==1) return hpPackedPrefix(unsigned(count),e==2,negative,out);
+    if (!hp_reciprocal::enclose(first,1,unsigned(count),e==2,box,hpSqrtSumStopped))
+      return false;
+    return hpStoredReciprocal(box,negative,out);
+  }
+#endif
+  bool hpDecExpressionSum(const gen &args,gen &out,GIAC_CONTEXT){
+#if defined(__FAST_MATH__)
+    return false;
+#endif
+    if (!std::numeric_limits<double>::is_iec559 ||
+        std::numeric_limits<double>::digits!=53 || args.type!=_VECT || args.subtype!=_SEQ__VECT || args._VECTptr->size()!=4)
+      return false;
+    const vecteur &v=*args._VECTptr;
+    const gen &f=v[0],&x=v[1];
+    int lo,hi;
+    if (f.type!=_SYMB || !hpSumLetter(x) || !hpBound(v[2],lo) || !hpBound(v[3],hi))
+      return false;
+    const longlong count=longlong(hi)-lo+1;
+    // Preserve the existing closed forms and audited special streams.
+    if (f.is_symb_of_sommet(at_sin) || f.is_symb_of_sommet(at_cos)) return false;
+    const gen &a=f._SYMBptr->feuille;
+    if (f.is_symb_of_sommet(at_sqrt) && a.type==_IDNT && a==x) return false;
+    const int p=hpIndexPower(f,x);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (p==-1 || p==-2) return hpDecReciprocal(x,-p,lo,hi,count,out,contextptr);
+#endif
+    if (p) return false;
+    if (f.is_symb_of_sommet(at_division) && a.type==_VECT && a._VECTptr->size()==2){
+      const gen &num=a._VECTptr->front();
+      if (num.type==_INT_ && !num.subtype && num.val==1){
+        const int q=hpIndexPower(a._VECTptr->back(),x);
+        if (q==1 || q==2){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+          return hpDecReciprocal(x,q,lo,hi,count,out,contextptr);
+#else
+          return false;
+#endif
+        }
+      }
+    }
+    const bool logBase10=f.is_symb_of_sommet(at_log10);
+    const bool logarithm=logBase10 || f.is_symb_of_sommet(at_ln);
+    if (count<32 || (count>10000 && !logarithm) || !contextptr || contextptr->previous ||
+        contextptr->globalcontextptr!=contextptr || !contextptr->tabptr || !approx_mode(contextptr) ||
+        autosimplify(contextptr)!="regroup" || step_infolevel(contextptr) ||
+        complex_mode(contextptr) || complex_variables(contextptr) ||
+        python_compat(contextptr) || xcas_mode(contextptr) || calc_mode(contextptr) ||
+        (!angle_degree(contextptr) && !angle_radian(contextptr)) ||
+        (integer_format(contextptr) && integer_format(contextptr)!=10) ||
+        (contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()))
+      return false;
+    // A scalar assignment is shadowed by sum's formal index. Leave
+    // assumptions, indirect and non-scalar bindings entirely to Giac.
+    const auto saved=contextptr->tabptr->find(x._IDNTptr->id_name);
+    if (saved!=contextptr->tabptr->end() &&
+        !(saved->second.type==_INT_ && !saved->second.subtype) &&
+        !(saved->second.type==_DOUBLE_ && std::isfinite(saved->second._DOUBLE_val)))
+      return false;
+    hp_dec_stream::Plan plan;
+    if (!plan.read(f,x,hp_dec_stream::MaxDepth) || plan.stack!=1 ||
+        !plan.nonlinear || !plan.variables) return false;
+    if (logarithm && count>=256){
+      int k=1;
+      gen shift(0);
+      if (((a.type==_IDNT && a==x) || hpTrigAffinePhase(a,x,k,shift)) &&
+          shift.type==_INT_ && !shift.subtype){
+        hp_log_sum::Box enclosure(0);
+        if (hp_log_sum::enclose(lo,hi,k,shift.val,logBase10,enclosure,hpSqrtSumStopped)){
+          const gen packed((enclosure.lo+enclosure.hi)*.5);
+          if (hp_log_sum::stable(enclosure,packed._DOUBLE_val)){
+            out=hpSqrtSumStopped()?undef:packed;
+            return true;
+          }
+        }
+        if (hpSqrtSumStopped()){ out=undef; return true; }
+      }
+    }
+    if (count>10000 || count*plan.weight>240000) return false;
+    return hp_dec_stream::sum(plan,lo,hi,angle_degree(contextptr),out);
+  }
+
+  // Prove the summand stays zero for every integer the trimming loop
+  // will visit. This says nothing about the original sum on a reversed
+  // interval, so never turn it into a numeric zero.
+  static bool hpZeroFactor(const gen &f,const gen &x,int n,bool up,GIAC_CONTEXT){
+    const bool sine=f.is_symb_of_sommet(at_sin);
+    if (!sine && !f.is_symb_of_sommet(at_pow)) return false;
+    const gen &arg=f._SYMBptr->feuille;
+    if (sine && (!angle_radian(contextptr) || !simplify_sincosexp_pi || !arg.is_symb_of_sommet(at_prod))) return false;
+    const gen &pair=sine ? arg._SYMBptr->feuille : arg;
+    if (pair.type!=_VECT || pair.subtype!=_SEQ__VECT || pair._VECTptr->size()!=2) return false;
+    const gen &a=pair._VECTptr->front(),&b=pair._VECTptr->back();
+    if (sine)
+      return (a==cst_pi && b==x) || (a==x && b==cst_pi);
+    if (!hp_radical::integer(a) || a.val) return false;
+    return up ? (n>0 && b==x) :
+           (n<0 && b.is_symb_of_sommet(at_neg) && b._SYMBptr->feuille==x);
+  }
+
+  // Only after observing an actual leading/trailing zero. The opposite
+  // endpoint is fixed: integer stepping cannot equal a symbolic tree or
+  // a non-integral literal, nor can a reversed pair ever meet. Don't cap
+  // arbitrary runs: floor(n/100) legitimately starts with ninety-nine zeros.
+  static __attribute__((noinline)) bool hpStalledZero(const vecteur &v,bool up,GIAC_CONTEXT){
+    const gen &here=v[up ? 2 : 3], &other=v[up ? 3 : 2], &f=v[0], &x=v[1];
+    // sum quotes the body in both modes. Still require exact integer
+    // steps and an exact zero, never a numeric near-zero.
+    if (!hp_radical::integer(here) || !hpSumLetter(x)) return false;
+    if (hp_radical::integer(other)){
+      if (up ? here.val<=other.val : here.val>=other.val) return false;
+    } else if (other.type==_DOUBLE_){
+      const double d=other._DOUBLE_val;
+      if (!(d>-1e6 && d<1e6) || int(d)==d) return false;
+    } else if (other.type==_FRAC){
+      const gen &a=other._FRACptr->num,&b=other._FRACptr->den;
+      if (!hp_radical::integer(a) || !hp_radical::integer(b) || b.val<=1 || !(a.val%b.val)) return false;
+    } else if (other.type!=_IDNT && other.type!=_SYMB) return false;
+    if (hpZeroFactor(f,x,here.val,up,contextptr)) return true;
+    if (!f.is_symb_of_sommet(at_prod)) return false;
+    const gen &args=f._SYMBptr->feuille;
+    if (args.type!=_VECT || args.subtype!=_SEQ__VECT || args._VECTptr->size()!=2) return false;
+    const vecteur &a=*args._VECTptr;
+    const int i=hpZeroFactor(a[0],x,here.val,up,contextptr) ? 0 : 1;
+    if (i && !hpZeroFactor(a[1],x,here.val,up,contextptr)) return false;
+    hpSumPoly poly;
+    unsigned budget=12;
+    return poly.read(a[1-i],x,4,budget);
+  }
+
+  // A quoted ans() does not contain the formal index. Reflecting a
+  // nonpositive interval by x -> -x before reading history therefore
+  // silently sums f(+j). Expose just one read-only history value when
+  // both it and the surrounding expression are pure arithmetic in x.
+  // Never evaluate a call, store, index expression or another binding.
+  struct hpSignedHistory {
+    const gen *use,*value;
+    unsigned left;
+    bool depends,powers;
+    hpSignedHistory():use(0),value(0),left(96),depends(false),powers(false){}
+
+    bool read(const gen &g,const gen &x,unsigned depth,bool prior,GIAC_CONTEXT){
+      if (!depth || !left || ctrl_c || interrupted) return false;
+      --left;
+      if (g.type==_IDNT){
+        if (g.subtype || g!=x) return false;
+        if (prior) depends=true;
+        return true;
+      }
+      if (hp_radical::integer(g)) return true;
+      if (g.type==_DOUBLE_) return std::isfinite(g._DOUBLE_val);
+      if (g.type==_FRAC)
+        return hp_radical::integer(g._FRACptr->num) && hp_radical::integer(g._FRACptr->den);
+      if (g.type==_VECT){
+        // regroup marks a sorted argument list, e.g. the + in n+1.
+        if ((g.subtype && g.subtype!=_SEQ__VECT && g.subtype!=_SORTED__VECT) ||
+            g._VECTptr->empty()) return false;
+        for (const gen &t:*g._VECTptr)
+          if (!read(t,x,depth-1,prior,contextptr)) return false;
+        return true;
+      }
+      if (g.type!=_SYMB) return false;
+      const gen &a=g._SYMBptr->feuille;
+      if (g.is_symb_of_sommet(at_ans) || g.is_symb_of_sommet(at_at)){
+        if (prior) return false;
+        const vecteur &history=history_out(contextptr);
+        if (history.empty()) return false;
+        const gen *call=&g;
+        value=&history.back();
+        if (g.is_symb_of_sommet(at_at)){
+          if (a.type!=_VECT || a._VECTptr->size()!=2 || array_start(contextptr)!=0 ||
+              value->type!=_VECT || value->subtype) return false;
+          const gen &i=a._VECTptr->back();
+          if (!hp_radical::integer(i) || i.val<0 || unsigned(i.val)>=value->_VECTptr->size())
+            return false;
+          call=&a._VECTptr->front();
+          value=&(*value->_VECTptr)[i.val];
+        }
+        if (!call->is_symb_of_sommet(at_ans)) return false;
+        const gen &args=call->_SYMBptr->feuille;
+        if (args.type!=_VECT || !args._VECTptr->empty()) return false;
+        if (value->type==_VECT && value->subtype) return false;
+        if (use && *use!=g) return false;
+        use=&g;
+        return read(*value,x,depth-1,true,contextptr);
+      }
+      // Leave a demonstrably even use of the index untouched. It
+      // cannot be the reason a reflection needs its sign corrected.
+      if (prior && g.is_symb_of_sommet(at_cos) && a.type==_IDNT && a==x)
+        return true;
+      if (g.is_symb_of_sommet(at_pow)){
+        if (a.type!=_VECT || a._VECTptr->size()!=2) return false;
+        const gen &p=a._VECTptr->back();
+        if ((p.type==_IDNT && p==x) ||
+            (p.is_symb_of_sommet(at_neg) && p._SYMBptr->feuille==x)) powers=true;
+        else if (p.is_symb_of_sommet(at_plus)){
+          // Only a small integer shift of the index, not nested powers.
+          const gen &v=p._SYMBptr->feuille;
+          if (v.type!=_VECT || v._VECTptr->size()!=2) return false;
+          const gen &k=v._VECTptr->front(),&c=v._VECTptr->back();
+          if (k.type!=_IDNT || k!=x || !hp_radical::integer(c) || absint(c.val)>12)
+            return false;
+          powers=true;
+        } else if (hp_radical::integer(p)){
+          if (prior && !(p.val&1) && a._VECTptr->front().type==_IDNT &&
+              a._VECTptr->front()==x) return true;
+          if (p.val< -12 || p.val>12) return false;
+        } else if (p.type!=_FRAC || !hp_radical::integer(p._FRACptr->num) ||
+                   !hp_radical::integer(p._FRACptr->den) ||
+                   absint(p._FRACptr->num.val)>12 || p._FRACptr->den.val>12)
+          return false;
+      }
+      if (g.is_symb_of_sommet(at_exp)){
+        // A small decimal base may be stored as exp(c*n), with a
+        // complex coefficient for a negative base. Keep that exact AST
+        // for Giac; do not recover or round the original base.
+        if (a.type!=_IDNT || a!=x){
+          if (!a.is_symb_of_sommet(at_prod)) return false;
+          const gen &v=a._SYMBptr->feuille;
+          if (v.type!=_VECT || v._VECTptr->size()!=2) return false;
+          const gen &c=v._VECTptr->front(),&k=v._VECTptr->back();
+          if (k.type!=_IDNT || k!=x) return false;
+          const gen *terms=c.type==_CPLX ? c._CPLXptr : &c;
+          for (int j=0;j<(c.type==_CPLX ? 2 : 1);++j){
+            const gen &t=terms[j];
+            if (hp_radical::integer(t) ? absint(t.val)>16 :
+                t.type!=_DOUBLE_ || !(std::fabs(t._DOUBLE_val)<=16)) return false;
+          }
+        }
+        powers=true;
+        if (prior) depends=true;
+        return true;
+      }
+      if (!g.is_symb_of_sommet(at_plus) && !g.is_symb_of_sommet(at_neg) &&
+          !g.is_symb_of_sommet(at_prod) && !g.is_symb_of_sommet(at_division) &&
+          !g.is_symb_of_sommet(at_inv) && !g.is_symb_of_sommet(at_pow) &&
+          !g.is_symb_of_sommet(at_sqrt) && !g.is_symb_of_sommet(at_sin) &&
+          !g.is_symb_of_sommet(at_cos) && !g.is_symb_of_sommet(at_ln)) return false;
+      return read(a,x,depth-1,prior,contextptr);
+    }
+  };
+
+  static __attribute__((noinline)) bool hpSignedGeometric(const gen &f,const gen &x,
+                                                           int lo,int hi,bool numeric,gen &out,GIAC_CONTEXT){
+    hp_series work;
+    return work.sum(f,x,lo,gen(hi),out,contextptr,numeric);
+  }
+
+  // Called precisely at reflection, after pole, ceiling/floor, empty
+  // and reversed-interval handling. Literal and unproved bodies stay put.
+  static bool hpSignedBody(vecteur &v,bool numeric,gen &out,GIAC_CONTEXT){
+    if (v[0].type!=_SYMB || !hpSumLetter(v[1]) || !contextptr || contextptr->previous)
+      return false;
+    hpSignedHistory h;
+    const bool match=h.read(v[0],v[1],20,false,contextptr) && h.depends;
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    if (!match) return false;
+    int lo,hi;
+    if (!hpBound(v[2],lo) || !hpBound(v[3],hi) || lo>=0 || hi>0 || hi<lo){
+      out=gendimerr("sum: signed bounds");
+      return true;
+    }
+    v[0]=h.use==&v[0] ? *h.value : quotesubst(v[0],*h.use,*h.value,contextptr);
+    gen saved;
+    const bool wrap=v[0].type==_VECT && !v[0].subtype && v[0]._VECTptr->size()==1;
+    if (wrap){
+      saved=v[0];
+      v[0]=saved._VECTptr->front();
+    }
+    if (hpSignedGeometric(v[0],v[1],lo,hi,numeric,out,contextptr) ||
+        hpFiniteSum(v,out,contextptr)){
+      if (numeric && out.type!=_DOUBLE_ && !is_undef(out)) out=evalf(out,1,contextptr);
+      if (wrap && !is_undef(out)) out=makevecteur(out);
+      // Calc discards history for oversized trees. Report a bounded
+      // failure first, retaining the last usable answer instead.
+      if (taille(out,256)>256) out=gendimerr("sum: result too large");
+      return true;
+    }
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    if (wrap) v[0]=saved;
+    // The original literal reflection is suitable for small inputs.
+    // Do not hand long negative power series to general simplification.
+    if (h.powers ? lo>=-8 : longlong(hi)-lo<32) return false;
+    out=gendimerr("sum: smaller signed range");
+    return true;
+  }
 #endif
 
   gen _sum(const gen & args,GIAC_CONTEXT) {
@@ -6026,7 +7940,8 @@ namespace giac {
 #ifdef HP39
     if (s==4){
       gen result;
-      if (hpFiniteSum(v,result,contextptr)) return result;
+      if (hpWideTrigSum(v,result,contextptr) || hpAffineTrigSum(v,result,contextptr) ||
+          hpFiniteSum(v,result,contextptr)) return result;
     }
 #endif
     if (is_zero(ratnormal(v[0],contextptr)))
@@ -6042,6 +7957,10 @@ namespace giac {
     if (s==4) {
       if (v[1]==cst_i)
 	return gensizeerr(gettext("i=sqrt(-1), please use a valid identifier name"));
+#ifdef HP39
+      gen reverseBoundary;
+      if (hpDecReverseBoundary(v,reverseBoundary,contextptr)) return reverseBoundary;
+#endif
       gen af=evalf_double(v[2],1,contextptr),bf=evalf_double(v[3],1,contextptr);
       if (v[1].type==_IDNT && (is_inf(af) || af.type==_DOUBLE_) && (is_inf(bf) || bf.type==_DOUBLE_)){
 	vecteur w;
@@ -6087,6 +8006,9 @@ namespace giac {
 	while (!ctrl_c && !interrupted && is_exactly_zero(subst(v[0],v[1],v[2],false,contextptr))){
 	  if (v[2]==v[3])
 	    return 0;
+#ifdef HP39
+          if (hpStalledZero(v,true,contextptr)) return undeferr("sum: zero scan stalled");
+#endif
 	  v[2]+=1;
 	}
       }
@@ -6099,6 +8021,9 @@ namespace giac {
 	while (!ctrl_c && !interrupted && is_exactly_zero(subst(v[0],v[1],v[3],false,contextptr))){
 	  if (v[2]==v[3])
 	    return 0;
+#ifdef HP39
+          if (hpStalledZero(v,false,contextptr)) return undeferr("sum: zero scan stalled");
+#endif
 	  v[3]-=1;
 	}
       }
@@ -6113,6 +8038,10 @@ namespace giac {
       if (is_positive(v[2]-v[3]-1,contextptr))
 	return -_sum(gen(makevecteur(v[0],v[1],v[3]+(numeval?gen(1.0):plus_one),v[2]-1),_SEQ__VECT),contextptr);
       if (is_strictly_positive(-v[2],contextptr) && is_positive(-v[3],contextptr)){
+#ifdef HP39
+        gen signedResult;
+        if (hpSignedBody(v,numeval,signedResult,contextptr)) return signedResult;
+#endif
 	gen tmp=quotesubst(v[0],v[1],-v[1],contextptr);
 	return _sum(gen(makevecteur(tmp,v[1],-v[3],(numeval?evalf_double(-v[2],1,contextptr):-v[2])),args.subtype),contextptr);
       }

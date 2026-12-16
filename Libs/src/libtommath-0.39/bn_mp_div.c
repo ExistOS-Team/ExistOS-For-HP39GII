@@ -123,6 +123,44 @@ int mp_div (mp_int * a, mp_int * b, mp_int * c, mp_int * d)
     return res;
   }
 
+#if defined(MP_28BIT)
+  /* An exact quotient digit and a remainder need at most 2 * DIGIT_BIT
+   * bits. Avoid the five-buffer general division for a single-limb divisor.
+   * Preserve the 0.39 quotient reservation. Its temporary remainder (x)
+   * stays at MP_PREC for this size; leave other capacities/aliases alone.
+   * Save both signs and complete all source reads before changing outputs. */
+  if (b->used == 1 && a->used < MP_PREC - 1 && c != d &&
+      (d == NULL || d->alloc == MP_PREC)) {
+    const mp_digit divisor = b->dp[0];
+    const int sign = a->sign;
+    const int qsign = sign == b->sign ? MP_ZPOS : MP_NEG;
+    mp_word rem = 0;
+    int i;
+    if (c != NULL && (res = mp_init_size (&q, a->used + 2)) != MP_OKAY)
+      return res;
+    for (i = a->used - 1; i >= 0; --i) {
+      rem = (rem << DIGIT_BIT) | a->dp[i];
+      if (rem >= divisor) {
+        const mp_digit digit = (mp_digit) (rem / divisor);
+        rem -= (mp_word) digit * divisor;
+        if (c != NULL) q.dp[i] = digit;
+      }
+    }
+    if (c != NULL) {
+      q.used = a->used;
+      q.sign = qsign;
+      mp_clamp (&q);
+      mp_exch (&q, c);
+      mp_clear (&q);
+    }
+    if (d != NULL) {
+      mp_set (d, (mp_digit) rem);
+      if (rem != 0) d->sign = sign;
+    }
+    return MP_OKAY;
+  }
+#endif
+
   if ((res = mp_init_size (&q, a->used + 2)) != MP_OKAY) {
     return res;
   }

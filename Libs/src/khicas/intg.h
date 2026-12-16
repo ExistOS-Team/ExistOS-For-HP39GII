@@ -111,6 +111,12 @@ namespace giac {
   gen sum(const gen & e,const gen & x,const gen & a,const gen &b,GIAC_CONTEXT);
   gen _sum(const gen & args,GIAC_CONTEXT);
   extern const unary_function_ptr * const  at_sum;
+#ifdef HP39
+  bool hpDecExpressionSum(const gen &args,gen &out,GIAC_CONTEXT);
+  bool hpClosedSeries(const gen &args,gen &out,GIAC_CONTEXT);
+  bool hpQuadraticPrimitive(const gen &args,gen &out,GIAC_CONTEXT);
+  bool hpArcPreview(const gen &args,bool known_inverse,double &value,GIAC_CONTEXT);
+#endif
   gen sum_loop(const gen & e,const gen & x,int i,int j,GIAC_CONTEXT);
 
   void decompose_plus(const vecteur & arg,const gen & x,vecteur & non_constant,gen & plus_constant,GIAC_CONTEXT);

@@ -1,4 +1,5 @@
 #include <tommath.h>
+#include "hp39_digit_lease.h"
 #ifdef BN_MP_SHRINK_C
 /* LibTomMath, multiple-precision integer library -- Tom St Denis
  *
@@ -20,7 +21,7 @@ int mp_shrink (mp_int * a)
 {
   mp_digit *tmp;
   if (a->alloc != a->used && a->used > 0) {
-    if ((tmp = OPT_CAST(mp_digit) XREALLOC (a->dp, sizeof (mp_digit) * a->used)) == NULL) {
+    if ((tmp = s_hp_resize(a->dp,a->alloc,a->used)) == NULL) {
       return MP_MEM;
     }
     a->dp    = tmp;

@@ -1,5 +1,6 @@
 // -*- mode:C++ ; compile-command: "g++-3.4 -I. -I.. -I../include -g -c  symbolic.cc -Wall -DIN_GIAC -DHAVE_CONFIG_H" -*-
 #include "giacPCH.h"
+#include "hp_factorial_scope.h"
 /*
  *  Copyright (C) 2000, 2014 B. Parisse, Institut Fourier, 38402 St Martin d'Heres
  *
@@ -502,8 +503,16 @@ namespace giac {
 	else
 	  s +=  (calc_mode(contextptr)==38)?"−":"-"; // add a minus
       }
-      i=-i;
     }
+#if defined(HP39)
+    // The original switch below always fell through to decimal for
+    // ordinary embedded integer leaves. Preserve the sign folding above,
+    // skip printf and never negate INT_MIN in signed arithmetic.
+    const int n=sprint_int(ch,i);
+    const int sign=i<0;
+    s.append(ch+sign,n-sign);
+#else
+    if (i<0) i=-i;
     switch (integer_format(contextptr)){
     case 16:
       my_sprintf(ch,"0x%X",i);
@@ -513,6 +522,7 @@ namespace giac {
       my_sprintf(ch,"%d",i);
     }
     s += ch;
+#endif
     return s;
   }
 
@@ -683,6 +693,19 @@ namespace giac {
     e=gen(v,e.subtype);
   }
 
+  // User ON may arrive while the RHS is being evaluated. The worker
+  // will discard its answer, so do not commit a pending explicit store.
+  // Internal sto() calls (notably restoration) must still be possible.
+  static bool hp39StopStore(const gen &rhs,const context *ctx){
+#ifdef HP39
+    if ((kbd_interrupted || ctrl_c || interrupted) && HpFactorialScope::tracks(ctx))
+      return true;
+    return HpFactorialScope::rejectSeriesTree(rhs,ctx);
+#else
+    return false;
+#endif
+  }
+
   static gen eval_sto(const gen & feuille,int level,GIAC_CONTEXT){ // autoname function
     // detect vector/matrix addressing with () parsed as function definition
     // e.g. M(j,k):=j+k+1 parsed as M:=(j,k)->j+k+1
@@ -700,9 +723,17 @@ namespace giac {
 	}
       }
     }
+    // An explicit store must not replace the previous variable with
+    // undef, a partly evaluated list or a wrapped size-limit error.
+    const unsigned before=HpFactorialScope::refusals();
     if ( feuilleback.type==_SYMB && (feuilleback._SYMBptr->sommet==at_unquote || feuilleback._SYMBptr->sommet==at_hash ) ){
-      gen ans(_sto(feuille.eval(level,contextptr),contextptr));
-      return ans;
+      gen value=feuille.eval(level,contextptr);
+      if (before!=HpFactorialScope::refusals())
+        return undef;
+      if (HpFactorialScope::tracks(contextptr) && is_undef(value)) return value;
+      if (hp39StopStore(value.type==_VECT && !value._VECTptr->empty() ?
+                        value._VECTptr->front() : value,contextptr)) return undef;
+      return _sto(value,contextptr);
     }
     bool & showpoint=show_point(contextptr),b=showpoint,quotearg=false;
     if (b)
@@ -745,10 +776,14 @@ namespace giac {
     }
     if (b)
       showpoint=true;
+    if (before!=HpFactorialScope::refusals())
+      return undef;
     if (e.type==_SYMB && e._SYMBptr->sommet==at_pnt && e._SYMBptr->feuille.type==_VECT && e._SYMBptr->feuille._VECTptr->size()==2 && (contextptr?!contextptr->previous:!protection_level) )
       eval_sto_pnt_symb(feuille,e,contextptr);
     if ( e.type==_VECT && !e._VECTptr->empty() && e._VECTptr->back().type==_SYMB && e._VECTptr->back()._SYMBptr->sommet==at_pnt && (contextptr?!contextptr->previous:!protection_level))
       eval_sto_pnt_vect(feuilleback,e,contextptr);
+    if (HpFactorialScope::tracks(contextptr) && is_undef(e)) return e;
+    if (hp39StopStore(e,contextptr)) return undef;
     return sto(e,feuilleback,python_compat(contextptr),contextptr);
   } // end sommet==at_sto
 
@@ -1364,7 +1399,8 @@ namespace giac {
 	case nr_eval_op: case nr_eval_sto: 
 	  // eval operator
 	  if (state==nr_eval_sto)
-	    res=sto(*destination,old._SYMBptr->feuille._VECTptr->back(),contextptr);
+	    res=hp39StopStore(*destination,contextptr) ? undef :
+                    sto(*destination,old._SYMBptr->feuille._VECTptr->back(),contextptr);
 	  else {
 	    if (state==nr_eval_op){
 	      if (old._SYMBptr->feuille.type==_VECT && old._SYMBptr->feuille.subtype==_SEQ__VECT)
@@ -1575,6 +1611,7 @@ namespace giac {
     const gen * save_lastarg=lastarg;
     lastarg=&feuille;
     if (sommet==at_sto){ // autoname function
+      const unsigned before=HpFactorialScope::refusals();
       gen e=feuille._VECTptr->front().evalf(level,contextptr);
       if ((e.type==_SYMB) && (e._SYMBptr->sommet==at_pnt) && (e._SYMBptr->feuille.type==_VECT) && (e._SYMBptr->feuille._VECTptr->size()==2))
 	e=new_ref_symbolic(symbolic(at_pnt,gen(makevecteur(e._SYMBptr->feuille._VECTptr->front(),e._SYMBptr->feuille._VECTptr->back(),string2gen(feuille._VECTptr->back().print(contextptr),false)),_PNT__VECT)));
@@ -1589,6 +1626,10 @@ namespace giac {
       }
       last=save_last;
       lastarg=save_lastarg;
+      if (before!=HpFactorialScope::refusals())
+        return undef;
+      if (HpFactorialScope::tracks(contextptr) && is_undef(e)) return e;
+      if (hp39StopStore(e,contextptr)) return undef;
       return sto(e,feuille._VECTptr->back(),contextptr);
     }
     gen ans;

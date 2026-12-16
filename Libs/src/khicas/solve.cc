@@ -45,6 +45,10 @@ using namespace std;
 #include "csturm.h"
 #include "sparse.h"
 #include "giacintl.h"
+#ifdef HP39
+#include "hp_radical.h"
+#include "CalcDefaultEpsilon.h"
+#endif
 #ifdef HAVE_LIBGSL
 #include <gsl/gsl_roots.h>
 #include <gsl/gsl_multiroots.h>
@@ -2714,6 +2718,63 @@ namespace giac {
     return false;
   }
 
+#ifdef HP39
+  // Only plain tan(x) or tan(m*x); do not evaluate a bound identifier,
+  // coerce a decimal multiplier, or infer an integer from a printed value.
+  static int hp_tan_index(const gen &t,const gen &x){
+    if (!t.is_symb_of_sommet(at_tan) || t.subtype || t._SYMBptr->sommet.quoted())
+      return 0;
+    const gen &a=t._SYMBptr->feuille;
+    if (a.type==_IDNT && !a.subtype && a==x) return 1;
+    if (!a.is_symb_of_sommet(at_prod) || a.subtype || a._SYMBptr->sommet.quoted()) return 0;
+    const gen &p=a._SYMBptr->feuille;
+    if (p.type!=_VECT || p.subtype!=_SEQ__VECT || p._VECTptr->size()!=2) return 0;
+    const gen &u=p._VECTptr->front(),&v=p._VECTptr->back();
+    const gen &k=u.type==_INT_ ? u : v, &z=u.type==_INT_ ? v : u;
+    return k.type==_INT_ && !k.subtype && k.val>0 && k.val<=12 &&
+           z.type==_IDNT && !z.subtype && z==x ? k.val : 0;
+  }
+
+  static bool hp_tan_product(const gen &eq,const gen &x,gen &out,GIAC_CONTEXT){
+    if (!eq.is_symb_of_sommet(at_equal) || eq.subtype || x.type!=_IDNT || x.subtype ||
+        !contextptr || contextptr->previous || contextptr->globalcontextptr!=contextptr ||
+        !contextptr->tabptr || !x._IDNTptr->id_name || x==cst_pi ||
+        contextptr->tabptr->find(x._IDNTptr->id_name)!=contextptr->tabptr->end() ||
+        (contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()) ||
+        auto_assume(contextptr) || all_trig_sol(contextptr) || complex_mode(contextptr) ||
+        complex_variables(contextptr) || approx_mode(contextptr) || debug_infolevel ||
+        step_infolevel(contextptr) || calc_mode(contextptr) || xcas_mode(contextptr) ||
+        python_compat(contextptr) || rpn_mode(contextptr) || !hpDefaultEpsilon(contextptr) ||
+        (!angle_radian(contextptr) && !angle_degree(contextptr))) return false;
+    const gen &f=eq._SYMBptr->feuille;
+    if (f.type!=_VECT || f.subtype!=_SEQ__VECT || f._VECTptr->size()!=2) return false;
+    const gen &u=f._VECTptr->front(),&v=f._VECTptr->back();
+    const gen &sign=u.type==_INT_ ? u : v,&expr=u.type==_INT_ ? v : u;
+    if (sign.type!=_INT_ || sign.subtype || (sign.val!=1 && sign.val!=-1) ||
+        !expr.is_symb_of_sommet(at_prod) || expr.subtype || expr._SYMBptr->sommet.quoted())
+      return false;
+    const gen &p=expr._SYMBptr->feuille;
+    if (p.type!=_VECT || p.subtype!=_SEQ__VECT || p._VECTptr->size()!=2) return false;
+    int m=hp_tan_index(p._VECTptr->front(),x),n=hp_tan_index(p._VECTptr->back(),x);
+    if (!m || !n || m==n) return false;
+    // For tan(m*x)*tan(n*x)=s, cos((m+s*n)*x)=0 iff neither
+    // cosine is zero. As with Giac's tan(x) substitution take only
+    // -pi/2 < x < pi/2. All pole tests below are exact, in half-turns.
+    const int q=absint(m+sign.val*n);
+    if (q>12) return false;
+    vecteur roots;
+    roots.reserve(q);
+    const gen half=one_half_tour(contextptr);
+    for (int j=1-q+(q&1);j<q;j+=2) {
+      if (ctrl_c || interrupted || kbd_interrupted) { out=undef; return true; }
+      if ((m*j-q)%(2*q)==0 || (n*j-q)%(2*q)==0) continue;
+      roots.push_back(rdiv(j,2*q,contextptr)*half);
+    }
+    out=gen(roots,roots.empty()?0:_LIST__VECT);
+    return true;
+  }
+#endif
+
   gen _solve_uncompressed(const gen & args,GIAC_CONTEXT){
     if (args.type==_VECT && args.subtype==0 && ckmatrix(args))
       return _solve_uncompressed(change_subtype(args,_SEQ__VECT),contextptr);
@@ -2761,6 +2822,12 @@ namespace giac {
     if (s>2)
       return _fsolve(args,contextptr);
     gen arg1(point2xy(v.front(),contextptr));
+#ifdef HP39
+    if (s==2 && arg1.is_symb_of_sommet(at_equal)) {
+      gen exact;
+      if (hp_tan_product(arg1,v.back(),exact,contextptr)) return exact;
+    }
+#endif
     if (arg1.type==_VECT){ // Flatten equations which are list of equations
       vecteur w,w1,w2;
       const_iterateur it=arg1._VECTptr->begin(),itend=arg1._VECTptr->end();
@@ -3045,13 +3112,95 @@ namespace giac {
   static define_unary_function_eval (__realproot,&_realproot,_realproot_s);
   define_unary_function_ptr5( at_realproot ,alias_at_realproot,&__realproot,0,true);
 
+#if defined(HP39) && defined(__GNUC__)
+#include "hp39_scalar_sample.h"
+#include "hp39_root_scale.h"
+  namespace hp39_root_scale {
+    struct Policy {
+      const hp39_samples::Scalar &ops;
+      hp39_samples::Plan<gen> &code;
+      static bool unit(const gen &v) {
+        return hp39_samples::Scalar::finite(v) && v._DOUBLE_val!=0.;
+      }
+      static bool pair(const gen &input,const gen *&a,const gen *&b) {
+        // Giac puts a negative scale outside the whole product. Only
+        // peel the sign if strip also proves a nonzero real factor.
+        const gen &e=input.is_symb_of_sommet(at_neg) && !input.subtype &&
+                     !input._SYMBptr->sommet.quoted() ? input._SYMBptr->feuille : input;
+        if (!e.is_symb_of_sommet(at_prod) || e.subtype || e._SYMBptr->sommet.quoted()) return false;
+        const gen &v=e._SYMBptr->feuille;
+        if (v.type!=_VECT || v.subtype!=_SEQ__VECT || v._VECTptr->size()!=2) return false;
+        a=&v._VECTptr->front();
+        b=&v._VECTptr->back();
+        return true;
+      }
+      bool pure(const gen &f) const {
+        if (f.type==_IDNT)
+          return !f.subtype && f==ops.x && !debug_infolevel && !step_infolevel(ops.ctx) &&
+                 !complex_mode(ops.ctx) && !complex_variables(ops.ctx) && !ops.stop();
+        return ops.prepare(f,code,true);
+      }
+    };
+  }
+#endif
+
+  // One borrowed expression and one plan per solve, shared by the grid
+  // and every refinement. A rejected node/sample uses ordinary Giac.
+  struct BisectionSamples {
+    const gen *f;
+    const gen &x;
+    const context *ctx;
+#if defined(HP39) && defined(__GNUC__)
+    hp39_samples::Plan<gen> code;
+    bool active;
+#endif
+    BisectionSamples(const gen &e,const gen &var,GIAC_CONTEXT)
+        : f(&e),x(var),ctx(contextptr) {
+#if defined(HP39) && defined(__GNUC__)
+      active=false;
+      if (!ctx || ctx->previous || ctx->globalcontextptr!=ctx ||
+          !ctx->tabptr || (ctx->quoted_global_vars && !ctx->quoted_global_vars->empty()) ||
+          x.type!=_IDNT || x.subtype || !x._IDNTptr->id_name ||
+          ctx->tabptr->find(x._IDNTptr->id_name)!=ctx->tabptr->end() ||
+          auto_assume(ctx) || calc_mode(ctx) || xcas_mode(ctx) ||
+          rpn_mode(ctx) || python_compat(ctx) || !hpDefaultEpsilon(ctx)) return;
+      const hp39_samples::Scalar ops={ctx,x};
+      const hp39_root_scale::Policy policy={ops,code};
+      f=&hp39_root_scale::strip(e,policy);
+      active=f==&e ? ops.prepare(e,code,true) : f->type!=_IDNT;
+#endif
+    }
+    void get(const gen &point,gen &value) {
+#if defined(HP39) && defined(__GNUC__)
+      if (active) {
+        const hp39_samples::Scalar ops={ctx,x};
+        if (ops.finite(point) && code.sample(point,value,ops)) return;
+        active=false;
+      }
+#endif
+      value=subst(*f,x,point,false,ctx);
+      value=eval(value,1,ctx);
+    }
+    bool fixed(const gen &a,const gen &fa,const gen &c,const gen &fc) const {
+#if defined(HP39) && defined(__GNUC__)
+      // Both rounded values must be unchanged in the very branch being
+      // taken. The rest of this pure bisection would then be identical.
+      return active && !ctrl_c && !interrupted && !kbd_interrupted &&
+          a.type==_DOUBLE_ && fa.type==_DOUBLE_ &&
+          !__builtin_memcmp(&a,&c,sizeof(gen)) && !__builtin_memcmp(&fa,&fc,sizeof(gen));
+#else
+      return false;
+#endif
+    }
+  };
+
   // bisection solver on a0,b0 with a sign reversal inside
-  static vecteur bisection_solver_sr(const gen & equation,const gen & var,const gen & a0,const gen &b0,int & iszero,double faorig,double fborig,GIAC_CONTEXT){
+  static vecteur bisection_solver_sr(BisectionSamples &samples,const gen & a0,const gen &b0,int & iszero,double faorig,double fborig,GIAC_CONTEXT){
     gen a=a0,b=b0;
-    gen fa=subst(equation,var,a,false,contextptr);
-    fa=eval(fa,1,contextptr);
-    gen fb=subst(equation,var,b,false,contextptr);
-    fb=eval(fb,1,contextptr);
+    gen fa;
+    samples.get(a,fa);
+    gen fb;
+    samples.get(b,fb);
     if (is_exactly_zero(fa)){
       iszero=1;
       return vecteur(1,a);
@@ -3069,8 +3218,7 @@ namespace giac {
 #ifndef NO_STDEXCEPT
       try {
 #endif
-	fc=subst(equation,var,c,false,contextptr);
-	fc=eval(fc,1,contextptr);
+	samples.get(c,fc);
 #ifndef NO_STDEXCEPT
       } catch (std::runtime_error & ){
 	last_evaled_argptr(contextptr)=NULL;
@@ -3095,10 +3243,12 @@ namespace giac {
 	return vecteur(1,c);
       }
       if (fa._DOUBLE_val*fc._DOUBLE_val>0){
+	if (samples.fixed(a,fa,c,fc)) break;
 	a=c;
 	fa=fc;
       }
       else {
+	if (samples.fixed(b,fb,c,fc)) break;
 	b=c;
 	fb=fc;
       }
@@ -3115,6 +3265,7 @@ namespace giac {
   // set to -1 or positive if you want many sign reversals 
   // -1 means no step specified, positive means nstep specified
   vecteur bisection_solver(const gen & equation,const gen & var,const gen & a0,const gen &b0,int & iszero,GIAC_CONTEXT){
+    BisectionSamples samples(equation,var,contextptr);
     bool onlyone=iszero==0;
     int nstep=gnuplot_pixels_per_eval;
     if (iszero>0)
@@ -3138,8 +3289,7 @@ namespace giac {
     try {
 #endif
       for (;is_strictly_greater(b,a,contextptr);){
-	fa=subst(equation,var,a,false,contextptr);
-	fa=eval(fa,1,contextptr);
+	samples.get(a,fa);
 	if (!is_zero(fa,contextptr))
 	  break;
 	if (onlyone)
@@ -3150,8 +3300,7 @@ namespace giac {
       }
       fb=fa;
       for (;is_strictly_greater(b,a,contextptr);){
-	fb=subst(equation,var,b,false,contextptr);
-	fb=eval(fb,1,contextptr);
+	samples.get(b,fb);
 	if (!is_zero(fb,contextptr))
 	  break;
 	if (onlyone)
@@ -3172,8 +3321,7 @@ namespace giac {
     if (fb.type!=_DOUBLE_ || is_undef(fb)){      
       for (int i=0;i<ntries;++i){
 	b -= ab;
-	fb=subst(equation,var,b,false,contextptr);
-	fb=eval(fb,1,contextptr);
+	samples.get(b,fb);
 	if (fb.type==_DOUBLE_)
 	  break;
       }
@@ -3182,8 +3330,7 @@ namespace giac {
     if (fb.type==_DOUBLE_ && (fa.type!=_DOUBLE_ || is_undef(fa))){
       for (int i=0;i<ntries;++i){
 	a += ab;
-	fa=subst(equation,var,a,false,contextptr);
-	fa=eval(fa,1,contextptr);
+	samples.get(a,fa);
 	if (fa.type==_DOUBLE_)
 	  break;
       }
@@ -3209,8 +3356,7 @@ namespace giac {
 #ifndef NO_STDEXCEPT
 	    try {
 #endif
-	      fb=subst(equation,var,b,false,contextptr);
-	      fb=eval(fb,1,contextptr);
+	      samples.get(b,fb);
 #ifndef NO_STDEXCEPT
 	    } catch (std::runtime_error & ){
 	      last_evaled_argptr(contextptr)=NULL;
@@ -3237,7 +3383,7 @@ namespace giac {
 	  return vecteur(0);
 	}
       }
-      return bisection_solver_sr(equation,var,a,b,iszero,faorig,fborig,contextptr);
+      return bisection_solver_sr(samples,a,b,iszero,faorig,fborig,contextptr);
     }
     // we are searching many zeros in this interval, cutting it in small intervals
     // and searching a sign reversal in each
@@ -3247,8 +3393,7 @@ namespace giac {
 #ifndef NO_STDEXCEPT
       try {
 #endif
-	fb=subst(equation,var,b,false,contextptr);
-	fb=eval(fb,1,contextptr);
+	samples.get(b,fb);
 #ifndef NO_STDEXCEPT
       } catch (std::runtime_error & ){
 	last_evaled_argptr(contextptr)=NULL;
@@ -3263,7 +3408,7 @@ namespace giac {
       }
       if (fa._DOUBLE_val*fb._DOUBLE_val>0)
 	continue;
-      vecteur addres=bisection_solver_sr(equation,var,a,b,iszero,faorig,fborig,contextptr);
+      vecteur addres=bisection_solver_sr(samples,a,b,iszero,faorig,fborig,contextptr);
       if (iszero==1)
 	res=mergevecteur(res,addres);
     }
@@ -4239,6 +4384,18 @@ namespace giac {
     return(A);
   }
 
+#ifdef HP39
+  // is_zero deliberately does not simplify arbitrary symbolic trees.
+  // A coefficient such as (sqrt(5)+1)*(sqrt(5)-1)-4 is nonetheless
+  // exactly zero. Using it as a divisor makes the solution depend on row
+  // order (including the two initial equations constructed by rsolve).
+  static __attribute__((noinline)) bool hpZeroPivot(const gen &p){
+    hp_radical field;
+    hp_radical::number value;
+    return field.read(p,value) && field.zero(value.num);
+  }
+#endif
+
   vecteur linsolve(const vecteur & sl,const vecteur & x,GIAC_CONTEXT){
     if (sl.empty())
       return x;
@@ -4298,6 +4455,9 @@ namespace giac {
     gen rep;
     if (A.size()==2 && x.size()==2){
       gen a00=A[0][0];
+#ifdef HP39
+      if (a00.type==_SYMB && hpZeroPivot(a00)) a00=0;
+#endif
       if (is_zero(a00,contextptr))
 	B=makevecteur(A[1],A[0]);
       else 
@@ -4321,6 +4481,17 @@ namespace giac {
       for(int k=0;k<d+1;k++){
 	li[k]=B[i][k];
       }
+#ifdef HP39
+      // Row exchange may have exposed a second hidden zero. Test the
+      // leading entries through the augmented column before dividing:
+      // 0=0 gives a free variable, but 0=c (c!=0) has no solution.
+      if (d==2 && de==2){
+        for (int k=i;k<=d;++k){
+          if (li[k].type==_SYMB && hpZeroPivot(li[k])) li[k]=0;
+          if (li[k]!=0) break;
+        }
+      }
+#endif
       int j;
       j=i;
       while (j<d && li[j]==0){

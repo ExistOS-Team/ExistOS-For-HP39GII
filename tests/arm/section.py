@@ -105,7 +105,8 @@ def slices(path):
     press('F6')
     assert press('BS') == first
     v.tick('F4 . . ON')
-    assert v.rows == 28 and press('PLOT') == cut
+    # Fixed clock: three scheduling slices at five rows, then ON.
+    assert v.rows == 40 and press('PLOT') == cut
 
     # A held key must move inside a slice, then stop on release.
     v.held = KEYS['RIGHT']

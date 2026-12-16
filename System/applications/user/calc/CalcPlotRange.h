@@ -4,7 +4,55 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 #include "CalcFloatOrder.h"
+
+// A narrow, high-offset graph can disappear even when all double values
+// differ. Keep float differences from the first double, without changing
+// RPN evaluation order or sampling twice. Raw binary32 codes of either sign
+// within +/-127 bins are reversible in a byte. Otherwise restore every
+// earlier absolute float *bit for bit*, including before edge refinement.
+class CalcLocalOrdinate {
+    uint32_t first = 1; // sentinel before column zero; zero permanently disables
+
+    void rollback(CalcPlotData &data, int n) {
+        for (int i = 0; i < n; ++i) {
+            uint32_t bits = first + data.samples.local.bins[i] - 127U;
+            std::memcpy(&data.samples.y[i], &bits, sizeof(bits));
+        }
+        data.clearLocalY();
+        first = 0;
+    }
+
+public:
+    void store(CalcPlotData &data, int i, double y, float absolute) {
+        if (first) {
+            uint32_t bits = calcFloatBits(absolute);
+            uint32_t mag = bits & 0x7fffffffU;
+            if (!i) {
+                if (mag >= calcFloatBits(4194304.f) && mag < calcFloatBits(1e12f)) {
+                    first = bits;
+                    data.samples.local.origin = y;
+                    data.local_y = true;
+                } else first = 0;
+            }
+            if (first) {
+                const uint32_t bin = bits - first + 127U;
+                // A changed sign, zero, hole, infinity, or Auto cutoff also
+                // abandons the local representation. No branch crossing.
+                if (bin > 254U || mag >= calcFloatBits(1e12f)) {
+                    rollback(data, i);
+                } else {
+                    data.samples.local.bins[i] = uint8_t(bin);
+                    absolute = float(y - data.samples.local.origin);
+                }
+            }
+        }
+        data.samples.y[i] = absolute;
+    }
+};
 
 struct CalcPlotLess {
     bool operator()(float a, float b) const {
@@ -77,7 +125,7 @@ static void calcPlotAutoYRange(CalcPlotData &data, float *vals) {
     }
 
     // Clipping a range wholly outside ±1e6 used to invert the viewport.
-    if (lo < 1e6f && hi > -1e6f) {
+    if (!data.local_y && lo < 1e6f && hi > -1e6f) {
         if (lo < -1e6f) lo = -1e6f;
         if (hi > 1e6f) hi = 1e6f;
     }
@@ -85,6 +133,23 @@ static void calcPlotAutoYRange(CalcPlotData &data, float *vals) {
         const float pad = std::max(2.0f, std::fabs(lo) * 1e-5f);
         lo -= pad;
         hi += pad;
+    }
+    if (data.local_y) {
+        const double origin = data.samples.local.origin;
+        data.y_min = origin + double(lo);
+        data.y_max = origin + double(hi);
+        // Each of the 98 LCD rows must have a representable ordinate,
+        // even when the variation above the large origin is just one ULP.
+        const double pad = std::fabs(origin) * (128 * std::numeric_limits<double>::epsilon());
+        if (data.y_max - data.y_min < pad + pad) {
+            const double mid = (data.y_min + data.y_max) * 0.5;
+            data.y_min = mid - pad;
+            data.y_max = mid + pad;
+        }
+        // The historical binary32 fields alone cannot encode these bounds.
+        // Keep absolute approximations for compatibility; Auto uses doubles.
+        lo = float(data.y_min);
+        hi = float(data.y_max);
     }
     data.y_min_auto = lo;
     data.y_max_auto = hi;

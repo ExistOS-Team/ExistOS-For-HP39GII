@@ -37,21 +37,11 @@ private:
         return (uint8_t)((nib << 4) | nib);
     }
 
-    // newlib-nano on ARM926 copies and fills one byte at a time. Stay
-    // inside the framebuffer, peel to word alignment and leave both ends
-    // byte-exact. may_alias permits word views of the shared byte array.
+    // Word masks are used only on fully backed, aligned spans.
     typedef uint32_t PixelWord __attribute__((__may_alias__));
-    static void fillPacked(uint8_t *p, size_t n, uint8_t pair) {
-        if (n >= 16) {
-            while ((uintptr_t)p & 3U) { *p++ = pair; --n; }
-            const PixelWord colour = pair * UINT32_C(0x01010101);
-            while (n >= 16) {
-                PixelWord *q = reinterpret_cast<PixelWord *>(p);
-                q[0] = q[1] = q[2] = q[3] = colour;
-                p += 16;
-                n -= 16;
-            }
-        }
+    static inline void fillPacked(uint8_t *p, size_t n, uint8_t pair) {
+        // System's ARM926 memset already handles alignment, blocks and
+        // tails without any access outside [p,p+n). Do not loop twice.
         if (n) memset(p, pair, n);
     }
 
@@ -81,6 +71,7 @@ private:
         }
         if (x0 < clip_x0) x0 = clip_x0;
         if (x1 > clip_x1) x1 = clip_x1;
+        if (x0 > x1) return; // Empty horizontal clip: don't peel an edge nibble.
         uint8_t *row = &disp_buf[y * disp_stride];
         uint8_t nib = (uint8_t)(c >> 4);
         if (x0 & 1) {
@@ -145,12 +136,16 @@ private:
         }
     };
 
+    static const PixelWord *textMasks(int odd) {
+        static constexpr TextMasks masks;
+        return masks.rows[odd];
+    }
+
 #ifdef __arm__
     __attribute__((target("arm"),optimize("O2")))
 #endif
     int drawText6(int x,int y,int h,uint8_t fg,const char *s,int limit) {
-        static constexpr TextMasks masks;
-        const PixelWord *table=masks.rows[x&1];
+        const PixelWord *table=textMasks(x&1);
         const PixelWord ink=pack_pair(fg)*UINT32_C(0x01010101);
         const unsigned shift=(x&6)*4, back=31-shift;
         const uint8_t *font=h==8 ? VGA_Ascii_5x8 : orp_Ascii_6x12;
@@ -167,6 +162,65 @@ private:
             const int start=((x+6*n)>>3)*4;
             uint8_t *row=disp_buf+y*disp_stride+start;
             for (int i=0;i<h;++i) {
+#if defined(HP39_TEXT6) && defined(__arm__)
+                // A32 can blend one word in a single scratch register:
+                // ink ^ ((old ^ ink) & ~mask). Stream the carry between
+                // words, instead of spilling all four masks across the row.
+                // LSR by a *register* containing 32 produces zero on ARM9.
+                // The fourth word may be past the row; a zero mask must
+                // suppress its load as well as its store.
+                PixelWord u,v,w,t;
+                __asm__ volatile(
+                    "ldrb %[u], [%[a]], #1\n\t"
+                    "ldrb %[v], [%[b]], #1\n\t"
+                    "bic %[u], %[u], #3\n\t"
+                    "bic %[v], %[v], #3\n\t"
+                    "ldr %[u], [%[tab], %[u]]\n\t"
+                    "ldr %[v], [%[tab], %[v]]\n\t"
+                    "ldr %[t], [%[q]]\n\t"
+                    "orr %[u], %[u], %[v], lsl #24\n\t"
+                    "eor %[t], %[t], %[ink]\n\t"
+                    "bic %[t], %[t], %[u], lsl %[sh]\n\t"
+                    "eor %[t], %[t], %[ink]\n\t"
+                    "str %[t], [%[q]]\n\t"
+                    "ldrb %[w], [%[c]], #1\n\t"
+                    "mov %[u], %[u], lsr %[rev]\n\t"
+                    "bic %[w], %[w], #3\n\t"
+                    "ldr %[w], [%[tab], %[w]]\n\t"
+                    "mov %[v], %[v], lsr #8\n\t"
+                    "orr %[v], %[v], %[w], lsl #16\n\t"
+                    "ldr %[t], [%[q], #4]\n\t"
+                    "orr %[u], %[u], %[v], lsl %[sh]\n\t"
+                    "eor %[t], %[t], %[ink]\n\t"
+                    "bic %[t], %[t], %[u]\n\t"
+                    "eor %[t], %[t], %[ink]\n\t"
+                    "str %[t], [%[q], #4]\n\t"
+                    "ldrb %[u], [%[d]], #1\n\t"
+                    "mov %[v], %[v], lsr %[rev]\n\t"
+                    "bic %[u], %[u], #3\n\t"
+                    "ldr %[u], [%[tab], %[u]]\n\t"
+                    "mov %[w], %[w], lsr #16\n\t"
+                    "orr %[w], %[w], %[u], lsl #8\n\t"
+                    "ldr %[t], [%[q], #8]\n\t"
+                    "orr %[v], %[v], %[w], lsl %[sh]\n\t"
+                    "eor %[t], %[t], %[ink]\n\t"
+                    "bic %[t], %[t], %[v]\n\t"
+                    "eor %[t], %[t], %[ink]\n\t"
+                    "str %[t], [%[q], #8]\n\t"
+                    "mov %[u], %[u], lsr #24\n\t"
+                    "mov %[w], %[w], lsr %[rev]\n\t"
+                    "orrs %[w], %[w], %[u], lsl %[sh]\n\t"
+                    "ldrne %[t], [%[q], #12]\n\t"
+                    "eorne %[t], %[t], %[ink]\n\t"
+                    "bicne %[t], %[t], %[w]\n\t"
+                    "eorne %[t], %[t], %[ink]\n\t"
+                    "strne %[t], [%[q], #12]"
+                    : [a] "+&r"(a), [b] "+&r"(b), [c] "+&r"(c), [d] "+&r"(d),
+                      [u] "=&r"(u), [v] "=&r"(v), [w] "=&r"(w), [t] "=&r"(t)
+                    : [tab] "r"(table), [q] "r"(row), [ink] "r"(ink),
+                      [sh] "r"(shift), [rev] "r"(back+1U)
+                    : "cc","memory");
+#else
                 const PixelWord ma=table[a[i]>>2], mb=table[b[i]>>2];
                 const PixelWord mc=table[c[i]>>2], md=table[d[i]>>2];
                 const PixelWord w0=ma|(mb<<24), w1=(mb>>8)|(mc<<16), w2=(mc>>16)|(md<<8);
@@ -177,6 +231,7 @@ private:
                 q[1]^=(q[1]^ink)&((w1<<shift)|((w0>>1)>>back));
                 q[2]^=(q[2]^ink)&((w2<<shift)|((w1>>1)>>back));
                 if (x&7) q[3]^=(q[3]^ink)&(((md>>24)<<shift)|((w2>>1)>>back));
+#endif
                 if (i+1<h) row+=disp_stride;
             }
             n+=take;
@@ -390,20 +445,9 @@ public:
         uint8_t *to = disp_buf + (size_t)dst * disp_stride;
         const uint8_t *from = disp_buf + (size_t)src * disp_stride;
         const size_t bytes = (size_t)rows * disp_stride;
-        if ((disp_stride & 15) == 0 && ((uintptr_t)disp_buf & 3U) == 0) {
-            // Copy whole 16-byte chunks in overlap-safe order. Each stride
-            // is a multiple of 16, so a chunk cannot overlap its source.
-            const int offset = dst < src ? 16 : -16;
-            if (offset < 0) { from += bytes-16; to += bytes-16; }
-            for (size_t left = bytes; ; left -= 16) {
-                const PixelWord *r = reinterpret_cast<const PixelWord *>(from);
-                PixelWord *w = reinterpret_cast<PixelWord *>(to);
-                w[0]=r[0]; w[1]=r[1]; w[2]=r[2]; w[3]=r[3];
-                if (left == 16) break;
-                to += offset;
-                from += offset;
-            }
-        } else memmove(to, from, bytes);
+        // System's ARM926 memmove already handles both overlap orders
+        // with aligned block transfers, and unaligned/odd-width tails.
+        memmove(to, from, bytes);
         mark_dirty(dst, dst + rows-1);
         return true;
     }
@@ -477,6 +521,74 @@ public:
         RasterBatch(const RasterBatch &) = delete;
         RasterBatch &operator=(const RasterBatch &) = delete;
         ~RasterBatch() { d.endFrame(); }
+
+        // The surrounding batch has already marked the whole clip.
+        // Leave clipping and preservation of the other nibble to buf_set.
+        void point(int x,int y,uint8_t c) { d.buf_set(x,y,c); }
+
+        // Two same-colour strokes between adjacent columns, x on the
+        // right. The second is one row above or below the first. As for
+        // edge(), use small screen coordinates. At |dy| <= 1 Bresenham
+        // paints exactly two endpoints per stroke; otherwise keep edge().
+#ifdef __arm__
+        __attribute__((target("arm"),optimize("O2")))
+#endif
+        void shortPair(int x,int y0,int y1,bool up,uint8_t c) {
+            if (!d.disp_buf) return;
+            const int lo=(y0<y1 ? y0:y1)-int(up);
+            const int hi=(y0>y1 ? y0:y1)+int(!up);
+            if (x<=d.clip_x0 || x>d.clip_x1 || lo<d.clip_y0 || hi>d.clip_y1 || hi-lo>2) {
+                const int oy=up ? -1:1;
+                edge(x-1,y0,x,y1,c);
+                edge(x-1,y0+oy,x,y1+oy,c);
+                return;
+            }
+            const int step=up ? -d.disp_stride:d.disp_stride;
+            const uint8_t pair=pack_pair(c);
+            // Adjacent x coordinates may alias one byte, and either
+            // shifted pixel may share a byte with the other endpoint.
+            // Read-modify-write each nibble in order, never a stale pair.
+            uint8_t *a=d.disp_buf+y0*d.disp_stride+((x-1)>>1);
+            uint8_t *b=d.disp_buf+y1*d.disp_stride+(x>>1);
+            const unsigned right=x&1 ? 0x0f : 0xf0;
+            *a=uint8_t((*a&right)|(pair&~right));
+            a[step]=uint8_t((a[step]&right)|(pair&~right));
+            *b=uint8_t((*b&~right)|(pair&right));
+            b[step]=uint8_t((b[step]&~right)|(pair&right));
+        }
+
+        // The 3D rasterizer proves one in-bounds inclusive span
+        // (0 <= lo <= hi <= 255) per row, in ascending row order.
+        // Reject narrower clips here; use the clipped span() below.
+        class FullRows {
+            uint8_t *row;
+            int pitch;
+            uint8_t pair;
+        public:
+            FullRows(RasterBatch &b,int first,int last,uint8_t c) :
+                row(nullptr),pitch(b.d.disp_stride),pair(pack_pair(c)) {
+                if (!b.d.disp_buf || b.d.disp_w<256 || pitch<128 ||
+                    first<0 || last>=b.d.disp_h || b.d.clip_x0>0 || b.d.clip_x1<255 ||
+                    first<b.d.clip_y0 || last>b.d.clip_y1 || first>last) return;
+                row=b.d.disp_buf+first*pitch;
+            }
+            bool ready() const { return row!=nullptr; }
+#ifdef __arm__
+            __attribute__((target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
+#endif
+            void span(int lo,int hi) {
+                uint8_t *a=row+(lo>>1), *z=row+(hi>>1);
+                row+=pitch;
+                if (a==z) {
+                    const int keep=(lo&1 ? 0xf0 : 0) | (hi&1 ? 0 : 0x0f);
+                    *a=uint8_t((*a&keep)|(pair&~keep));
+                    return;
+                }
+                *a=lo&1 ? uint8_t((*a&0xf0)|(pair&0x0f)) : pair;
+                while (++a<z) *a=pair;
+                *z=hi&1 ? pair : uint8_t((*z&0x0f)|(pair&0xf0));
+            }
+        };
 
         // Mesh spans are short (typically a handful of pixels). Blend only
         // the end bytes, and avoid crossing to a byte-at-a-time memset.
@@ -559,11 +671,8 @@ public:
         int cy1 = (y1 > clip_y1) ? clip_y1 : y1;
         if (cx0 > cx1 || cy0 > cy1) return;
 
-        if (fillColor != -1) {
-            for (int y = cy0; y <= cy1; y++) {
-                hline_raw(cx0, cx1, y, (uint8_t)fillColor);
-            }
-        }
+        if (fillColor != -1)
+            paintBand(cx0, cy0, cx1-cx0+1, cy1-cy0+1, (uint8_t)fillColor);
         if (borderColor != -1) {
             hline_raw(x0, x1, y0, (uint8_t)borderColor);
             hline_raw(x0, x1, y1, (uint8_t)borderColor);
@@ -574,22 +683,29 @@ public:
     }
 
     void draw_rect(int x, int y, int w, int h, int16_t borderColor, int16_t fillColor) {
-        if (disp_buf == NULL || w <= 0 || h <= 0) return;
-        draw_box((uint32_t)x, (uint32_t)y, (uint32_t)(x + w - 1), (uint32_t)(y + h - 1),
+        if (!disp_buf || w<=0 || h<=0 || x>clip_x1 || y>clip_y1) return;
+        draw_box((uint32_t)x, (uint32_t)y, (uint32_t)spanEnd(x,w), (uint32_t)spanEnd(y,h),
                  borderColor, fillColor);
     }
 
+private:
+    // Positive length: saturate a far endpoint without wrapping it back
+    // into the viewport. Rounded corners must stay at the original edges.
+    static inline int spanEnd(int start, int length) {
+        return start > INT32_MAX-(length-1) ? INT32_MAX : start+(length-1);
+    }
+
+    // Already clipped, non-empty. Do not flush any pixels here: the owner
+    // must finish drawing its corners and borders before one dirty update.
     // Opaque formula/history bands have one fixed pair of horizontal
     // boundaries. Avoid re-clipping, peeling and calling byte memset per
     // row. Only use aligned words fully backed by the 4bpp framebuffer.
 #ifdef __arm__
     __attribute__((target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
 #endif
-    void fillBand(int x,int y,int w,int h,uint8_t c) {
-        if (!disp_buf || w<=0 || h<=0) return;
+    void paintBand(int x,int y,int w,int h,uint8_t c) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        if (w>=16 && x>=clip_x0 && y>=clip_y0 && w<=clip_x1-x+1 && h<=clip_y1-y+1 &&
-            !(disp_w&7) && !((uintptr_t)disp_buf&3U)) {
+        if ((w>=16 || h>=4) && !(disp_w&7) && !((uintptr_t)disp_buf&3U)) {
             uint8_t *row=disp_buf+y*disp_stride;
             const uint8_t pair=pack_pair(c);
             if (x==0 && w==disp_w) {
@@ -601,6 +717,17 @@ public:
                 const PixelWord ink=pair*UINT32_C(0x01010101);
                 const PixelWord a=~prefix[x&7], b=prefix[((x+w-1)&7)+1];
                 const int first=x>>3, last=((x+w-1)>>3)-first;
+                if (last==0) {
+                    // For a slim scrollbar both masks can refer to the
+                    // same word. Intersect them before changing any bits.
+                    const PixelWord mask=a&b;
+                    for (int j=0;j<h;++j) {
+                        PixelWord *p=reinterpret_cast<PixelWord *>(row)+first;
+                        *p^=(*p^ink)&mask;
+                        if (j+1<h) row+=disp_stride;
+                    }
+                    return;
+                }
                 for (int j=0;j<h;++j) {
                     PixelWord *p=reinterpret_cast<PixelWord *>(row)+first;
                     p[0]^=(p[0]^ink)&a;
@@ -614,10 +741,14 @@ public:
                     if (j+1<h) row+=disp_stride;
                 }
             }
-            mark_dirty(x,y,x+w-1,y+h-1);
             return;
         }
 #endif
+        for (int i=0;i<h;++i) hline_raw(x,x+w-1,y+i,c);
+    }
+
+public:
+    void fillBand(int x,int y,int w,int h,uint8_t c) {
         draw_rect(x,y,w,h,-1,c);
     }
 
@@ -627,25 +758,30 @@ public:
             draw_rect(x, y, w, h, border, fill);
             return;
         }
-        int x0 = x;
-        int y0 = y;
-        int x1 = x + w - 1;
-        int y1 = y + h - 1;
+        if (x>clip_x1 || y>clip_y1) return;
+        const int x1=spanEnd(x,w), y1=spanEnd(y,h);
+        const int left=x<clip_x0 ? clip_x0 : x;
+        const int right=x1>clip_x1 ? clip_x1 : x1;
+        const int top=y<clip_y0 ? clip_y0 : y;
+        const int bottom=y1>clip_y1 ? clip_y1 : y1;
+        if (left>right || top>bottom) return;
 
-        if (fill != -1) {
-            hline_raw(x0 + 1, x1 - 1, y0, (uint8_t)fill);
-            for (int yy = y0 + 1; yy <= y1 - 1; yy++) {
-                hline_raw(x0, x1, yy, (uint8_t)fill);
+        // The outline completely covers the first and last short runs.
+        // Merge all equal middle spans; skip rows outside the actual clip.
+        const int16_t edge=border==-1 ? fill : border;
+        if (edge!=-1) {
+            if (top==y) hline_raw(x+1,x1-1,y,(uint8_t)edge);
+            if (bottom==y1) hline_raw(x+1,x1-1,y1,(uint8_t)edge);
+        }
+        const int a=top+(top==y), b=bottom-(bottom==y1);
+        if (a<=b) {
+            if (fill!=-1) paintBand(left,a,right-left+1,b-a+1,(uint8_t)fill);
+            if (border!=-1 && border!=fill) {
+                vline_raw(x,a,b,(uint8_t)border);
+                vline_raw(x1,a,b,(uint8_t)border);
             }
-            hline_raw(x0 + 1, x1 - 1, y1, (uint8_t)fill);
         }
-        if (border != -1) {
-            hline_raw(x0 + 1, x1 - 1, y0, (uint8_t)border);
-            hline_raw(x0 + 1, x1 - 1, y1, (uint8_t)border);
-            vline_raw(x0, y0 + 1, y1 - 1, (uint8_t)border);
-            vline_raw(x1, y0 + 1, y1 - 1, (uint8_t)border);
-        }
-        mark_dirty(x0, y0, x1, y1);
+        mark_dirty(left,top,right,bottom);
     }
 
     void draw_progress_bar(int x, int y, int w, int h, uint32_t pct) {
@@ -775,34 +911,34 @@ public:
 #ifdef __arm__
     __attribute__((target("arm"),optimize("O2")))
 #endif
-    bool drawEditorCell(int x,int y,char ch,bool caret,int mark=0) {
+    bool drawEditorCell(int x,int y,char ch,bool caret,int mark=0,bool temporary=false) {
         if (!disp_buf || x<clip_x0 || x>clip_x1-5 || y<clip_y0 || y>clip_y1-11)
             return false;
-        constexpr unsigned ink=UI_COL_INK>>4, bg=UI_COL_WHITE>>4;
-        // Matched: shaded cell + underline; unmatched: reverse video.
-        // Keep the caret legible on the reverse cell by reversing it too.
-        static const uint8_t palette[3][4]={
-            {bg*17,bg*16+ink,ink*16+bg,ink*17},
-            {11*17,11*16+ink,ink*16+11,ink*17},
-            {ink*17,ink*16+bg,bg*16+ink,bg*17}
-        };
-        const uint8_t *pairs=palette[mark==1 ? 1 : mark==2 ? 2 : 0];
+        // Share the 6-bit glyph expansion table with text runs. One row
+        // lookup includes the shaded paper, temporary-closer ink and dark
+        // caret. Reverse video takes priority over the temporary cue.
+        const PixelWord *table=textMasks(x&1);
+        constexpr PixelWord ink=(UI_COL_INK>>4)*UINT32_C(0x11111111);
+        constexpr PixelWord white=(UI_COL_WHITE>>4)*UINT32_C(0x11111111);
+        constexpr PixelWord dim=(UI_COL_MUTED>>4)*UINT32_C(0x11111111);
+        const PixelWord paper=mark==2 ? ink : mark==1 ? UINT32_C(0xbbbbbbbb) : white;
+        const PixelWord fg=mark==2 ? white : temporary ? dim : ink;
+        const PixelWord bar=caret ? table[48] : 0; // two leading pixels
+        const PixelWord base=paper^((paper^(mark==2 ? white : ink))&bar);
+        const PixelWord mask=(paper^fg)&~bar;
         const unsigned index=(unsigned char)ch;
         const uint8_t *glyph=orp_Ascii_6x12+((index>=32 && index<=126) ? index-32 : 0)*12;
-        const unsigned bar=caret ? 0xc0 : 0;
         uint8_t *row=disp_buf+y*disp_stride+(x>>1);
         for (int i=0; i<12; ++i) {
-            const unsigned bits=(mark==1 && i==11) ? 0xfc : (glyph[i]|bar);
+            const PixelWord pixels=(mark==1 && i==11) ? ink : base^(mask&table[glyph[i]>>2]);
             if (x&1) {
-                row[0]=(row[0]&0xf0)|(pairs[bits>>7]&15);
-                row[1]=pairs[(bits>>5)&3];
-                row[2]=pairs[(bits>>3)&3];
-                row[3]=(row[3]&15)|(pairs[(bits>>1)&2]&0xf0);
+                row[0]=(row[0]&0xf0)|(pixels&15);
+                row[3]=(row[3]&15)|((pixels>>24)&0xf0);
             } else {
-                row[0]=pairs[bits>>6];
-                row[1]=pairs[(bits>>4)&3];
-                row[2]=pairs[(bits>>2)&3];
+                row[0]=pixels;
             }
+            row[1]=pixels>>8;
+            row[2]=pixels>>16;
             if (i<11) row+=disp_stride;
         }
         mark_dirty(x,y,x+5,y+11);
@@ -982,6 +1118,37 @@ public:
 
     ~UI_Display() {
         releaseBuffer();
+    }
+};
+
+// Six cells on the physical panel. Keep the very last pixel (255,126)
+// inside F6. Titles use the 6x12 face and fit six full characters, including
+// the side bearings. A call may be nested in a larger damage transaction.
+struct UI_SoftBar {
+    static constexpr int width=256, count=UI_SOFTKEY_COUNT;
+    static_assert(FUNCKEY_ITEM_MAX_CHAR*6 <= width/count-2,"6x12 softkey label");
+    static constexpr int line=UI_SOFTKEY_Y, bottom=line+UI_SOFTKEY_H-1;
+    static constexpr int left(int i) { return i*width/count; }
+
+    static void label(UI_Display *d,int i,const char *s,bool active) {
+        if (!s || !*s) return;
+        d->draw_text_centered(left(i)+1,line+1,left(i+1)-left(i)-2,12,
+                              active ? UI_COL_WHITE : UI_COL_TEXT,-1,s);
+    }
+    static void paint(UI_Display *d,const char *const labels[count],int active=-1,
+                      bool shift=false,bool firstOnly=false) {
+        const int n=firstOnly ? 1 : count;
+        d->beginFrame();
+        d->draw_hline(0,left(n)-1,line,shift ? UI_COL_INK : UI_COL_BORDER);
+        for (int i=0; i<n; ++i) {
+            const bool on=i==active;
+            const int last=left(i+1)-1;
+            d->draw_box(left(i),line+!on,last,bottom,-1,on ? UI_COL_INK : UI_COL_SURFACE);
+            if (!on && i+1<count && i+1!=active)
+                d->draw_vline(last,line+2,bottom-1,UI_COL_BORDER);
+            label(d,i,labels[i],on);
+        }
+        d->endFrame();
     }
 };
 

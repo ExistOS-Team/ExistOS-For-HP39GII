@@ -154,7 +154,7 @@ struct PrettyCtx {
     // A miss that cannot fit beside old layouts retries on the full arena.
     // Nothing is moved; clearing saved_count drops all keys together.
     struct Saved { int16_t root; uint8_t key; bool small; };
-    static constexpr int MAX_SAVED=4;
+    static constexpr int MAX_SAVED=8;
     static_assert(PRETTY_MAX_NODES<=256,"one-byte text slot");
     Saved saved[MAX_SAVED];
     uint16_t retired_len;

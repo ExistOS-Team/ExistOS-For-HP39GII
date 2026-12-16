@@ -23,7 +23,43 @@ static struct {
     unsigned remaining;
     const char *stop;
     bool active;
+#ifdef HP39_VM_QSTR_HINT
+    uint8_t map_slot[16];
+#endif
 } runner;
+
+#ifdef HP39_VM_QSTR_HINT
+mp_map_elem_t *hp39_map_uncached(mp_map_t *, mp_obj_t, mp_map_lookup_kind_t);
+
+// Indexed only by interned-string ID. A hint is an integer, never a map,
+// key, value or arena pointer, and is checked against the current table.
+// A collision, rehash or deletion is a miss unless the key is still there.
+// This saves a software remainder on hits, unlike a slot % alloc cache.
+#if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
+__attribute__((target("arm"), optimize("O2")))
+#endif
+mp_map_elem_t *mp_map_lookup(mp_map_t *map, mp_obj_t index, mp_map_lookup_kind_t kind) {
+    if (mp_obj_is_qstr(index) && kind <= MP_MAP_LOOKUP_ADD_IF_NOT_FOUND &&
+        map->all_keys_are_qstrs && !map->is_ordered && !map->is_fixed) {
+        const size_t id = MP_OBJ_QSTR_VALUE(index) % sizeof(runner.map_slot);
+        const size_t pos = runner.map_slot[id];
+        if (pos < map->alloc && map->table[pos].key == index) {
+            return map->table + pos;
+        }
+        mp_map_elem_t *found = hp39_map_uncached(map, index, kind);
+        if (found) {
+            // Insertion can change map->table. Use the post-lookup base;
+            // a slot above 255 is valid, but cannot fit in the hint.
+            size_t off = found - map->table;
+            if (off <= UINT8_MAX) {
+                runner.map_slot[id] = (uint8_t)off;
+            }
+        }
+        return found;
+    }
+    return hp39_map_uncached(map, index, kind);
+}
+#endif
 
 void mp_hal_stdout_tx_strn_cooked(const char *s, size_t len) {
     if (runner.out) {
@@ -196,3 +232,41 @@ int hp39_mpy_run(const char *src, size_t len, void *heap, size_t bytes, void *ct
     memset(&runner, 0, sizeof(runner));
     return result;
 }
+
+#if defined(HP39_VM_NAMES) && defined(HP39_VM_QSTR_HINT)
+/* Existing, live mutable locals/globals only. No cold lookup or insertion
+ * here: a changed map, stale hint, masked builtin or delete always resolves
+ * through the normal runtime. The sole retained state is the old slot byte. */
+static inline mp_map_elem_t *hp39_live_slot(mp_obj_dict_t *dict, qstr qst) {
+    mp_map_t *map = &dict->map;
+    const size_t pos = runner.map_slot[qst % sizeof(runner.map_slot)];
+    if (map->all_keys_are_qstrs && !map->is_ordered && !map->is_fixed &&
+        pos < map->alloc && map->table[pos].key == MP_OBJ_NEW_QSTR(qst)) {
+        return map->table + pos;
+    }
+    return NULL;
+}
+#if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
+__attribute__((target("arm"), optimize("O2")))
+#endif
+mp_obj_t hp39_name_hit(qstr qst, bool global) {
+    const mp_map_elem_t *e = hp39_live_slot(global ? mp_globals_get() : mp_locals_get(), qst);
+    if (e) {
+        return e->value;
+    }
+    return global ? mp_load_global(qst) : mp_load_name(qst);
+}
+#if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
+__attribute__((target("arm"), optimize("O2")))
+#endif
+void hp39_name_put(qstr qst, mp_obj_t value, bool global) {
+    mp_map_elem_t *e = hp39_live_slot(global ? mp_globals_get() : mp_locals_get(), qst);
+    if (e) {
+        e->value = value;
+    } else if (global) {
+        mp_store_global(qst, value);
+    } else {
+        mp_store_name(qst, value);
+    }
+}
+#endif

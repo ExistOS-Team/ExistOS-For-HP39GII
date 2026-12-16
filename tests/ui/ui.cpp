@@ -41,6 +41,8 @@ bool calcEvalRpnXY(const uint8_t *ops, const uint8_t *args, const double *consta
 
 void config_set_calc_deg(bool) {}
 void config_set_calc_pretty(bool) {}
+bool config_get_calc_alpha_once() { return false; }
+void config_set_calc_alpha_once(bool) {}
 static unsigned format_writes;
 void config_set_calc_approx(bool) { ++format_writes; }
 static uint8_t display_digits;
@@ -74,7 +76,7 @@ bool CalcEngine::beginPlotMeasure(CalcPlotAction action,int,bool,double,double,d
     m_busy=true;
     return true;
 }
-CalcRootResult CalcEngine::measureFastPlot(CalcPlotAction,const CalcPlotData &,bool,double) const { return {}; }
+CalcRootResult CalcEngine::measureFastPlot(CalcPlotAction,const CalcPlotData &,bool,double,bool *) const { return {}; }
 static CalcGrid grid_reply;
 static bool grid_ready;
 // Real serialization and rollback run in tests/arm/calc.py. This mailbox
@@ -303,8 +305,16 @@ static void drafts(UI_Display &d) {
     grid_error = GRID_TOO_LONG;
     keys(s, {KEY_F5});
     pollEngineResults(&s);
-    assert(s.grid.editing && s.toast_until_ms);
-    keys(s, {KEY_ON, KEY_F5, KEY_ON, KEY_F5, KEY_8});
+    assert(s.grid.editing && (s.grid.inputError || s.toast_until_ms));
+    if (s.grid.inputError) {
+        renderScreen(&d, &s);
+        keys(s, {KEY_ON});
+    }
+    keys(s, {KEY_ON});
+    renderScreen(&d, &s);
+    keys(s, {KEY_F5});
+    renderScreen(&d, &s);
+    keys(s, {KEY_ON, KEY_F5, KEY_8});
     assert(s.popup == POPUP_CONFIRM && s.hist_count == 1);
     keys(s, {KEY_ON});
     assert(s.hist_count == 1);
@@ -390,6 +400,7 @@ static void viewsAndSlots(UI_Display &d) {
     renderScreen(&d, &s);
     keys(s, {KEY_F6, KEY_APPS});
     assert(!s.grid.confirm && s.grid.dirty && s.running && !strcmp(s.toast_msg,"F5: Save    F6: Back"));
+    renderScreen(&d, &s);
     grid_error = GRID_IO;
     keys(s, {KEY_F4, KEY_APPS, KEY_HOME});
     assert(s.grid.pending && s.running);
@@ -405,18 +416,31 @@ static void viewsAndSlots(UI_Display &d) {
     assert(!strcmp(s.grid.data.cell(0,0), "1") && !strcmp(s.grid.data.cell(1,1), "4"));
     keys(s, {KEY_BACKSPACE, KEY_9, KEY_VIEWS, KEY_F6});
     assert(s.grid.editing && s.grid.dirty && !s.grid.confirm);
+    renderScreen(&d, &s);
     keys(s, {KEY_HOME, KEY_SHIFT, KEY_ON});
     assert(s.running && s.grid.dirty && grid_writes == writes);
-    keys(s, {KEY_F6, KEY_F5, KEY_ENTER});
+    renderScreen(&d, &s);
+    keys(s, {KEY_F6});
+    renderScreen(&d, &s);
+    keys(s, {KEY_F5});
+    renderScreen(&d, &s);
+    keys(s, {KEY_ENTER});
     poll();
     assert(!strcmp(s.grid.data.cell(0,0), "1") && grid_writes == writes);
     keys(s, {KEY_F6, KEY_F2, KEY_ON});
     assert(!s.grid.confirm && grid_writes == writes);
+    renderScreen(&d, &s);
     grid_error = GRID_IO;
-    keys(s, {KEY_BACKSPACE, KEY_F5});
+    keys(s, {KEY_BACKSPACE});
+    renderScreen(&d, &s);
+    keys(s, {KEY_F5});
+    renderScreen(&d, &s);
     poll();
     assert(s.grid.data.sizes[8] == 18 && grid_writes == writes);
-    keys(s, {KEY_F2, KEY_F5});
+    keys(s, {KEY_F2});
+    renderScreen(&d, &s);
+    keys(s, {KEY_F5});
+    renderScreen(&d, &s);
     poll();
     assert(!s.grid.data.sizes[8] && grid_writes == ++writes);
     keys(s, {KEY_APPS, KEY_VIEWS, KEY_3, KEY_VIEWS, KEY_6});
@@ -1175,19 +1199,13 @@ static void surfaceRaster(UI_Display &d) {
         seed^=seed<<13; seed^=seed>>17; seed^=seed<<5;
         return int(seed%n);
     };
+    // Exhaust the reciprocal domain and both signed-division fallbacks.
+    for (int dy=1;dy<=196;++dy)
+        for (int dx=-416;dx<=416;++dx)
+            assert(Painter::slope(dx,dy)==dx*256/dy);
     uint8_t ref[sizeof(framebuffer)];
     d.setClip(0,GraphTop,DisplayRight,GraphBottom);
-    for (int i=0; i<16384; ++i) {
-        const int x=randN(296)-20,y=randN(117)-2;
-        auto point=[&]()->Point {
-            if (i&1) return {int16_t(randN(417)-80),int16_t(randN(195)-40)};
-            return {int16_t(x+randN(25)-12),int16_t(y+randN(27)-13)};
-        };
-        Point a=point(),b=point(),c=point(),e=point();
-        if (i%11==0) e.y=c.y=b.y=a.y;
-        if (i%13==0) c=b;
-        if (i%17==0) a.x=b.x=-1;
-        if (i%19==0) a.y=c.y=GraphBottom;
+    auto check=[&](Point a,Point b,Point c,Point e,int i) {
         const int tone=1+randN(15),bg=randN(256);
         const bool wire=i&2, lastX=i&4, lastY=i&8;
         // Production clip skip is optional. Force the slow path here, even
@@ -1210,9 +1228,49 @@ static void surfaceRaster(UI_Display &d) {
             painter.face(a,b,c,e,tone,lastX,lastY);
         }
         assert(!memcmp(ref,framebuffer,sizeof(ref)));
+    };
+    for (int i=0; i<16384; ++i) {
+        const int x=randN(296)-20,y=randN(117)-2;
+        auto point=[&]()->Point {
+            if (i&1) return {int16_t(randN(417)-80),int16_t(randN(195)-40)};
+            return {int16_t(x+randN(25)-12),int16_t(y+randN(27)-13)};
+        };
+        Point a=point(),b=point(),c=point(),e=point();
+        if (i%11==0) e.y=c.y=b.y=a.y;
+        if (i%13==0) c=b;
+        if (i%17==0) a.x=b.x=-1;
+        if (i%19==0) a.y=c.y=GraphBottom;
+        check(a,b,c,e,i);
+    }
+    // The shared diagonal can run either way. Test every order of the
+    // four y coordinates, including horizontal edges and tied endpoints
+    // at both clip limits, with odd/even bytes, folds and vertical edges.
+    constexpr int16_t ys[]={GraphTop,GraphTop+1,GraphTop+2,
+                            GraphBottom-2,GraphBottom-1,GraphBottom};
+    constexpr int16_t xs[][4]={
+        {0,1,254,255},{255,254,1,0},{0,255,0,255},{255,0,255,0},
+        {0,1,1,0},{255,254,254,255},{0,0,255,255},{255,255,0,0},
+        {0,0,0,0},{255,255,255,255},{129,128,127,126},{14,233,0,1}
+    };
+    int n=0;
+    for (int16_t ay:ys) for (int16_t by:ys)
+        for (int16_t cy:ys) for (int16_t ey:ys)
+            for (const auto &x:xs)
+                check({x[0],ay},{x[1],by},{x[2],cy},{x[3],ey},n++);
+    for (int i=0;i<16384;++i) {
+        auto inside=[&]()->Point {
+            return {int16_t(randN(256)),int16_t(GraphTop+randN(GraphBottom-GraphTop+1))};
+        };
+        Point a=inside(),b=inside(),c=inside(),e=inside();
+        if (i%4==0) d.setClip(0,GraphTop,DisplayRight,GraphBottom);
+        if (i%4==1) d.setClip(17,GraphTop,232,GraphBottom);
+        if (i%4==2) d.setClip(0,GraphTop+29,DisplayRight,GraphBottom-13);
+        if (i%4==3) d.setClip(127,42,127,43);
+        check(a,b,c,e,i);
     }
     d.resetClip();
-    puts("PASS 16384 folded, clipped and flat 3D quads against separate triangles");
+    printf("PASS %d folded, clipped, tied and flat 3D quads against separate triangles\n",
+           2*16384+n);
 }
 static void compactReadouts(UI_Display &d) {
     uint8_t expected[sizeof(framebuffer)];
@@ -1331,11 +1389,64 @@ static void pythonScratch() {
         const auto redraw=s.edit(k,sh,ch);
         assert(s.len==int(ref.size()) && s.pos==caret && ref==s.text && !s.text[s.len]);
         const int row=s.line(),col=s.scroll(row);
+        pyapp::Caption label;
+        s.status(label,sh,row,col);
+        char status[42];
+        if (s.warn) std::snprintf(status,sizeof(status),"%s",s.warn);
+        else std::snprintf(status,sizeof(status),"%s%s   L%d C%d   %d/%d B%s",
+            sh ? "S " : "",s.alpha==1 ? "abc" : s.alpha==2 ? "ABC" : "123",
+            row+1,col+1,s.len,Scratch::Capacity,s.dirty ? " *" : "");
+        assert(!strcmp(label.text,status) && label.len==strlen(status));
         assert(row==int(std::count(ref.begin(),ref.begin()+caret,'\n')));
         assert(col==caret-begin(caret) && s.top>=0 && s.top<=row && row<s.top+10);
         assert(s.left>=0 && s.left<=col && col<=s.left+39);
-        if (redraw==Scratch::Row) assert(row==prevRow && s.top==prevTop);
+        if (redraw==Scratch::Row) {
+            assert(row==prevRow && s.top==prevTop);
+            assert(s.start(caret)==b && s.len-s.end(caret)==n-e);
+        }
+        if (redraw==Scratch::Earlier || redraw==Scratch::Later) {
+            assert(row==prevRow+(redraw==Scratch::Earlier ? -1 : 1));
+            assert(s.len==n && prevRow>=s.top && prevRow<s.top+Scratch::Height);
+        }
     }
+}
+
+// A frame can drain several FIFO events, not just the last one. Compare
+// incremental caret/pair updates against a full draw under ASan/UBSan.
+static void surfaceInput(UI_Display &d) {
+    using namespace surface;
+    App a{};
+    a.init();
+    while (a.mesh.busy) a.advance();
+    assert(a.key(KEY_F1)<0);
+    uint8_t expected[sizeof(framebuffer)];
+    unsigned rng=39002;
+    auto next=[&](unsigned n) { rng=rng*1664525U+1013904223U; return (rng>>8)%n; };
+    const int keys[]={KEY_LEFTBRACKET,KEY_RIGHTBRACKET,KEY_BACKSPACE,KEY_BACKSPACE,
+        KEY_SIN,KEY_XTPHIN,KEY_F2,KEY_F3,KEY_1,KEY_2,KEY_DOT,KEY_PLUS,KEY_LN,KEY_SHIFT,
+        KEY_LEFT,KEY_RIGHT,KEY_UP,KEY_DOWN,KEY_SUBTRACTION,KEY_MULTIPLICATION};
+    for (int tick=0;tick<4500;++tick) {
+        if (tick%111==0) assert(a.key(KEY_F4)<0);
+        for (int n=1+next(5);n;--n) {
+            assert(a.key(keys[next(sizeof(keys)/sizeof(keys[0]))])<0);
+            assert(a.editing && !a.mesh.busy);
+            assert(memchr(a.draft,0,ExprBytes));
+            const int len=strlen(a.draft);
+            assert(a.caret>=0 && a.caret<=len);
+            int count=0;
+            for (int i=0;i<ExprBytes;++i) if (a.generated.has(i)) {
+                assert(i<len && a.draft[i]==')');
+                ++count;
+            }
+            assert(count==a.generated.count);
+        }
+        if (a.redraw || a.dirty) a.draw(&d);
+        memcpy(expected,framebuffer,sizeof(expected));
+        a.redraw=true;
+        a.draw(&d);
+        assert(!memcmp(expected,framebuffer,sizeof(expected)));
+    }
+    puts("Surface editor: 4500 batched input/paint/provenance checks");
 }
 
 static void surfaceSections(UI_Display &d) {
@@ -1431,6 +1542,106 @@ static void surfaceSections(UI_Display &d) {
     assert(!app.mesh.busy && app.mesh.span==1 && !memcmp(before,framebuffer,sizeof(before)));
     assert(app.key(KEY_HOME)==SURFACE_HOME && app.key(KEY_APPS)==SURFACE_CALC);
     puts("Surface sections: both axes, 10,000 projections, holes, camera, FIFO, cancelled sampling, partial pixels");
+}
+
+static void orbitPreviews(UI_Display &d) {
+    using namespace surface;
+    struct Check {
+        const Mesh &m;
+        Projection p;
+        int faces;
+        void face(Point a,Point b,Point c,Point e,int shade,bool lastX,bool lastY) {
+            int u=faces%12, v=faces/12;
+            const int i0=p.di>0?2*u:24-2*u, j0=p.dj>0?2*v:24-2*v;
+            const int i1=i0+2*p.di, j1=j0+2*p.dj;
+            auto corner=[&](Point q,int x,int y) {
+                assert(unsigned(x)<25 && unsigned(y)<25);
+                Point exact=p.point(x,y,m.heights[25*y+x]);
+                assert(q.x==exact.x && q.y==exact.y);
+            };
+            corner(a,i0,j0); corner(b,i1,j0); corner(c,i1,j1); corner(e,i0,j1);
+            int sum=0;
+            for(int j=std::min(j0,j1);j<std::max(j0,j1);++j)
+                for(int i=std::min(i0,i1);i<std::max(i0,i1);++i)
+                    sum+=m.tones[24*j+i];
+            assert(shade==(sum+2)/4 && lastX==(u==11) && lastY==(v==11));
+            ++faces;
+        }
+    };
+    App a{};
+    a.init();
+    assert(!previewSuitable(a.mesh));
+    while (a.mesh.busy) a.advance();
+    assert(previewSuitable(a.mesh));
+    a.draw(&d);
+    uint8_t prior[sizeof(Mesh)],expected[sizeof(framebuffer)];
+    memcpy(prior,&a.mesh,sizeof(prior));
+    for (int angle=0;angle<24;++angle)
+        for (int e=1;e<=5;++e)
+            for (int z=2;z<=8;++z) {
+                a.view=Camera{angle,e,z};
+                Check verify{a.mesh,Projection(a.view),0};
+                paintPreview(a.mesh,a.view,verify);
+                assert(verify.faces==144);
+            }
+    for (int angle=0;angle<24;++angle)
+        for (int z=2;z<=8;z+=2)
+            for(int wire=0;wire<2;++wire) {
+                a.view=Camera{angle,1+angle%5,z};
+                a.wire=wire;
+                a.redraw=true;
+                a.draw(&d);
+                assert(a.key(KEY_RIGHT)<0 && a.cameraOnly);
+                a.repeatOrbit(KEY_RIGHT);
+                assert(a.orbit==App::Preview);
+                a.draw(&d);
+                a.endOrbit();
+                assert(a.cameraOnly && a.orbit==App::Idle);
+                a.draw(&d);
+                memcpy(expected,framebuffer,sizeof(expected));
+                a.redraw=true;
+                a.draw(&d);
+                assert(!memcmp(expected,framebuffer,sizeof(expected)));
+                assert(!memcmp(prior,&a.mesh,sizeof(prior)));
+                a.endOrbit();
+                assert(!a.cameraOnly);
+            }
+    auto ready=[](Mesh &m,const char *s,int radius) {
+        assert(m.start(s,radius));
+        while (m.busy) assert(m.advance()!=Mesh::NoSurface);
+    };
+    Mesh m{};
+    for(const char *s:{"1/x","x/y","1/(x-0.05)","x/(y-0.05)","sqrt(1-x^2-y^2)"}) {
+        ready(m,s,1);
+        assert(!previewSuitable(m));
+    }
+    ready(m,"x*y",4);
+    assert(previewSuitable(m));
+    for(int i=0;i<576;++i) {
+        auto tone=m.tones[i];
+        m.tones[i]=0;
+        assert(!previewSuitable(m));
+        m.tones[i]=tone;
+    }
+    for(int axis:{1,25}) {
+        memset(m.heights,0,sizeof(m.heights));
+        m.heights[axis]=256;
+        assert(previewSuitable(m));
+        for(int z:{257,-257}) {
+            m.heights[axis]=z;
+            assert(!previewSuitable(m));
+        }
+    }
+    // Cancellation and failed plots may overwrite the staging area; the
+    // suitability test and all preview points must still use committed data.
+    assert(a.mesh.start("x^2-y",4));
+    assert(a.mesh.advance()==Mesh::Running && !previewSuitable(a.mesh));
+    a.mesh.cancel();
+    assert(previewSuitable(a.mesh));
+    assert(a.mesh.start("1/0",4));
+    while (a.mesh.busy) assert(a.mesh.advance()!=Mesh::Complete);
+    assert(previewSuitable(a.mesh));
+    puts("Orbit preview: 840 exact projection orders, 192 release frames, gaps, poles, aliasing and cancellation");
 }
 
 static void surfaces(UI_Display &d) {
@@ -1781,6 +1992,21 @@ static void packedPixels(UI_Display &d) {
         }
         assert(!memcmp(ref,framebuffer,sizeof(ref)));
     }
+    // Independent scalar reference for the preview-ink palette. The
+    // insertion bar and matched underline must not fade with the glyph.
+    for (int x:{0,7,18,249,250}) for (bool preview:{false,true})
+      for (bool caret:{false,true}) for (int mark:{0,1,2}) for (int ch:{')',']','}'}) {
+        assert(d.drawEditorCell(x,52,char(ch),caret,mark,preview));
+        for (int i=0;i<12;++i) for (int j=0;j<6;++j) {
+            const bool strong=(caret && j<2) || (mark==1 && i==11);
+            const bool glyph=orp_Ascii_6x12[(ch-32)*12+i] & (128>>j);
+            int value=strong ? UI_COL_INK : glyph ? (preview ? UI_COL_MUTED : UI_COL_INK) :
+                      mark==1 ? 187 : UI_COL_WHITE;
+            if (mark==2) value=strong || glyph ? UI_COL_WHITE : UI_COL_INK;
+            put(x+j,52+i,value);
+        }
+        assert(!memcmp(ref,framebuffer,sizeof(ref)));
+    }
     d.setClip(1,0,251,124);
     assert(!d.drawEditorCell(0,12,'x',false) && !d.drawEditorCell(247,12,'b',true));
     assert(!d.drawEditorCell(2,-1,'c',false) && !d.drawEditorCell(2,114,'y',true));
@@ -1996,6 +2222,110 @@ static void pairEditing() {
         }
     }
     puts("PASS templates, quotes, 378 viewport boundaries and 4560 nested pair round-trips");
+}
+
+static void localPairsAndArguments(UI_Display &d) {
+    CalcEditor e{};
+    int pairs=0, rejected=0, jumps=0;
+    for (int width:{36,40}) for (char outer:{'(','[','{'}) for (char inner:{'(','[','{'})
+      for (bool accepted:{false,true}) for (int n=1;n<=189;++n) {
+        const char a[]={outer,0}, b[]={inner,0};
+        const char ca[]={editorClose(outer),0}, cb[]={editorClose(inner),0};
+        const std::string body(n,'2'), raw=a+body+ca;
+        editorClear(&e);
+        assert(editorType(&e,a,0,width) && editorInsert(&e,body.c_str(),0,width));
+        if (accepted) assert(editorType(&e,ca,0,width));
+        editorMoveCursor(&e,1-e.cursor,width);
+        assert(e.buf==raw && e.generated.count==!accepted);
+        unsigned char before[sizeof e];
+        memcpy(before,&e,sizeof e);
+        if (n>=188) {
+            // No stealing the outer preview and no partial insertion,
+            // including the one-byte-left boundary and focused editor.
+            assert(!editorType(&e,b,0,width) && !memcmp(before,&e,sizeof e));
+            assert(!editorType(&e,"sin()",1,width) && !memcmp(before,&e,sizeof e));
+            ++rejected;
+            continue;
+        }
+        assert(editorType(&e,b,0,width));
+        assert(e.cursor==2 && e.len==n+4 && editorPartner(&e,1)==2);
+        assert(editorPartner(&e,0)==e.len-1 && e.generated.has(2));
+        assert(e.generated.has(e.len-1)==!accepted && e.generated.count==2-accepted);
+        assert(editorBackspace(&e,width) && e.buf==raw && e.cursor==1);
+        assert(e.generated.has(e.len-1)==!accepted && e.generated.count==!accepted);
+        assert(editorType(&e,b,0,width) && editorType(&e,cb,0,width));
+        assert(e.cursor==3 && e.len==n+4 && !e.generated.has(2));
+        assert(editorMate(e.buf,e.len,0)==n+3 && e.generated.has(e.len-1)==!accepted);
+        ++pairs;
+    }
+    for (auto s:{"1+23","sin(1)+2","x^2","v[2]","2+f(\"a\\\")\",[1,2])"}) {
+        editorSetText(&e,s,40);
+        editorMoveCursor(&e,-e.len,40);
+        assert(editorType(&e,"(",0,40) && e.buf==std::string("(")+s && !e.generated.count);
+    }
+    for (auto s:{"1+2)","1+f([3],\"(\")]", "2+([)]","+2","-2","*3","^2","(23)"}) {
+        editorSetText(&e,s,40);
+        editorMoveCursor(&e,-e.len,40);
+        assert(editorType(&e,"(",0,40) && e.buf==std::string("()")+s && e.generated.has(1));
+    }
+    editorClear(&e);
+    assert(editorType(&e,"(",0,40) && editorType(&e,"2",0,40));
+    editorMoveCursor(&e,-1,40);
+    assert(editorBackspace(&e,40) && !e.generated.count && !strcmp(e.buf,"2)"));
+
+    // Anchor expected positions in independently constructed arguments,
+    // not in the implementation's own matcher. Exercise every offset at
+    // both ends of the view and the 191-byte capacity boundary.
+    for (int width:{36,40}) for (int n=1;n<=172;++n) {
+        const std::string a="g(7)", b="["+std::string(n,'5')+",9]", c="\"\\\",)\"";
+        const std::string line="f("+a+","+b+","+c+")";
+        const int p=2+a.size(), q=p+1+b.size(), r=q+1+c.size();
+        assert(r<191);
+        editorSetText(&e,line.c_str(),width);
+        editorMoveCursor(&e,5-e.cursor,width); // inside unary g, before ')'
+        for (int pos:{q,r,q,p}) {
+            assert(editorJumpArgument(&e,width,pos>e.cursor) && e.cursor==pos);
+            assert(e.scroll<=pos && e.scroll+width>pos && e.buf==line);
+            ++jumps;
+        }
+        assert(!editorJumpArgument(&e,width,false) && e.cursor==p);
+        e.cursor=p+2; // inside [..,9] stay in the inner list
+        assert(!editorJumpArgument(&e,width,false));
+        assert(editorJumpArgument(&e,width,true) && e.cursor==q-1);
+        assert(!editorJumpArgument(&e,width,true));
+        e.cursor=q+3; // escaped quote
+        assert(!editorJumpArgument(&e,width,true) && !editorJumpArgument(&e,width,false));
+    }
+    for (auto s:{"([1,2)]","f(1,2","g(1,\"x)","f(12)","f(15,2]"}) {
+        editorSetText(&e,s,40);
+        e.cursor=3;
+        assert(!editorJumpArgument(&e,40,true) && !editorJumpArgument(&e,40,false));
+    }
+    for (bool sym:{false,true}) {
+        CalcState s;
+        if (sym) keys(s,{KEY_SYMB,KEY_ENTER,KEY_F1});
+        auto &ed=sym ? s.plot_edit : s.editor;
+        keys(s,{KEY_SHIFT,KEY_PLUS,KEY_XTPHIN,KEY_X2});
+        renderScreen(&d,&s);
+        keys(s,{KEY_SHIFT,KEY_DOWN,KEY_SHIFT,KEY_DOWN,KEY_SHIFT,KEY_DOWN,KEY_0});
+        assert(!strcmp(ed.buf,"sum(x^2,x,1,100)") && ed.cursor==ed.len-1);
+        assert(!s.shift && s.hist_focus<0 && ed.generated.has(ed.cursor));
+        renderScreen(&d,&s);
+        const int pos=ed.cursor;
+        assert(s.ink.cells[pos]==(')'|128));
+        // The FIFO may return to the same cursor within one frame. Only
+        // the ink changes, not a byte of the text or the match endpoints.
+        keys(s,{KEY_RIGHTBRACKET,KEY_LEFT});
+        renderScreen(&d,&s);
+        assert(ed.cursor==pos && !ed.generated.count && s.ink.cells[pos]==')');
+        assert(!strcmp(ed.buf,"sum(x^2,x,1,100)"));
+        keys(s,{KEY_SHIFT,KEY_DOWN});
+        assert(s.toast_until_ms && ed.cursor==pos);
+        keys(s,{KEY_SHIFT,KEY_UP});
+        assert(!s.toast_until_ms && ed.cursor==pos-4 && !s.shift);
+    }
+    printf("PASS %d local pairs, %d atomic refusals, %d argument jumps, Calc/SYMB FIFO ink\n",
+           pairs,rejected,jumps);
 }
 
 static void bracketCompletion() {
@@ -2413,6 +2743,76 @@ static void formulaView(UI_Display &d) {
     printf("2D viewer: %d pans/keys, exact frames, pixels %d -> %d\n",n,full,partial);
 }
 
+static void residualMoves(UI_Display &d) {
+    CalcState s;
+    s.popup=POPUP_LIST;
+    unsigned frames=0,pixels=0,full=0;
+    for (int trial=0; trial<40; ++trial) {
+        s.grid={};
+        s.toast_until_ms=0;
+        auto &e=s.grid;
+        const int n=trial<2 ? trial+1 : 24;
+        e.data.sizes[0]=e.data.sizes[1]=n;
+        double x[24],y[24];
+        for (int i=0; i<n; ++i) {
+            x[i]=(i*17+trial)%23;
+            y[i]=(i*trial+3)%31;
+            switch (trial%8) {
+            case 0: x[i]=1; break;
+            case 1: y[i]=5; break;
+            case 2: x[i]/=7; y[i]/=11; break;
+            case 3: x[i]*=1e290; y[i]*=1e-290; break;
+            case 4: x[i]=9007199254740992.0-x[i]; break;
+            case 5: x[i]/=10.0; y[i]=.3*x[i]+1.0; break;
+            case 6: x[i]=i%2; y[i]=i%4; break;
+            default:y[i]=2*x[i]+7; break;
+            }
+        }
+        assert(calc_stats::summarize(x,y,n,2,e.report));
+        CalcStats original;
+        memcpy(&original,&e.report,sizeof(original));
+        calc_stats::Residuals reference;
+        const bool fit=calc_stats::residuals(e.report,reference);
+        e.stats=STAT_GRAPH;
+        s.dirty_mask=CALC_DIRTY_FULL; renderScreen(&d,&s);
+        keys(s,{KEY_F4,KEY_UP}); // before the first residual frame is painted
+        renderScreen(&d,&s);
+        assert(e.stats==STAT_RESIDUAL && e.trace.valid==fit);
+        if (fit) assert(e.point==reference.peakForCursor());
+        for (int j=0; j<36; ++j) {
+            if (j==3) keys(s,{KEY_RIGHT,KEY_RIGHT,KEY_DOWN});
+            else if (j==4) keys(s,{KEY_F1,KEY_F4,KEY_F4,KEY_UP});
+            else if (j==7) { setToast(&s,"Notice"); renderScreen(&d,&s); keys(s,{KEY_LEFT}); }
+            else if (j==13) keys(s,{KEY_F4,KEY_RIGHT,KEY_F4});
+            else if (j==17) keys(s,{KEY_F3,KEY_F4,KEY_F4,KEY_LEFT});
+            else if (j==20) keys(s,{KEY_UP,KEY_RIGHT});
+            else keys(s,{j%3 ? KEY_RIGHT : KEY_LEFT});
+            area=0;renderScreen(&d,&s);
+            if (fit && j>20) pixels+=area;
+            uint8_t copy[sizeof(framebuffer)];
+            memcpy(copy,framebuffer,sizeof(copy));
+            s.dirty_mask=CALC_DIRTY_FULL;area=0;renderScreen(&d,&s);
+            if (fit && j>20) full+=area;
+            assert(e.stats==STAT_RESIDUAL && int(e.point)<n && e.trace.valid==fit);
+            assert(!memcmp(copy,framebuffer,sizeof(copy)));
+            assert(!memcmp(&original,&e.report,sizeof(original)));
+            ++frames;
+        }
+        const int at=e.point;
+        keys(s,{KEY_F4}); renderScreen(&d,&s);
+        assert(e.stats==STAT_GRAPH && e.point==at && e.trace.valid);
+        if (fit) {
+            char guard[66];
+            memset(guard,0x5a,sizeof(guard));
+            stats_view::draw(&d,e.report,STAT_RESIDUAL,at,1,e.trace,guard+1);
+            assert(guard[0]==0x5a && guard[65]==0x5a);
+        }
+    }
+    assert(pixels*4<full);
+    printf("Residual cursor: %u matching frames, %u/%u pixels on moves, protected unaligned cache\n",
+           frames,pixels,full);
+}
+
 static void statsMoves(UI_Display &d) {
     CalcState s;
     s.popup=POPUP_LIST;
@@ -2623,8 +3023,740 @@ static void traceTable(UI_Display &d) {
     printf("Trace/NUM: %d moves/edits, exact frames, pixels %d -> %d\n",moves,full,partial);
 }
 
+// The temporary dotted layer must never project an invalid ordinate,
+// interpolate across holes or write a single pixel outside the plot.
+static void viewportPreviews() {
+    struct Paper {
+        int count=0;
+        void point(int x,int y,uint8_t col) {
+            assert((unsigned)x<PLOT_W && y>=PLOT_Y0 && y<=PLOT_Y1 && col==83);
+            ++count;
+        }
+    };
+    int probes=0;
+    for (int i=0;i<320;++i) {
+        Paper p;
+        const double a=-3.0-i*0.03125, b=4.0+i*0.03125;
+        int calls=0, inside=0;
+        auto f=[&](double x,double *out) {
+            assert(x==a+(b-a)/(PLOT_W-1)*(double)(3*calls));
+            switch ((calls++ + i)%11) {
+            case 0:return false;
+            case 1:*out=NAN;return true;
+            case 2:*out=INFINITY;return true;
+            case 3:*out=1e280;return true;
+            case 4:*out=-1.;break;
+            case 5:*out=1.;break;
+            default:*out=sin(x);break;
+            }
+            ++inside; return true;
+        };
+        previewCurve(p,f,a,b,-1.,1.,83);
+        assert(calls==86 && p.count==4*inside);
+        probes+=calls;
+    }
+    integral_fixture=true;
+    CalcState s;
+    integral_fixture=false;
+    s.mode=MODE_PLOT;
+    s.plot_deg_compiled[0]=s.deg_mode;
+    s.plot_data[0].used_fast_rpn=true;
+    s.plot_data[0].valid=true;
+    s.plot_autofit_pending=s.plot_autocenter_pending=false;
+    assert(canPreviewViewport(&s));
+    s.plot_trace_slope=true;
+    assert(!canPreviewViewport(&s));
+    s.plot_trace_slope=false;
+    s.plot_data[0].is_implicit=true;
+    assert(!canPreviewViewport(&s));
+    s.plot_data[0].is_implicit=false;
+    s.plot_pending=true; assert(!canPreviewViewport(&s));
+    s.plot_pending=false; s.popup=POPUP_MENU;
+    assert(!canPreviewViewport(&s));
+    s.popup=POPUP_NONE; s.reset_pending=true;
+    assert(!canPreviewViewport(&s));
+    s.reset_pending=false; s.plot_compile_queue=2;
+    assert(!canPreviewViewport(&s));
+    s.plot_compile_queue=0;
+    const auto oldX=s.plot_data[0].x_min;
+    const auto oldY=s.plot_data[0].y_min;
+    moveViewport(&s,true);
+    assert(s.plot_motion && oldX==s.plot_data[0].x_min && oldY==s.plot_data[0].y_min);
+    finishViewport(&s);
+    assert(!s.plot_motion);
+    printf("2D draft: %d same-grid samples, holes, clip, domain, queue and release\n",probes);
+}
+
+
+static void studyEntry(UI_Display &d) {
+    CalcState c;
+    keys(c,{KEY_2,KEY_PLUS,KEY_SHIFT,KEY_F5});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Home && !c.shift);
+    keys(c,{KEY_1,KEY_F2,KEY_0,KEY_ENTER});
+    assert(!strcmp(c.editor.buf,"2+32") && !c.popup);
+    keys(c,{KEY_F5,KEY_0,KEY_2,KEY_DOWN,KEY_F5});
+    assert(!strcmp(c.editor.buf,"2+32*(980665/100000)") && !c.popup);
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_3,KEY_F4,KEY_F6,KEY_F4,KEY_F6,KEY_F3,KEY_F3,
+            KEY_1,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.reg.value==254 && c.desk.reg.pending==study::Op::None);
+    keys(c,{KEY_F5});
+    assert(!strcmp(c.editor.buf,"254") && !c.popup);
+    keys(c,{KEY_LEFT,KEY_SHIFT,KEY_F5,KEY_2,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.error==study::Error::Cursor);
+    assert(!strcmp(c.editor.buf,"254"));
+    keys(c,{KEY_F6,KEY_F6,KEY_ON,KEY_SHIFT,KEY_F5,KEY_1,KEY_F2,KEY_NEGATIVE,KEY_2,KEY_7,KEY_4,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.error==study::Error::Absolute && !c.editor.len);
+    keys(c,{KEY_APPS});
+    assert(!c.popup && !c.editor.len && c.alpha==0 && !c.shift);
+    c.vars_pending=true;
+    keys(c,{KEY_SHIFT,KEY_F5});
+    assert(!c.popup);
+    c.vars_pending=false;
+    char full[CALC_EXPR_MAX]; memset(full,'1',sizeof(full)-1);full[sizeof(full)-1]=0;
+    assert(editorInsert(&c.editor,full,0,CALC_ED_VIS_CHARS));
+    keys(c,{KEY_SHIFT,KEY_F5,KEY_1,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.error==study::Error::Full && !strcmp(c.editor.buf,full));
+    keys(c,{KEY_APPS,KEY_ON,KEY_SHIFT,KEY_F5});
+    assert(c.popup==POPUP_DESK);
+    static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_RIGHT,KEY_LEFT,KEY_F1,KEY_F2,KEY_F3,
+        KEY_F4,KEY_NEGATIVE,KEY_ALPHA,KEY_PLUS,KEY_DIVISION,KEY_SUBTRACTION,KEY_1,KEY_0,
+        KEY_BACKSPACE,KEY_DOT,KEY_9,KEY_XY,KEY_SIN,KEY_5,KEY_COS};
+    uint32_t r=3329;
+    unsigned n=0;
+    for (unsigned app=1;app<=3;++app) {
+        c.desk.page=study::Page(app);
+        for (int i=0;i<1024;++i) {
+            r=1664525u*r+1013904223u;
+            const auto k=actions[r%study::countOf(actions)];
+            const unsigned item=c.desk.constant;
+            dispatchKey(&c,k,false);
+            if (app==2 && k==KEY_F4) {
+                assert(!c.popup && !strcmp(c.editor.buf,study::constants[item].display));
+                keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_2});
+                c.desk.constant=item;
+            }
+            assert(c.popup==POPUP_DESK && !c.editor.len && !c.shift && c.alpha==0);
+            assert(c.desk.q.group<study::countOf(study::families));
+            assert(c.desk.reg.value<=c.desk.reg.mask() && c.desk.reg.row<4);
+            c.dirty_mask=CALC_DIRTY_FULL;
+            renderScreen(&d,&c);
+            uint8_t prior[sizeof(framebuffer)];
+            memcpy(prior,framebuffer,sizeof(prior));
+            memset(framebuffer,0xa5,sizeof(framebuffer));
+            c.dirty_mask=CALC_DIRTY_FULL;
+            renderScreen(&d,&c);
+            assert(!memcmp(prior,framebuffer,sizeof(prior)));
+            ++n;
+        }
+    }
+    keys(c,{KEY_SHIFT,KEY_ON});
+    assert(!c.running && c.exit_code==CALC_EXIT_SHUTDOWN);
+    printf("Study desk: %u full-frame replays, decimal, constants, logic, guard, insert and shutdown\n",n);
+}
+static void studyEquationEntry(UI_Display &d) {
+    using namespace study;
+    static_assert(sizeof(Desk)<=sizeof(CalcVarList),"modal RAM");
+    CalcState c;
+    keys(c,{KEY_SHIFT,KEY_F5,KEY_F3});
+    assert(c.popup==POPUP_DESK && c.desk.page==Solver);
+    Sheet &e=c.desk.sheet;
+    keys(c,{KEY_F5});
+    assert(e.display && e.out.n==2 && e.out.x[0]==-3 && e.out.x[1]==3);
+    keys(c,{KEY_F4});
+    assert(!strcmp(c.clipboard,"-3") && !c.editor.len && e.display);
+    keys(c,{KEY_ON,KEY_F4});
+    assert(!strcmp(c.clipboard,"solve((1)*x^2+(-9),x)") && !e.display);
+    keys(c,{KEY_F1,KEY_F2,KEY_F2,KEY_RIGHT,KEY_DOWN});
+    assert(e.mode==Mode::Lines && e.dim==4 && e.field==6);
+    keys(c,{KEY_F5});
+    assert(e.display && e.out.n==4 && e.out.x[0]==2 && e.out.x[1]==1);
+    keys(c,{KEY_F6,KEY_F1,KEY_XTPHIN,KEY_X2,KEY_COMMA,KEY_9,KEY_LEFT,KEY_LEFT,KEY_RIGHT});
+    assert(e.mode==Mode::Single && !strcmp(e.raw[0],"x^2=9") && e.cursor==4);
+    keys(c,{KEY_F2});
+    assert(e.why==Issue::NoDraft && !strcmp(e.raw[0],"x^2=9"));
+    keys(c,{KEY_F5});
+    assert(e.out.n==2 && e.out.x[0]==-3 && e.out.x[1]==3);
+    keys(c,{KEY_F1,KEY_F1,KEY_F5});
+    assert(e.mode==Mode::Pair && e.out.n==2 && e.out.x[0]==2 && e.out.x[1]==1);
+    keys(c,{KEY_F6,KEY_F1,KEY_F5});
+    assert(e.display && e.out.x[0]==-3 && e.out.x[1]==3);
+    keys(c,{KEY_F1,KEY_SHIFT,KEY_F1,KEY_ALPHA,KEY_1,KEY_PLUS,KEY_ALPHA,KEY_2,KEY_COMMA,KEY_3});
+    assert(e.mode==Mode::Pair && !strcmp(e.raw[1],"x+y=3"));
+    auto never=[](){ return false; };
+    auto cancel=[](){ return true; };
+    e.solve(never);
+    assert(!e.display && !e.out.n && e.why==Issue::Rank);
+    strcpy(e.raw[1],"x^2+y^2=5");
+    e.solve(cancel);assert(!e.display && !e.out.n && e.why==Issue::Stopped);
+    e.solve(never);assert(e.display && e.out.n==2 && e.out.x[0]==2 && e.out.x[1]==1);
+    e.edit();
+    e.mode=Mode::Single;e.move(0);
+    for (const auto *lhs:{"1","1/2","y+3","x:=4","fn(x)","x+","x=","=x","x==2","x=0=3",
+                          "sqrt()","sign(x)","ceil(x)","floor(x)","1.2.3*x","2e-1000*x",
+                          "((((((((((((((((((x))))))))))))))))))"}) {
+        char keep[64];strcpy(keep,e.raw[0]);
+        e.fromDraft(lhs);assert(e.why==Issue::Parse && !strcmp(e.raw[0],keep));
+        strcpy(e.raw[0],lhs);
+        e.solve(never);assert(!e.display && !e.out.n && e.why==Issue::Parse);
+    }
+    for (const auto *lhs:{"x*x+1","1/x","x-x","1/(x-1.23)","exp(x)-exp(x)","x^2+1e-20",
+                          "exp(-1000)*x","x^2= -1","1e-180*x*1e-180-1"}) {
+        strcpy(e.raw[0],lhs);e.solve(never);
+        assert(!e.display && !e.out.n);
+    }
+    e.degrees=true;
+    strcpy(e.parm[0],"-100");strcpy(e.parm[1],"100");
+    strcpy(e.raw[0],"sin(x)=0.5");e.solve(never);
+    assert(e.display && e.out.n==1 && fabs(e.out.x[0]-30)<1e-8);
+    strcpy(e.raw[0],"tan(x)");e.solve(never);
+    assert(e.display && e.out.n==1 && e.out.x[0]==0);
+    e.edit();e.mode=Mode::Lines;e.dim=4;e.move(0);
+    for (int i=0;i<4;++i)
+        for (int j=0;j<5;++j) strcpy(e.system[i][j],"-1234567.123456");
+    strcpy(c.clipboard,"hold");keys(c,{KEY_F4});
+    assert(e.why==Issue::TooLong && !strcmp(c.clipboard,"hold") && !c.editor.len);
+    e.mode=Mode::Single;e.move(0);e.fromDraft("2x+9");
+    for (int i=0;i<70;++i) dispatchKey(&c,KEY_XTPHIN,false);
+    assert(strlen(e.raw[0])==63 && e.cursor==63 && c.desk.error==Error::Full);
+    for (int i=0;i<70;++i) dispatchKey(&c,KEY_LEFT,false);
+    assert(!e.cursor);
+    keys(c,{KEY_BACKSPACE,KEY_F3,KEY_SIN,KEY_XTPHIN,KEY_RIGHTBRACKET,KEY_RIGHT,KEY_LEFT});
+    assert(e.cursor==5 && !strcmp(e.raw[0],"sin(x)"));
+    static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_LEFT,KEY_RIGHT,KEY_F1,KEY_F2,KEY_F3,
+        KEY_NEGATIVE,KEY_ALPHA,KEY_PLUS,KEY_DIVISION,KEY_SUBTRACTION,KEY_1,KEY_0,KEY_ENTER,
+        KEY_BACKSPACE,KEY_DOT,KEY_9,KEY_XY,KEY_SIN,KEY_XTPHIN,KEY_COS,KEY_VARS,KEY_COMMA};
+    uint32_t r=8727;int total=0;
+    for (int rep=0;rep<2048;++rep) {
+        if (e.display) e.edit();
+        r=1664525u*r+1013904223u;
+        dispatchKey(&c,actions[(r>>8)%countOf(actions)],false);
+        assert(e.dim>=2 && e.dim<=4 && e.degree>=2 && e.degree<=6 && e.field<e.count());
+        if (e.editingExpr()) assert(e.cursor<=strlen(e.expression()));
+        if (e.display) assert(e.out.n && e.pick<e.out.n && e.out.n<=6);
+        assert(c.popup==POPUP_DESK && !c.editor.len);
+        c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);
+        uint8_t prior[sizeof(framebuffer)];
+        memcpy(prior,framebuffer,sizeof(prior));
+        memset(framebuffer,0x5a,sizeof(framebuffer));
+        c.dirty_mask=CALC_DIRTY_FULL;renderScreen(&d,&c);
+        assert(!memcmp(prior,framebuffer,sizeof(prior))); ++total;
+    }
+    printf("Solver: %d render pairs; identity, gap, underflow, DEG, drafts, copy, bounds, ON; desk %zu/%zu, Calc %zu\n",
+           total,sizeof(Desk),sizeof(CalcVarList),sizeof(CalcState));
+}
+static void studyChanceEntry(UI_Display &d) {
+    using namespace study;
+    using namespace chance;
+    CalcState c;
+    keys(c,{KEY_SHIFT,KEY_F5,KEY_8,KEY_0,KEY_ENTER});
+    auto &f=c.desk.stats;
+    assert(c.popup==POPUP_DESK && c.desk.page==Probability && f.result);
+    assert(c.desk.sheet.chart.value==.5);
+    keys(c,{KEY_F2,KEY_F3,KEY_F4});
+    assert(f.query==Query::Right && f.result && f.details && !strcmp(c.clipboard,"0.5"));
+    keys(c,{KEY_F1,KEY_UP,KEY_0,KEY_F5});
+    assert(!f.result && f.why==Status::Spread && !c.editor.len);
+    keys(c,{KEY_1,KEY_ENTER,KEY_LEFT,KEY_F1,KEY_F1,KEY_F1,KEY_F1,KEY_5,KEY_F5});
+    assert(f.result && f.law==Law::Binomial && f.query==Query::Left);
+    assert(fabs(c.desk.sheet.chart.value-638./1024.)<1e-12);
+    keys(c,{KEY_F2});
+    assert(f.result && f.query==Query::Right && fabs(c.desk.sheet.chart.value-638./1024.)<1e-12);
+    keys(c,{KEY_F6,KEY_F4,KEY_ON});
+    assert(!f.result && !f.help);
+    keys(c,{KEY_F2,KEY_F5});
+    assert(!f.result && f.why==Status::Order && f.focus==3);
+    keys(c,{KEY_6,KEY_F5});
+    assert(f.result && fabs(c.desk.sheet.chart.value-462./1024.)<1e-12);
+    keys(c,{KEY_F1,KEY_F2,KEY_F5});
+    assert(f.result && f.query==Query::Inverse && c.desk.sheet.chart.value==8);
+    keys(c,{KEY_F5});
+    assert(!c.popup && !strcmp(c.editor.buf,"8"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_7,KEY_DOWN,KEY_2,KEY_F6,KEY_8,KEY_F1,KEY_F5,
+             KEY_F6,KEY_F6,KEY_7});
+    assert(c.desk.page==Solver && !strcmp(c.desk.sheet.poly[1],"2"));
+    keys(c,{KEY_DOWN,KEY_5,KEY_F5});
+    assert(c.desk.sheet.display && c.desk.sheet.out.x[0]==-1 && c.desk.sheet.out.im[0]==2);
+    keys(c,{KEY_F1,KEY_F6,KEY_8,KEY_F5});
+    assert(c.desk.stats.result && c.desk.stats.law==Law::Student);
+    keys(c,{KEY_F1});
+    c.desk.stats.calculate(c.desk.sheet.chart,[](){return true;});
+    assert(c.desk.stats.why==Status::Interrupted && !c.desk.stats.result);
+    static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_RIGHT,KEY_LEFT,KEY_F1,KEY_F2,
+        KEY_F3,KEY_NEGATIVE,KEY_PLUS,KEY_7,KEY_1,KEY_0,KEY_ENTER,KEY_BACKSPACE,KEY_DOT,
+        KEY_9,KEY_XY,KEY_5,KEY_F5,KEY_F4,KEY_2,KEY_4,KEY_3,KEY_8,KEY_6,KEY_F5};
+    uint32_t r=91443;int runs=0;
+    for (int i=0;i<2400;++i) {
+        r=1664525u*r+1013904223u;
+        auto k=actions[(r>>6)%countOf(actions)];
+        if (c.desk.stats.result && (k==KEY_ENTER || k==KEY_F5)) k=KEY_F1;
+        dispatchKey(&c,k,false);
+        const Fields &now=c.desk.stats;
+        assert(c.popup==POPUP_DESK && !c.editor.len && now.focus<now.fields());
+        if (now.result) {
+            ++runs;
+            assert(now.why==Status::OK && std::isfinite(c.desk.sheet.chart.value));
+        }
+        c.dirty_mask=CALC_DIRTY_FULL;renderScreen(&d,&c);
+        uint8_t prev[sizeof(framebuffer)];
+        memcpy(prev,framebuffer,sizeof(prev));
+        memset(framebuffer,0x5a,sizeof(framebuffer));c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);assert(!memcmp(prev,framebuffer,sizeof(prev)));
+    }
+    assert(runs>5);
+    printf("Probability: 2400 render pairs (%d chart views), modal %zu of %zu B\n",
+           runs,sizeof(Desk),sizeof(CalcVarList));
+}
+
+static void studyAlgebraEntry(UI_Display &d) {
+    const int saves=grid_writes;
+    CalcGrid before[2][9];memcpy(before,saved_grids,sizeof(before));
+    memset(saved_grids,0,sizeof(saved_grids));
+    CalcState c;c.deg_mode=true;
+    keys(c,{KEY_2,KEY_PLUS,KEY_SHIFT,KEY_F5,KEY_LEFT,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Algebra);
+    keys(c,{KEY_F3,KEY_F3,KEY_MULTIPLICATION,KEY_F5});
+    assert(c.desk.sheet.cpx.visible && c.desk.sheet.cpx.z.x==11 && c.desk.sheet.cpx.z.y==-2);
+    keys(c,{KEY_F4});
+    assert(!strcmp(c.clipboard,"11-2*i"));
+    keys(c,{KEY_F5});
+    assert(!c.popup && !strcmp(c.editor.buf,"2+(11-2*i)"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_9,KEY_F3,KEY_2,KEY_DOWN,KEY_9,KEY_0,KEY_F5});
+    assert(c.desk.sheet.cpx.visible && c.desk.sheet.cpx.z.x==0 && c.desk.sheet.cpx.z.y==2);
+    keys(c,{KEY_F2,KEY_F5});
+    assert(!c.popup && !strcmp(c.editor.buf,"90"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_9,KEY_0,KEY_DOWN,KEY_0,KEY_ENTER,KEY_F2,KEY_F5});
+    assert(c.popup==POPUP_DESK && !c.editor.len && c.desk.sheet.cpx.why==plane::Why::NoArg);
+    keys(c,{KEY_F1,KEY_DIVISION,KEY_DOWN,KEY_0,KEY_DOWN,KEY_0,KEY_F5});
+    assert(!c.desk.sheet.cpx.visible && c.desk.sheet.cpx.why==plane::Why::Zero &&
+           c.desk.sheet.cpx.focus==2);
+    keys(c,{KEY_1,KEY_F5,KEY_F1});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Algebra && !c.desk.sheet.cpx.visible);
+    keys(c,{KEY_ON,KEY_ON,KEY_SHIFT,KEY_4});pollEngineResults(&c);
+    keys(c,{KEY_MATH});
+    assert(c.popup==POPUP_MATRIX && c.grid.ops.active);
+    keys(c,{KEY_F5,KEY_F4});
+    assert(c.grid.ops.active && !c.grid.editing && !c.eval_pending && !c.editor.len);
+    // Dirty draft, visible discard, then a stale queued key, then a fresh
+    // input after the operations panel has replaced the question.
+    keys(c,{KEY_F3,KEY_9,KEY_F6});
+    assert(c.grid.confirm==GRID_PROMPT_DELETE && c.grid.dirty);
+    renderScreen(&d,&c);assert(c.grid.decisionGate & GRID_ARMED);
+    keys(c,{KEY_F5,KEY_8});
+    assert(c.grid.decisionGate==GRID_RETURNING && c.grid.data.slot==0);
+    renderScreen(&d,&c);
+    assert(!c.grid.decisionGate && c.grid.ops.active && grid_writes==saves);
+    keys(c,{KEY_8});assert(c.grid.data.slot==7);
+    keys(c,{KEY_1});
+    keys(c,{KEY_F3,KEY_1,KEY_ENTER,KEY_2,KEY_ENTER,KEY_3,KEY_ENTER,KEY_4,KEY_F5});
+    assert(c.grid.pending);pollEngineResults(&c);
+    assert(c.grid.ops.active && !c.grid.editing && grid_writes==saves+1);
+    keys(c,{KEY_UP,KEY_UP,KEY_UP,KEY_F1,KEY_F4});
+    assert(c.popup==POPUP_MATRIX && c.grid.ops.second && !c.editor.len);
+    keys(c,{KEY_1,KEY_F4});
+    assert(!c.popup && !strcmp(c.editor.buf,"(M1*M1)"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_4});pollEngineResults(&c);
+    keys(c,{KEY_MATH,KEY_F3});pollEngineResults(&c);
+    assert(c.grid.editing && !strcmp(c.grid.data.cells[0],"1"));
+    keys(c,{KEY_F6,KEY_F6});
+    assert(c.popup==POPUP_MATRIX && !c.grid.ops.active);
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_7});pollEngineResults(&c);
+    keys(c,{KEY_MATH});
+    assert(c.popup==POPUP_LIST && c.grid.ops.active);
+    keys(c,{KEY_F1,KEY_7,KEY_F3,KEY_8,KEY_F5});pollEngineResults(&c);
+    assert(c.grid.ops.active && c.grid.ops.second && c.grid.data.slot==6);
+    keys(c,{KEY_F1,KEY_7,KEY_F4});
+    assert(!c.popup && !strcmp(c.editor.buf,"dot(L7,L7)") && grid_writes==saves+2);
+    grid_writes=saves;memcpy(saved_grids,before,sizeof(before));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_9});
+    static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_RIGHT,KEY_LEFT,KEY_F1,KEY_F2,KEY_F3,KEY_F4,
+        KEY_0,KEY_NEGATIVE,KEY_PLUS,KEY_7,KEY_1,KEY_0,KEY_ENTER,KEY_BACKSPACE,KEY_DOT,
+        KEY_9,KEY_XY,KEY_5,KEY_F5,KEY_DIVISION,KEY_2,KEY_4,KEY_MULTIPLICATION,KEY_SUBTRACTION};
+    uint32_t random=34565;int results=0;
+    for (int i=0;i<1800;++i) {
+        random=1664525u*random+1013904223u;
+        auto k=actions[(random>>6)%study::countOf(actions)];
+        auto &f=c.desk.sheet.cpx;
+        if (f.visible && (k==KEY_ENTER || k==KEY_F5 || k==KEY_F4)) k=KEY_F1;
+        dispatchKey(&c,k,false);
+        assert(c.popup==POPUP_DESK && c.desk.page==study::Algebra && !c.editor.len);
+        assert(f.focus<f.fields() && f.output<5);
+        if (f.visible) {++results;assert(isfinite(f.z.x) && isfinite(f.z.y));}
+        c.dirty_mask=CALC_DIRTY_FULL;renderScreen(&d,&c);
+        uint8_t prev[sizeof(framebuffer)];memcpy(prev,framebuffer,sizeof(prev));
+        memset(framebuffer,0x5a,sizeof(framebuffer));c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);assert(!memcmp(prev,framebuffer,sizeof(prev)));
+    }
+    assert(results>10);
+    printf("Algebra: 1800 render pairs (%d results), modal %zu, grid %zu, CalcState %zu\n",
+         results,sizeof(study::Desk),sizeof(GridEditor),sizeof(CalcState));
+}
+
+static void studyPathEntry(UI_Display &d) {
+    using track::Page;
+    const double pi=plane::pi;
+    CalcState c;
+    keys(c,{KEY_2,KEY_PLUS,KEY_SYMB,KEY_SYMB});
+    assert(c.popup==POPUP_PATHS && !c.paths.from_plot);
+    auto &s=c.paths;
+    auto &w=s.nav.plot;
+    auto draw=[&]() {
+        c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);
+        uint8_t prev[sizeof(framebuffer)];memcpy(prev,framebuffer,sizeof(prev));
+        memset(framebuffer,0x5a,sizeof(framebuffer));c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);assert(!memcmp(prev,framebuffer,sizeof(prev)));
+    };
+    assert(!s.polar && !s.degrees && !s.show);
+    keys(c,{KEY_F5,KEY_F2});
+    assert(s.show && w.page==Page::Trace && w.hasPoint && w.path.complete);
+    assert(fabs(w.point.x+1)<1.e-12 && fabs(w.point.y)<1.e-12);
+    auto calls=w.stats.calls;
+    for (int i=0;i<128;++i) {
+        keys(c,{KEY_LEFT});draw();
+        assert(w.index==127-i && w.hasPoint && w.stats.calls==calls);
+    }
+    keys(c,{KEY_F4,KEY_F5});
+    assert(w.drawTangent && w.tangent.vertical() && !strcmp(c.clipboard,"[1,0]"));
+    keys(c,{KEY_F6,KEY_F4});
+    assert(w.page==Page::Info && w.totals.closed && fabs(w.totals.length-2*pi)<2.e-6);
+    assert(fabs(w.totals.area-pi)<2.e-6);
+    keys(c,{KEY_F4,KEY_ENTER});assert(fabs(strtod(c.clipboard,nullptr)-pi)<2.e-6);
+    keys(c,{KEY_F6,KEY_F3,KEY_RIGHT,KEY_ENTER,KEY_SHIFT,KEY_DOWN});draw();
+    assert(w.page==Page::Last && w.x0==70 && w.cy==74);
+    const double unit=w.view.unit;
+    keys(c,{KEY_ENTER});assert(w.page==Page::Chart && w.view.unit<unit);
+    keys(c,{KEY_F5});assert(w.view.unit==unit);
+    keys(c,{KEY_F1,KEY_F1,KEY_2,KEY_F2});
+    assert(s.polar && s.replace && !strcmp(s.raw[2],"2"));
+    keys(c,{KEY_F6,KEY_F5,KEY_F4});draw();
+    assert(w.totals.closed && fabs(w.totals.area-4*pi)<2.e-5);
+    keys(c,{KEY_F1,KEY_F2,KEY_F5,KEY_F5});
+    assert(!s.replace && s.id[1]==1 && s.show);
+    keys(c,{KEY_F1,KEY_F3,KEY_F5});
+    assert(!s.show && s.notice && !s.field);
+    keys(c,{KEY_XTPHIN,KEY_F5});
+    assert(s.show && !strcmp(s.raw[2],"t"));
+    keys(c,{KEY_F1,KEY_SHIFT,KEY_F1,KEY_SHIFT,KEY_F3});
+    assert(!s.show && !s.polar && !strcmp(s.raw[0],"2+"));
+    keys(c,{KEY_F5});assert(s.notice && s.field==0);
+    keys(c,{KEY_RIGHT,KEY_XTPHIN,KEY_F5});
+    assert(!strcmp(s.raw[0],"2+t") && s.show);
+    keys(c,{KEY_APPS});assert(!c.popup && !strcmp(c.editor.buf,"2+"));
+    // Verify 2D PLOT direct 3-mode ring: Func -> Param Chart -> Polar Chart -> Func Plot
+    c.deg_mode=true;
+    keys(c,{KEY_SYMB,KEY_SYMB});
+    assert(c.popup==POPUP_PATHS);
+    auto &u=c.paths;
+    assert(!u.polar && u.degrees && !u.from_plot);
+    keys(c,{KEY_F1,KEY_1,KEY_F5,KEY_F2,KEY_UP,KEY_UP,KEY_F5});
+    assert(!strcmp(c.clipboard,"[0,1]") && u.nav.plot.parameter()==90.);
+    keys(c,{KEY_F1,KEY_UP,KEY_9,KEY_9,KEY_9,KEY_9,KEY_9,KEY_9,KEY_F5});
+    assert(!u.show && u.field==2 && u.notice);
+    keys(c,{KEY_3,KEY_6,KEY_0});
+    study::PathPanel::Source cancelled{u,nullptr,[](){return true;}};
+    u.plot(cancelled);
+    assert(!u.show && u.nav.status==track::Status::Stopped);
+    unsigned tangent=0,boxes=0;
+    uint32_t random=27183;
+    for (int mode=0;mode<2;++mode) for (int preset=0;preset<4;++preset) {
+        u.polar=mode;u.id[mode]=uint8_t(preset);u.load();
+        keys(c,{KEY_F5});
+        assert(u.show && u.nav.plot.stats.segments);
+        if (!mode && preset==3) {
+            keys(c,{KEY_F4});
+            assert(u.nav.plot.page==Page::Info && fabs(u.nav.plot.totals.length-6)<1.e-6);
+            keys(c,{KEY_F6});
+        }
+        static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_LEFT,KEY_RIGHT,KEY_F2,KEY_F3,
+            KEY_F4,KEY_F5,KEY_PLUS,KEY_SUBTRACTION,KEY_ENTER,KEY_F6,KEY_SHIFT};
+        for (int i=0;i<72;++i) {
+            random=1664525u*random+1013904223u;
+            auto k=actions[(random>>6)%study::countOf(actions)];
+            dispatchKey(&c,k,false);
+            if (!u.show) keys(c,{KEY_F5});
+            draw();
+            assert(c.popup==POPUP_PATHS && u.show && u.nav.plot.ready && !strcmp(c.editor.buf,"2+"));
+            tangent+=u.nav.plot.drawTangent;boxes+=u.nav.plot.picking();
+        }
+        keys(c,{KEY_F1});assert(!u.show);
+    }
+    assert(tangent && boxes);
+    keys(c,{KEY_F6});assert(!c.popup && c.mode==MODE_SYMB);
+    // Also verify F1 ring from Polar -> Func SYMB and PLOT direct ring Func -> Param -> Polar -> Func
+    keys(c,{KEY_SYMB});assert(c.popup==POPUP_PATHS && !c.paths.polar);
+    keys(c,{KEY_F1});assert(c.popup==POPUP_PATHS && c.paths.polar);
+    keys(c,{KEY_F1});assert(!c.popup && c.mode==MODE_SYMB);
+    c.mode=MODE_PLOT;c.popup=POPUP_NONE;
+    keys(c,{KEY_PLOT});assert(c.popup==POPUP_PATHS && !c.paths.polar && c.paths.show && c.paths.from_plot);
+    keys(c,{KEY_PLOT});assert(c.popup==POPUP_PATHS && c.paths.polar && c.paths.show);
+    keys(c,{KEY_PLOT});assert(!c.popup && c.mode==MODE_PLOT);
+    printf("Curves: 704 render pairs, %u tangent, %u box, %zu modal bytes of %zu\n",
+           tangent,boxes,sizeof(study::PathPanel),sizeof(CalcVarList));
+}
+
+
+static void guideEntry(UI_Display &d) {
+    CalcState c;
+    auto raw=[&](const char *text,int cursor=-1) {
+        if (c.popup) closePopup(&c);
+        editorSetText(&c.editor,text,CALC_ED_VIS_CHARS);
+        if (cursor>=0) editorMoveCursor(&c.editor,cursor-c.editor.len,CALC_ED_VIS_CHARS);
+        c.shift=c.alpha=0;c.hist_focus=-1;c.dirty_mask=CALC_DIRTY_FULL;
+    };
+    auto popup=[&]() {
+        keys(c,{KEY_SHIFT,KEY_F6});
+        assert(c.popup==POPUP_GUIDE && !c.shift);
+    };
+    auto pair=[&]() {
+        renderScreen(&d,&c);
+        uint8_t prior[sizeof(framebuffer)];memcpy(prior,framebuffer,sizeof(prior));
+        memset(framebuffer,0x5a,sizeof(framebuffer));c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);
+        assert(!memcmp(prior,framebuffer,sizeof(prior)));
+    };
+    raw("2+sol");
+    popup();pair();
+    keys(c,{KEY_1});
+    assert(!c.popup && !strcmp(c.editor.buf,"2+solve()") && c.editor.cursor==8);
+    assert(c.editor.generated.has(8));pair();
+    assert(c.guide_mode==1 && c.guide_hint);
+    keys(c,{KEY_BACKSPACE});pair();
+    assert(!strcmp(c.editor.buf,"2+sol"));
+    raw("si (x)",2);popup();keys(c,{KEY_2});pair();
+    assert(!strcmp(c.editor.buf,"sin (x)") && c.editor.cursor==5 && !c.editor.generated.count);
+    raw("factor(x)",6);popup();keys(c,{KEY_SHIFT,KEY_F5});pair();
+    assert(c.popup==POPUP_GUIDE && c.editor.cursor==6 && !strcmp(c.editor.buf,"factor(x)"));
+    keys(c,{KEY_F5});pair();
+    assert(c.editor.cursor==7 && !strcmp(c.editor.buf,"factor(x)"));
+    raw("int(sin(x),x,0,1)",13);popup();keys(c,{KEY_F2});pair();
+    assert(!c.popup && c.editor.cursor==16 && c.guide_hint);
+    char tag[16];assert(guide::caption(c.guide_hint,tag,15) && !strcmp(tag,"int: hi?"));
+    popup();keys(c,{KEY_F1});pair();
+    assert(!c.popup && c.editor.cursor==14);
+    popup();keys(c,{KEY_F4,KEY_F6});pair();assert(c.guide_mode==2);
+    raw("2+\"sol\"+x",6);popup();keys(c,{KEY_F4,KEY_1,KEY_F5});pair();
+    assert(c.popup==POPUP_GUIDE && !strcmp(c.editor.buf,"2+\"sol\"+x"));
+    raw("sol:=9",3);popup();keys(c,{KEY_ENTER});pair();
+    assert(c.popup==POPUP_GUIDE && !strcmp(c.editor.buf,"sol:=9"));
+    raw("a_b");popup();
+    c.guide_names=true;new (&c.vars_list) CalcVarList{};
+    auto &v=c.vars_list;v.count=4;
+    strcpy(v.items[0].name,"a_beta");v.items[0].truncated_name=1;
+    strcpy(v.items[1].name,"a_b");strcpy(v.items[2].name,"a_x");
+    strcpy(v.items[3].name,"a_best");v.items[3].session_only=1;
+    pair();assert(GuideList(&c).n==1);
+    keys(c,{KEY_F5});assert(!c.popup && !strcmp(c.editor.buf,"a_best"));pair();
+    char full[CALC_EXPR_MAX];
+    memset(full,'1',sizeof(full)-1);strcpy(full+sizeof(full)-5,"+sol");
+    raw(full);popup();keys(c,{KEY_ENTER});pair();
+    assert(c.popup==POPUP_GUIDE && !strcmp(c.editor.buf,full) && !c.editor.generated.count);
+    unsigned options=0;
+    for (unsigned i=0;i<guide::count;++i) {
+        const auto &e=guide::catalog[i];
+        for (int n=1;n<=int(strlen(e.name));++n) {
+            char base[32],expect[32];
+            snprintf(base,sizeof(base),"3+%.*s",n,e.name);
+            snprintf(expect,sizeof(expect),"3+%s()",e.name);
+            raw(base);popup();pair();
+            GuideList g(&c);
+            const unsigned k=i-g.span.scan.first;
+            assert(g.n>k);
+            c.popup_sel=k;keys(c,{KEY_ENTER});
+            assert(!c.popup && !strcmp(c.editor.buf,expect) && c.editor.generated.has(c.editor.cursor));
+            pair();++options;
+            raw(base);popup();c.popup_sel=k;
+            keys(c,{KEY_SHIFT,KEY_F5});
+            assert(!c.popup && !strncmp(c.editor.buf,"3+",2) && !strcmp(c.editor.buf+2,e.example));
+            assert(!c.editor.generated.count && c.editor.cursor==c.editor.len);pair();
+        }
+    }
+    raw("solve((x+3)^2-4,x)",6);pair();
+    for (int i=0;i<20;++i) {keys(c,{KEY_RIGHT});pair();}
+    for (int i=0;i<20;++i) {keys(c,{KEY_LEFT});pair();}
+    printf("Input guide: %u literal prefixes, retained suffixes, 40 cursor repaints, %zu B CalcState\n",
+        options,sizeof(CalcState));
+}
+
+
+static void regionEntry(UI_Display &d) {
+    integral_fixture=true;
+    CalcState s;
+    s.mode=MODE_PLOT;s.trace_px=128;s.trace_exact_x=.25;
+    for(int i=0;i<4;++i) {
+        auto &p=s.plot_data[i];
+        s.plot_enabled[i]=true;
+        strcpy(s.plot_expr[i],"x");
+        p.x_min=s.plot_x_min;p.x_max=s.plot_x_max;
+        p.valid=p.used_fast_rpn=true;p.count=PLOT_W;
+        for(int x=0;x<256;++x)p.samples.y[x]=(x%31)?float(sin(x*.04+i)*4.):NAN;
+    }
+    s.dirty_mask=CALC_DIRTY_FULL;
+    renderScreen(&d,&s);
+    uint8_t base[sizeof(framebuffer)],part[sizeof(framebuffer)];
+    memcpy(base,framebuffer,sizeof(base));
+    unsigned moves=0;
+    int full=0,changed=0;
+    auto verify=[&](){
+        area=0;renderScreen(&d,&s);
+        changed+=area;
+        memcpy(part,framebuffer,sizeof(part));
+        s.dirty_mask=CALC_DIRTY_FULL;area=0;
+        renderScreen(&d,&s);
+        full+=area;
+        assert(!memcmp(part,framebuffer,sizeof(part)));
+        ++moves;
+    };
+    auto k=[&](Keys_t key){keys(s,{key});verify();};
+    for(auto enter:{KEY_7,KEY_8}) {
+        k(enter);assert(s.popup==POPUP_REGION);
+        const auto &r=s.region;
+        if(enter==KEY_8) {
+            assert(r.available==15 && r.level[0][0]==plotregion::Missing);
+            assert(r.level[3][255]!=plotregion::Missing);
+        }
+        assert(r.now.l==64 && r.now.r==191);
+        k(KEY_SHIFT);k(KEY_RIGHT);
+        assert(r.now.l==65 && !s.shift);
+        for(int i=0;i<38;++i)k(KEY_RIGHT);
+        assert(r.now.l<=187);k(KEY_F1);k(KEY_F3);
+        for(int i=0;i<22;++i)k(KEY_UP);
+        for(int i=0;i<23;++i)k(KEY_DOWN);
+        k(KEY_F2);
+        for(int i=0;i<68;++i){
+            dispatchKey(&s,i<34?KEY_LEFT:KEY_RIGHT,true);
+            if(i%3==0)dispatchKey(&s,KEY_UP,true);
+            verify();
+        }
+        for(int j=0;j<4;++j) {
+            k(KEY_F4);k(KEY_F3);k(KEY_RIGHT);
+            k(j==0?KEY_1:j==1?KEY_2:j==2?KEY_3:KEY_4);
+        }
+        k(KEY_ON);assert(!s.popup && s.mode==MODE_PLOT && s.trace_exact_x==.25);
+        assert(!memcmp(base,framebuffer,sizeof(base)));
+    }
+    assert(changed<full);
+    k(KEY_8);k(KEY_F1);k(KEY_LEFT);
+    double a=plotPixelToX(&s,64),b=plotPixelToX(&s,187);
+    k(KEY_ENTER);
+    assert(s.popup==POPUP_INTEGRAL && !s.follow_root && !integral_fixture_pending);
+    assert(strtod(s.form_buf[0],nullptr)==a && strtod(s.form_buf[1],nullptr)==b);
+    k(KEY_ON);
+    assert(!s.popup && !memcmp(base,framebuffer,sizeof(base)));
+    k(KEY_7);
+    const double x=plotPixelToX(&s,191),y=regionY(&s,24),bottom=regionY(&s,73);
+    k(KEY_ENTER);
+    assert(!s.popup && s.plot_x_min==a && s.plot_x_max==x && s.plot_y_min==bottom && s.plot_y_max==y);
+    assert(s.plot_y_fitted && !s.plot_autofit_pending && !isfinite(s.trace_exact_x));
+    CalcState tiny;
+    tiny.mode=MODE_PLOT;tiny.plot_x_min=1e15;tiny.plot_x_max=1e15+40;
+    tiny.plot_y_min=-1;tiny.plot_y_max=1;
+    keys(tiny,{KEY_7,KEY_ENTER});
+    assert(tiny.popup==POPUP_REGION && tiny.region.message && tiny.plot_x_min==1e15 && tiny.plot_x_max==1e15+40);
+    keys(tiny,{KEY_ON,KEY_8});
+    assert(!tiny.popup && tiny.toast_until_ms);
+    tiny.plot_pending=true;keys(tiny,{KEY_7});assert(!tiny.popup);
+    integral_fixture=false;
+    printf("Box and Shade: %u paired frames, LCD %d -> %d pixels, same samples and bounds\n",moves,full,changed);
+}
+
+// Phase 3: independent scalar model of every physical key cell, including
+// the rule, separator adjacent to a selected cell, outer nibbles and last row.
+static void chrome(UI_Display &d) {
+    const char *const keys6[]={"A","Beta","Open","<Group","Insert","Cancel"};
+    const char *const empty[]={"","","","","",""};
+    int n=0;
+    for (int active=-1;active<6;++active) for (bool shift:{false,true})
+        for (bool first:{false,true}) for (auto labels:{keys6,empty}) {
+            memset(framebuffer,0x77,sizeof(framebuffer));
+            area=frames=0;
+            UI_SoftBar::paint(&d,labels,active,shift,first);
+            const int width=first ? 42 : 256;
+            assert(frames==1 && area==15*width);
+            for (int y=0;y<127;++y) for (int x=0;x<256;++x) {
+                int expected=7;
+                if (y>=112 && x<width) {
+                    int i=0;
+                    while (x>=(i+1)*256/6) ++i;
+                    const bool on=i==active;
+                    const int l=i*256/6,r=(i+1)*256/6-1;
+                    expected=on ? 1 : y==112 ? (shift ? 1 : 10) : 13;
+                    if (!on && i!=5 && i+1!=active && x==r && y>=114 && y<=125) expected=10;
+                    int w=int(strlen(labels[i]))*6;
+                    int dx=x-(l+r+1-w)/2;
+                    if (dx>=0 && dx<w && y>=113 && y<125 &&
+                         (orp_Ascii_6x12[12*(labels[i][dx/6]-32)+y-113]&(128>>(dx%6))))
+                        expected=on ? 15 : 1;
+                }
+                assert(d.pixelAt(x,y)==expected*17);
+                ++n;
+            }
+        }
+    // A 20-character bottom caption cannot show two huge exponents.
+    // It must never drop the sign, the exponent or half of one endpoint.
+    char line[44];
+    plotBounds(line,'x',-6.5,6.5);
+    assert(!strcmp(line,"x:[-6.5,6.5]"));
+    plotBounds(line,'x',-1.234e-200,1.234e-200);
+    assert(!strcmp(line,"x span:2.468e-200"));
+    plotBounds(line,'x',1e12,1e12+2);
+    assert(!strcmp(line,"x span:2"));
+    for (int e=-305;e<=305;e+=5) {
+        const double a=1.2345678*pow(10.,e);
+        for (double b:{-a,a*(1-1e-10),0.}) {
+            plotBounds(line,'x',b,a);
+            assert(strlen(line)<=20 && !strstr(line,"..."));
+            plotBounds(line,'y',b,a,true);
+            assert(strlen(line)<=41 && !strstr(line,"..."));
+        }
+    }
+    printf("Chrome: %d scalar pixels, 369 paired X/Y labels\n",n);
+}
+
+static void phase3Navigation(UI_Display &d) {
+    CalcState s;
+    keys(s,{KEY_F5,KEY_SHIFT,KEY_DOWN});
+    assert(s.popup==POPUP_MENU && s.popup_sel==MENU_ITEM_COUNT-1);
+    keys(s,{KEY_F5});
+    assert(s.popup==POPUP_CONFIRM && !s.reset_pending);
+    keys(s,{KEY_F6,KEY_F1,KEY_SHIFT,KEY_F5});
+    assert(s.popup==POPUP_MENU);
+    keys(s,{KEY_F5});
+    assert(s.popup==POPUP_CATALOG);
+    keys(s,{KEY_F6});
+    s.popup=POPUP_VARS;s.vars_list.count=7;s.popup_sel=s.vars_scroll=0;
+    strcpy(s.vars_list.items[5].name,"alpha");
+    keys(s,{KEY_SHIFT,KEY_DOWN});
+    assert(s.popup_sel==5 && s.vars_scroll==1 && !s.shift);
+    keys(s,{KEY_F5});
+    assert(!s.popup && !strcmp(s.editor.buf,"alpha"));
+    s.popup=POPUP_VARS;s.popup_sel=5;s.vars_list.items[5].truncated_name=1;
+    keys(s,{KEY_F5});
+    assert(!s.popup && !strcmp(s.editor.buf,"alpha") && s.toast_until_ms);
+    keys(s,{KEY_SHIFT,KEY_F5});
+    renderScreen(&d,&s);
+    int visits=0;
+    for (int j=0;j<9;++j) for (auto k:{KEY_RIGHT,KEY_LEFT,KEY_UP,KEY_DOWN,KEY_F2}) {
+        const int from=s.desk.sel;
+        keys(s,{KEY_DOWN,KEY_UP,k});
+        area=frames=0;
+        renderScreen(&d,&s);
+        // ST7586 aligns the 80px cards' left edge one column to the left.
+        assert(s.desk.sel!=from && frames==3 && area==2*81*26+256*13);
+        uint8_t expected[sizeof(framebuffer)];
+        memcpy(expected,framebuffer,sizeof(expected));
+        s.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&s);
+        assert(!memcmp(framebuffer,expected,sizeof(expected)));
+        ++visits;
+    }
+    printf("Phase 3: %d Lab FIFO batches; 7540 pixels each, exactly match full repaint\n",visits);
+}
+
 int main() {
     UI_Display d(256,127,flush);
+    chrome(d);
+    phase3Navigation(d);
     (void)refineRpnPlotEdges;
     templatesAndModes(d);
     navigation(d);
@@ -2649,6 +3781,7 @@ int main() {
     mathBounds(d);
     bracketCompletion();
     pairEditing();
+    localPairsAndArguments(d);
     editFrames(d);
     menuMoves(d);
     stableCard(d);
@@ -2657,11 +3790,22 @@ int main() {
     traceTable(d);
     tablePrecision(d);
     statsMoves(d);
+    residualMoves(d);
     terminal(d);
     surfaceRaster(d);
     surfaces(d);
+    studyEntry(d);
+    studyEquationEntry(d);
+    studyChanceEntry(d);
+    studyAlgebraEntry(d);
+    studyPathEntry(d);
+    guideEntry(d);
+    regionEntry(d);
+    viewportPreviews();
+    orbitPreviews(d);
     compactReadouts(d);
     pythonScratch();
+    surfaceInput(d);
     surfaceSections(d);
     calcPrettyReleaseCache();
     puts("UI OK");

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "CalcStats.h"
+#include "CalcResidual.h"
 #include "CalcDecimal.h"
 #include "UICore.h"
 #include "keyboard_gii39.h"
@@ -9,7 +9,7 @@
 #include <cstring>
 
 enum StatsPage : uint8_t { STAT_OFF, STAT_X, STAT_Y, STAT_FIT, STAT_GRAPH,
-                           STAT_BOX_X, STAT_BOX_Y };
+                           STAT_BOX_X, STAT_BOX_Y, STAT_RESIDUAL };
 
 // Read-only, independent of the CAS worker and of the source of the values.
 // A move restores exactly the 24 pixels beneath the previous 7x7 outline,
@@ -18,7 +18,12 @@ namespace stats_view {
 struct Trace {
     uint8_t x, y, rim[24];
     bool valid;
+    uint8_t peak;  // zero-based largest |Y-fit|, or 255 outside residuals
 };
+
+inline bool isPlot(StatsPage p) { return p==STAT_GRAPH || p==STAT_RESIDUAL; }
+
+inline const char *plotKey(StatsPage p) { return p==STAT_GRAPH ? "Resid" : "Plot"; }
 
 // Shared key semantics and soft-key labels for the List and Python views.
 // The caller owns F5 (another dataset / run again) and F6 (return).
@@ -31,7 +36,7 @@ inline StatsPage select(unsigned key,StatsPage p,bool paired) {
         return p==STAT_BOX_X ? STAT_X : p==STAT_BOX_Y ? STAT_Y :
                p==STAT_Y ? STAT_BOX_Y : STAT_BOX_X;
     if (key==KEY_F3 && paired) return STAT_FIT;
-    if (key==KEY_F4 && paired) return STAT_GRAPH;
+    if (key==KEY_F4 && paired) return p==STAT_GRAPH ? STAT_RESIDUAL : STAT_GRAPH;
     return p;
 }
 
@@ -68,8 +73,25 @@ inline bool move(unsigned key,unsigned n,uint8_t &point) {
     return true;
 }
 
-inline void cursor(UI_Display *d,const CalcStats &s,unsigned k,Trace &t,bool moving) {
-    const int x=px(s.point[k][0])-3, y=py(s.point[k][1])-3;
+inline bool move(unsigned key,const CalcStats &s,StatsPage page,uint8_t &point,const Trace &t) {
+    if (!isPlot(page)) return false;
+    if (page==STAT_RESIDUAL) {
+        if (s.n<2 || s.x.low==s.x.high) return false;
+        if (key==KEY_UP) {
+            if (t.valid && t.peak<s.n) point=t.peak;
+            else {
+                // F4 and UP can arrive as one burst before the first repaint.
+                calc_stats::Residuals r;
+                if (!calc_stats::residuals(s,r)) return false;
+                point=uint8_t(r.peakForCursor());
+            }
+            return true;
+        }
+    }
+    return move(key,s.n,point);
+}
+
+inline void mark(UI_Display *d,Trace &t,int x,int y,bool moving) {
     if (!moving || t.x!=x || t.y!=y) {
         if (moving) rim(d,t,false);
         t.x=x; t.y=y; t.valid=true;
@@ -82,6 +104,10 @@ inline void cursor(UI_Display *d,const CalcStats &s,unsigned k,Trace &t,bool mov
         }
     }
     if (moving) d->draw_rect(9,99,238,8,-1,UI_COL_WHITE);
+}
+
+inline void cursor(UI_Display *d,const CalcStats &s,unsigned k,Trace &t,bool moving) {
+    mark(d,t,px(s.point[k][0])-3,py(s.point[k][1])-3,moving);
     char buf[56];
     const double a=s.pair[k][0], b=s.pair[k][1];
     const bool whole=std::fabs(a)<=9007199254740992.0 && std::fabs(b)<=9007199254740992.0 &&
@@ -103,6 +129,64 @@ inline void cursor(UI_Display *d,const CalcStats &s,unsigned k,Trace &t,bool mov
         }
     }
     d->draw_text_centered(9,99,238,8,UI_COL_MUTED,-1,buf);
+}
+
+// The marker uses the original row, not the order of X coordinates. Use
+// memcpy for the caller's byte-aligned cache; no unaligned double access.
+inline void residualCursor(UI_Display *d,const CalcStats &s,unsigned point,Trace &t,
+                           const calc_stats::ResidualMap &r,bool moving) {
+    const int k=int(point);
+    const double raw=r.at(s,k);
+    mark(d,t,px(s.point[k][0])-3,r.height(raw)-3,moving);
+    char a[32],b[32],buf[56];
+    const double x=s.pair[k][0], e=r.unscale(raw);
+    const bool large=std::fabs(x)>=1e9 && std::fabs(x)<=9007199254740992.0 && std::floor(x)==x;
+    calc_decimal::format(a,x,large ? 17 : 9);
+    for (int digits : {11,8,6}) {
+        if (r.near(raw)) strcpy(b,"~0");
+        else if (!std::isfinite(e)) strcpy(b,"out of range");
+        else if (!e && raw) strcpy(b,"below range");
+        else calc_decimal::format(b,e==0 ? 0 : e,digits);
+        if (snprintf(buf,sizeof(buf),"#%d X=%s e=%s",k+1,a,b)<=39) break;
+    }
+    d->draw_text_centered(9,99,238,8,UI_COL_MUTED,-1,buf);
+}
+
+inline void residual(UI_Display *d,const CalcStats &s,unsigned point,Trace &t,char *cache) {
+    calc_stats::Residuals r;
+    if (!calc_stats::residuals(s,r)) {
+        t.valid=false;
+        d->draw_text_centered(9,55,238,12,UI_COL_INK,-1,
+            s.n<2 ? "Need at least two rows" : "Constant X: no unique fit");
+        d->draw_text_centered(9,99,238,8,UI_COL_MUTED,-1,"F4: scatter     F3: fit");
+        return;
+    }
+    t.peak=uint8_t(r.peakForCursor());
+    memcpy(cache,static_cast<const calc_stats::ResidualMap *>(&r),sizeof(calc_stats::ResidualMap));
+    d->draw_box(10,31,245,84,UI_COL_BORDER,UI_COL_WHITE);
+    d->draw_hline(13,242,57,UI_COL_BORDER);
+    for (int i=0; i<s.n; ++i)
+        d->draw_rect(px(s.point[i][0])-1,r.height(r.raw[i])-1,3,3,-1,UI_COL_INK);
+    const char *hint=s.n==2 ? "Two points define the line" :
+        s.y.low==s.y.high ? "Constant Y: all residuals zero" :
+        r.uncertain(r.peak) ? "Near roundoff: no reliable peak" :
+        !r.raw[r.peak] ? "All residuals zero" : nullptr;
+    char buf[40];
+    if (!hint) {
+        snprintf(buf,sizeof(buf),"UP: max |e| #%d   < >: row",r.peak+1);
+        hint=buf;
+    }
+    d->draw_text_centered(9,87,238,8,UI_COL_MUTED,-1,hint);
+    residualCursor(d,s,point,t,r,false);
+}
+
+inline void repaint(UI_Display *d,const CalcStats &s,StatsPage page,unsigned point,Trace &t,
+                    const char *cache) {
+    if (page==STAT_RESIDUAL) {
+        calc_stats::ResidualMap r;
+        memcpy(&r,cache,sizeof(r));
+        residualCursor(d,s,point,t,r,true);
+    } else cursor(d,s,point,t,true);
 }
 
 inline void number(char (&buf)[32],double v) {
@@ -144,28 +228,32 @@ inline void distribution(UI_Display *d,const CalcStats &s,bool second) {
     d->draw_text_centered(9,99,238,8,UI_COL_MUTED,-1,"Q1/3 ceil(np)  Med avg  ends min/max");
 }
 
-inline void draw(UI_Display *d,const CalcStats &s,StatsPage page,unsigned point,int slot,Trace &t) {
-    const bool pair=page==STAT_FIT || page==STAT_GRAPH;
+inline void draw(UI_Display *d,const CalcStats &s,StatsPage page,unsigned point,int slot,Trace &t,char *cache) {
+    const bool pair=page==STAT_FIT || isPlot(page);
     const bool flatX=s.x.low==s.x.high, flatY=s.y.low==s.y.high;
     const bool box=page==STAT_BOX_X || page==STAT_BOX_Y;
     const bool second=page==STAT_Y || page==STAT_BOX_Y;
     t.valid=false;
+    t.peak=255;
     d->draw_round_rect(6,15,244,96,UI_COL_INK,UI_COL_WHITE);
     d->draw_rect(7,16,242,13,-1,UI_COL_INK);
     char title[48];
+    const char *heading=page==STAT_RESIDUAL ? "Resid e=Y-fit" :
+                        page==STAT_GRAPH ? "Plot < >" : "Y = aX + b (dec)";
     if (!slot && pair)
         snprintf(title,sizeof(title),"%s   X, Y   n=%d",
-                 page==STAT_GRAPH ? "Plot < >" : "Y = aX + b (dec)",s.n);
+                 heading,s.n);
     else if (!slot)
         snprintf(title,sizeof(title),"%s   %c   n=%d",box ? "Box (dec)" : "Stats (dec)",
                  second ? 'Y' : 'X',s.n);
     else if (pair)
         snprintf(title,sizeof(title),"%s   X:L%d   Y:L%d   n=%d",
-                 page==STAT_GRAPH ? "Plot < >" : "Y = aX + b (dec)",slot,s.ySlot,s.n);
+                 heading,slot,s.ySlot,s.n);
     else
         snprintf(title,sizeof(title),"%s   %c:L%d   n=%d",box ? "Box (dec)" : "Stats (dec)",
                  second ? 'Y' : 'X',second ? s.ySlot : slot,s.n);
     d->draw_text_raw(14,19,8,UI_COL_WHITE,-1,title);
+    if (page==STAT_RESIDUAL) { residual(d,s,point,t,cache); return; }
     if (box) { distribution(d,s,second); return; }
     if (page==STAT_GRAPH) {
         d->draw_box(10,32,245,90,UI_COL_BORDER,UI_COL_WHITE);

@@ -23,6 +23,9 @@
 #include <string>
 #include "fraction.h"
 #include "index.h"
+#if defined(HP39) && defined(GIAC_NO_OPTIMIZATIONS) && !defined(NO_NAMESPACE_GIAC) && defined(__GLIBCXX__) && __cplusplus==201103L
+#include "hp39_monomial_allocator.h"
+#endif
 #include "monomial.h"
 #include "threaded.h"
 #include <algorithm>

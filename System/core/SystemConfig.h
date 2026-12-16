@@ -26,6 +26,7 @@ extern "C" {
 #define DEFAULT_CALC_DEG        false
 #define DEFAULT_CALC_APPROX     false
 #define DEFAULT_CALC_PRETTY     true
+#define DEFAULT_CALC_ALPHA_ONCE false
 
 // System configuration structure
 typedef struct {
@@ -36,6 +37,7 @@ typedef struct {
     bool mem_swap;          // Runtime memory swap status
     uint8_t calc_digits;    // 0 follows Giac (default 12), or a fixed display cap
     bool calc_scientific;   // Force scientific notation for scalar decimal results
+    bool calc_alpha_once;   // Opt in to one lowercase letter, never persist a lock
     int auto_start;         // Boot auto-start mode (AUTO_START_OFF / AUTO_START_CALC)
     int contrast;           // LCD contrast (20..110)
     int auto_off_min;       // Auto power-off timeout in minutes (0=Off, 5, 10, 15)
@@ -75,6 +77,8 @@ void config_set_calc_approx(bool approx);
 uint8_t config_get_calc_digits(void);
 bool config_get_calc_scientific(void);
 void config_set_calc_display(uint8_t digits, bool scientific);
+bool config_get_calc_alpha_once(void);
+void config_set_calc_alpha_once(bool once);
 bool config_get_calc_pretty(void);
 void config_set_calc_pretty(bool pretty);
 

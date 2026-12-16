@@ -124,6 +124,7 @@ void config_reset_to_default(void) {
     g_config.calc_pretty = DEFAULT_CALC_PRETTY;
     g_config.calc_digits = 0;
     g_config.calc_scientific = false;
+    g_config.calc_alpha_once = DEFAULT_CALC_ALPHA_ONCE;
     g_config.dirty = false;
     config_unlock();
 }
@@ -135,6 +136,24 @@ void config_init(void) {
 
 static bool valid_display_digits(long n) {
     return n == 0 || n == 6 || n == 9 || n == 12 || n == 13;
+}
+
+// Opt in only on a single, literal true. Unlike the legacy value reader,
+// do not confuse a quoted "true" with a boolean. An absent or malformed
+// optional setting must not change the meaning of established key sequences.
+static bool read_alpha_once(const char *json) {
+    static const char key[] = "\"calc_alpha_once\"";
+    const char *p = strstr(json, key);
+    if (!p) return DEFAULT_CALC_ALPHA_ONCE;
+    p += sizeof(key) - 1;
+    if (strstr(p, key)) return false;
+    while (isspace((unsigned char)*p)) ++p;
+    if (*p++ != ':') return false;
+    while (isspace((unsigned char)*p)) ++p;
+    if (strncmp(p, "true", 4)) return false;
+    p += 4;
+    while (isspace((unsigned char)*p)) ++p;
+    return *p == ',' || *p == '}';
 }
 
 static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t *generation) {
@@ -278,6 +297,7 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
     }
     if (find_json_value(json, "calc_scientific", value, sizeof(value)) == 0)
         config->calc_scientific = strcmp(value, "true") == 0;
+    config->calc_alpha_once = read_alpha_once(json);
 
     /* Legacy files may omit settings. Versioned files must contain the 4 core fields
      * (auto_khicas / auto_start are optional for full backward compatibility). */
@@ -384,7 +404,7 @@ void config_save(void) {
         "  \"calc_approx\": %s,\n"
         "  \"calc_pretty\": %s,\n"
         "  \"calc_digits\": %u,\n"
-        "  \"calc_scientific\": %s\n"
+        "  \"calc_scientific\": %s%s\n"
         "}\n",
         generation + 1U,
         g_config.power_save,
@@ -397,7 +417,8 @@ void config_save(void) {
         g_config.calc_approx ? "true" : "false",
         g_config.calc_pretty ? "true" : "false",
         (unsigned)g_config.calc_digits,
-        g_config.calc_scientific ? "true" : "false"
+        g_config.calc_scientific ? "true" : "false",
+        g_config.calc_alpha_once ? ",\n  \"calc_alpha_once\": true" : ""
     );
 
     if (json_len <= 0 || (size_t)json_len >= sizeof(g_config_io_buf)) {
@@ -631,6 +652,22 @@ void config_set_calc_display(uint8_t digits, bool scientific) {
     if (g_config.calc_digits != digits || g_config.calc_scientific != scientific) {
         g_config.calc_digits = digits;
         g_config.calc_scientific = scientific;
+        g_config.dirty = true;
+    }
+    config_unlock();
+}
+
+bool config_get_calc_alpha_once(void) {
+    config_lock();
+    bool v = g_config.calc_alpha_once;
+    config_unlock();
+    return v;
+}
+
+void config_set_calc_alpha_once(bool once) {
+    config_lock();
+    if (g_config.calc_alpha_once != once) {
+        g_config.calc_alpha_once = once;
         g_config.dirty = true;
     }
     config_unlock();

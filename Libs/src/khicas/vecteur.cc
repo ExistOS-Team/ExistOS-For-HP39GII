@@ -2,6 +2,7 @@
 #include "giacPCH.h"
 #ifdef HP39
 #include "small_rref.h"
+#include "hp_tiny_inverse.h"
 #endif
 /*
  *  Copyright (C) 2000,14 B. Parisse, Institut Fourier, 38402 St Martin d'Heres
@@ -51,6 +52,9 @@ using namespace std;
 #include "modfactor.h"
 #include "quater.h"
 #include "giacintl.h"
+#ifdef HP39
+#include "CalcDefaultEpsilon.h"
+#endif
 #if defined GIAC_HAS_STO_38 || defined NSPIRE || defined NSPIRE_NEWLIB || defined FXCG || defined GIAC_GGB || defined USE_GMP_REPLACEMENTS || defined KHICAS
 #else
 #include "signalprocessing.h"
@@ -11104,10 +11108,13 @@ namespace giac {
     return false;
   }
 
-  static bool parse_small_rref_cell(const gen &g_in,int &num_out,int &den_out,int &root_out){
+  static bool parse_small_rref_cell(const gen &g_in,int &num_out,int &den_out,int &root_out,
+                                    bool bounded_decimal){
     const gen *v=&g_in;
     int sign=1;
+    unsigned negations=0;
     while (v->is_symb_of_sommet(at_neg)){
+      if (bounded_decimal && ++negations>6) return false;
       sign=-sign;
       v=&v->_SYMBptr->feuille;
     }
@@ -11142,22 +11149,82 @@ namespace giac {
     return true;
   }
 
+  // DEC only: a cheap bounded gate before borrowing the EXACT scratch
+  // frame. Exactness still must be proved per cell by the same solver.
+  static bool hpRrefDecimalGate(const matrice &a,GIAC_CONTEXT){
+    if (!contextptr || contextptr->previous || contextptr->globalcontextptr!=contextptr ||
+        complex_mode(contextptr) || complex_variables(contextptr) ||
+        calc_mode(contextptr) || xcas_mode(contextptr) || python_compat(contextptr) ||
+        keep_algext(contextptr) || !convert_rootof(contextptr) ||
+        (integer_format(contextptr) && integer_format(contextptr)!=10) ||
+        autosimplify(contextptr)!="regroup" || !hpDefaultEpsilon(contextptr) ||
+        a.empty() || a.size()>small_rref::max_rows)
+      return false;
+    const auto width=a.front()._VECTptr->size();
+    if (width<a.size() || width>small_rref::max_cols) return false;
+    for (const auto &r:a)
+      for (const auto &v:*r._VECTptr)
+        if (v.type==_SYMB) return true;
+    return false;
+  }
+
+  // Extra conservative guard for DEC. Certify each used pivot relative
+  // to the unreduced row, using exact dyadic sqrt bounds rather than a
+  // floating approximation or a forced change to the user's epsilon.
+  static bool hpRrefDecimalPivot(const small_rref &work,int row,int col,int width){
+    int64_t lower=0,upper=0;
+    uint64_t bound=0;
+    // The input gate bounds every radicand by 4096. Even at 6 columns
+    // and 16 exact terms, 96 * (2^31-1) * (2^22+1) < 2^60. Accumulate
+    // one root at a time, without growing the stack for wider fields.
+    for (int k=0;k<work.terms;++k){
+      uint64_t r=uint64_t(work.rad[k])<<32, root=0;
+      for (uint64_t b=uint64_t(1)<<44;b;b>>=2){
+        if (r>=root+b) { r-=root+b; root=(root>>1)+b; }
+        else root>>=1;
+      }
+      const unsigned lo=unsigned(root),hi=lo+(r!=0);
+      for (int j=0;j<width;++j){
+        const int64_t x=work.data[row][j].v[k];
+        bound+=uint64_t(x<0 ? -x : x)*hi;
+        if (j==col){
+          lower+=x*(x<0 ? hi : lo);
+          upper+=x*(x<0 ? lo : hi);
+        }
+      }
+    }
+    const uint64_t away=lower>0 ? uint64_t(lower) : upper<0 ? uint64_t(-upper) : 0;
+    return away>bound/100000;
+  }
+
   // Keep the bounded scratch frame off the stack during general Giac fallback.
-  static __attribute__((noinline)) bool try_small_rref(const matrice &a,matrice &out,GIAC_CONTEXT){
+  static __attribute__((noinline)) bool try_small_rref(const matrice &a,matrice &out,
+                                                        bool bounded_decimal,GIAC_CONTEXT){
     const int rows=int(a.size()),cols=int(a.front()._VECTptr->size());
     if (rows<=0 || cols<=0 || rows>small_rref::max_rows || cols>small_rref::max_cols) return false;
     small_rref work;
     work.init();
+    bool has_radical=false;
     for (int i=0;i<rows;++i){
+      if (bounded_decimal && (ctrl_c || interrupted)) return false;
       const vecteur &row=*a[i]._VECTptr;
       small_rref::cell cells[small_rref::max_cols];
       for (int j=0;j<cols;++j){
         small_rref::cell &c=cells[j];
-        if (!parse_small_rref_cell(row[j],c.num,c.den,c.root)) return false;
+        if (!parse_small_rref_cell(row[j],c.num,c.den,c.root,bounded_decimal)) return false;
+        if (bounded_decimal && (c.num<-32767 || c.num>32767 || c.den>16384 || c.root>4096))
+          return false;
+        has_radical=has_radical || c.root>1;
       }
       if (!work.set_row(i,cols,cells)) return false;
     }
-    if (!work.solve(rows,cols,[](){ control_c(); return ctrl_c || interrupted; }))
+    // More than two prime generators: admit only square systems.
+    // The existing guard must certify every leading pivot, so success
+    // here means a proved identity, never a rounded nontrivial entry.
+    if (bounded_decimal && (!has_radical || (work.terms>4 && rows!=cols) ||
+                            work.rad[work.terms-1]>4096 || has_num_coeff(a))) return false;
+    if (!work.solve(rows,cols,[](){ control_c(); return ctrl_c || interrupted; },
+                    bounded_decimal ? hpRrefDecimalPivot : nullptr))
       return false;
     // Construct ordinary Giac expressions only once, after elimination.
     vecteur roots(work.terms);
@@ -11200,27 +11267,36 @@ namespace giac {
     gen det;
     vecteur pivots;
     matrice res;
+    bool reduced_decimal=false;
 #ifdef HP39
+    const bool decimal=approx_mode(contextptr);
     if (algorithm==RREF_GUESS && convert_internal && !keep_pivot && last_col==-1 &&
-        !step_infolevel(contextptr) && !approx_mode(contextptr)){
-      if (try_small_rref(a,res,contextptr)) return res;
-      if (ctrl_c || interrupted) return gensizeerr(gettext("Interrupted"));
-      res.clear();
+        !step_infolevel(contextptr) && (!decimal || hpRrefDecimalGate(a,contextptr))){
+      if (try_small_rref(a,res,decimal,contextptr)){
+        if (!decimal) return res; // EXACT keeps the old output entirely.
+        reduced_decimal=true;
+      } else {
+        if (ctrl_c || interrupted) return gensizeerr(gettext("Interrupted"));
+        res.clear();
+      }
     }
 #endif
-    int ncols=int(a.front()._VECTptr->size());
-    if (last_col>=0)
-      ncols=giacmin(ncols,last_col);
-    if (!mrref_impl(a,res,pivots,det,0,int(a.size()),0,ncols,
-	  /* fullreduction */1,0,convert_internal,algorithm,0,
-	       convert_internal && !keep_pivot,contextptr))
-      return (ctrl_c || interrupted)?gensizeerr(gettext("Interrupted")):gendimerr(contextptr);
-    if (!ckmatrix(res,true,false)) return gendimerr(contextptr);
-    if (!keep_pivot){
-      mdividebypivot(res,ncols,contextptr);
-      if (ctrl_c || interrupted)
-	return gensizeerr(gettext("Interrupted"));
+    if (!reduced_decimal){
+      int ncols=int(a.front()._VECTptr->size());
+      if (last_col>=0)
+        ncols=giacmin(ncols,last_col);
+      if (!mrref_impl(a,res,pivots,det,0,int(a.size()),0,ncols,
+                      /* fullreduction */1,0,convert_internal,algorithm,0,
+                      convert_internal && !keep_pivot,contextptr))
+        return (ctrl_c || interrupted)?gensizeerr(gettext("Interrupted")):gendimerr(contextptr);
+      if (!ckmatrix(res,true,false)) return gendimerr(contextptr);
+      if (!keep_pivot){
+        mdividebypivot(res,ncols,contextptr);
+        if (ctrl_c || interrupted) return gensizeerr(gettext("Interrupted"));
+      }
     }
+    // DEC retains the existing normalization, formatting, evalf and
+    // answer route; only the redundant generic elimination is replaced.
     if (res.front().type==_VECT && res.front()._VECTptr->front().type==_MOD)
       return res;
     for (size_t i=0;i<res.size();++i){
@@ -12059,6 +12135,140 @@ namespace giac {
   }
 #endif
 
+#if defined(HP39) && defined(__GNUC__)
+#include "hp39_matrix_words.h"
+  namespace hp39_matrix_words {
+    struct Reader {
+      const matrice &m;
+      bool stop() const { return ctrl_c || interrupted || kbd_interrupted; }
+      static bool integer(const gen &g) {
+        return g.type==_INT_ && !g.subtype && g.val>=-2147483647;
+      }
+      bool read(unsigned i,unsigned j,Entry &e) const {
+        const gen &r=m[i];
+        if (r.type!=_VECT || r.subtype || r._VECTptr->size()!=m.size()) return false;
+        const gen &x=(*r._VECTptr)[j];
+        if (integer(x)) { e=Entry{x.val,1}; return true; }
+        if (x.type!=_FRAC || x.subtype) return false;
+        const auto &f=*x._FRACptr;
+        if (!integer(f.num) || !integer(f.den) || f.den.val<=0) return false;
+        e=Entry{f.num.val,f.den.val};
+        return true;
+      }
+      bool accept(GIAC_CONTEXT) const {
+        return m.size()>=2 && m.size()<=order_limit && contextptr &&
+          !contextptr->previous && contextptr->globalcontextptr==contextptr &&
+          !approx_mode(contextptr) && !step_infolevel(contextptr) && !debug_infolevel &&
+          !calc_mode(contextptr) && !xcas_mode(contextptr) && !python_compat(contextptr) &&
+          !complex_variables(contextptr) && hpDefaultEpsilon(contextptr) &&
+          (!integer_format(contextptr) || integer_format(contextptr)==10) &&
+          autosimplify(contextptr)=="regroup" && !stop();
+      }
+    };
+    static gen value(const Entry &e) {
+      return e.den==1 ? gen(e.num) : gen(fraction(gen(e.num),gen(e.den)));
+    }
+    static __attribute__((noinline,noclone)) bool determinant(
+        const matrice &m,gen &out,GIAC_CONTEXT) {
+      Reader src={m};
+      Certificate proof;
+      Entry e;
+      if (!src.accept(contextptr) || !proof.build(m.size(),src) ||
+          !proof.determinant(e) || src.stop()) return false;
+      out=value(e);
+      return true;
+    }
+    static __attribute__((noinline,noclone)) bool characteristic(
+        const matrice &m,vecteur &out,GIAC_CONTEXT) {
+      Reader src={m};
+      Certificate proof;
+      if (!src.accept(contextptr) || !proof.build(m.size(),src)) return false;
+      vecteur result;
+      result.reserve(proof.n+1);
+      for (unsigned i=0;i<=proof.n;++i) {
+        Entry e;
+        if (!proof.coefficient(i,e) || src.stop()) return false;
+        result.push_back(value(e));
+      }
+      out.swap(result);
+      return true;
+    }
+    static __attribute__((noinline,noclone)) bool inverse(
+        const matrice &m,matrice &out,GIAC_CONTEXT) {
+      Reader src={m};
+      Certificate proof;
+      if (!src.accept(contextptr) || !proof.build(m.size(),src) || !proof.c[proof.n]) return false;
+      matrice result;
+      result.reserve(proof.n);
+      for (unsigned i=0;i<proof.n;++i) {
+        vecteur row;
+        row.reserve(proof.n);
+        for (unsigned j=0;j<proof.n;++j) {
+          Entry e;
+          if (!proof.inverse(i,j,e) || src.stop()) return false;
+          row.push_back(value(e));
+        }
+        result.push_back(gen(row));
+      }
+      if (src.stop()) return false;
+      out.swap(result);
+      return true;
+    }
+  }
+#endif
+
+#ifdef HP39
+  // Input is the existing evaluated matrix from Giac's ordinary inv route.
+  // Inexact/symbolic/singular cases and nondefault algebra stay in mrref.
+  static __attribute__((noinline)) hp_tiny_inverse::Result
+  hpTinyInverse(const matrice &a,matrice &res,GIAC_CONTEXT){
+    using namespace hp_tiny_inverse;
+    const auto n=a.size();
+    if (n<2 || n>order_limit || !contextptr || contextptr->previous ||
+        contextptr->globalcontextptr!=contextptr || calc_mode(contextptr) ||
+        xcas_mode(contextptr) || python_compat(contextptr) ||
+        step_infolevel(contextptr) || debug_infolevel ||
+        complex_mode(contextptr) || complex_variables(contextptr) ||
+        (integer_format(contextptr) && integer_format(contextptr)!=10) ||
+        autosimplify(contextptr)!="regroup") return Fallback;
+    const auto stop=[]() { return ctrl_c || interrupted; };
+    Matrix raw,nums;
+    for (unsigned i=0;i<n;++i) {
+      if (stop()) return Stopped;
+      if (a[i].type!=_VECT || a[i].subtype || a[i]._VECTptr->size()!=n)
+        return Fallback;
+      const auto &row=*a[i]._VECTptr;
+      for (unsigned j=0;j<n;++j) {
+        const auto &g=row[j];
+        if (g.type!=_INT_ || g.subtype || g.val<-coefficient_limit ||
+            g.val>coefficient_limit) return Fallback;
+        raw[i][j]=g.val;
+      }
+    }
+    int32_t den=0;
+    const Result solved=hp_tiny_inverse::solve(raw,n,nums,den,stop);
+    if (solved!=Done) return solved;
+    matrice result;
+    result.reserve(n);
+    for (unsigned i=0;i<n;++i) {
+      if (stop()) return Stopped;
+      vecteur row;
+      row.reserve(n);
+      for (unsigned j=0;j<n;++j) {
+        const int p=den<0 ? -nums[i][j] : nums[i][j];
+        const int q=den<0 ? -den : den;
+        const int g=gcdint(p<0 ? -p : p,q);
+        if (q==g) row.push_back(gen(p/g));
+        else row.push_back(gen(fraction(gen(p/g),gen(q/g))));
+      }
+      result.push_back(gen(row));
+    }
+    if (stop()) return Stopped;
+    res.swap(result);
+    return Done;
+  }
+#endif
+
   bool minv(const matrice & a,matrice & res,bool convert_internal,int algorithm,GIAC_CONTEXT){
 #ifdef HAVE_LIBLAPACK
     if (is_squarematrix(a) && is_fully_numeric(a) && int(a.size())>=CALL_LAPACK){
@@ -12106,6 +12316,15 @@ namespace giac {
       zlapack2matrice(A,N,N,res);
       delete [] A; 
       return true;
+    }
+#endif
+#ifdef HP39
+    if (convert_internal && algorithm==1) {
+      const hp_tiny_inverse::Result quick=hpTinyInverse(a,res,contextptr);
+      if (quick!=hp_tiny_inverse::Fallback) return quick==hp_tiny_inverse::Done;
+#if defined(__GNUC__)
+      if (hp39_matrix_words::inverse(a,res,contextptr)) return true;
+#endif
     }
 #endif
     if (debug_infolevel)
@@ -12250,6 +12469,10 @@ namespace giac {
   gen mdet(const matrice & a,GIAC_CONTEXT){
     if (!is_squarematrix(a))
       return gendimerr(contextptr);
+#if defined(HP39) && defined(__GNUC__)
+    gen word;
+    if (hp39_matrix_words::determinant(a,word,contextptr)) return word;
+#endif
     vecteur pivots;
     matrice res;
     gen determinant;
@@ -12274,6 +12497,12 @@ namespace giac {
       return det_minor(a,convert_internal,contextptr);
     if (!is_squarematrix(a))
       *logptr(contextptr) << gettext("Warning: non-square matrix!") << '\n';
+#if defined(HP39) && defined(__GNUC__)
+    else if (convert_internal && algorithm==RREF_GUESS && last_col==-1) {
+      gen word;
+      if (hp39_matrix_words::determinant(a,word,contextptr)) return word;
+    }
+#endif
     vecteur pivots;
     matrice res;
     gen determinant;
@@ -14362,6 +14591,24 @@ namespace giac {
       return symb_horner(res,g);
     }
     int m=int(a.size());
+#if defined(HP39) && defined(__GNUC__)
+    // Keep Giac's existing interpolation nodes, orientation and final
+    // spelling. The fast certificate is det(tI-A), but this particular
+    // fallback interpolates det(A-tI), which differs on odd orders.
+    vecteur coefficients;
+    if (g.type==_IDNT && hp39_matrix_words::characteristic(a,coefficients,contextptr)) {
+      vecteur points,values;
+      points.reserve(m+1);values.reserve(m+1);
+      for (int j=0;j<=m;++j) {
+        if (ctrl_c || interrupted || kbd_interrupted) return undef;
+        gen at=j+m/2;
+        gen z=horner(coefficients,at,contextptr);
+        points.push_back(at);
+        values.push_back((m&1) ? -z : z);
+      }
+      return _lagrange(makevecteur(points,values,g),contextptr);
+    }
+#endif
     vecteur v1,v2,I(midn(m));
     int shift=-m/2;
     for (int j=0;j<=m;++j){
@@ -14431,7 +14678,13 @@ namespace giac {
       }
     }
     if (is_integer_matrice(M)){
+#if defined(HP39) && defined(__GNUC__)
+      vecteur res;
+      if (!hp39_matrix_words::characteristic(M,res,contextptr))
+        res=mpcar_hessenberg(M,0,contextptr);
+#else
       vecteur res=mpcar_hessenberg(M,0,contextptr);
+#endif
       if (is_undef(b))
 	return gen(res,_POLY1__VECT);
       return symb_horner(res,b);	

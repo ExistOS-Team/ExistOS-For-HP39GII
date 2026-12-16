@@ -37,6 +37,49 @@ static const char rem_105[105] = {
  1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1
 };
 
+#if defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+extern int hp39_sqrt_integer (const mp_int *, mp_int *, int *);
+
+/* q=-(r+digit)/m mod 2^28. With odd m and negative inverse precomputed
+ * modulo 2^28, each update multiplies the accumulated residue by 2^-28.
+ * This is a unit square, so quadratic residuosity is unchanged. r<=m,
+ * m<=955049953: the addition fits 31 bits and the product fits 58. */
+static unsigned hp39_square_class (const mp_int *a, unsigned m, unsigned inv)
+{
+  unsigned r = 0;
+  int i;
+  for (i = 0; i < a->used; ++i) {
+    unsigned z = r + a->dp[i], q = (z * inv) & MP_MASK;
+    r = (unsigned) (((mp_word)q * m + z) >> 28);
+  }
+  return r == m ? 0 : r;
+}
+
+/* Cheap reject only. Zero keeps LibTomMath 0.39's mp_is_square convention. */
+int hp39_square_candidate (const mp_int *arg)
+{
+  unsigned r;
+  if (!arg->used || arg->sign == MP_NEG || rem_128[arg->dp[0]&127u]) return 0;
+  if (rem_105[hp39_square_class (arg,105u,117600295u)]) return 0;
+  r = hp39_square_class (arg,955049953u,45507551u);
+  return !(((1u << (r%11)) & 0x5c4u) ||
+           ((1u << (r%13)) & 0x9e4u) ||
+           ((1u << (r%17)) & 0x5ce8u) ||
+           ((1u << (r%19)) & 0x4f50cu) ||
+           ((1u << (r%23)) & 0x7acca0u) ||
+           ((1u << (r%29)) & 0xc2edd0cu) ||
+           ((1u << (r%31)) & 0x6de2b848u));
+}
+
+int mp_is_square (mp_int *arg, int *ret)
+{
+  *ret = MP_NO;
+  if (!arg->dp) return MP_MEM;
+  if (arg->sign == MP_NEG) return MP_VAL;
+  if (!hp39_square_candidate (arg)) return MP_OKAY;
+  return hp39_sqrt_integer (arg,NULL,ret);
+}
+#else
 /* Store non-zero to ret if arg is square, and zero if not */
 int mp_is_square(mp_int *arg,int *ret) 
 {
@@ -102,6 +145,7 @@ int mp_is_square(mp_int *arg,int *ret)
 ERR:mp_clear(&t);
   return res;
 }
+#endif
 #endif
 
 /* $Source: /cvs/libtom/libtommath/bn_mp_is_square.c,v $ */

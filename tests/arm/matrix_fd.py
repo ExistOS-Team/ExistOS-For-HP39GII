@@ -50,8 +50,17 @@ def engine(path):
         m = matrix(0, 5, 5, '2')
         k, p, alt = calc(c, m, dec)
         assert k == 0 and (alt if dec else p) == m and '.5' in (p if dec else alt)
-        for expr in ('[1/3,i]', '[[1/2],[1,2]]', matrix(0, 9, 1), matrix(0, 1, 9),
-                     '[[i,1/2]]', '[[inf,nan,1/2]]', '[[x,1/2]]', '[[[2],1/2]]',
+        # Numeric vector trees need not be rectangular. A tagged matrix
+        # still must be rectangular; no flattening or dropped cells.
+        for expr, view, primary in [
+                ('[[1/2],[1,2]]', '[[0.5],[1,2]]', '[[.5],[1,2]]'),
+                ('[[[2],1/2]]', '[[[2],0.5]]', '[[[2],.5]]'),
+                ('list[[1/2,1/3]]', 'list[[0.5,0.333333333333]]', 'list[[.5,.333333333]]')]:
+            expected = (0, primary, expr) if dec else (0, expr, view)
+            assert calc(c, expr, dec) == expected, (expr, dec)
+        for expr in ('[1/3,i]', 'matrix[[1/2],[1,2]]', matrix(0, 9, 1), matrix(0, 1, 9),
+                     '[[i,1/2]]', '[[inf,nan,1/2]]', '[[x,1/2]]', 'matrix[[[2],1/2]]',
+                     '[[[[[1/2]]]]]', '[[[x],1/2]]',
                      '[[1,2],[3,4]]', '[[0.75]]'):
             k, p, alt = calc(c, expr, dec)
             assert k == 0 and p and not alt, (expr, dec, k, p, alt)
@@ -94,7 +103,7 @@ def keys(path):
         v = FatFs()
         r, m, _ = session(path, prefix+MAT+'F3 3 TIMES SH ENTER ENTER . .', v)
         assert r == [(X, dec), (b'3*ans', dec)] and m == changes
-        assert v.files[H] == snapshot(1, entry + (b'A\t3*ans\t[[1.,0.0],[6,1.5]]\n'
+        assert v.files[H] == snapshot(1, entry + (b'A\t3*ans\t[[1,0.0],[6,1.5]]\n'
                                                    if dec else b'E\t3*ans\t[[1,0],[6,3/2]]\n'))
         v = FatFs()
         r, m, _ = session(path, prefix+MAT+'F3 UP F2 ENTER . .', v)

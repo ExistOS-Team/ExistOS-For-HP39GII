@@ -256,18 +256,19 @@ def check(path):
     screens.extend((shaded, traced))
     # A canceled resample returns to the prior trace without moving its cursor.
     v.tick('F4 ON')
-    assert v.tick('RIGHT LEFT') == traced
+    assert v.rows == 30 and v.tick('RIGHT LEFT') == traced
     assert v.tick('F6 F3') == first
     first_rows = v.rows
     v.tick('F1 X X2 PLUS F2 X2 ENTER')
     paraboloid = v.settle(24)
     assert first != paraboloid and v.rows == first_rows+25
     screens.append(paraboloid)
-    # Range resampling can be interrupted. The old mesh stays usable.
+    # At fixed fake time, a slice samples five rows. Two slices,
+    # then ON: the previous 25-row mesh is still usable.
     v.tick('F4 . ON')
-    assert v.rows == first_rows+27 and v.tick('BS') == paraboloid
+    assert v.rows == first_rows+35 and v.tick('BS') == paraboloid
     invalid = v.tick('F1 X PLUS ENTER')
-    assert v.rows == first_rows+27 and v.tick('F6') == paraboloid
+    assert v.rows == first_rows+35 and v.tick('F6') == paraboloid
     v.tick('F1 1 SLASH 0 ENTER')
     empty = v.settle(24)
     assert empty != invalid and v.tick('F6') == paraboloid
@@ -295,6 +296,15 @@ def check(path):
     w = Surface(path)
     w.tick('ON')  # No prior surface yet. Cancel to editor; exit safely.
     assert w.rows == 0
+    used = max(used, w.finish())
+    # A held ON caps one scheduling slice at a single row even when
+    # the test clock is fixed. Its FIFO event then cancels that mesh.
+    w = Surface(path)
+    w.held = KEYS['ON']
+    w.tick()
+    assert w.rows == 1
+    w.tick('ON')
+    assert w.rows == 1
     used = max(used, w.finish())
     w = Surface(path, no_memory=True)
     assert w.exited and w.request and not w.allocations and not w.freed

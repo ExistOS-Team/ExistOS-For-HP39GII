@@ -865,6 +865,35 @@ namespace giac {
     return pow(plus_one+pow(symb_tan(a._SYMBptr->feuille),plus_two,contextptr),-i,contextptr);
   }
 
+#ifdef HP39
+  // Im/Re of (1+i*t)^n, t=tan(arg). Emit descending powers with
+  // positive leading terms, like recursive_normal; even n has a
+  // minus sign OUTSIDE the quotient. This matters to op(Ans).
+  static gen hp_tan_multiple(int n,const gen &arg,GIAC_CONTEXT){
+    const bool negative=n<0;
+    if (negative) n=-n; // caller bounds |n| before negation
+    const gen t=symb_tan(arg);
+    gen num=0,den=0;
+    longlong coefficient=1;
+    for (int k=n;;--k) {
+      if (ctrl_c || interrupted || kbd_interrupted) return undef;
+      gen &sum=(k&1)?num:den;
+      gen term=gen(coefficient)*pow(t,k);
+      if ((n-k)&2) sum=sum-term;
+      else sum=sum+term;
+      if (!k) break;
+      // C(n,k-1)=C(n,k)*k/(n-k+1). Cancel the small factors
+      // first; the remaining denominator divides coefficient exactly.
+      // All C(n,k) <= C(63,31) < 2^63, but C(n,k)*k need not fit.
+      int a=k,b=n-k+1;
+      while (b) { int r=a%b; a=b; b=r; }
+      coefficient=coefficient/((n-k+1)/a)*(k/a);
+    }
+    gen q=rdiv(num,den,contextptr);
+    return negative==bool(n&1) ? -q : q;
+  }
+#endif
+
   static gen tan_expand(const gen & e,GIAC_CONTEXT){
     if (e.type!=_SYMB)
       return tan(e,contextptr);
@@ -893,6 +922,15 @@ namespace giac {
       return -tan_expand(e._SYMBptr->feuille,contextptr);
     gen coeff,arg;
     split(e,coeff,arg,contextptr);
+#ifdef HP39
+    // Composite arguments may require recursive normalization; leave
+    // them, special constants, quoted forms and non-integers to Giac.
+    if (coeff.type==_INT_ && !coeff.subtype && coeff.val>=-63 && coeff.val<=63 &&
+        (coeff.val<=-2 || coeff.val>=2) && arg.type==_IDNT && !arg.subtype &&
+        arg!=cst_pi && !e._SYMBptr->sommet.quoted() &&
+        !debug_infolevel && !step_infolevel(contextptr))
+      return hp_tan_multiple(coeff.val,arg,contextptr);
+#endif
     if (!is_one(coeff) && coeff.type==_INT_ && coeff.val<max_texpand_expansion_order){
       gen g=rdiv(symhorner(tchebycheff(coeff.val,false),cos(arg,contextptr))*sin(arg,contextptr),symhorner(tchebycheff(coeff.val,true),cos(arg,contextptr)),contextptr);
       vector<const unary_function_ptr *> v;

@@ -53,7 +53,9 @@ int mp_div_d (mp_int * a, mp_digit b, mp_int * c, mp_digit * d)
   }
 
   /* power of two ? */
-  if (s_is_power_of_two(b, &ix) == 1) {
+  /* 1.3: most divisors are not powers of two. Keep 0.39's original
+   * digit-width check for callers passing the full mp_digit value. */
+  if ((b & (b - 1u)) == 0 && s_is_power_of_two(b, &ix) == 1) {
      if (d != NULL) {
         *d = a->dp[0] & ((((mp_digit)1)<<ix) - 1);
      }

@@ -48,8 +48,9 @@ def probe(path, keys):
     return meter.ticks
 
 
+# Real multi-curve fixture: confirm the starter sin(x) in f1 before saving f2.
 def scroll(path, cols, baseline):
-    init = ('SYMB DOWN X X2 ENTER . . ' if cols == 2 else '') + 'NUM . .'
+    init = ('SYMB ENTER ENTER DOWN X X2 ENTER . . ' if cols == 2 else '') + 'NUM . .'
     move = ' DOWN'*8+' UP'*16+' DOWN'*8
     frames = probe(path, init+move+' F2 F1 VIEWS F6')
     n = len(init.split())
@@ -71,7 +72,7 @@ def scroll(path, cols, baseline):
 
 
 def editor(path, baseline):
-    init = ('SYMB DOWN X X2 ENTER . DOWN 1 SLASH X ENTER . DOWN SIN X TIMES 2 ENTER . '
+    init = ('SYMB ENTER ENTER DOWN X X2 ENTER . DOWN 1 SLASH X ENTER . DOWN SIN X TIMES 2 ENTER . '
             'PLOT . . 4 MATH 6 ')
     edits = 'NEG 0 DOT 1 ENTER'
     rest = '' if baseline else ' NUM DOWN UP 3 DOWN ENTER NUM 1 DOWN F6 NUM F3 4 F1 F2'

@@ -1,8 +1,222 @@
 # ExistOS for HP 39gII — 项目交接文档 (`refactor/hardening`)
 
+<a id="v35-candidate-20261216"></a>
+## 2026-12-16 · `v3.5` 五阶段全量合入与终验交接（`hw-test-20261216-final`）
+
+- [发布与哈希](RELEASE_CANDIDATE.md#v35-candidate-20261216) · [Phase 5 终验台账](tests/arm/PHASE5.md) · [真机验收清单](DEVICE_VALIDATION.md#v35-candidate-20261216) · [性能台账](PERFORMANCE_RESULTS.md#v35-candidate-20261216) · 本地交付包 `hw-test-20261216-final/`。
+- **已合入 `refactor/hardening` 工作树（`gcc10` 主推 `d-wide-1a` + `system-gcc10` 已真机烧录验证通过，过时中间构建缓存已清理）**：
+  - **Phase 1A（系统/Loader 底层加速，默认 `OFF`）**：`HP39_MMU_LINES`（`OSLoader/VmMgr/mmu.c` 32 行 4 路展开）、`HP39_FTL_META`（`OSLoader/HAL/{FTL_up.c,mtd_up.{c,h}}` 7 项 132 B 只读元数据 FIFO，驻留 `0x75bec` 占 956 B，距堆 `0x76000` 余 88 B；`WIDE` 第二条带移至未缓存 `0x1cb00`）、`HP39_TEXT6`（`System/graphics/UICore.h` 4bpp 6px 透明文本寄存器合并；按 Phase 5 消融结论仅 GCC 10 启用，GCC 14 保持 `OFF`）。
+  - **Phase 1B（CAS 核心加速）**：`Libs/src/khicas/{lin.cc,solve.cc,vecteur.cc,intg.cc,hp39_matrix_words.h,hp39_root_scale.h,hp39_scalar_sample.h}`——精确二项式 `tan_expand`（$2..63$）与极点剔除 `solve(tan(m*x)*tan(n*x)=±1,x)`（`tan(x)*tan(5*x)=1` 降 141× 指令与读页）、2–8 阶整数/分数矩阵 Faddeev–LeVerrier、极小尺度去因 `fsolve`、5 处无步骤显示日志裁剪；试验未过门槛的 `C9`/`B17` 已止损弃用。
+  - **Phase 2（数据流与 t 检验）**：`NUM` 表格 `SHIFT+F1..F5` 取数、列表/矩阵空槽 `SHIFT+F1`/`SHIFT+)` 粘贴与 `SHIFT+F2` `Last` 导入、统计与拟合 `SHIFT+F1..F5` 导出、列表统计 `SHIFT+F5` 单样本 t 检验、Study Lab `SHIFT+F3/F4/F5` 剪贴板/`Last` 互通。
+  - **Phase 3 & 终验视觉精修（49 键统一 + 16 级灰度 UI）**：共享 `UI_SoftBar`（`UICore.h`，6×12 居中、编译期 6 字符上限）、`CalcApp.cpp` 消费 `UIForceRefresh` 修复 17/17 休眠恢复空屏、桌面 `0 Keys` 与单发 `SHIFT`、Lab 局刷（−76.8% 像素）、2D 无歧义 `span` 坐标标、概率图端点与 `0` 刻度，以及 **`UICore.cpp` 桌面右侧 4 磁贴升级为加大图标（`20×14` 文件夹/终端/滑块、`15×15` 双色灰度对称 Python 双蛇徽标）+ 与底栏一致的 `font=8` 标签（`2 Python`）**（9 窗口总览见 `Image/showcase_v35.png`）。
+  - **Phase 4–5（红队审计 + VROM 重训）**：修复 `intg.cc`/`intgab.cc` 有限/整轴对称奇点定积分误报 `0` 与 `int(sin(x)/(1+x^4),x,-1,1)` 精确返回 `0`；修复 `POPUP_CATALOG` `F5 Insert` 高亮与桌面 `KEY_0` `clearDesktopModifiers()`；适配 `A4` 借槽测试入口（`tests/arm/a4_test.py`）；用 78 场景重新训练纯 `.text` `Script/vrom-gcc{10,14}.ld`（`1,695`/`1,673` 选择器，移除临时 `__hp39_text_slot`），静态 RAM 零增长。
+- **已知保留边界**：`int(sin(x)^2/(1+x^2),x,-1,1)` 仍保留上游 `ck_int_numerically` 双值诊断；GCC 10/14 静态 `.data/.bss/heap` 与 `mp_div` 1 KiB 对齐及 `EXISTOS_ENABLE_USB_CHARGING=OFF` 均已二次核验通过。
+
+<a id="hw-merged-20261216"></a>
+## 2026-12-16 · 主线合入与真机验收同步（`hw-test-20261216`）
+
+- [发布与哈希](RELEASE_CANDIDATE.md#hw-merged-20261216) · [实机验收记录](DEVICE_VALIDATION.md#hw-merged-20261216) · [性能台账](PERFORMANCE_RESULTS.md#hw-merged-20261216) · 本地交付包 `hw-test-20261216/`。
+- **已合入 `refactor/hardening` 主线源码树**：
+  - **OSLoader**：保留默认保守开关 `OFF`，内置经实机验证的 `d-wide` 管线选项（`HP39_VROM_ARM_COPY=ON`、`HP39_VROM_BORROW_KIB=64`、`HP39_ZRAM_CLEAN_RETRY=ON`、`HP39_PAGER_DIAGNOSTICS=ON`、`HP39_VROM_PTE=SHADOW`、`HP39_ZRAM_BURST=ALL`、`HP39_LCD_STRIPS=WIDE`，详见 [LOADER_STAGE_NOTES.md](LOADER_STAGE_NOTES.md)）。
+  - **System / UI / Apps**：`System/applications/user/workbench/`（Study Lab、2D 参数/极坐标曲线、`PLOT 7/8` 框选与阴影、命令向导 `Guide`）、`HomeDeck.h`（6 格主区 + 6 浅灰底部胶囊）、`FileSpot.h`（Files 前缀过滤）、`PythonLens.h` + `HP39_SCRIPT_CORE`、`SurfaceApp` 13×13 长按 Orbit 预览、全系统统一原生 `font=12` 软键栏与动态 `SHIFT` 软键层（`softbarHasShift()` + 顶栏净化 `SH` + 局部重绘快路径保持）、以及 `CalcApp.cpp::editorCopyRange()` 解除词元/括号/引号限制（支持 `Shift+(` 与 `Shift+F3` 复制任意子串，`editorWrap()` 仍保持语法校验）。
+  - **CAS 引擎**：合入 `T78P13`（含 `T78R6` + `B13`）、`C3R`、`A4`（零静态 RAM 有界借槽）、`B15`（振荡符号积分）与 `D2`（含 `D1` 反向积分与采样计划），涉及 `Libs/src/khicas/hp39_*.h` 与 `Libs/src/libtommath-0.39/hp39_digit_lease.h`。
+  - **布局与工具**：默认开启 `HP39_PROFILE_VROM=ON`（`Script/vrom-gcc{10,14}.ld`）与 `HP39_SCRIPT_CORE=ON`（`Script/python-core-gcc{10,14}.ld`）；新增 `tools/study_order.py`（78 场景 `tail` 训练器）、`tools/vrom_balanced.py` 与 `tools/python_first.py`。
+- **不变量与已知后续热点**：
+  - 静态 RAM 零增长：GCC 10 `.data = 1,832 B / .bss = 63,960 B / __HEAP_START = 0x02016fb0`，GCC 14 `.data = 1,552 B / .bss = 64,152 B / __HEAP_START = 0x02017050`，`CalcState = 27,160 B`，`mp_div` 严格 1 KiB 对齐，`EXISTOS_ENABLE_USB_CHARGING=OFF`。
+  - 下阶段（Phase 1B）头号 CAS 热点：`solve(tan(x)*tan(5*x)=1, x)` 在 `Libs/src/khicas/lin.cc::tan_expand()` 走切比雪夫 + 双次 `subst`/`recursive_normal`（ARM926 实测 61,146 次 2 KiB 读页），待改为精确二项式展开。
+
+<a id="hw-merged-20261215"></a>
+## 2026-12-15 · 真机验收同步（`hw-test-20261215`）
+
+- [发布与哈希](RELEASE_CANDIDATE.md#hw-merged-20261215) · [实机验收记录](DEVICE_VALIDATION.md#hw-merged-20261215) · 本地交付包 `hw-test-20261215/`。
+- 用户已于 2026-12-15 在 HP 39gII 真机上依次实测 **阶段 1（`loaders/arm-copy/gcc10/OSLoader.sb`）** 与 **满血日常版（`loaders/full64/gcc10/OSLoader.sb`，64 KiB ZRAM 尾部借页无诊断开销）** 搭配 `recommended-gcc10/ExistOS.sys`（`WS + LP + E + S6 + H2 + vrom-pair-recount 均衡 VROM + audited sqrt stream`，USB 充电关闭），**均运行无误**。
+- 为避免干扰并行运行中的 `vrom-algebra-join` / `system-profile-switch` / `cas-selective-opt55` 校验任务，主仓 C/C++ 源码树仍保留在 `WS + LP`，历史实机基线 `build/dot-plot-point-verify/` 继续原样保留供随时回退。
+
+<a id="loader-lease"></a>
+## 2026-12-15 · LP：Loader 单独编译、测试和回退
+
+[文件与摘要](RELEASE_CANDIDATE.md#loader-lease) · [实测与负例](PERFORMANCE_RESULTS.md#loader-lease) · [硬件验收](DEVICE_VALIDATION.md#loader-lease)。这些选项与 System 的 `HP39_PROFILE_VROM` **互不启用**，USB 充电保持默认关闭；低电开机、无 5 V PHY 门控、RTC、首 16 KiB 钉住与 modpoly 路径不动。
+
+| CMake 变量 | 默认 | 作用与约束 |
+|---|---|---|
+| HP39_VROM_ARM_COPY | OFF | 六处私有、不重叠、字对齐的 1 KiB 页传送用 ARM LDMIA/STMIA，不改全局 memcpy |
+| HP39_VROM_INDEXED | OFF | 用反向表的空闲值标记 L2，保留原 128 个一级槽和 10 个二级槽 |
+| HP39_VROM_BORROW_KIB | 0 | 仅 0、32 或 64。非零隐含索引，只在重置时借一次，可让位 |
+| HP39_ZRAM_CLEAN_RETRY | OFF | 脏帧申请后备失败才扫一次至多 68 帧，找到已有有效后备的干净帧则改选 |
+| HP39_PAGER_DIAGNOSTICS | OFF | 重置时复制自检与既有状态输出，不在热路径打印 |
+
+借窗复用单一固定 TLSF 池的连续空闲尾载荷，不压缩、分配或承诺给调用方。仅有一个分配点；每次分配前持锁，必须仍容得下借窗、1 KiB 下一次分配、新块头和链指针，否则先撤窗。原十槽和一级映射保留，本轮不再借。增加分配客户、多区、realloc、改页长或并发协议时，先关借用再重新验证。干净帧重试不丢失原脏页，也不使用原地交换试验。
+
+离线工具示例，使用已编译的 ELF 与同目录 rom.bin：
+```sh
+PYTHONPATH=build/arm-sim python3 -B tools/check_loader_profile.py build/loader-lease-candidate/orig10/OSLoader/rom.elf --identical-to build/dot-hardened-opt55/obj10/OSLoader/rom.elf
+PYTHONPATH=build/arm-sim python3 -B tools/check_loader_profile.py build/loader-lease-candidate/full6414/OSLoader/rom.elf --arm-copy --borrow 64 --diagnostics
+```
+
+工具核对装载字节、堆边界、USB/页区对齐、元数据和可见开关；不从符号猜测重试或索引语义。独立 ARM 回放和负例在 `build/loader-lease-candidate/`，不要在封存目录原地重跑构建。
+
+## 2026-12-15 · WS：整数根式与低位适配
+
+- [发布记录](RELEASE_CANDIDATE.md#word-radical-candidate) · [实测与取舍](PERFORMANCE_RESULTS.md#word-radical) · [用法](USER_GUIDE.md#word-radical) · [待测](DEVICE_VALIDATION.md#word-radical)。`build/word-radical-candidate/REPRODUCE.md` 给出父版 DT、独立重建、逐对象核对和回退。
+- `ifactor.cc` 先抽取二次幂，按已有升序素数表提取成对因子。若剩余正奇数小于下一个候选素数的三次方，含重复素因子就只能是整个余数为平方；做一次整根并验平方。`usual.cc` 仅在分母 2、非零普通整数时采用；零值明确初始化符号标记。
+- `prog.cc` 仅对正整数在分数幂化简中做整数幂证明。最先满足的指数若大于等于 3，只可能是奇素数或 4；用 11 个候选覆盖 32 位范围。其他表达式保留旧路径，负数不做正数对数估界。`gmp_replacements.h` 只在 32 位、28 位 limb 下读取两段低位；用无符号幅值处理最小有符号整数，不临时翻转输入符号。
+- 本版未增加写后事务或新全局状态。硬件取消到达较晚时，已写的变量可以保留；必须对照保存内容、重开和 `Ans`，不能仅靠调用次数判定。每版另测 40 条普通写入与 EXACT、DEC 各 14 对 ON。后续大整数或高次根路径必须重新验证，不能套用这批证据。
+
+## 2026-12-15 · DT：桌面、文件首尾、共享绘制与整数结果卡
+
+- 基于 [R15](RELEASE_CANDIDATE.md#ratio-round-candidate)。看 [操作说明](USER_GUIDE.md#desktop-scroll)、[镜像](RELEASE_CANDIDATE.md#desktop-scroll-candidate)、[测量与负例](PERFORMANCE_RESULTS.md#desktop-scroll)、[实机待核](DEVICE_VALIDATION.md#desktop-scroll)。四套结果均为模拟证据。
+- `UICore.cpp`：选中项在同页移动时重绘原行和新行；切页、改变滚动窗口等仍走整页。时钟只刷新实际受影响的区域。目录在 12 字节 ARM 条目原有填充内保存临时索引，稳定合并、原地置换。只保留一份目录名，原始路径按字节比较。预览短读不当成完整文件。
+- `UICore.h`：通过裁剪后，整行移动交给 System 已有的重叠安全 `memmove`。窄而高的条带在 8 像素对齐的行宽、字对齐缓冲区上按掩码填充；首尾落在同一个 32 位字时必须取两个掩码的交集。奇宽及未对齐路径保留。最初 DX 在空行和极短行上变慢，这一版把它们纳入成对回归。
+- `CalcEngine.cpp`：只对完整、受限的 EXACT 算术快路已确认的普通机内整数直接写十进制结果，仍共用最终 ON/Ans 提交点。不新增解析语法，不改变 DEC、变量求值、格式设置或 R15 分数规则。最终检查不回滚先前已经发生的 CAS 副作用。
+- 四个 GCC × 布局组合分别从封存来源重建，逐字对齐独立链接。`build/desktop-scroll-candidate/REPRODUCE.md` 记录旧程序对照、精确输入、重建和整批撤回；`evidence/restart.md` 单列中断和复核，未复用空文件。归档由 `EVIDENCE.sha256` 校验；不要在封存目录原地重跑。
+
+## 2026-12-15 · R15：整数比的显示和后续运算
+
+- 上一版 [VS](RELEASE_CANDIDATE.md#vars-status-candidate)。[操作与边界](USER_GUIDE.md#ratio-round) · [镜像校验](RELEASE_CANDIDATE.md#ratio-round-candidate) · [实测与负例](PERFORMANCE_RESULTS.md#ratio-round)。`build/ratio-round-candidate/` 内 `REPRODUCE.md` 说明独立副本的复验方法，`evidence/integrate.patch` 是本次完整正向差异。勿用 Git HEAD 代替有本地改动的 VS。
+- `CalcRatioDirect.h` 对已求值的整数分子、分母做只读比较，单项最多检查 4,096 位；归一化快区为估计值绝对值约 `[5e−308,1.25e308)`。有限、适用的标量在 1 至 13 位有效数字处检查十进制中点。普通列表、向量、矩阵须先整树检查，最多 64 个叶子、深度 4；结果仍须分配容器。其余输入保留既有 Giac 路径或明确拒绝，不改变硬件精度。
+- `CalcRatioPreview.h` 仅对能区分中点两侧的宽分数给出新预览。`CalcEngine.cpp` 保留中止、结果提交、VARS 和快照边界。EXACT 里的 F3 不写回精确对象。DEC 保留经过打包的机器值，部分中点为匹配显示会选相邻可存值；不能假设后续残差总会变小。用 `23/20` 后接 `20*Ans-23` 复核，不能代换成单条算式。
+- 新测试 `cas_ratio_precision.py`。旧测试 `matrix_fd.py` 只更正一个结果字面量，`cas_wide_ratio.py` 只调整两个 1,320 位边界的预览期望。旧卡和新计算分别断言；不能把前代镜像传给需要更早失败样本的测试。原布局仍为默认，组合布局只作测量。
+
+## 2026-12-15 · VS：普通变量存档提示、读档和列表
+
+- [版本与校验](RELEASE_CANDIDATE.md#vars-status-candidate) · [操作](USER_GUIDE.md#vars-status) · [性能与退化](PERFORMANCE_RESULTS.md#vars-status)。基线 [HE](RELEASE_CANDIDATE.md#cas-series-candidate)，主机与四路 ARM 通过，未刷机。`build/vars-status-candidate/REPRODUCE.md` 记录构建；`build/vars-status-candidate/NEXT_SYSTEM.md` 为接手说明。没有更换 Giac 或修改 Loader。
+- `CalcEngine.cpp` 的 `snapshotValue` 同时服务存档与按需核对。`CalcVarItem` 沿用 73 B，用标志位区分截断名字、单值存不下、还有更多项。只有成功写出且有普通项被略过时，才把状态置为 `Partial`。它不是 `ReadFailed`；不会锁住 Matrix/List 的下一次保存。整次提交失败优先显示原 I/O 提示。
+- 读档只旁路经整串预检的十进制常量、规则网格。别名、指数、前导零、多余标点、超宽项、负浮点零等保留原解析；原网格编辑器的小数校验不变。保留 Giac 词法路径的 32/64 limb 预留和原整数网格的 64 limb；保留原有快照、CRC、轮替和条目上限。不把某个预览能显示等同于能持久化。
+- 只在当前工作树的 `CalcApp.cpp`、`CalcEngine.{cpp,h}`、三份新增回归与八份文档中应用本轮改动。早期 `ready4` 的 F3 提示会盖住超长变量提醒，最终验证使用 `ready5`。后续舍入实验未纳入本轮。
+
+## 2026-12-15 · HE：调和数、精确赋值边界与宽分数预览
+
+- [交付与四路哈希](RELEASE_CANDIDATE.md#cas-series-candidate)；[模拟账本](PERFORMANCE_RESULTS.md#harmonic-division)。从 UIF 合入 H8 和 R5，不覆盖历史查找、UI 裁剪、Loader 或旧实机包。独立 CAS 原理及消融在 `build/cas-selective-opt55/EIGHT.md`，整合复现入口 `build/cas-series-candidate/REPRODUCE.md`。
+- H8 仅接管有界的倒数、一阶/二阶调和数及部分 Ψ 移位。精确分数按素数幂归并，DEC 前缀使用 Q90 和舍入检查。直接 `sum` 仍有域、跨度、作用域、绑定和 ON 规则；不把直接 DEC 调和数的 9,999,999 项上限套给通用列表或其他求和。拒绝前检查整个结果、重组后的列表和切片，保留此前成功写入和可用 Ans；不把保存到内存等同于可持久化。
+- R5 只增加可由两个有理界舍入一致证明的超长 F3 预览；不会把十进制预览写回精确答案。未改通用 DEC 分数链路。已知 `(1234567890125*2^1320+2^1300)/(10^12*2^1320+3)` 的 F3 为 `1.23456789013` 而 DEC 仍为 `1.23456789012`，待独立舍入修正。本版尚无普通变量 96 字节超限提示。
+- 初验有 4 个旧调度断言失败：`dec_sum.py` 要求 35 对照中所有 sum 都走 Giac。两条无极点 5,000 项倒数和已改用前缀；修订后逐条断言旧包走一次 `_sum`、新包仅一次 `hpPackedPrefix(5000,0/1,0)`，状态、主/备答案及其余 33 项保持不变。原失败日志、源码与独立重编结果保存在整合目录 `evidence/pre-prefix-gate`，最终完整重跑 424/424。
+
+## 2026-12-15 · UIF：共享图形层与 Calc 历史搜索
+
+- 仅改 `UICore.h`、`CalcApp.cpp`、`CalcHistory.h` 三个生产文件，基线为 MX。证据与复核：`build/ui-find-candidate/REPRODUCE.md` 及 `build/ui-draw-audit/README.md`。两个独立改动可按任一顺序叠加或逐一回退。四路 CMake ELF 与独立重编五个消费者的链接结果相同，每种布局 200 条 ARM 命令通过。
+- 历史搜索不保存新字段，不加堆。以光标前的草稿字节为模式，在至多 20 个输入上做有界 KMP，前缀表借用 UI 临时缓冲。先聚焦，明确按键再复制。保留不带输入时的 `SHIFT+F3`、未移位 `F3`、浏览/复制与模板纠错；忙时不搜索。
+- 绘制不再在空裁剪区写错一个像素。统一预裁剪条带，只在完整区域完成后刷新；轮廓、圆角、未对齐、奇宽、极端坐标、正反方向均有独立像素校验。额外 151 键活动区间指令约 −24% 至 −25%，GCC14 普通布局在原六条工作流的扇区读取反而约 +11.7%，主要来自历史案例。验机前不改布局默认值，不将模型指令数外推为整机速度。
+- 当前普通变量仍有可序列化长度/数量限制，不属于 Find 的检索范围；保持变量和 M/L 旧快照契约。未刷机、提交或推送。
+
+## 2026-12-15 · MX：整数开方 RR + 显式赋值取消 ST
+
+- 基线 PB。两份补丁可分离；合并只动五个生产文件和五个新 ARM 脚本，完整双编译器 × 默认/热四套 ELF、SYS 与独立复链逐字相同。每种布局 196 条 ARM 命令全过。详情见 `build/cas-root-candidate/REPRODUCE.md`。
+- 28 位 limb 的 LTM 用半位基数逐位取根，保留可判平方性的余数。Giac 对已筛选的精确整数只取一次根。分配失败不会把零当成结果；一般符号化简规则不变。
+- `symbolic.cc` 只在受跟踪的用户求值路径、显式写入之前拦截已收到的 ON，不阻止 Giac 的内部恢复；这不是所有写入的事务或撤销功能。重开、别名、矩阵、短写、打开失败均做模拟对照。
+- [实机清单](DEVICE_VALIDATION.md#integer-roots) · [版本](RELEASE_CANDIDATE.md#cas-root-candidate)。无 loader 修改、刷机、提交或推送。
+
+## 2026-12-15 · PB：整数幂与位运算
+
+- 在 MG 上改五个生产文件，含新 `hp_integer_power.h`；三个新增 ARM 测试、两个更新。四份完整 CMake ELF 均与独立组合复链逐字相同。不能用本轮模拟替代实机验收。
+- 超大整数幂不借浮点估算或截短指数；先用位长上下界筛选，临界值再精确乘。按 28 位 limb 分列累加，仅热乘法采用 ARM 指令，计算途中检查中止。旧大幂耗尽堆的反例只在隔离模拟中验证。`bitand/bitor/bitxor` 在中途分配失败时拒绝，不误存零。
+- `comb(2^80,6)` 现在先申请幂结果，再申请组合数结果。初测按大小注入，实际命中上游的幂；现把两个注入位置明确分开，不放宽任一错误断言。旧 MG 的 26 个组合数注入仍通过，PB 多 4 个幂注入。详见 `build/cas-power-bit-candidate/REPRODUCE.md`。
+- 当前保护不是全局事务。其他运算的取消、开平方与普通 C++ 内存耗尽需各自验证。本轮无 loader 改动、刷机、提交或推送。[清单](DEVICE_VALIDATION.md#integer-powers) · [版本](RELEASE_CANDIDATE.md#cas-power-bit-candidate)
+
+## 2026-12-15 · MG 大整数与变量保护
+
+- 从 MC 叠加六个生产文件和四个 ARM 回归。首次实机前请先备份，按[用例](DEVICE_VALIDATION.md#integer-safety)验证。不要在实机重放旧版错误或注入缺内存。
+- `hamdist` 不再借写第二个大整数。原先一个读操作就可能改掉 `b` 和别名；可在再次保存时落盘。现按现有符号约定只读计数，列表语义不变。GCD 在私有空间计算后再交付，沿用 MC 的拒绝与保存机制。
+- `build/cas-integer-candidate/REPRODUCE.md` 给出日志、基线区别和重放。旧版 D6 才有分式失败时改写已存变量的历史见证；MC 已解决该分式的存储问题，但直接 GCD 仍可能误存零。保留首次基线选错的失败日志，改的是见证对象，不是候选断言。
+- 不是全局内存耗尽保证；位运算临时分配、超长幂和取平方根是另外的排查项。无刷机、提交或推送。分支包见[版本表](RELEASE_CANDIDATE.md#cas-integer-candidate)。
+
+## 2026-12-15 · MC 变量持久化（未刷机）
+
+- 当前线 `build/cas-binding-candidate/` 在 WP 上仅改 CalcEngine、三处 Giac 求值/写表路径、请求作用域及 `tests/arm/cas_stores.py`。板上已确认的回退仍是 `dot-plot-point-verify`。变更、前镜像、源清单、两种布局的映像与日志见候选目录的 `REPRODUCE.md`。
+- 复现：重新打开含 `a=3`、`b=[1,2,3]` 的快照，只做 `a+=4` 或 `b[0]++`，正常退出再开。旧版屏幕正确但读回旧值；用直接赋值初始化后不重开会因已有脏标志掩盖问题。MC 读回 7 或 [2,2,3]。
+- 用当前请求记录已完成的写入，去掉四次搜索输入字符串。作用域内只记实际全局写入或共享容器可能写入；不把整条表达式当成事务，不改变保存格式。`build/cas-store-audit/` 的 v1/v2 漏掉索引删除，勿用。`build/string-cost-audit/` 未发现值得冒越界风险改写的通用字符串热点。
+- 本轮没有合入其他候选。后续应单测 `hamdist` 的大整数输入与别名，以及分配失败是否污染上层；不要将一个特定算术拒绝门描述成全机 OOM 防护。[版本](RELEASE_CANDIDATE.md#cas-binding-candidate) · [实机清单](DEVICE_VALIDATION.md#saved-bindings) · [测量](PERFORMANCE_RESULTS.md#saved-bindings)。
+
+## 2026-12-15 · 精确短输入与默认化简（未刷机）
+
+- 以 `build/cas-special-candidate` 为准，`build/cas-input-candidate` 只取 `build/cas-branch-lab` 的 `wrap1` 与 `p5` 两个增量。前者复用静态保留字，仍更新解析器临时值；后者只接完整、已核准的 EXACT 整数、分数和整数数组。退出条件见 `CalcArithmetic.h`，不要删除分母、语法、设置门。特别是直接构造负分母可能改写显示。
+- 宿主入口 `tests/run.sh`；真实 worker 对照 `tests/arm/cas_arithmetic.py`；复现见 `build/cas-input-candidate/REPRODUCE.md`。`input-validation.py` 核验 4 套各 192 题、1,078 组算术与 434 组列表差分、11 组各五轮内存压力。`evidence/audit/report.json` SHA-256 `e16953c16f5c8b84d7ce141916d085ffe26db485738cd83a7ca2dab8ad0c20f7`。
+- 字符串测量发现独立的退出保存问题：载入 `a=3` 后，`a++` 在当前计算页显示 4，变量仍可能没写入快照。`a+=300!` 报错后也要查变量本身，不只看 Ans。按实际写入和失败保护另测；不要在短输入分支按文本追加运算符。Beta 区间概率也另行处理。
+- [性能与局部退化](PERFORMANCE_RESULTS.md#exact-input)；[固件标识与对应回退](RELEASE_CANDIDATE.md#cas-input-candidate)。
+
+## 2026-12-15 · 特殊函数与概率分布交接（未刷机）
+
+当前 [cas-special-candidate](RELEASE_CANDIDATE.md#cas-special-candidate) 在切线版上接入最终 D6 整包。仅内部数学恒等式的三角相位跟随当前角制换算，不切全局角制；`Gamma`、`Beta` 复用有界整数组合核。`hp_beta_numeric.h` 处理密度、正则化 CDF 和有界反解；使用有保护的区间更新，不再推进随机数序列。`ar-special` 中间版有分位数回归，勿叠加或单独安装。
+
+- 参考 `tests/arm/cas_{special,beta_distribution,beta_repeat}.py`、`build/cas-special-candidate/spot.py` 和同目录 `REPRODUCE.md`。[操作例题](USER_GUIDE.md#special-functions)已列 DEG/RAD、错误类型和 ON 取消；[实测边界](PERFORMANCE_RESULTS.md#special-functions)含跨版本反例、随机序列与独立精度检查。
+- 后续优先处理双界 CDF 的上尾相消。当前 `betad_cdf(2.,3.,1.-1./2^20,1.)` 仍会输出 0；不应只判断分布形参。未合并其他调和数、大分数预览、OSLoader 或解析实验。
+
+## 2026-12-15 · 切线复制交接（模拟验证，未刷机）
+
+当前 [trace-tangent-candidate](RELEASE_CANDIDATE.md#trace-tangent-candidate) 保留前一版圆弧积分与显示行为。`CalcPlotSlope.h` 中较严格的双侧稳定性门只用于实时追踪和复制。旧 `MATH → 5` 仍是单次测量，Giac 曲线不可复制切线。复制重新读取当前槽和坐标，不把十字附近的插值当成采样。`F3` 在该弹窗是 `Line`，离开弹窗后仍按当前软键解释。
+
+- `tests/arm/trace_tangent.py`：手动输入、复制、显式粘贴、重画、原式/剪贴板保留等。实际画面示例在 `build/trace-tangent-lab/evidence/*-a3.png`，均由模拟屏幕读回。复核指令与回退见 `build/trace-tangent-candidate/REPRODUCE.md`。
+- `build/python-phase-audit`：只链接不改代码的两版对照，不能依赖单一地址固定获益。`build/vrom-elastic-audit`：独立加载器压力研究，尚未达到硬件放行条件，两者均不在本包。不要把加载器实验和 System 一起刷入。
+- 下一风险：切线清晰度和表达式长度在真机键盘复核；另行评估特殊函数和解析器，不以接近单点的 10 倍替代整机数据。
+
+## 2026-12-15 · cas-arc-candidate（原 loader，ARM 仿真，未刷机）
+
+工程目录 `build/cas-arc-candidate`。上一轮为 `grid-decimal-candidate`（U）。[固件与配对](RELEASE_CANDIDATE.md#cas-arc-candidate) · [按键](USER_GUIDE.md#arc-preview) · [成本](PERFORMANCE_RESULTS.md#arc-preview)。
+
+- U 原始链接输入重现两编译器、两布局的原 ELF，换 `intg.cc` 仅测数学。完整版另加 `intg.h` 和 CalcEngine 求值后的一次局部预览，针对直接实积分、无活动变量、精确端点等保护条件，只在可证明时使用。不是求值任意 `asin` 的全局白名单。旧 DEG 双解已在 U 上重现；EXACT 非实拒绝时保留原 Ans。
+- 四路各 24 个三方配对，数学版和完整版主答案一致；额外五个可切换，十组真实按键配置、三处数学取消和预览中取消都通过。源验证和回退见 `build/cas-arc-candidate/REPRODUCE.md`。合并补丁与两步增量均与 U 精确比对。
+- 剩余边界：角制改变时对未求值的反三角子式重算会变；提示重算输入。特殊函数路径如 DEG 的 `Beta(1/2,1/2)` 仍需单独核查。极窄区间精确符号变形成本增加，不能引用数值通道耗时代表精确路径。不要用实验性 loader 替代已配套的引导器。
+
+## 2026-12-15 · 数据恢复、精确整数与按键重试
+
+[grid-decimal-candidate](RELEASE_CANDIDATE.md#grid-decimal-candidate) 的生产变动只在 `CalcEngine.cpp`、`CalcGrid.h` 和 `CalcApp.cpp`。完整预检普通十进制整数后按行预分配，十位以上用三个 28 位数位直接构造，不通过 float。不要据此收缩通用大整数的初始容量。槽位、普通变量、文件格式和回滚策略不变。新增 `tests/arm/grid_codec.py` 核对 540 格、长度、进制、混合公式、重开、分配失败、ON 和按键重试；`build/grid-decimal-candidate/REPRODUCE.md` 提供整体验证方式。开发试验 `build/grid-storage-lab` 与交付版不同，不合入 r7 或更早试作。
+
+[证据及局限](PERFORMANCE_RESULTS.md#grid-memory)：大样本中瓶颈来自数值构造、格式化和内存抖动的叠加，并非 NAND 实测。小整数路径并非全都更快；不要动默认加载器。主树仍未处理圆弧定积分在 DEG 下的旧错，不能借此推断数学分支已全部修复。回退时按检查清单使用相配套的产物。
+
+## 2026-12-15 · 直接有限点商极限与 RAM 存档压力
+
+[cas-removable-candidate](RELEASE_CANDIDATE.md#cas-removable-candidate) 在 `CalcEngine.cpp` 的直接请求分派处调用 `CalcLimit.h`。对局部解析式保留有限阶整数导数；分母首个非零导数的阶数足够时即停。一次坐标缩放仍不能精确表示就回退；不允许跨零点把绝对值当作正支，也不为 DEG 强开圆函数。保持与 `CalcPolynomial.h` 的精确分数构造、默认 ε 和取消语义一致。验证见 `tests/arm/cas_limit.py`、`build/cas-removable-candidate/REPRODUCE.md` 和[成本表](PERFORMANCE_RESULTS.md#removable-limit)。
+
+独立 [RAM 重放](PERFORMANCE_RESULTS.md#ram-trace) 覆盖模拟工作栈、堆与数据，不能从单段未触及时的帧数推断可借内存。42 个绑定、561 个长整数时，大多数映射集中于分配/释放；下一步在不减少大数预留、不改变盘格式的前提下，比较规范十进制向量及矩阵读写。不要让存储回退、加载器、积分角度调整混在一次试验。S 版提及的 DEG 半圆面积问题本版尚未修改。
+
+## 2026-12-15 · 一元实数 solve：正确性先于计时
+
+[cas-polynomial-candidate](RELEASE_CANDIDATE.md#cas-polynomial-candidate) 在 `CalcEngine.cpp` 直接请求入口使用 `CalcPolynomial.h`。沿用 `Libs/src/khicas/CalcDefaultEpsilon.h`，不要再放一份同名应用头。仅限默认实域、已证明无副作用的至多二次一元多项式；验证失败退回原 Giac。判根与端点只用整数；浮点估计只用来拒绝可能误导的预览。不要在重放 Ans 时简单把所有相邻等值列表当成近根。超大树、仅文本超长和真正无解是三个状态。
+
+- 按同工具链、同布局、直接前版 E 运行 `tests/arm/cas_scalar_solve.py`、`tests/arm/cas_scalar_precision.py`，并保留原始独立研究 `build/cas-selective-opt55/SOLVE.md`。见 `build/cas-polynomial-candidate/REPRODUCE.md` 与[成本表](PERFORMANCE_RESULTS.md#scalar-solve)。
+- 另有与本次无关的已知限制：在 DEG 下 `int(sqrt(1-x^2),x,0,1/2)` 可能返回互相矛盾的两个值。数学结果是 π/12+√3/8。两版固件及桌面参考均已单独复现；不能用桌面输出当真值。后续独立处理，不扩张到复域或跨分支范围。
+- RAM 存档压力实验与后续极限研究均未混入本批。先核实计算和存档，再检查链接常量、冷/热页与撤销；不得直接重写用户已验收的加载器。
+
+## 2026-12-14 · 区分 Digits 的装箱与用户修改 epsilon
+
+[cas-epsilon-candidate](RELEASE_CANDIDATE.md#cas-epsilon-candidate) 只改 `Libs/src/khicas/vecteur.cc` 的 DEC 快速准入，使用同目录 `CalcDefaultEpsilon.h`。不重写整个 Giac 默认值。`1e-12` 与 `gen(1e-12)._DOUBLE_val` 严格相等检查，不能改成绝对差小于某个阈值。若引入其他 solver，复用库头，不再在应用层复制一份。`tests/arm/cas_epsilon.py`、`build/cas-epsilon-candidate/REPRODUCE.md` 和[实测](PERFORMANCE_RESULTS.md#default-epsilon)给出入口与对照。`Digits(n)` 是 CAS 命令，不要把“设置”中的数字位数当成相同问题。
+
+加载器复制与大内存只读压力在 `build/vrom-page-transfer`、`build/zram-evict-audit` 分别冻结，**不在 SYS 包中，未更换设备的加载器**。先以真实应用轨迹量化 ZRAM 压力；硬件实验不能混在普通 SYS 更新里。
+
+## 2026-12-14 · List NUM / Python 共享只读残差视图
+
+[stats-residual-candidate](RELEASE_CANDIDATE.md#stats-residual-candidate) 在 [反正切版](RELEASE_CANDIDATE.md#cas-atan-candidate) 上加 `CalcResidual.h` 和 F4 往返。不要把最大绝对残差称为离群点，不能用已经取整的截距再减。`CalcStats` 仍 544 B；64 B 模型缓存只存在临时视图，Python 借的是 worker 已退场后的前台输入字节，不是共享回复。每次新提示须清空输入。真实路径与[按键验收](USER_GUIDE.md#residuals)见 `tests/arm/residual.py`。`build/stats-residual-candidate/REPRODUCE.md` 给出消融及回退；请将加载器页交换和后续数学改动独立验证，勿替换现有加载器。
+
+## 2026-12-14 · 反正切：先保定义域，再省有理化
+
+[cas-atan-candidate](RELEASE_CANDIDATE.md#cas-atan-candidate) 只改 `Libs/src/khicas/usual.cc`，补 `tests/arm/cas_atan.py`。不要把 `atan((1+t)/(1-t))` 的恒等式用于含变量的未知分支，不要把浮点多项式残差当作精确角证明。前版 Python 两个编译单元的局部性不变。`build/cas-atan-candidate/REPRODUCE.md` 给出复核步骤、对照及回退；详见[角度测量](PERFORMANCE_RESULTS.md#atan-domain)。未刷机。下一步检查 List NUM 和 Python `show_data` 的残差图、极端数量级、原始行号和 UI 栈。
+
+> **Python 词表（2026-12-14）：** [python-literal-candidate](RELEASE_CANDIDATE.md#python-literal-candidate) 仅 `qstr.c`、`lexer.c` 在已测 GNU 快速 VM 配置下禁用跨编译单元常量合并。未改 vendor 源码。不要给整个系统添加这个选项。更换编译器或链接顺序后复查 [QSTR 编号、关键字、完整 F5 与非 Python 冷读](PERFORMANCE_RESULTS.md#python-tokens)。`-DHP39_LOCAL_TOKENS=OFF` 可单独回退。
+
+> **负半次幂（2026-12-14）：** [cas-integrals-candidate](RELEASE_CANDIDATE.md#cas-integrals-candidate) 分三步：代数扩域的倒数修正、固定三角常量的 ROM 表达、与一般积分器分开的有界实域识别。不要因停用第 3 步而撤销第 1 步。先看[输入范围与独立验证](PERFORMANCE_RESULTS.md#cas-inverse-root)，改动后运行 `cas_integrals.py` 和独立的 `oracle.py`。测试旧错解必须用 `(-1/2)`，不能只写 `1/sqrt(...)`。
+
+> **3D 旋转（2026-12-14）：** [surface-fast-candidate](RELEASE_CANDIDATE.md#surface-fast-candidate) 在整数屏幕坐标上合并共享对角线的行，不做几何降采样。更改显示宽度、剪裁范围、Q8 取整、面片顺序或画线规则前，先看[边界与实测](PERFORMANCE_RESULTS.md#surface-rows)，再跑主机独立三角形参照和双 ARM 的 `surface_raster.py --full --baseline`。不要只比默认首帧。
+
+> **组合数、素数与分配（2026-12-14）：** [cas-memory-candidate](RELEASE_CANDIDATE.md#cas-memory-candidate) 已通过双 ARM 模拟。三项分别来自选择性数学试验的 mrflat、cb3 和全局标量 nothrow 分支，不能重复叠加先前的 mrfield 或仅上下文分配补丁。中断、旧变量、Ans、冷/复算退化、体积和适用边界见[台账](PERFORMANCE_RESULTS.md#cas-limits)；当前没有整体替换 Giac。
+
+> **Python 运行（2026-12-14）：** [python-fast-parse](RELEASE_CANDIDATE.md#python-fast-parse) 已在 ARM GCC 10.3.1 和 14.2.1 下作为默认 VM 选项。CAS 布局仍独立且默认关。当前镜像、默认和强制重排的区别，以及回退见[性能复核台账](PERFORMANCE_RESULTS.md#python-runtime)。不要将 `HP39_PROFILE_VM` 和 `HP39_PROFILE_VROM` 混为一项；前者只排解释器，后者只排数学热函数。
+
+> **函数布局复核（2026-12-14）：** [hot-cas-layout](RELEASE_CANDIDATE.md#hot-cas-layout) 已作为可选编译配置加入，默认 OFF。原 [性能交接](PERFORMANCE_HANDOFF.md) 的未合入状态是当时试验记录；独立复验、退化项与后续优先级见 [性能复核台账](PERFORMANCE_RESULTS.md)。不改原交接文件、不刷机。
+
+> **Python 操作候选（2026-12-14）：** [python-draft-motion](RELEASE_CANDIDATE.md#python-draft-motion) 已独立复核多行草稿、`input()` 重画和五处内存拒绝恢复。双 GCC 模拟通过，未刷机。下方性能交接的 VM 编译选项和函数重排均不含在此包中。
+
+> **性能优化交接（2026-12-14）** 见 [实验数据、实施顺序与双工具链复现脚本](PERFORMANCE_HANDOFF.md)。合并候选仅重排函数后，93 项模拟读页减少约 27.5%–27.7%。该试验尚未合入或刷机。
+
+> **合并候选（2026-12-14）：** [cas-surface-candidate](RELEASE_CANDIDATE.md#cas-surface-candidate) 已在下方实数流、正值等差对数基础上叠加局部整数优化、DEC 严格满秩方阵证明，以及 3D 召回、配对、原样确认不重采样。双 GCC 模拟；没有刷机。`build/cas-surface-candidate/` 下 `math-only`、`surface-only` 可分别定位变化；完整命令和证据索引见该目录 `REPRODUCE.md`。校验见 [真机清单](DEVICE_VALIDATION.md)。
+
+> **当前基线：** `build/dot-plot-point-verify/` 为 2026-12-14 已通过 HP 39gII 实机验证的封存回退基线；主 Git 工作树现已完整同步该基线源码、合入 `plot-rows.patch`/`plot-band.patch` 并完成 P0/P1 安全/电源/RTC/VROM/SRAM/性能加固，生成双工具链 ARM 模拟已验候选 [`build/dot-hardened-opt55/`](RELEASE_CANDIDATE.md#dot-hardened-opt55)（待实机验收）。见 [验收记录](DEVICE_VALIDATION.md) 与 [发布基线与校验](RELEASE_CANDIDATE.md#dot-hardened-opt55)。
+
+> **2026-12-14 再续：** [正值等差对数候选](RELEASE_CANDIDATE.md#cas-dec-log) 已叠加，双 ARM 模拟通过，未刷机。主目录实数流与 analytic 解析版分别可校验。原例两版同值，GCC 10/14 完整求值翻译块约为实数流的 1/56，仅指该输入。
+
+> **2026-12-14 续：** 主树已叠加 [DEC 实数流修复](RELEASE_CANDIDATE.md#cas-dec-stream)。`sum(ln(x),x,1,5000)` 默认输出 `37591.1435089`；专用解析路径与列表配额不变。双 ARM 模拟，非实机验收；旧 opt55 和实机回退基线均未覆盖。
+
 > [当前版本、校验与实机状态](RELEASE_CANDIDATE.md)
 >
-> **最后更新**：2026-12-13\
+> **最后更新**：2026-12-14\
 > **重构说明**：本分支由 **Gemini + GPT** 协同完成架构重构、安全加固、交叉代码审计与文档编写  
 > **代码仓库**：`<workspace>/ExistOS-For-HP39GII`  
 > **工作分支**：`refactor/hardening`（基于上游 `main` @ `af62335`，未改动 `main`）  
@@ -12,7 +226,53 @@
 
 ## 1. 当前状态与里程碑总览
 
-当前版本为 **`opt37`（2026-12-13）**：纯英文 4bpp 固件、原生 `Calc`（M/L 槽位、列表统计/箱线图/散点图、四曲线 Q20 显式重绘、实时斜率 `5`、有符号定积分 `9`、精确定位 `0`/`6`、标量/矩阵/列表临时 `F<>D` 预览、括号实时配对与 `SHIFT + F2` 跳转、无穷号 `∞` 与上下标修复、大整数进制）、独立 `3D Plot`（含 `X-Z`/`Y-Z` 截面）、`MicroPython 1.28.0` embed（内存草稿、`input()`、`show_data()`）以及 `OSLoader` 自适应 DVFS 与 RTC 超时/晶振加固。**`opt37` 已通过 GCC 10.3.1 / 14.2.1 双工具链构建、镜像校验、宿主 9 组 ASan/UBSan/LSan 回归、每套 47 项 ARM926 模拟以及 HP 39gII 实机检测，运行效果良好。**详见 [本轮指标与限制](#27-2026-12-12-性能复核与回归) 及 [历史真机记录](HARDENING_GUIDE.md#61-2026-12-11-真机刷写与复位冒烟phase-7)。
+以下历史起点为 **`opt37`（2026-12-13）**：纯英文 4bpp 固件、原生 `Calc`（M/L 槽位、列表统计/箱线图/散点图、四曲线 Q20 显式重绘、实时斜率 `5`、有符号定积分 `9`、精确定位 `0`/`6`、标量/矩阵/列表临时 `F<>D` 预览、括号实时配对与 `SHIFT + F2` 跳转、无穷号 `∞` 与上下标修复、大整数进制）、独立 `3D Plot`（含 `X-Z`/`Y-Z` 截面）、`MicroPython 1.28.0` embed（内存草稿、`input()`、`show_data()`）以及 `OSLoader` 自适应 DVFS 与 RTC 超时/晶振加固。**`opt37` 已通过 GCC 10.3.1 / 14.2.1 双工具链构建、镜像校验、宿主 9 组 ASan/UBSan/LSan 回归、每套 47 项 ARM926 模拟以及 HP 39gII 实机检测，运行效果良好。**详见 [本轮指标与限制](#27-2026-12-12-性能复核与回归) 及 [历史真机记录](HARDENING_GUIDE.md#61-2026-12-11-真机刷写与复位冒烟phase-7)。
+
+`opt38` 在 2026-12-14 收到用户实机验收确认，下一轮以 `a421013` 和现存归档为对照。以下是本轮开始时的基线调查，不代表新候选已发布：
+
+- 干净的 opt38 会话中，真实按键提交的 `rsolve(u(n+2)=u(n+1)+u(n),u(n),[u(0)=0,u(1)=1])` 得到变量为 `n` 的正确通项列表。新增 [ARM 端到端回放](tests/arm/recurrence_ui.py) 运用独立 Decimal 求值校验前 12 项，检查原样输入、CopyR、历史字节和 1D/2D 查看页。同一数列改用等价初值 `[u(1)=1,u(2)=1]`，两套归档 ELF 都精确复现报告中带 9 的系数。实际值变成 `9/2,1,11/2,13/2,…`，违反第二个初值；对调这两条初值顺序后，旧版反而得到正确通项。故确有 CAS 错算，不是排版可解释；用户随后确认，实机同样是输入 `[u(1)=1,u(2)=1]` 时错算，而 `[u(0)=0,u(1)=1]` 正确。opt38 还可独立复现已绑定的 n 影响解，以及 DEC 下的索引错误。
+- 分开比较求通项、由通项取一项和给定上下限求和，不把一次 rsolve 的启动/通用消元开销算到每次求和。块计数在安装钩子后清空 Unicorn 翻译缓存；模拟运行量和读页模型不是 HP 39gII 毫秒。使用 [Giac 上游镜像固定快照](https://github.com/geogebra/giac/blob/c85d16d6ca81175ea9f379c819d24eec3b60a403/src/giac/cpp/maple.cc) 对照，初始化条件仍经过通用求解路径。仓库的 HP39 配置标记为 1.4.9-57，源树还有后续移植改动；不能仅靠版本宏判断算法是否较旧，也不把桌面 Giac 整体升级当作 ARM 性能修复。评估移植要同时看解析兼容性、精确结果、峰值堆/栈、取消行为和实际分页读量。
+
+<a id="opt39"></a>
+
+**opt39 递推、根式与输入编辑（候选，未刷机）**。旧 2×2 `linsolve` 在递推边界条件生成的符号系数上，把未展开的代数零当成非零主元；直接交换行有时能绕过，但并非修复。只在这条小规模消元路径增加严格有界的代数判零（含消元后秩与增广列）；不是浮点阈值，也不是把任意符号假定成零。[实际按键与线性方程复现](tests/arm/recurrence_ui.py)覆盖两种等价斐波那契初值、镜像中的旧 bug、正反行序、欠定/不相容、1D/2D、历史和复制重算。常见实根二阶常系数递推使用有确证条件的闭式；本例两种初值在实际 AST 上得到同一分母的 `[(((1+sqrt(5))/2)^n-((1-sqrt(5))/2)^n)/sqrt(5)]`。原正确式 67→47 字符，2D 实测边界 232×27→122×46，**变窄但变高**；结果页能完整显示。递推索引和内部未知量局部隔离，不清用户变量；计算页顶层 `rsolve` 在 DEC 也保留通项，不改后续模式。超出有界字面/代数快路时保留 Giac。
+
+- **快路范围**：有限整数多项式求和（有界展开至六次）、部分可证明的有理/共轭指数求和，及小范围精确实根式正规化。求和从可解析的表达式树验证，不猜上一次命令；从 `ans` 或复制重输的等价通项均可用。超界、复杂分支、不支持的表达式、显式步骤与取消保留回退或正确中断。没有替换整个 CAS。
+- **冷翻译块回放**（GCC 10 / GCC 14，非真机时间）：0/1 初值 4,394,701→66,289 / 4,344,620→68,191；1/2 旧错误路径 7,364,891→67,452 / 7,309,836→69,384（新结果正确，旧工作不是同正确性）；`sum(ans[0],n,0,30)` 2,592,834→27,603 / 2,536,727→31,886，均得 2,178,308；三根式有理化 6,468,828→43,928 / 6,385,863→46,275，输出用 `sqrt(30)` 合并相乘根式。数字不代表所有符号输入。
+- **编辑**：插新左括号不会拿走现有外层闭符，浅色临时括号同键确认。Calc/SYMB 新增 `SHIFT+↑/↓` 参数末尾跳转；历史和其他原快捷键保持。专项 [ARM 按键回放](tests/arm/argument_edit.py)每套 447 帧，测试长表达式参数间往返 56→4 键。单次普通编辑的开销与图片对照以测试日志为准。选段 Wrap 是 opt40 的独立原型，不在本候选内。
+
+**System 内存填充独立 A/B（待整合实机验证）**：opt38 的 Newlib Nano `memset` 用逐字节循环；三根式有理化样例有约三分之一模拟块花在此处。使用 [ARM926 字填充](System/utils/fast_memset.S)，非对齐头尾逐字节，中段用对齐字写；不改 OSLoader、静态 RAM 或运算语义。从同一 opt38 源码、路径和时间戳构建开关对照，双工具链各通过 [2,479 个哨兵用例](tests/arm/memset.py)，模拟指令：错位 1 KiB 4,100 → 474（零/单字节多 1 条）；`simplify(1/(sqrt(2)+sqrt(3)+sqrt(5)))` 的完整 ARM 块分别 6,468,611 → 4,231,075 / 6,386,266 → 4,151,325。四组 [VROM 回放](tests/arm/vrom.py) 共 93 个结果逐项相同，模拟扇区读取随链接位置增加约 0.04%–1.24%；`.text` 增量 GCC 10/14 为 2,048 / 0 B（含链接对齐）。两版均不增加数据段；这些独立收益不能与精确根式专路相加。回退配置：`-DEXISTOS_FAST_SYSTEM_MEMSET=OFF`。硬件跨页、长期使用和实际秒数仍须实机验证。
+
+<a id="opt40"></a>
+
+**opt40 独立候选（未刷机，工作树保持 opt39）**。[配对镜像和校验](RELEASE_CANDIDATE.md#opt40)。
+
+- **选段包裹**：在 Calc 或 SYMB 有草稿时 `SHIFT+F1` 标记，左右移光标，`ENTER/F1` 套圆括号，`F2/F3/F4` 套方括号/花括号/根号；`F5` 全选，`ON/C` 或 `F6` 撤销。下一次 ENTER 才求值。切开标识符或数值、括号不平衡、超容量均拒绝，不损失草稿或剪贴板；忙碌时不会弹出该模式。101 字节套根号操作 8→4 键，同一新镜像中手动对照指令 192,548→137,415 / 185,063→133,828；极短示例手动仍更省指令。常用按键 LCD 不变，指令约 +1.6%–2.3%。
+- **四次根式**：确认缓存的实际生成元就是 `t=sqrt(a)+sqrt(b)` 且满足独立性、大小及模式限制，才用 `t²=a+b+2*sqrt(ab)`、`t³=(a+3b)*sqrt(a)+(3a+b)*sqrt(b)` 精确还原三次余式。避免按浮点近邻选错共轭。两套复核 `normal(3+2/((sqrt(2)+sqrt(3))^13-1))` 和 `normal(3+2/((-sqrt(5)+sqrt(6))^11-1))`，独立代入与两种行序残差均为零。未知或超界回退；p=23 的整型堆瓶颈仅在下一轮隔离审计。
+- **实测边界**：93 个既有结果不变，模拟扇区读数 GCC10 48,410→44,914、GCC14 45,614→41,151，不能换算真机速度。没有更改堆/栈上限或 OSLoader，也没有实际刷写。
+
+<a id="opt41"></a>
+
+**opt41 独立候选（未刷机、生产工作树保持 opt39）**。[镜像和校验](RELEASE_CANDIDATE.md#opt41)。
+
+- **即时退格撤销**：在 Calc/SYMB 不小心插入新模板或执行选段包裹，下一次物理 `BACKSPACE` 只还原该次动作，包括原光标、选择和未确认闭符。可立刻选另一种包裹；移动、普通编辑、切换焦点等会结束撤销资格。长按的重复事件不会紧接着删除恢复的内容，抬手再按仍是普通退格。长式误插求和模板恢复 13→1 键，嵌套包裹纠错 12→4 键；常用输入指令成本约 +0.5%–0.8%，LCD 不变。
+- **有限精确高次根式**：严格识别支持的双根式幂分母后绕过易膨胀的多元分母规约，交由已有的四次扩域求逆。旧例 `normal(3+2/((sqrt(2)+sqrt(3))^23-1))` 原到堆分配失败，现两套 ARM 精确返回 55 字节，独立验证 `(y−3)(p−1)=2`；活跃堆块峰值 19,824 B，包含头和对齐，分配器高水 22,008 B，模拟 ARM 块 1,065,765 / 1,047,336。旧侧失败，不报告速度比。更广泛的精确幂/分配实验仅属 opt42。
+- **DEC 消去**：对受限的整数权重平方根，用整数平方根构造外向区间并校验两端得到同一舍入结果，避免把很小的非零结果变成 `0.0`。进入既有 Giac 数值格式前验证 binary64 舍入，Giac 在此 ARM 构建的内部有效位仍是 48 位，未改变。不能验证时明确提示回 EXACT，错误历史不覆盖上一条 Ans；无意改写一般 DEC、分支或高阶超界路径。
+
+<a id="opt42"></a>
+
+**opt42 独立候选（未刷机，生产工作树保持 opt39）**。[配对镜像与校验](RELEASE_CANDIDATE.md#opt42)。
+
+- **复制选区**：Calc/SYMB 草稿按 `SHIFT+F1` 开始选择，用方向键标记可靠片段，再按 `SHIFT+(` 复制该片段并把光标放到选区右端；定位后用原快捷键 `SHIFT+)` 粘贴。复制不改写草稿、不确认自动闭符。空选区、部分标识符/数值、错配等拒绝时不覆盖剪贴板。在已有矩阵中复用一行十项例，36→15 键；较短片段手输有时更省动作或屏幕刷面积。
+- **有界双根式**：在支持的精确树中先写成 `(a+b+2√(ab))^(k//2)`，用二分幂在固定的小域内计算，奇次再乘原主根组合；相关求逆和公因子用独立有理系数、回乘与符号条件核对。每次乘/平方、求逆都有取消检查；超界/不支持时保留原路径及原 Ans/错误语义。
+- **代表样例（同一整体固件）**：`normal(3+2/((sqrt(2)+sqrt(3))^23-1))` 在双 GCC 模拟执行块由 1,065,765→62,682、1,047,336→63,145，精确结果逐字相同。对应近消去 DEC 1,141,218→142,835、1,121,486→142,280，仍为 `7.10788048884e-12`。高次精确样例活跃堆峰 19,824→18,144 B，但并非所有根式都少用内存；扫描样例中也有 break 高水上升。详细独立恒等式与限制见候选证据目录；不把执行块换算成真机用时。
+
+<a id="opt43"></a>
+
+**opt43 独立候选（未刷机、工作树保持 opt39）**。[镜像和校验](RELEASE_CANDIDATE.md#opt43)。现有适配层错把 GMP `mpz_init2(nbits)` 的二进制位数当 LibTomMath 的 28-bit digit 数；只在 HP39 下改为对正值使用 `1+(nbits-1)/MP_DIGIT_BIT`，零保持原最小填充。底层 padding、重新分配、真正按 digit 计数的 `mp_div` 和非 HP39 路径不改。极端请求已在 ARM 模拟验证返回 `MP_MEM`，不代表既有上层构造器已经检查此状态。
+
+- 两套整体映像中，`normal(3+2/((sqrt(2)+sqrt(3))^23-1))` 结果不变，活跃堆采样 18,144→8,412 B，break 高水 18,796→8,560 B；旧回退计算或大整数矩阵也有不同幅度的节省。93 项对照逐字一致，普通 20 个冷任务逐项一致，不宣称普遍提速。
+- 不改任何有效位、堆/栈上限或平滑界限。既有 DEC 最后一位的例已在 `build/dot-opt43/evidence/DEC_LIMIT.md` 单列，精确结果正确；它不是此次修正引入的。选区反馈重绘与符号上界求和分别留在以后隔离评估。
 
 ### 主要提交里程碑（`refactor/hardening`）
 
@@ -733,8 +993,10 @@ cmake --build build -j"$(nproc)"
 通过 `F3` 进入 EDB 维护模式后，先确认 `EOSRECDISK` 为 128 KiB 且 `RO=0`。若同步升级两件镜像，先刷引导器再刷主系统。支持逐页回读的 EDB 可按下列方式在同一次会话完成写入，成功后自动复位。
 
 ```bash
-# 直接刷写当前实机验收配对固件（GCC 10.3.1）：
-./tools/edb -r -s -f build/dot-opt37/gcc10/OSLoader.sb 1408 b -f build/dot-opt37/gcc10/ExistOS.sys 1984
+# 刷写最新 ARM 已验加固候选（GCC 10.3.1，建议先备份；回退基线见 build/dot-plot-point-verify/）：
+./tools/edb -r -s -f build/dot-hardened-opt55/gcc10/OSLoader.sb 1408 b -f build/dot-hardened-opt55/gcc10/ExistOS.sys 1984
+# 实机已验封存回退基线（GCC 10.3.1）：
+./tools/edb -r -s -f build/dot-plot-point-verify/gcc10/OSLoader.sb 1408 b -f build/dot-plot-point-verify/gcc10/ExistOS.sys 1984
 # 或在重新编译 build/ 后刷写：
 ./tools/edb -r -s -f build/OSLoader/OSLoader.sb 1408 b -f build/System/ExistOS.sys 1984
 ```
@@ -750,3 +1012,93 @@ OSLoader 的 USB CDC-ACM 读取路径使用 14400 bps，输出空闲堆、缺页
 1. **长期使用观测与持续回归**。`opt37` 已完成 HP 39gII 实机检测运行效果良好；后续改动可继续按[加固指南 §5.5](HARDENING_GUIDE.md#55-步骤-4首次开机与核心功能验收清单) 复测四曲线、矩阵/列表、3D Plot、MicroPython 与变量重载，记录长期稳态堆水位与续航表现。
 2. **真机电池端 USB PHY 动态功耗验证**：在实机热插拔测试下进一步压低电池待机电流。
 3. **刷回原厂 / 救砖路径**：任何时候拔电池 + 按住 `ON/C` 插 USB 可进硬件不可变 `066f:3770` HID 恢复模式，用 `./tools/sbtools/sbloader build/OSLoader/OSLoader.sb -d` 即可恢复。
+
+<a id="opt44"></a>
+## opt44 · 复制反馈局部重绘
+
+仅更改 `CalcApp.cpp`，保留选区与剪贴板语义。复制成功和约 1.1 秒后的提示消失可刷新抬头，不再为提示重绘整个历史页。若已有正文错误、历史或变量存储告警，则保留告警和原生命周期，走完整重绘；同一帧中的连续排队按键、时钟回绕和电量告警已用 ARM 按键回放验证。详见[镜像及校验](RELEASE_CANDIDATE.md#opt44)和 `build/dot-opt44/evidence/METHOD.md`。不含符号上界求和更改。
+
+<a id="opt45"></a>
+## opt45 · 符号上界几何级数
+
+仅对能够验证的精确几何级数、固定整数下界和未赋值符号上界构造闭式；不支持的代数形态、数值模式或已有变量绑定走原路径。斐波那契样例自然结果从 272×27 缩到 204×30，CopyR、重入与中断独立检查。固定负区间引用 Ans 时存在旧的反射错误，未混入本候选。见[镜像与校验](RELEASE_CANDIDATE.md#opt45)与 `build/dot-opt45/evidence/METHOD.md`。
+
+<a id="opt46"></a>
+## opt46 · 负区间 Ans 求和修正
+
+负区间反射前，识别并只读解析可证明安全的 Ans 引用，避免取到正区间的值。对受支持的整数系数递推和几何级数使用有界精确公式；不增加全局资源上限，也不启用不受控展开。极点、反向端点、取整、溢出拒绝及取消均有独立用例。对部分引用 Ans 的无穷区间明确拒绝并保留旧 Ans，建议直接输入被求和的表达式。参阅[镜像和验证](RELEASE_CANDIDATE.md#opt46)、`build/dot-opt46/evidence/METHOD.md`。未改字段选择键、未刷机。
+
+<a id="opt47"></a>
+## opt47 · 用显式逗号手势整项选择
+
+Calc/SYMB 光标放在字段首尾，`SHIFT+F1` 进入选择，看到 `Comma:Arg` 后按逗号选中这一项，不带分隔逗号。没有可确认的字段时不会猜；长按不扩大。正常输入时逗号和所有方向键都原样工作。此前的方向键原型会在用户原 RREF/F<>D 复制操作中静默漏掉负号，未合入。新候选通过该路线的两工具链复核。详见[镜像与校验](RELEASE_CANDIDATE.md#opt47)及 `build/dot-opt47/evidence/COMMA_GUIDE.md`。
+
+<a id="opt48"></a>
+## opt48 · 符号上界的小整数偏移
+
+只对原先可证明的精确几何类型和未赋值 `m±小整数` 直接构建闭式，避免通用求和器对偏移再做昂贵的指数与对数规约。符号表达式已按整数上界及反向边界验证；获得闭式后再代非整数，与先给上界赋非整数后按原取整规则求和不是同一操作。`2*m`、已赋值变量和其余不支持的形式走原路径。见[镜像与校验](RELEASE_CANDIDATE.md#opt48)和 `build/dot-opt48/evidence/METHOD.md`。不改变 opt47 的编辑行为。
+
+<a id="opt49"></a>
+## opt49 · 可证明的共轭嵌套根式乘积
+
+两个因子严格匹配 `sqrt(a+sqrt(r))`、`sqrt(a-sqrt(r))` 时，只有证明 `a>0` 且 `a²>r` 才能把主实根乘积写为 `sqrt(a²-r)`。只在 HP39 精确模式的受支持整数范围和设置启用；不能证明、被开方数不匹配、符号/复数或近似模式均不扩展旧行为。输入原式不加化简命令仍走旧路。见[镜像与校验](RELEASE_CANDIDATE.md#opt49)和 `build/dot-opt49/evidence/METHOD.md`，未刷机。
+
+<a id="opt50"></a>
+## opt50 · 限定形态的非共轭根式 simplify
+
+只匹配已求值的两因子树、严格正的主根、有限小整数和默认精确设置；对这一有限域复核了旧整理顺序、显示与状态，直接使用原先的整理和有理约分而不展开高次代数域。其它组合和 `normal` 仍走旧逻辑。典型 `normal` 会得到 431 字节表达式并保留精确 Ans，`ratnormal(ans)` 能恢复 54 字节。见[镜像和校验](RELEASE_CANDIDATE.md#opt50)与 `build/dot-opt50/evidence/METHOD.md`。未刷机。
+
+<a id="opt51"></a>
+## opt51 · 周期递推两初值
+
+对满足 `u(n+2)=a*u(n+1)-u(n)`（`a=±1`）的齐次二阶精确递推，仅在可信的有限小整数下标和小有理初值上启用。使用精确恒等式 `T³=−aI` 处理负下标与相位，两个独立初值转成等价原点约束；相依且一致的行保留一个自由量，真实矛盾才返回 `[]`。不改其它复根、非齐次或写作 `数值=u(k)` 的旧路径。见[镜像与校验](RELEASE_CANDIDATE.md#opt51)及 `build/dot-opt51/evidence/METHOD.md`。
+
+<a id="opt52"></a>
+## opt52 · 周期递推反写字面初值
+
+只在 opt51 两类齐次周期方程，且两个条件以普通列表传入时，令 `数值=u(k)` 和 `u(k)=数值` 等效。原始输入与求值后的形状双重检查，只保留方向掩码，不额外执行输入；赋值、绑定名、非等式、一般表达式和直接多参数保持原行为。见[候选与校验](RELEASE_CANDIDATE.md#opt52)。
+
+<a id="opt53"></a>
+## opt53 · 常数项不为零的周期递推
+
+在 `u(n+2)=a*u(n+1)-u(n)+c`、`a=±1` 时，先用精确固定点 `p=c/(2−a)` 对初值平移，再按周期相位处理，随后沿用原来的通项与自由参数输出。只支持可证明的两条正写小有理字面初值，以及字面常数。反写/混写加常数仍回退，不影响 opt52 的齐次反写。见[镜像与校验](RELEASE_CANDIDATE.md#opt53)。
+
+<a id="opt54"></a>
+## opt54 · 常数项与反写初值组合
+
+允许 opt53 的受限常数例使用 opt52 的初值方向归一化。常数证明与行方向掩码独立携带，求值前后签名须一致，只翻转局部两条精确字面等式；不会重复求值或接管其它递推。先在模拟全套验收，再用同工具链引导和固件做真实 HP39gII 验收；本次没有刷机。参阅[镜像和校验](RELEASE_CANDIDATE.md#opt54)及 `build/dot-opt54/evidence/METHOD.md`。
+
+## 2026-12-14：单字母与嵌套 F<>D 组合候选
+
+最新真机锚仍是 build/dot-verified-bundle。新候选见 [使用与核验](build/dot-letter-fd-verify/README.md)：A:1x 默认关，F5→F4 切换；solve 嵌套 F<>D 只切换显示，保留精确 Ans；有界小线性方程快路径在两个编译器均有回归。仅模拟，未刷机。CAS 升级边界与可行的渐进路径见 [CAS_UPGRADE_EVALUATION.md](CAS_UPGRADE_EVALUATION.md)。
+
+[后续 3D Plot 大偏移精度组合候选](build/dot-surface-letter-verify/README.md)：两编译器组合回放通过，保留上一候选全部改动；未刷机，极点与符号求和另行验证。
+
+[后续符号求和与 3D 偏移极点组合候选](build/dot-weighted-surface-verify/README.md)：沿用之前全部功能，双工具链验证通过；取消晚窗口、赋值提示和整数拟合未并入。未刷机。
+
+[后续列表拟合、分数保真与晚取消组合候选](build/dot-stats-stop-verify/README.md)：两套 ARM 回归通过，保留旧真机基线；取消不回滚已执行赋值。未刷机。
+
+[独立求根及长结果 F<>D 候选](build/dot-root-rows-verify/README.md)：双编译器通过；保留原精确 Ans。此版未含默认示例与大区间求和；未刷机。
+
+[2D 示例退出及大区间有限和候选](build/dot-plot-sum-verify/README.md)：首条用户绘图替换未认领示例，3D 验证不改；双编译器通过三角、反向大边界及极长平方根保护。已校验，未刷机。
+
+[后续高偏移 2D 绘图与可证明舍入的平方根求和](build/dot-ordinate-sqrt-verify/README.md)：同轴图形、渲染回退、超长 DEC 和的真值舍入与取消在双工具链验证；未刷机。
+
+[千项级 DEC 平方根优化的审核启用候选](build/dot-audited-stream-verify/README.md)：默认构建关闭，候选固件明确启用；两套端到端模拟、实际链接审核、旧结果与高偏移绘图通过；未刷机。
+
+[仿射三角和与 2D 多曲线重绘加速候选](build/dot-affine-raster-verify/README.md)：双工具链模拟回归、LCD 像素与实际数学库审核通过；未刷机。
+
+[有理式求和、大分数 F<>D 与图形高位读数](build/dot-rational-readout-verify/README.md)：保持精确 Ans；双工具链数值、图形和 Rows 回归通过。新坐标复制另行验证；未刷机。
+
+[小整矩阵求逆与阶乘超限组合候选](build/dot-inverse-round-verify/README.md)：双工具链回归、5 阶精确 M1 约三分之一指令；超范围阶乘不再产生假无穷，保留旧 Ans；未刷机。
+
+[Plot 坐标复制与根式 DEC RREF 组合基线](build/dot-plot-point-verify/README.md)：**已于 2026-12-14 通过 HP 39gII 实机验证，确认为封存实机回退基线**；上述所有更早历史版本目录均已从 `build/` 清理（保留更新的独立实验目录 `editor-plot-toggle`、`editor-plot-overlay`、`cas-upgrade-evaluation`）。
+
+<a id="dot-hardened-opt55"></a>
+## 2026-12-14：`dot-hardened-opt55` 主树同步与 P0/P1 全栈加固（待实机验收）
+
+主 Git 工作树已从 `build/dot-plot-point-verify/src/` 完成干净同步（去除 `.orig`），合入 `plot-rows.patch` 与 `plot-band.patch`，并落地全栈 P0/P1 加固（镜像与校验见 [RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md#dot-hardened-opt55)）：
+- **P0 稳定性与电源/RTC**：`modpoly.cc` 4 处 FFT 守卫补齐 `&& !defined HP39` 消除 128 KiB 栈溢出（`fft2pnopermbefore` 栈帧 `131,160 B → 72 B`）；`stmp_power.c` 对 `HW_POWER_VDDDCTRL` RMW 与 5V/电池切换加关中断临界区、原子 `_SET/_CLR` 及 `LINREG_OK` 校验；`stmp_board.c` `portBoardReset()` 复位前调用 `rtc_sync_before_poweroff()`，`stmp_rtc.c` 仅在冷启 32 kHz 未上电时等待 250 ms 起振（热重启 0 写入/0 延迟），`vectors.c`/`llapi.c` 将 `RTC_SET_SEC` 与 stale `RTC_GET_SEC` 移出关中断 SVC；`llapi.c` `LL_SWI_CLKCTL_SET_DIV` 按 `g_pwr_profile` 限频并修正分频顺序。
+- **P1 OSLoader SRAM/缓存/显示/续航**：`ldr_ld.script` 独立 `.usb_dcd_bss`、`lineBuffers`/`chains_read` 迁入 `.vm_dma_bss`、`vm_saved_context`/`vm_temp_storage`/`g_mem_comp_rate` 迁入 `.cached_bss` 闲置尾区，加上 `VM_Unconscious`/`parseCDCCommand` Thumb 化与清理死代码 `MTD_PHY_COPY`，双工具链 OSLoader `__HEAP_START` 均由 `0x00077000` 降至 **`0x00076000`（`+4,096 B` 物理堆，0 软浮点）**；`mmu.c` Seg-0 缓存扩至 `__data_start__ & ~0xFFF` 并为 5 个常驻 VM 段增加 O(1) L2 直查；`stmp_lcdif.c` 关闭只写未读的 DMA 完成 IRQ（省 ~132 次/帧中断）并改 32-bit 打包写；`usb_service.c`/`stmp_board.c`/`stmp_clkctrl.c` 实现无 5V 动态 USB PHY/时钟门控（降电池待机与低电开机电流）+ HBUS `AUTO_SLOW_MODE` + `TEMPSENSE_PWD` 按需供电；`start.c` 仅在 CDC 连接时打印 30 s `printTaskList()` 并改为 1 s 电池监控。
+- **P1 System VROM/内存拷贝/UI**：`sys_ld.script` 精确限定 FreeRTOS 路径消除 MicroPython 1,496 B 挤占，100% `libgcc.a` 软浮点重回首 16 KiB 钉住区；`ffconf.h` `FF_CODE_PAGE 437` + `giac_cas -fno-ipa-sra` 净瘦身 **`-204.6 KiB`**（GCC 10 `3,502,660 B`）/ **`-202.6 KiB`**（GCC 14 `3,552,800 B`）；新增 `System/utils/fast_memcpy.S`（ARM926 `memcpy`/`memmove`，1 KiB 对齐拷贝 178 指令）并升级 `fast_memset.S` 为 `stmia`；`SurfaceApp.cpp` 5 行/帧时间片批算、`PythonApp.cpp` 1 Hz 局部计时刷新 + 长按保活、`UICore.cpp` 打开 `.py` 前释放 7 KiB 文件列表、`UICore.h` `draw_box` 无边框大矩形接入 `fillBand`、`CalcPretty::MAX_SAVED` 增至 8。
+- **验证**：宿主机 9 组 ASan/UBSan/LSan 回归全通过；双工具链 ARM926 模拟通过 `rtc.py`、`memset.py`（2,479 项）、`memcpy.py`（2,410 项）、`calc.py`、`cas_exact.py`、`python_*.py`、`symbols.py`。待实机刷写验收。

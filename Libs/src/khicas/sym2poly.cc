@@ -43,6 +43,9 @@ using namespace std;
 #include "plot.h"
 #include "misc.h"
 #include "giacintl.h"
+#ifdef HP39
+#include "hp_radical.h"
+#endif
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
@@ -1513,6 +1516,30 @@ namespace giac {
     return false;
   }
 
+#if defined(HP39) && defined(__GNUC__)
+  static inline bool hp39_field_stop() { return ctrl_c || interrupted || kbd_interrupted; }
+#include "hp39_sqrt_fields.h"
+  static __attribute__((noinline)) bool hp39_common_field_too_large(
+      const vecteur &a,unsigned max_length) {
+    hp39_sqrt_fields::Rank rank;
+    rank.init();
+    for (const auto &term:a) {
+      if (term.type!=_EXT) continue; // same filter as common_algext
+      if (hp39_field_stop()) return false;
+      const gen &p=*(term._EXTptr+1);
+      if (p.type!=_VECT || p._VECTptr->size()!=3) return false;
+      const vecteur &v=*p._VECTptr;
+      for (unsigned j=0;j<3;++j)
+        if (v[j].type!=_INT_ || v[j].subtype) return false;
+      if (v[0].val!=1 || v[1].val || v[2].val>=-1) return false;
+      if (!rank.insert(0u-unsigned(v[2].val))) return false;
+      if (rank.exceeds(max_length)) return !hp39_field_stop();
+    }
+    return false;
+  }
+#endif
+
+
   // rewrite extension inside a in terms of a common rootof
   // extensions in a must be at the top level
   // alg_extin is the current list of already translated algebraic extension
@@ -1520,6 +1547,20 @@ namespace giac {
   // w.r.t the common minpoly
   // return a in terms of the common ext
   static vecteur common_algext(const vecteur & a,const vecteur & l,GIAC_CONTEXT){
+#if defined(HP39) && defined(__GNUC__)
+    // The original merger below returns vecteur(1,undef) when the minimal
+    // polynomial needs > MAX_COMMON_ALG_EXT_ORDER_SIZE coefficients. Prove
+    // the very same condition before trying to build an oversized field.
+    if (MAX_COMMON_ALG_EXT_ORDER_SIZE>=4 && MAX_COMMON_ALG_EXT_ORDER_SIZE<=64 &&
+        a.size()>=2 && (1u<<unsigned(a.size()<6?a.size():6))>=unsigned(MAX_COMMON_ALG_EXT_ORDER_SIZE) &&
+        hp39_common_field_too_large(a,unsigned(MAX_COMMON_ALG_EXT_ORDER_SIZE))) {
+#ifdef TIMEOUT
+      control_c();
+#endif
+      if (ctrl_c || interrupted) return vecteur(1,gensizeerr(gettext("Interrupted")));
+      return vecteur(1,undef);
+    }
+#endif
     const_iterateur it,itend=a.end();
     vecteur alg_extin,alg_extoutnum,alg_extoutden;
 #if 0 // ndef GIAC_HAS_STO38
@@ -2323,6 +2364,60 @@ namespace giac {
 #endif
   }
 
+#ifdef HP39
+  // The principal (largest real) root of X^4-2(a+b)X^2+(a-b)^2,
+  // a,b>0, is t=sqrt(a)+sqrt(b). Evaluate a reduced polynomial in t
+  // exactly. This avoids selecting a nearby conjugate by rounding and
+  // does not depend on how many digits survive floating cancellation.
+  // Only called for univariate, unassigned extensions (see r2sym).
+  static __attribute__((noinline)) bool hpBiquadratic(const gen &p,const vecteur &f,
+                                                      gen &out,GIAC_CONTEXT){
+    if (p.type!=_VECT || p._VECTptr->empty() || p._VECTptr->size()>4 ||
+        f.size()!=5 || ctrl_c || interrupted || step_infolevel(contextptr) ||
+        !convert_rootof(contextptr)) return false;
+    // DEC can still be processing an exact expression before its final
+    // evalf. Keep the integer and primitive checks below in BOTH modes:
+    // a rounded conjugate choice cannot be undone by final formatting.
+    for (const gen &v:f)
+      if (!hp_radical::integer(v)) return false;
+    if (f[0].val!=1 || f[1].val || f[3].val || f[4].val<=0 ||
+        f[2].val>=0 || f[2].val< -65534 || (f[2].val&1)) return false;
+    const int sum=-f[2].val/2;
+    const gen d=isqrt(f[4]);
+    if (!hp_radical::integer(d) || d.val<=0 || d.val>=sum ||
+        d.val*d.val!=f[4].val || ((sum+d.val)&1)) return false;
+    const int a=(sum-d.val)/2,b=(sum+d.val)/2;
+    if (a*b>32767 || is_perfect_square(a) || is_perfect_square(b) ||
+        is_perfect_square(a*b)) return false;
+    // Reject dependent generators above. a+b<=32767 implies a*b
+    // fits an int; the extra product bound keeps sqrt(a*b) small.
+    // Confirm the actual primitive element from common_EXT, not just
+    // one of the four solutions of its polynomial. Do not accept an
+    // unknown root, another conjugate or an approximate match.
+    gen basis;
+    hp_radical field;
+    hp_radical::number t,r;
+    if (!is_known_rootof(f,0,basis,contextptr) || !field.read(basis,t) ||
+        !field.literal(r,-1,1,a) || !field.add(t,r) ||
+        !field.literal(r,-1,1,b) || !field.add(t,r) || !field.zero(t.num))
+      return false;
+    // Bounded coefficient sizes before multiplication by <=3*(a+b).
+    // The firmware's mpz_sizeinbase includes the terminator; the limit
+    // is deliberately conservative for both signs.
+    gen v[4];
+    int i=4-int(p._VECTptr->size());
+    for (const gen &c:*p._VECTptr){
+      if (!hp_radical::integer(c) &&
+          (c.type!=_ZINT || mpz_sizeinbase(*c._ZINTptr,2)>128)) return false;
+      v[i++]=c;
+    }
+    // t^2=a+b+2*sqrt(a*b), t^3=(a+3b)*sqrt(a)+(3a+b)*sqrt(b).
+    out=v[3]+sum*v[1]+(v[2]+(a+3*b)*v[0])*sqrt(gen(a),contextptr)
+        +(v[2]+(3*a+b)*v[0])*sqrt(gen(b),contextptr)+2*v[1]*sqrt(gen(a*b),contextptr);
+    return true;
+  }
+#endif
+
   static gen r2sym(const gen & p, const const_iterateur & lt, const const_iterateur & ltend,GIAC_CONTEXT){
     // Note that if p.type==_FRAC && p._FRACptr->num.type==_EXT
     // it might require another simplification with the denom
@@ -2358,6 +2453,12 @@ namespace giac {
 	// find minimal poly of the whole _EXT if extension degree is > 2
 	int d=int(f._VECTptr->size());
 	// FIXME remove d<=10, requires better handling of rref with Gauss integers
+#ifdef HP39
+        if (d==5){
+          gen exact;
+          if (hpBiquadratic(*pp._EXTptr,*f._VECTptr,exact,contextptr)) return exact;
+        }
+#endif
 	if (d>3 && d<=10){
 	  gen res=minimal_polynomial(pp,false,contextptr);
 	  if (!is_undef(res))
@@ -3376,6 +3477,9 @@ namespace giac {
     if (e.is_symb_of_sommet(at_unit))
       return _usimplify(e,contextptr);
     gen var,res;
+#ifdef HP39
+    if (hpSimplifyRadical(e,res,contextptr)) return res;
+#endif
     if (is_equal(e))
       return apply_to_equal(e,recursive_normal,contextptr); // symb_equal(_recursive_normal(equal2diff(e),contextptr),0);
     if (is_algebraic_program(e,var,res))
@@ -3796,6 +3900,108 @@ namespace giac {
       res[i]=factor(v[i],with_sqrt,contextptr);
     return res;
   }
+#if defined(HP39) && defined(__GNUC__)
+#include "hp39_part_words.h"
+  namespace hp39_parts {
+    struct Stop {
+      bool operator()() const { return ctrl_c || kbd_interrupted || interrupted; }
+    };
+    static bool read_polynomial(const polynome &p,Q *out,int &degree,int limit) {
+      if (p.dim!=1 || p.coord.empty() || p.coord.size()>unsigned(limit+1)) return false;
+      for (int i=0;i<=limit;++i) out[i]=Q{0,1};
+      int previous=limit+1;
+      degree=-1;
+      for (const auto &m:p.coord) {
+        if (m.index.size()!=1 || m.value.type!=_INT_ || m.value.subtype ||
+            m.value.val< -2147483647 || !m.value.val) return false;
+        const int k=m.index[0];
+        if (k<0 || k>=previous) return false;
+        if (degree<0) degree=k;
+        out[k]=Q{m.value.val,1};
+        previous=k;
+      }
+      return degree>=0;
+    }
+    struct Plan {
+      Factor factors[max_degree];
+      unsigned source[max_degree];
+      int used;
+      Result parts;
+      bool prepare(const polynome &num,const polynome &den,const factorization &v) {
+        if (v.empty() || v.size()>unsigned(max_degree+1)) return false;
+        Q a[max_degree+1],b[max_degree+1];
+        int n,m;
+        if (!read_polynomial(num,a,n,max_degree) ||
+            !read_polynomial(den,b,m,max_degree) || !m) return false;
+        used=0;
+        for (unsigned i=0;i<v.size();++i) {
+          const auto &term=v[i];
+          Q c[3];
+          int d;
+          if (!read_polynomial(term.fact,c,d,2)) return false;
+          if (!d) continue;
+          if (term.mult<1 || term.mult>max_degree || c[d].n<1 || used>=m) return false;
+          source[used]=i;
+          Factor &f=factors[used++];
+          f.degree=d;
+          f.exponent=term.mult;
+          for (int k=0;k<3;++k) f.a[k]=c[k].n;
+        }
+        return parts.decompose(a,n,b,m,factors,used,Stop());
+      }
+      static gen emit(Q v) {
+        return v.d==1 ? gen(v.n) : gen(fraction(gen(v.n),gen(v.d)));
+      }
+      // Preserve pseudo-division output spelling for the polynomial part.
+      static gen quotient(const polynome &num,const polynome &den,
+                          const vecteur &vars,GIAC_CONTEXT) {
+        polynome top(1),rest(1),bottom(1);
+        num.TPseudoDivRem(den,top,rest,bottom);
+        return rdiv(r2sym(gen(top),vars,contextptr),r2sym(gen(bottom),vars,contextptr));
+      }
+      gen render(const polynome &num,const polynome &den,const factorization &v,
+                 const gen &x,const vecteur &vars,GIAC_CONTEXT) const {
+        gen out=parts.poly_degree<0 ? gen(0) : quotient(num,den,vars,contextptr);
+        int k=0;
+        for (int i=0;i<used;++i) {
+          const Factor &f=factors[i];
+          const int lead=f.a[f.degree];
+          gen pole=r2e(gen(v[source[i]].fact),vars,contextptr);
+          for (int power=f.exponent;power>0;--power) {
+            if (Stop()()) return undef;
+            const Residue &r=parts.term[k++];
+            gen top=emit(r.constant);
+            if (r.linear.n) top=emit(r.linear)*x+top;
+            if (f.exponent==1) {
+              if (lead!=1) {
+                top=ratnormal(top/gen(lead),contextptr);
+                pole=recursive_normal(pole/gen(lead),contextptr);
+              }
+              else if (r.linear.n) top=ratnormal(top,contextptr);
+              out+=top/pole;
+            } else {
+              if (r.linear.n) top=normal(top,contextptr);
+              out=out+top/pow(pole,power);
+            }
+          }
+        }
+        return out;
+      }
+    };
+    static __attribute__((noinline,noclone)) bool direct(
+        const polynome &num,const polynome &den,const factorization &v,
+        const gen &x,const vecteur &vars,gen &out,GIAC_CONTEXT) {
+      if (!contextptr || contextptr->previous || contextptr->globalcontextptr!=contextptr ||
+          x.type!=_IDNT || x.subtype || approx_mode(contextptr) || complex_mode(contextptr) ||
+          step_infolevel(contextptr) || debug_infolevel || Stop()()) return false;
+      Plan work;
+      if (!work.prepare(num,den,v)) return false;
+      out=work.render(num,den,v,x,vars,contextptr);
+      return true;
+    }
+  }
+#endif
+
   gen partfrac(const gen & e_,const vecteur & l,bool with_sqrt,GIAC_CONTEXT){
     gen ext(1),e(e_);
     if (e.type==_VECT && e.subtype==_SEQ__VECT && e._VECTptr->size()==2){
@@ -3846,6 +4052,12 @@ namespace giac {
 	ext=1; 
     }
     factor(ext*f_den,p_content,vden,false,with_sqrt,complex_mode(contextptr),ext,extra_div);
+#if defined(HP39) && defined(__GNUC__)
+    if (l_size==1 && ext.type==_INT_ && !ext.subtype && ext.val==1) {
+      gen fast;
+      if (hp39_parts::direct(f_num,f_den,vden,xvar,l,fast,contextptr)) return fast;
+    }
+#endif
     vector< pf<gen> > pfde_VECT;
     polynome ipnum(l_size),ipden(l_size);
     partfrac(f_num,f_den,vden,pfde_VECT,ipnum,ipden,!with_sqrt);

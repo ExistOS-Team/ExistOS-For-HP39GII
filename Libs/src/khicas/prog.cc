@@ -7331,6 +7331,46 @@ namespace giac {
   }
   */
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+  // First exponent e>=3 for which n is an exact e-th power.
+  // A composite exponent other than 4 already has an odd prime
+  // divisor or 4 in the search. Only integer operations are needed.
+  __attribute__((target("arm"),noinline))
+  static int hp39PowerWord(unsigned n,unsigned &root){
+    static const unsigned char candidates[]={3,4,5,7,11,13,17,19,23,29,31};
+    const unsigned twos=__builtin_ctz(n); // precondition n>=8
+    const unsigned odd=n>>twos;
+    const unsigned high=31u-__builtin_clz(odd);
+    for (unsigned i=0;i<sizeof(candidates);++i){
+      const unsigned e=candidates[i];
+      unsigned shift=0;
+      if (twos){
+        if (e>twos) break;
+        unsigned r=twos;
+        while (r>=e){ r-=e; ++shift; }
+        if (r) continue;
+        if (odd==1){ root=1u<<shift; return int(e); }
+      }
+      if (e>high) break;
+      unsigned bit=1,lower=1; // unscaled root must be odd
+      for (unsigned j=high;j>=e;j-=e) bit<<=1;
+      for (;bit>1;bit>>=1){
+        const unsigned y=lower|bit;
+        unsigned j=1,p=y;
+        while (j<e){
+          const mp_word step=mp_word(p)*y;
+          if (step>odd) break;
+          p=unsigned(step); ++j;
+        }
+        if (j!=e) continue;
+        if (p==odd){ root=y<<shift; return int(e); }
+        lower=y;
+      }
+    }
+    return 0;
+  }
+#endif
+
   gen simplifier(const gen & g,GIAC_CONTEXT){
 #if 0 // def NSPIRE
     return g;
@@ -7353,9 +7393,37 @@ namespace giac {
 	if (wi.is_symb_of_sommet(at_pow) && f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->back().type==_FRAC){
 	  gen base=f._VECTptr->front();
 	  gen d= f._VECTptr->back()._FRACptr->den;
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+          const gen &hp_n=f._VECTptr->back()._FRACptr->num;
+          if (base.type==_INT_ && !base.subtype && base.val>0 &&
+              d.type==_INT_ && !d.subtype && d.val==2 &&
+              hp_n.type==_INT_ && !hp_n.subtype && hp_n.val==1){
+            wi=sqrt(base,contextptr);
+            continue;
+          }
+          if (base.type==_INT_ && !base.subtype){
+            if (base.val>=8){
+              unsigned root;
+              const int e=hp39PowerWord(unsigned(base.val),root);
+              if (e){
+                wi=pow(gen(int(root)),e*f._VECTptr->back(),contextptr);
+                continue;
+              }
+            }
+          }
+          else if ((base.type==_INT_ && base.val>3) ||
+                   (base.type==_ZINT && base._ZINTptr->dp && base._ZINTptr->used>0 &&
+                    base._ZINTptr->sign==MP_ZPOS)){
+#else
 	  if ( (base.type==_INT_ && absint(base.val)>3) || base.type==_ZINT){
+#endif
 	    gen b=evalf_double(base,1,contextptr);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+            // Only a finite positive base can bound the integer loop.
+            if (b.type==_DOUBLE_ && b._DOUBLE_val>1 && __builtin_isfinite(b._DOUBLE_val)){
+#else
 	    if (b.type==_DOUBLE_){
+#endif
 	      double bd=b._DOUBLE_val;
 	      bd=std::log(bd);
 	      int N=int(bd/std::log(2.0));

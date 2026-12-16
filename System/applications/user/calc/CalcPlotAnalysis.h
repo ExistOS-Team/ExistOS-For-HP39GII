@@ -50,7 +50,8 @@ public:
     // Two-sided numerical slope. Compare shrinking secants on *both* sides
     // as well as their Richardson estimates. A symmetric quotient alone
     // reports f'(0)=0 for abs(x), and even looks finite across 1/x.
-    bool slope(double x, double span, double &value, double &y) const {
+    bool slope(double x, double span, double &value, double &y,
+               bool require_signal = false) const {
         if (!(span > 0) || !std::isfinite(span)) return false;
         const double eps = std::numeric_limits<double>::epsilon();
         double h = std::max(std::min(0.001, span * 0.0001), 512 * eps * std::fabs(x));
@@ -78,6 +79,14 @@ public:
                         !std::isfinite(rich) || !std::isfinite(tolerance) ||
                         (gap > tolerance && !shrinking) ||
                         std::fabs(rich - prev_rich) > tolerance + 1e-11) return false;
+                    // Do not export a rounded flat patch as a tangent. The
+                    // finer samples need a resolved value change, including
+                    // at an extremum where the *signed* average can be zero.
+                    if (require_signal &&
+                        (error >= 1e-3 * std::max(std::fabs(l), std::fabs(r)) ||
+                         (!shrinking && gap > error) ||
+                         std::fabs(rich - prev_rich) > tolerance))
+                        return false;
                     value = rich;
                     return true;
                 }

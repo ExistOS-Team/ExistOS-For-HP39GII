@@ -3649,6 +3649,44 @@ namespace giac {
     return n.val%a==0;
   }
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+  extern "C" unsigned hp39_sqrt_u32(unsigned);
+
+  // Positive unsigned magnitude of an int32, up to |INT_MIN|.
+  // Residual n is odd after the first line; a missing square factor
+  // must either be the entire residual or require at least p^3.
+  __attribute__((target("arm")))
+  void hp39SplitWord(unsigned n,unsigned &simple,unsigned &whole){
+    const unsigned twos=__builtin_ctz(n); // caller excludes zero
+    n>>=twos;
+    simple=1u<<(twos&1);
+    whole=1u<<(twos>>1);
+    for (unsigned i=1;i<sizeof(giac_primes)/sizeof(*giac_primes);++i){
+      const unsigned p=giac_primes[i],pair=p*p;
+      if (pair>n){ simple*=n; return; }
+      // 1291^3 > 2^31. Short-circuit before unsigned cubing.
+      if (p>=1291 || pair*p>n) break;
+      unsigned inv=(3u*p)^2u;
+      inv*=2u-p*inv;
+      inv*=2u-p*inv;
+      inv*=2u-p*inv; // p*inv == 1 mod 2^32
+      bool odd=false;
+      for (;;){
+        // q*p == n mod 2^32. Equality iff the upper word is zero.
+        const unsigned q=n*inv;
+        if ((mp_word(q)*p)>>32) break;
+        n=q;
+        if (odd) whole*=p;
+        odd=!odd;
+      }
+      if (odd) simple*=p;
+    }
+    const unsigned root=hp39_sqrt_u32(n);
+    if (root*root==n) whole*=root;
+    else simple*=n;
+  }
+#endif
+
   // find trivial factors of n, 
   // if add_last is true the remainder is put in the vecteur,
   // otherwise n contains the remainder
@@ -3676,6 +3714,15 @@ namespace giac {
 	if (mpz_cmp_si(cur->z,1)==0) 
 	  break;
 	prime=giac_primes[i];
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+        // Like the GMP branch, skip full trial division for non-factors.
+        // Above 3, mp_mod_d with no quotient needs no temporary buffer.
+        // Keep the original exact repeated divisions and error fallback.
+        mp_digit trial_remainder;
+        if (prime>3 && mp_mod_d(&cur->z,prime,&trial_remainder)==MP_OKAY
+            && trial_remainder!=0)
+          continue;
+#endif
 	mpz_set_ui(div,prime);
 #ifdef USE_GMP_REPLACEMENTS
 	for (p=0;;p++){

@@ -23,6 +23,12 @@ using namespace std;
 #include <cstdlib>
 #include "sym2poly.h"
 #include "usual.h"
+#include "hp_factorial_scope.h"
+#ifdef HP39
+#include <new>
+#endif
+#include "hp_special_phase.h"
+#include "hp_harmonic.h"
 #include "moyal.h"
 #include "solve.h"
 #include "intg.h"
@@ -63,6 +69,20 @@ namespace giac {
   static define_unary_function_eval4 (__moyal,&_moyal,_moyal_s,0,&texprintasmoyal);
   define_unary_function_ptr5( at_moyal ,alias_at_moyal,&__moyal,0,true);
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  static double hpStirling(double);
+  static double hpLogPositiveBeta(double,double);
+#include "hp_beta_numeric.h"
+  static bool hpBetaLiteral(const gen &x,double &val){
+    if (x.type==_DOUBLE_){val=x._DOUBLE_val;return std::isfinite(val);}
+    if (x.type==_INT_ && !x.subtype){val=x.val;return true;}
+    if (x.type==_FRAC && x._FRACptr->num.type==_INT_ &&
+        x._FRACptr->den.type==_INT_ && x._FRACptr->den.val>0){
+      val=double(x._FRACptr->num.val)/x._FRACptr->den.val;return true;
+    }
+    return false;
+  }
+#endif
   gen incomplete_beta(double a,double b,double p,bool regularize){ // regularize=true by default
     // I_p(a,b)=1/B(a,b)*int(t^(a-1)*(1-t)^(b-1),t=0..p)
     // =p^a*(1-p)^(b-1)/B(a,b)*continued fraction expansion
@@ -74,6 +94,16 @@ namespace giac {
       return 0;
     if (a<=0 || b<=0)
       return 1;
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (!std::isfinite(a+b)) return undef;
+    if (regularize && hp39beta::supported(a,b)){
+      if (p>=1.) return gen(1.);
+      const double w=hp39beta::weight(a,b,p,(a<16. || b<16.) ? hpLogPositiveBeta(a,b) : 0.);
+      double result=0.;
+      if (!hp39beta::cdf(a,b,p,w,result)) return undef;
+      return gen(result);
+    }
+#endif
     // add here test for returning 1 if b>>a
     if (p>a/double(a+b)){
       gen tmp=incomplete_beta(b,a,1-p,true);
@@ -133,12 +163,193 @@ namespace giac {
       a=a1;
     }
   }
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  // Positive real input only. Evaluate log B without subtracting two
+  // enormous, nearly equal log-Gammas. For b >= a, b >= 16:
+  //   log Gamma(b) - log Gamma(b+a)
+  //    = -a log b + a - (b+a-1/2) log1p(a/b) + S(b) - S(b+a).
+  // S is the Stirling residual. The first omitted term is bounded by
+  // 691/(360360*x^11) < 1.1e-16 for x>=16.
+  static double hpStirling(double x){
+    const double z=1./x,t=z*z;
+    return z*(1./12.-t*(1./360.-t*(1./1260.-t*(1./1680.-t/1188.))));
+  }
+  static double hpLogPositiveBeta(double a,double b){
+    if (a>b) std::swap(a,b);
+    if (a==1.) return -std::log(b);
+    if (b<16.) return lngamma(a)+lngamma(b)-lngamma(a+b);
+    const double d=a/b,h=a+b;
+    const double tail=(h-.5)*std::log1p(d)+hpStirling(h)-hpStirling(b);
+    if (a<16.) return lngamma(a)-a*std::log(b)+a-tail;
+    return a*std::log(d)-.5*std::log(a)+.91893853320467274178+hpStirling(a)-tail;
+  }
+  static gen hpRealBeta(double a,double b,GIAC_CONTEXT){
+    // For b>=a>=540, B(a,b)<=4^(1-a)<2^-1075. Avoid a+b overflow.
+    if (a>=540. && b>=540.) return hpSpecialRange(contextptr);
+    if (a==1. || b==1.) return hpSpecialNumber(1./(a==1.?b:a),contextptr);
+    return hpSpecialNumber(std::exp(hpLogPositiveBeta(a,b)),contextptr);
+  }
+  // Non-integral negative arguments are real as well. For a<0, b>0
+  // reflect the negative numerator if s=a+b>0, or both a and s when
+  // s<=0. If both are negative, reflect all three. A nonpositive
+  // integer *sum* alone is an analytic zero. Numerator poles keep
+  // the established complex/pole handling of the original evaluator.
+  static gen hpSignedBeta(double a,double b,GIAC_CONTEXT){
+    if (a>0.) std::swap(a,b);
+    const double s=a+b,sa=hpSinPi(a);
+    double sign=sa,logmag=0.;
+    const double logpi=1.14472988584940017414;
+    if (s>0.){
+      logmag=logpi-std::log(std::fabs(sa))-std::log(b)-hpLogPositiveBeta(1.-a,s);
+    } else {
+      const double ss=hpSinPi(a,b);
+      if (ss==0.) return gen(0.);
+      if (ss<0.) sign=-sign;
+      logmag=std::log(std::fabs(ss))-std::log(std::fabs(sa));
+      if (b>0.) logmag+=hpLogPositiveBeta(b,1.-s);
+      else {
+        const double sb=hpSinPi(b);
+        if (sb<0.) sign=-sign;
+        logmag+=logpi-std::log(std::fabs(sb))-std::log(1.-s)
+                -hpLogPositiveBeta(1.-a,1.-b);
+      }
+    }
+    const double y=std::exp(logmag);
+    return hpSpecialNumber(sign<0.?-y:y,contextptr);
+  }
+  static bool hpBetaInteger(const gen &x){
+    return (!x.subtype && ((x.type==_INT_ && x.val>0) ||
+       (x.type==_ZINT && x._ZINTptr->sign!=MP_NEG && !mp_iszero(x._ZINTptr))));
+  }
+  static bool hpBetaFraction(const gen &x){
+    return x.type==_FRAC && x._FRACptr->num.type==_INT_ &&
+      x._FRACptr->den.type==_INT_ && x._FRACptr->num.val>0 && x._FRACptr->den.val>1;
+  }
+  // Integer beta is 1/[b*C(a+b-1,a-1)]. The existing checked coefficient
+  // path charges storage for the result instead of expanding three factorials.
+  static gen hpBetaWhole(const gen &a,const gen &b,GIAC_CONTEXT){
+    if (!hpSpecialFit(a) || !hpSpecialFit(b)) return hpSpecialLimit(contextptr);
+    if (is_one(a)) return inv(b,contextptr);
+    if (is_one(b)) return inv(a,contextptr);
+    const gen c=comb(a+b-1,a-1,contextptr);
+    if (!hpSpecialFit(c) || ctrl_c || interrupted) return hpSpecialLimit(contextptr);
+    const gen den=b*c;
+    if (!hpSpecialFit(den)) return hpSpecialLimit(contextptr);
+    return inv(den,contextptr);
+  }
+  // P_j=(p/q)_j / j!, gcd(p,q)=1. At step j, split j=s*t, with every
+  // prime factor of s dividing q, and gcd(t,q)=1. t divides the numerator
+  // exactly: for each prime power coprime to q, j consecutive terms contain
+  // at least floor(j/power) multiples. Only q*s belongs in the denominator.
+  // This is the same identity for shifted complementary fractions and for
+  // an integer paired with a rational. No denominator threshold or float test.
+  class HpBetaProduct {
+    ref_mpz_t *up,*dn;
+    const unsigned limit;
+    // The numerator term can exceed a single 28-bit limb even for a few
+    // factors. p,q<=INT_MAX and count<=1688 imply fewer than 43 bits.
+    static bool times(mp_int *v,unsigned long long factor){
+      if (factor<=MP_MASK) return mp_mul_d(v,mp_digit(factor),v)==MP_OKAY;
+      mp_int x;
+      if (mp_init(&x)!=MP_OKAY) return false;
+      mp_set(&x,mp_digit(factor>>28));
+      const bool ok=mp_mul_2d(&x,28,&x)==MP_OKAY &&
+        mp_add_d(&x,mp_digit(factor)&MP_MASK,&x)==MP_OKAY && mp_mul(v,&x,v)==MP_OKAY;
+      mp_clear(&x);
+      return ok;
+    }
+    HpBetaProduct(const HpBetaProduct &)=delete;
+    HpBetaProduct &operator=(const HpBetaProduct &)=delete;
+  public:
+    HpBetaProduct():up(new(std::nothrow)ref_mpz_t),dn(new(std::nothrow)ref_mpz_t),
+        limit(hp39CombinationBits(FACTORIAL_SIZE_LIMIT)){
+      if (up && up->z.dp) mp_set(&up->z,1);
+      if (dn && dn->z.dp) mp_set(&dn->z,1);
+    }
+    ~HpBetaProduct(){delete up;delete dn;}
+    bool apply(unsigned p,unsigned q,unsigned count){
+      if (!up || !dn || !up->z.dp || !dn->z.dp || !p || q<2 || count>=limit) return false;
+      if (!count) return true;
+      unsigned long long factor=p;
+      const bool binary=!(q&(q-1));
+      for (unsigned j=1;j<=count;++j){
+        if (ctrl_c || interrupted) return false;
+        unsigned t=j,s=1;
+        if (binary){s=j & (0u-j);t=j/s;}
+        else for (;;){
+          const unsigned d=gcd(int(t),int(q));
+          if (d==1) break;
+          s*=d;t/=d;
+        }
+        mp_digit rem=0;
+        if (!times(&up->z,factor) ||
+            (t!=1 && (mp_div_d(&up->z,t,&up->z,&rem)!=MP_OKAY || rem)) ||
+            !times(&dn->z,q) ||
+            (s!=1 && mp_mul_d(&dn->z,s,&dn->z)!=MP_OKAY) ||
+            unsigned(mp_count_bits(&up->z))>limit ||
+            unsigned(mp_count_bits(&dn->z))>limit) return false;
+        factor+=q;
+      }
+      return true;
+    }
+    gen num(){ref_mpz_t *z=up;up=0;return z;}
+    gen den(){ref_mpz_t *z=dn;dn=0;return z;}
+  };
+  static gen hpBetaMixed(const gen &whole,const gen &fraction,GIAC_CONTEXT){
+    // B(k,x)=1/(k*P_k(x)).
+    if (is_one(whole)) return inv(fraction,contextptr);
+    if (whole.type!=_INT_) return hpSpecialLimit(contextptr);
+    HpBetaProduct c;
+    if (!c.apply(fraction._FRACptr->num.val,fraction._FRACptr->den.val,whole.val))
+      return hpSpecialLimit(contextptr);
+    const gen den=c.num()*whole;
+    if (!hpSpecialFit(den)) return hpSpecialLimit(contextptr);
+    return rdiv(c.den(),den,contextptr);
+  }
+  static gen hpBetaComplement(int p,int r,int q,GIAC_CONTEXT){
+    // B(m+t,n+1-t)=P_m(t)*P_n(1-t)*pi/[C(m+n,m)*sin(pi*t)].
+    const int m=p/q,n=r/q;
+    const gen t=rdiv(p%q,q,contextptr);
+    if (!m && !n) return ratnormal(cst_pi/sin(hpSpecialHalfTurn(contextptr)*t,contextptr),contextptr);
+    HpBetaProduct c;
+    if (!c.apply(p%q,q,m) || !c.apply(r%q,q,n)) return hpSpecialLimit(contextptr);
+    // Both lengths now fit the bounded bit budget.
+    const gen h=comb(gen(m+n),gen(m),contextptr);
+    if (!hpSpecialFit(h) || ctrl_c || interrupted) return hpSpecialLimit(contextptr);
+    const gen den=c.den()*h;
+    if (!hpSpecialFit(den)) return hpSpecialLimit(contextptr);
+    return ratnormal(rdiv(c.num(),den,contextptr)*cst_pi/
+                     sin(hpSpecialHalfTurn(contextptr)*t,contextptr),contextptr);
+  }
+#endif
   gen Beta(const gen & a,const gen& b,GIAC_CONTEXT){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (hpBetaInteger(a)){
+      if (hpBetaInteger(b)) return hpBetaWhole(a,b,contextptr);
+      if (hpBetaFraction(b)) return hpBetaMixed(a,b,contextptr);
+    } else if (hpBetaFraction(a)){
+      if (hpBetaInteger(b)) return hpBetaMixed(b,a,contextptr);
+      if (hpBetaFraction(b)){
+        const int p=a._FRACptr->num.val,r=b._FRACptr->num.val,q=a._FRACptr->den.val;
+        if (q==b._FRACptr->den.val && p%q==q-r%q)
+          return hpBetaComplement(p,r,q,contextptr);
+      }
+    }
+#endif
     if (a.type==_DOUBLE_ || b.type==_DOUBLE_ ||
 	a.type==_FLOAT_ || b.type==_FLOAT_ ||
 	a.type==_CPLX || b.type==_CPLX ){
       gen A=evalf_double(a,1,contextptr);
       gen B=evalf_double(b,1,contextptr);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+      if (A.type==_DOUBLE_ && B.type==_DOUBLE_ &&
+          std::isfinite(A._DOUBLE_val) && std::isfinite(B._DOUBLE_val)){
+        const double x=A._DOUBLE_val,y=B._DOUBLE_val;
+        if (x>0. && y>0.) return hpRealBeta(x,y,contextptr);
+        if ((x>0. || x!=std::floor(x)) && (y>0. || y!=std::floor(y)))
+          return hpSignedBeta(x,y,contextptr);
+      }
+#endif
       gen C=lngamma(A+B,contextptr);
       A=lngamma(A,contextptr);
       B=lngamma(B,contextptr);
@@ -148,11 +359,17 @@ namespace giac {
     }
     gen n;
     if (a.type==_FRAC && b.type==_FRAC && is_positive(a,contextptr) && is_positive(b,contextptr) && is_integer( (n=a+b) )){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+      // A very wide fraction must not fall through to an unbounded shift.
+      if (n.type!=_INT_ || n.val<1 ||
+          (FACTORIAL_SIZE_LIMIT>=0 && n.val-1>FACTORIAL_SIZE_LIMIT))
+        return hpSpecialLimit(contextptr);
+#endif
       gen res=1,a_(a),b_(b);
       beta_mult(res,a_,contextptr);
       beta_mult(res,b_,contextptr);
       if (a_+b_==1){
-	return ratnormal(res*cst_pi/sin(cst_pi*a_,contextptr)/Gamma(n,contextptr),contextptr);
+	return ratnormal(res*cst_pi/sin(hpSpecialHalfTurn(contextptr)*a_,contextptr)/Gamma(n,contextptr),contextptr);
       }
     }
     return Gamma(a,contextptr)*Gamma(b,contextptr)/Gamma(a+b,contextptr);
@@ -163,6 +380,16 @@ namespace giac {
       return symbolic(at_Beta,args);
     vecteur v=*args._VECTptr;
     int s=int(v.size());
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    // In DEC a rational x can reach this point before general evalf.
+    // Avoid evaluating a tiny normalizer separately on that path too.
+    if (s==4 && approx_mode(contextptr) && !is_zero(v[3])){
+      double a,b,p;
+      if (hpBetaLiteral(v[0],a) && hpBetaLiteral(v[1],b) &&
+          hpBetaLiteral(v[2],p) && hp39beta::supported(a,b))
+        return incomplete_beta(a,b,p,true);
+    }
+#endif
     if (s>2 && (v[0].type==_DOUBLE_ || v[1].type==_DOUBLE_ || v[2].type==_DOUBLE_ || v[0].type==_REAL || v[1].type==_REAL || v[2].type==_REAL)){
       gen tmp=evalf_double(v,1,contextptr);
       if (tmp.type==_VECT)
@@ -2099,6 +2326,20 @@ namespace giac {
   define_unary_function_ptr5( at_weibullvariate ,alias_at_weibullvariate,&__weibullvariate,0,true);
 
   gen betad(const gen &alpha,const gen & beta,const gen & x,GIAC_CONTEXT){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (approx_mode(contextptr) || alpha.type==_DOUBLE_ || beta.type==_DOUBLE_ || x.type==_DOUBLE_){
+      double a,b,p;
+      if (hpBetaLiteral(alpha,a) && hpBetaLiteral(beta,b) && hpBetaLiteral(x,p) &&
+          hp39beta::supported(a,b) && p>=0. && p<=1.){
+        if ((p==0. && a>1.) || (p==1. && b>1.)) return gen(0.);
+        if (p==0. && a==1.) return gen(b);
+        if (p==1. && b==1.) return gen(a);
+        if (p==0. || p==1.) return plus_inf;
+        const double w=hp39beta::weight(a,b,p,(a<16. || b<16.) ? hpLogPositiveBeta(a,b) : 0.);
+        return hpSpecialNumber(std::exp(w-std::log(p)-std::log1p(-p)),contextptr);
+      }
+    }
+#endif
     if ( (x==0 && alpha==1) || (x==1 && beta==1))
       return plus_one/Beta(alpha,beta,contextptr);
     return pow(x,alpha-1,contextptr)*pow(1-x,beta-1,contextptr)/Beta(alpha,beta,contextptr);
@@ -2137,7 +2378,14 @@ namespace giac {
   define_unary_function_ptr5( at_betad_cdf ,alias_at_betad_cdf,&__betad_cdf,0,true);
 
   gen betad_icdf(const gen &alpha_orig,const gen & beta_orig,const gen & t_orig,GIAC_CONTEXT){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    // is_zero()/is_one() have a tolerance. A tiny positive probability
+    // is not a support endpoint, especially when a and b are large.
+    if (t_orig.type==_DOUBLE_ ? (t_orig._DOUBLE_val==0. || t_orig._DOUBLE_val==1.)
+        : (is_zero(t_orig)||is_one(t_orig)))
+#else
     if (is_zero(t_orig)|| is_one(t_orig))
+#endif
       return t_orig;
     gen t=evalf_double(t_orig,1,contextptr);
     gen alpha=evalf_double(alpha_orig,1,contextptr);
@@ -2145,6 +2393,14 @@ namespace giac {
     if (alpha.type!=_DOUBLE_ || beta.type!=_DOUBLE_ || t.type!=_DOUBLE_ || alpha._DOUBLE_val<=0 || beta._DOUBLE_val<=0 || t._DOUBLE_val<0 || t._DOUBLE_val>1)
       return gensizeerr(contextptr); // symbolic(at_betad_icdf,makesequence(alpha_orig,beta_orig,t_orig));
     double y=t._DOUBLE_val;
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (!(y>0. && y<1.) || !std::isfinite(alpha._DOUBLE_val) ||
+        !std::isfinite(beta._DOUBLE_val)) return hpSpecialRange(contextptr);
+    double z=.5;
+    if (!hp39beta::quantile(alpha._DOUBLE_val,beta._DOUBLE_val,y,z))
+      return hpSpecialRange(contextptr);
+    return hpSpecialNumber(z,contextptr);
+#else
     if (y<=1e-13){
       *logptr(contextptr) << "Underflow to 0" << "\n";
       return 0;
@@ -2178,6 +2434,7 @@ namespace giac {
     }
     identificateur x(" x");
     return newton(symbolic(at_Beta,makesequence(alpha,beta,x,1))-y,x,x0,NEWTON_DEFAULT_ITERATION,1e-5,1e-12,true,1,0,1,0,prefactor,contextptr);
+#endif
   }
   gen _betad_icdf(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
@@ -4121,8 +4378,20 @@ namespace giac {
       return symbolic(at_harmonic,g);
     if (is_greater(0,n,contextptr) || is_greater(n,1e7,contextptr))
       return gendimerr(contextptr);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (n.type==_INT_ && !n.subtype && n.val>0 && e.type==_INT_ && !e.subtype){
+      if (e.val==0) return n;
+      if (e.val==-1) return rdiv(n*(n+1),2,contextptr);
+      if (e.val==-2) return rdiv(n*(n+1)*(2*n+1),6,contextptr);
+      if ((e.val==1 || e.val==2) && n.val>=8)
+        return hp39ScaledHarmonic(1,1,n.val,contextptr,e.val==2);
+    }
+#endif
     gen res=1;
     for (int k=2;k<=n.val;++k){
+#ifdef HP39
+      if (ctrl_c || interrupted) return undef;
+#endif
       res += plus_one/pow(gen(k),e,contextptr);
     }
     return res;

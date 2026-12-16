@@ -69,14 +69,20 @@ SECTIONS
 		*(.dynbss)
 		*(SORT_BY_ALIGNMENT(.bss) SORT_BY_ALIGNMENT(.bss.*) SORT_BY_ALIGNMENT(.gnu.linkonce.b.*))
 		*(COMMON)
+		. = ALIGN(2048);
+		*(.usb_dcd_bss .usb_dcd_bss.*)
+		/* Optional wide LCD DMA strip, still in uncached SRAM. */
+		*(.lcd_strip_bss)
 		. = ALIGN(4096);
 		*(.vm_nocache_bss .vm_nocache_bss.*)
-		/* Pack the pager DMA buffer into the uncached gap after the L2
-		 * tables, before the first cacheable Seg-0 page. */
-		*(.vm_dma_bss)
+		/* Pack the pager and display/NAND DMA buffers into the uncached gap
+		 * after the L2 tables, before the first cacheable Seg-0 page. */
+		*(.vm_dma_bss .vm_dma_bss.*)
 		. = ALIGN(4096);
 		__cached_bss_start__ = .;
 		*(SORT_BY_ALIGNMENT(.cached_bss) SORT_BY_ALIGNMENT(.cached_bss.*))
+		/* CPU-only metadata, never a DMA target or an extra heap page. */
+		*(.ftl_meta_bss)
 		. = ALIGN(4096);
 		__cached_bss_end__ = .;
 		. = ALIGN(8);
@@ -88,4 +94,6 @@ SECTIONS
 
 	/* Reserve room for mode stacks (0x7F140..0x80000) + RTOS tasks + runtime heap inside 512 KB SRAM */
 	ASSERT(__HEAP_START < (ORIGIN(SRAM) + LENGTH(SRAM) - 32K), "OSLoader static image exceeds safe SRAM budget")
+	/* Keep the opt55 heap/DMAs even under non-default switch combinations. */
+	ASSERT(__HEAP_START <= 0x76000 && __cached_bss_start__ <= 0x54000, "HP39 loader exceeds opt55 SRAM envelope")
 }

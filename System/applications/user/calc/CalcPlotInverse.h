@@ -12,6 +12,13 @@ struct CalcPlotInverse {
     const double *constants;
     int length;
 
+    // Recheck only a zero residual. A tiny nonzero product, power, or
+    // exponential rounded to zero must not enable a spurious early exit.
+    CALC_PLOT_ARM_O2 bool verifyZero(double x, double y, bool degrees, double target) const {
+        double actual;
+        return evalRpnBody<true>(op,arg,constants,length,x,y,degrees,&actual) && actual==target;
+    }
+
     bool literal(int first, int end, double &value) const {
         if (first>=end || op[first]!=OP_CONST) return false;
         value=constants[arg[first]];
@@ -76,7 +83,9 @@ struct CalcPlotInverse {
                 if (code==OP_ADD) a.x-=c;
                 else if (code==OP_SUB) a.x=rhs ? a.x+c : c-a.x;
                 else if (code==OP_POW) {
-                    if (!rhs || a.x!=0 || c<1 || c>8 || int(c)!=c) return 0;
+                    // A positive integer power is zero iff its base is
+                    // zero, including powers evaluated by libm beyond 8.
+                    if (!rhs || a.x!=0 || c<1 || std::floor(c)!=c) return 0;
                 } else {
                     // Never cancel a variable denominator or a zero factor.
                     if (c==0 || (code==OP_DIV && !rhs)) return 0;

@@ -16,6 +16,7 @@
 #include "regsclkctrl.h"
 #include "regspower.h"
 #include "regsrtc.h"
+#include "rtc_up.h"
 #include "regslradc.h"
 
 #define BOARD_SFTRST_TIMEOUT_ITERS (100000U)
@@ -251,6 +252,9 @@ static void USBPHYInit(void)
 
     BF_CLR(USBPHY_CTRL, SFTRST);
     BF_CLR(USBPHY_CTRL, CLKGATE);
+    if (!portPowerHas5V()) {
+        HW_USBPHY_PWD_SET(0xffffffffU);
+    }
 }
 
 static void LCDIF_Init(void)
@@ -298,6 +302,9 @@ void portBoardReset(void)
 
     /* Flush FTL journal only when safely in task context with IRQs enabled */
     board_safe_ftl_sync();
+
+    /* Ensure pending RTC seconds/persistent shadow writes commit before chip reset */
+    rtc_sync_before_poweroff();
 
     board_disable_irqs();
     HW_CLKCTRL_RESET_WR(BM_CLKCTRL_RESET_CHIP);

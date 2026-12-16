@@ -395,11 +395,23 @@ namespace giac {
   bool operator == (const index_m & i1, const index_m & i2){
     if (i1.riptr==i2.riptr)
       return true;
+#if defined(HP39) && defined(GIAC_NO_OPTIMIZATIONS)
+    // Preserve the existing prefix comparison for equal/longer RHS.
+    if (i1.size()>i2.size()) return false;
+    index_t::const_iterator a=i1.begin(),last=i1.end(),b=i2.begin();
+    for (;a!=last;++a,++b) if (*a!=*b) return false;
+    return true;
+#else
     return equal(i1.riptr->i,i2.riptr->i);
+#endif
   }
 
   int sum_degree_from(const index_m & v1,int start){
+#if defined(HP39) && defined(GIAC_NO_OPTIMIZATIONS)
+    const index_m & i1=v1;
+#else
     index_t & i1=v1.riptr->i;
+#endif
     index_t::const_iterator it = i1.begin()+start,itend = i1.end();
     int i=0;
     for (;it!=itend;++it)

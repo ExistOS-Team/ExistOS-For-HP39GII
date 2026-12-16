@@ -17,9 +17,28 @@ _sys_entry:
     ldr r0, =SYSTEM_STACK
     bic r0, r0, #7
     mov sp, r0
+#ifdef HP39_DIRECT_BLX
+    bl ___c_init_from_arm
+#else
     bl _c_init
+#endif
 1:
     b 1b
+
+#ifdef HP39_DIRECT_BLX
+    /* Keep the original 56-byte boot prefix and Tier-1 addresses. With
+     * --use-blx, ld would otherwise discard the old 12-byte entry veneer
+     * and its trailing padding. _c_init keeps its Thumb function bit. */
+    .ltorg
+    .balign 8
+    .type ___c_init_from_arm, %function
+___c_init_from_arm:
+    ldr ip, [pc]
+    bx ip
+    .word _c_init
+    .size ___c_init_from_arm, .-___c_init_from_arm
+    .word 0
+#endif
 
 .section .text, "ax"
 .arm

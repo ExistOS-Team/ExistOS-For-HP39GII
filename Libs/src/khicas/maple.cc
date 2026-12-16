@@ -3010,6 +3010,354 @@ namespace giac {
     return resv;
   }
 
+#ifdef HP39
+  // quote_eval protects the index only while reading the equations. The
+  // subsequent _seqsolve/_unapply/gsolve passes must not see an old n (or
+  // a user's rsolve_x0) either. Never purge/restore the user's symbol table.
+  struct hpRsolveScope {
+    vecteur *quoted;
+    unsigned count;
+    explicit hpRsolveScope(const context *c):
+      quoted(c ? c->quoted_global_vars : 0),count(0){}
+    void hold(const gen &x){
+      if (quoted && x.type==_IDNT){
+        quoted->push_back(x);
+        ++count;
+      }
+    }
+    ~hpRsolveScope(){
+      while (count){
+        quoted->pop_back();
+        --count;
+      }
+    }
+  };
+
+  static const vecteur *hpRecPair(const gen &g,const unary_function_ptr *op){
+    if (!g.is_symb_of_sommet(op)) return 0;
+    const gen &p=g._SYMBptr->feuille;
+    return p.type==_VECT && p._VECTptr->size()==2 ? p._VECTptr : 0;
+  }
+
+  static bool hpRecInt(const gen &g){
+    return g.type==_INT_ && !g.subtype && g.val>=-32767 && g.val<=32767;
+  }
+
+  static bool hpRecRat(const gen &g){
+    return hpRecInt(g) || (g.type==_FRAC && hpRecInt(g._FRACptr->num) &&
+                           hpRecInt(g._FRACptr->den) && g._FRACptr->den.val>0);
+  }
+
+  // A reversed row is eligible only if it was a literal equality BEFORE
+  // quote_eval. A store or bound name may look just like 2 afterwards.
+  // A literal nonzero offset must independently survive the same check.
+  // No general expression walk or evaluation in either test.
+  static const vecteur *hpRecPlainPair(const gen &g,const unary_function_ptr *op){
+    const vecteur *v=hpRecPair(g,op);
+    return v && !g.subtype && g._SYMBptr->feuille.subtype==_SEQ__VECT ? v : 0;
+  }
+
+  static bool hpRecPlainStep(const gen &g,const gen &u,const gen &n,int offset){
+    const vecteur *call=hpRecPlainPair(g,at_of);
+    if (!call || call->front().type!=_IDNT || call->front()!=u) return false;
+    if (!offset) return call->back().type==_IDNT && call->back()==n;
+    const vecteur *index=hpRecPlainPair(call->back(),at_plus);
+    return index && index->front().type==_IDNT && index->front()==n &&
+           hpRecInt(index->back()) && index->back().val==offset;
+  }
+
+  static bool hpRecLiteral(const gen &g,bool evaluated,int &num,int &den){
+    if (hpRecInt(g)){ num=g.val; den=1; return true; }
+    if (evaluated){
+      if (!hpRecRat(g)) return false;
+      num=g._FRACptr->num.val;
+      den=g._FRACptr->den.val;
+    } else {
+      const vecteur *frac=hpRecPlainPair(g,at_division);
+      if (!frac || !hpRecInt(frac->front()) || !hpRecInt(frac->back()) ||
+          frac->back().val<=0) return false;
+      num=frac->front().val;
+      den=frac->back().val;
+    }
+    return true;
+  }
+
+  // Bits 0 and 1 reverse literal equalities. Bit 2 independently
+  // certifies a nonzero literal offset. Require the same full tag twice.
+  enum { hpRecForced=4 };
+  struct hpRecOffset { int a,num,den; };
+  static __attribute__((noinline)) unsigned hpRecOrientation(const vecteur &args,
+                     const gen &u,const gen &n,bool evaluated,hpRecOffset &raw){
+    if (args.size()!=3 || args[2].type!=_VECT || args[2].subtype ||
+        args[2]._VECTptr->size()!=2 || u.type!=_IDNT || n.type!=_IDNT || u==n)
+      return 0;
+    unsigned mask=0;
+    int num,den;
+    for (int j=0;j<2;++j){
+      const vecteur *row=hpRecPlainPair((*args[2]._VECTptr)[j],at_equal);
+      if (!row) return 0;
+      const int side=row->back().is_symb_of_sommet(at_of) ? 1 : 0;
+      if (side) mask|=1u<<j;
+      const vecteur *call=hpRecPlainPair((*row)[side],at_of);
+      if (!call || call->front().type!=_IDNT || call->front()!=u ||
+          !hpRecInt(call->back()) || call->back().val< -32 || call->back().val>32)
+        return 0;
+      if (!hpRecLiteral((*row)[1-side],evaluated,num,den)) return 0;
+    }
+    // u(n+2) = [+/-]u(n+1) - u(n) [+c]. The number of terms
+    // determines whether to verify c, independently of row direction.
+    const vecteur *eq=hpRecPlainPair(args[0],at_equal);
+    if (!eq || eq->back().subtype || !eq->back().is_symb_of_sommet(at_plus)) return 0;
+    const gen &terms=eq->back()._SYMBptr->feuille;
+    if (terms.type!=_VECT || terms.subtype!=_SEQ__VECT) return 0;
+    const vecteur &sum=*terms._VECTptr;
+    const bool hasOffset=sum.size()==3;
+    if (!hasOffset && (sum.size()!=2 || !mask)) return 0;
+    if (sum[0].subtype || sum[1].subtype || !sum[1].is_symb_of_sommet(at_neg) ||
+        !hpRecPlainStep(args[1],u,n,0) || !hpRecPlainStep(eq->front(),u,n,2) ||
+        !hpRecPlainStep(sum[1]._SYMBptr->feuille,u,n,0)) return 0;
+    const bool minus=sum[0].is_symb_of_sommet(at_neg);
+    if (!hpRecPlainStep(minus ? sum[0]._SYMBptr->feuille : sum[0],u,n,1)) return 0;
+    if (!hasOffset) return mask;
+    if (!strncmp(n._IDNTptr->id_name,"rsolve_",7) ||
+        !strncmp(u._IDNTptr->id_name,"rsolve_",7) || sum[2].subtype) return 0;
+    // A trailing -1/2 parses as neg(division(1,2)); +(-1/2) as
+    // division(-1,2). In both cases only a literal may be negated.
+    const bool neg=!evaluated && sum[2].is_symb_of_sommet(at_neg);
+    if (!hpRecLiteral(neg ? sum[2]._SYMBptr->feuille : sum[2],evaluated,num,den) ||
+        !num) return 0;
+    if (neg) num=-num;
+    const int a=minus ? -1 : 1;
+    if (!evaluated){
+      raw.a=a;
+      raw.num=num;
+      raw.den=den;
+    } else if (a!=raw.a || num*raw.den!=raw.num*den) return 0; // <=32767^2
+    return hpRecForced|mask;
+  }
+
+  // Parse the evaluated affine equation, not its printed form. Accept only
+  // k*u(n+j), |j|<=2, and rational constants. Unsupported arguments, extra
+  // conditions and obstructions all go back to the original Giac solver.
+  struct hpRecEquation {
+    const gen &u,&n;
+    int coef[5];
+    gen constant;
+    int low,high;
+    unsigned budget;
+    hpRecEquation(const gen &f,const gen &index):
+      u(f),n(index),coef{},constant(0),low(5),high(-1),budget(24){}
+
+    bool read(const gen &g,int scale,unsigned depth){
+      if (!depth || !budget || !scale || ctrl_c || interrupted) return false;
+      --budget;
+      if (hpRecRat(g)){
+        constant=constant+scale*g;
+        return hpRecRat(constant);
+      }
+      if (g.is_symb_of_sommet(at_neg))
+        return read(g._SYMBptr->feuille,-scale,depth-1);
+      if (g.is_symb_of_sommet(at_plus)){
+        const gen &v=g._SYMBptr->feuille;
+        if (v.type!=_VECT || v._VECTptr->empty()) return false;
+        for (const gen &t:*v._VECTptr)
+          if (!read(t,scale,depth-1)) return false;
+        return true;
+      }
+      if (const vecteur *v=hpRecPair(g,at_prod)){
+        const int k=hpRecInt((*v)[0]) ? 0 : 1;
+        if (!hpRecInt((*v)[k])) return false;
+        const int s=scale*(*v)[k].val; // |scale|, |factor| <= 32767
+        return s>=-32767 && s<=32767 && read((*v)[1-k],s,depth-1);
+      }
+      const vecteur *v=hpRecPair(g,at_of);
+      if (!v || v->front()!=u) return false;
+      const gen &index=v->back();
+      int j=2;
+      if (index!=n){
+        const vecteur *sum=hpRecPair(index,at_plus);
+        if (!sum) return false;
+        const int k=sum->front()==n ? 0 : 1;
+        if ((*sum)[k]!=n || !hpRecInt((*sum)[1-k])) return false;
+        j+=(*sum)[1-k].val;
+      }
+      if (j<0 || j>=5) return false;
+      if (j<low) low=j;
+      if (j>high) high=j;
+      coef[j]+=scale; // at most 24 small terms
+      return true;
+    }
+  };
+
+  // An affine recurrence gives u(k) = row[0]*u(0)+row[1]*u(1)+row[2].
+  // Build the two rows over the rationals, never by expanding radical
+  // powers at the requested indices. This also handles reversed, negative
+  // and non-consecutive conditions, without changing the origin.
+  static bool hpRecRow(int index,int a,int b,const gen &c,gen *row,GIAC_CONTEXT){
+    gen base[3]={1,0,0},next[3]={0,1,0};
+    while (index){
+      if (ctrl_c || interrupted) return false;
+      for (int j=0;j<3;++j){
+        const gen add=j==2 ? c : zero;
+        if (index>0){
+          const gen tmp=a*next[j]+b*base[j]+add;
+          base[j]=next[j];
+          next[j]=tmp;
+        } else {
+          const gen tmp=rdiv(next[j]-a*base[j]-add,gen(b),contextptr);
+          next[j]=base[j];
+          base[j]=tmp;
+        }
+      }
+      index+=index<0 ? 1 : -1;
+    }
+    for (int k=0;k<3;++k) row[k]=base[k];
+    return true;
+  }
+
+  static __attribute__((noinline)) bool hpRecOrigin(const int *index,gen *v,
+                                                    int a,int b,const gen &c,GIAC_CONTEXT){
+    gen x[3],y[3];
+    if (!hpRecRow(index[0],a,b,c,x,contextptr) || !hpRecRow(index[1],a,b,c,y,contextptr))
+      return false;
+    const gen det=x[0]*y[1]-x[1]*y[0];
+    if (is_zero(det) || is_undef(det)) return false; // dependent constraints
+    const gen left=v[0]-x[2],right=v[1]-y[2];
+    const gen u=rdiv(left*y[1]-right*x[1],det,contextptr);
+    const gen w=rdiv(x[0]*right-y[0]*left,det,contextptr);
+    if (!is_exactly_zero(x[0]*u+x[1]*w-left) || !is_exactly_zero(y[0]*u+y[1]*w-right))
+      return false;
+    v[0]=u;
+    v[1]=w;
+    return true;
+  }
+
+  // For u(k+2)=a*u(k+1)-u(k)+c, a=+/-1, subtract p=c/(2-a)
+  // (denominator 1 or 3). The centered transition is invertible with
+  // T^3=-a I. Thus u(3q+r)=p+(-a)^q*(u(r)-p), for all signed q.
+  // Only a=1 and q odd reflect a value, then p=c. Expanding the two
+  // complex roots in gsolve can give a spurious pivot (even for u(1)
+  // before u(0)). Normalize the two exact conditions, not the result.
+  // True means a proved contradiction; otherwise pass the local list
+  // to Giac, retaining its ordinary free-parameter and complex syntax.
+  static __attribute__((noinline)) bool hpRecCycle(int *index,gen *v,int a,
+                           const gen &c,const gen &u,vecteur &initial,GIAC_CONTEXT){
+    if (index[0]==0 && index[1]==1) return false;
+    for (int j=0;j<2;++j){
+      int q=index[j]/3,r=index[j]%3;
+      if (r<0){ r+=3; --q; } // Euclidean, including negative indices
+      index[j]=r;
+      if (a==1 && q%2) v[j]=is_exactly_zero(c) ? -v[j] : 2*c-v[j];
+      if (is_undef(v[j])) return false;
+    }
+    if (ctrl_c || interrupted) return false;
+    // Residue rows (1,0), (0,1), (-1,a) have determinant +/-1
+    // for distinct residues. Only residue 2 adds c. Equal residues
+    // therefore have the same row AND the same additive constant.
+    if (index[0]==index[1]){
+      const gen diff=v[0]-v[1];
+      if (ctrl_c || interrupted || is_undef(diff)) return false;
+      if (!is_exactly_zero(diff)) return true;
+      initial=makevecteur(symb_equal(symb_of(u,index[0]),v[0]));
+    } else if (hpRecOrigin(index,v,a,-1,c,contextptr)){
+      // Both original rows have been checked exactly in hpRecOrigin.
+      initial=makevecteur(symb_equal(symb_of(u,0),v[0]),
+                          symb_equal(symb_of(u,1),v[1]));
+    }
+    return false;
+  }
+
+  static __attribute__((noinline)) bool hpRecSolve(const gen &f,const gen &u,const gen &n,
+                         vecteur &initial,gen &out,bool forced,GIAC_CONTEXT){
+    if (u.type!=_IDNT || n.type!=_IDNT || n==u || initial.empty() || initial.size()>2)
+      return false;
+    const vecteur *eq=hpRecPair(f,at_equal);
+    if (!eq) return false;
+    hpRecEquation line(u,n);
+    if (!line.read(eq->front(),1,6) || !line.read(eq->back(),-1,6)) return false;
+    const int top=line.high, order=top-line.low;
+    if (order!=int(initial.size()) || !line.coef[top] || !line.coef[line.low]) return false;
+    gen value[2];
+    int index[2]={0,0};
+    int count=0;
+    for (const gen &condition:initial){
+      const vecteur *v=hpRecPair(condition,at_equal);
+      if (!v || !hpRecRat(v->back())) return false;
+      const vecteur *call=hpRecPair(v->front(),at_of);
+      if (!call || call->front()!=u || !hpRecInt(call->back())) return false;
+      const int i=call->back().val;
+      if (i< -32 || i>32 || (order==1 && i!=0)) return false;
+      index[count]=i;
+      value[count++]=v->back();
+    }
+    const int lead=line.coef[top];
+    if (line.coef[top-1]%lead || (order==2 && line.coef[top-2]%lead)) return false;
+    const int a=-line.coef[top-1]/lead,b=order==2 ? -line.coef[top-2]/lead : 0;
+    if (a< -127 || a>127 || b< -127 || b>127) return false;
+    const gen c=rdiv(-line.constant,gen(lead),contextptr);
+    const int delta=a*a+4*b;
+    if (order==2){
+      if (delta<0){
+        if ((a==1 || a==-1) && b==-1 &&
+            (is_exactly_zero(c) || (forced && hpRecRat(c))) &&
+            hpRecCycle(index,value,a,c,u,initial,contextptr)){
+          out=vecteur(); // inconsistent, not a scalar to wrap
+          return true;
+        }
+        return false; // complex branches still use Giac
+      }
+      if (index[0]==index[1]) return false;
+      if ((index[0]!=0 || index[1]!=1) && !hpRecOrigin(index,value,a,b,c,contextptr))
+        return false;
+    }
+    // u(n+2)=a*u(n+1)+b*u(n)+c. Subtract the constant particular
+    // solution, or a linear/quadratic one at a simple/double unit root.
+    gen q;
+    if (!is_zero(c)){
+      if (a+b!=1){
+        q=rdiv(c,gen(1-a-b),contextptr);
+        value[0]=value[0]-q;
+        value[1]=value[1]-q;
+      } else if (order==2 && a==2){
+        q=rdiv(c,2,contextptr)*n*(n-1);
+      } else {
+        const gen step=order==1 ? c : rdiv(c,gen(2-a),contextptr);
+        q=step*n;
+        value[1]=value[1]-step;
+      }
+    }
+    if (order==1){
+      out=q+value[0]*pow(gen(a),n,contextptr);
+      return true;
+    }
+    if (!delta){
+      // The zero root was excluded by the nonzero trailing coefficient.
+      const gen r=rdiv(gen(a),2,contextptr);
+      const gen slope=rdiv(value[1],r,contextptr)-value[0];
+      if (!is_exactly_zero((value[0]+slope)*r-value[1])) return false;
+      out=q+(value[0]+slope*n)*pow(r,n,contextptr);
+      return true;
+    }
+    const gen root=sqrt(gen(delta),contextptr);
+    const gen plus=rdiv(gen(a)+root,2,contextptr),minus=rdiv(gen(a)-root,2,contextptr);
+    const gen half=rdiv(value[0],2,contextptr);
+    const gen slope=rdiv(2*value[1]-a*value[0],gen(2*delta),contextptr);
+    // Exact residuals at 0 and 1, using root^2=delta. The two bases
+    // solve X^2-aX-b=0, so these determine every subsequent term.
+    if (!is_exactly_zero(2*half-value[0]) ||
+        !is_exactly_zero(a*half+delta*slope-value[1])) return false;
+    // With zero origin the coefficients are exact opposites. Keep one
+    // denominator in the actual expression (including Ans and CopyR).
+    if (is_zero(q) && is_zero(value[0]))
+      out=rdiv(value[1]*(pow(plus,n,contextptr)-pow(minus,n,contextptr)),root,contextptr);
+    else {
+      const gen split=slope*root;
+      out=q+(half-split)*pow(minus,n,contextptr)+(half+split)*pow(plus,n,contextptr);
+    }
+    return true;
+  }
+#endif
+
   // example f : u(n+1)=2*u(n)+n, initcond [u(0)=1]
   static gen crsolve(const gen & f0,const gen &u,const gen & n,vecteur & initcond0,GIAC_CONTEXT){
     if (f0.type==_VECT){
@@ -3125,9 +3473,18 @@ namespace giac {
 	return res;
       }
       // generate identifiers xm,...,xM
+#ifdef HP39
+      // A huge offset or span otherwise overflows the loop or exhausts
+      // the appliance heap before an interrupt can be observed.
+      if (M==INT32_MAX || (longlong(M)-m)>LIST_SIZE_LIMIT) return gendimerr();
+      hpRsolveScope local(contextptr);
+#endif
       vecteur ids;
       for (int i=m;i<=M;++i){
 	ids.push_back(gen(identificateur("rsolve_x"+print_INT_(i-m))));
+#ifdef HP39
+        local.hold(ids.back());
+#endif
       }
       // replace vofun
       vecteur vofid;
@@ -3242,6 +3599,13 @@ namespace giac {
       u=gen(identificateur("rsolve_u"));
       n=gen(identificateur("rsolve_n"));
     }
+#ifdef HP39
+    hpRsolveScope local(contextptr);
+    local.hold(n);
+    hpRecOffset offset={};
+    const unsigned orientation=args.type==_VECT && args.subtype==_SEQ__VECT ?
+      hpRecOrientation(varg,u,n,false,offset) : 0;
+#endif
     vecteur quoted=gen2vecteur(u);
     quoted.push_back(n);
     varg=quote_eval(varg,quoted,contextptr);
@@ -3267,7 +3631,29 @@ namespace giac {
     }
     int st=step_infolevel(contextptr);
     step_infolevel(0,contextptr);
-    gen res=rsolve(f,u,n,initcond,st,contextptr);
+    gen res;
+#ifdef HP39
+    // Keep only small integers, never references to a mutable tree.
+    // Recheck the evaluated shape and turn only our private rows.
+    bool forced=false;
+    if (orientation && !ctrl_c && !interrupted && initcond.size()==2 &&
+        hpRecOrientation(varg,u,n,true,offset)==orientation){
+      forced=(orientation & hpRecForced)!=0;
+      for (int j=0;j<2;++j){
+        if (orientation & (1u<<j)){
+          const vecteur &v=*initcond[j]._SYMBptr->feuille._VECTptr;
+          initcond[j]=symb_equal(v.back(),v.front());
+        }
+      }
+    }
+    if (hpRecSolve(f,u,n,initcond,res,forced,contextptr)){
+      if (res.type!=_VECT) res=makevecteur(res);
+    }
+    else if (ctrl_c || interrupted)
+      res=undef;
+    else
+#endif
+      res=rsolve(f,u,n,initcond,st,contextptr);
     step_infolevel(st,contextptr);
     return res;
   }

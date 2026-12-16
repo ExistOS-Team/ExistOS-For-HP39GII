@@ -34,6 +34,7 @@ uint32_t portPowerGetVdddTargetMv(void);
 void portPowerGetBrownoutCounts(uint32_t *vddd, uint32_t *vddio,
                                 uint32_t *vdda, uint32_t *batt);
 void portPowerCompleteBoot(void);
+bool portPowerHas5V(void);
 bool portPowerService100ms(void);
 bool portPowerUpdateForBattery(uint32_t batt_mv);
 

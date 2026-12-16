@@ -34,6 +34,7 @@
 #include "regsdigctl.h"
 #include "regspinctrl.h"
 #include "regspower.h"
+#include "regslradc.h"
 #include "regsrtc.h"
 
 #include "boot/core/boot_manager.h"
@@ -130,8 +131,18 @@ static uint32_t u32_ratio_to_f32_bits(uint32_t num, uint32_t den)
 }
 
 uint32_t mem_cr_bits = 0U;
-uint32_t g_mem_comp_rate[16];
+uint32_t g_mem_comp_rate[16] __attribute__((section(".cached_bss.g_mem_comp_rate")));
 uint32_t g_mem_comp_rate_ptr = 0U;
+
+static uint32_t __attribute__((target("thumb"))) update_mem_comp_rate(void)
+{
+    uint32_t sum = 0U;
+    for (int i = 0; i < 16; i++) {
+        sum += g_mem_comp_rate[i];
+    }
+    mem_cr_bits = u32_ratio_to_f32_bits(sum, 1600U);
+    return sum / 16U;
+}
 
 void __attribute__((target("thumb"))) printTaskList(void)
 {
@@ -142,6 +153,15 @@ void __attribute__((target("thumb"))) printTaskList(void)
     printf("=================OS Loader Info==================\r\n");
     printf("VRAM PageFault:   %lu \n", (unsigned long)g_page_vram_fault_cnt);
     printf("VROM PageFault:   %lu \n", (unsigned long)g_page_vrom_fault_cnt);
+#if defined(HP39_PAGER_DIAGNOSTICS)
+    extern uint32_t g_page_vrom_l2_hit_cnt;
+    extern volatile uint32_t g_page_diag[6];
+    printf("VM L2:%lu chk:%lu KiB:%lu rev:%lu rec:%lu oom:%lu io:%lu\n",
+           (unsigned long)g_page_vrom_l2_hit_cnt, (unsigned long)g_page_diag[0],
+           (unsigned long)g_page_diag[1], (unsigned long)g_page_diag[2],
+           (unsigned long)g_page_diag[3], (unsigned long)g_page_diag[4],
+           (unsigned long)g_page_diag[5]);
+#endif
     printf("HCLK Freq:%lu MHz\n", (unsigned long)(HCLK_Freq / 1000000U));
     printf("CPU Freq:%lu MHz\n", (unsigned long)g_core_cur_freq_mhz);
     printf("Flash IO_Writes:%lu\n", (unsigned long)g_mtd_write_cnt);
@@ -170,13 +190,7 @@ void __attribute__((target("thumb"))) printTaskList(void)
            (unsigned long)HW_RTC_STAT_RD(),
            (unsigned long)HW_RTC_PERSISTENT0_RD());
 
-    uint32_t sum = 0U;
-    for (int i = 0; i < 16; i++) {
-        sum += g_mem_comp_rate[i];
-    }
-    mem_cr_bits = u32_ratio_to_f32_bits(sum, 1600U);
-
-    uint32_t cr_pct = sum / 16U;
+    uint32_t cr_pct = update_mem_comp_rate();
     printf("Memory Compression Rate:%lu.%02lu\n",
            (unsigned long)(cr_pct / 100U), (unsigned long)(cr_pct % 100U));
     printf("=============================================\r\n\n");
@@ -399,7 +413,7 @@ void VMResume(void)
     }
 }
 
-void VM_Unconscious(TaskHandle_t task, const char *res, uint32_t address, uint32_t FSR)
+void __attribute__((target("thumb"))) VM_Unconscious(TaskHandle_t task, const char *res, uint32_t address, uint32_t FSR)
 {
     char buf[32];
     TaskHandle_t target = (task != NULL) ? task : pSysTask;
@@ -528,7 +542,7 @@ static bool parse_two_u32_args(const char *s, uint32_t *a, uint32_t *b)
     return parse_u32_decimal(p + 1, &p, b) && (*p == '\0');
 }
 
-void parseCDCCommand(char *cmd)
+void __attribute__((target("thumb"))) parseCDCCommand(char *cmd)
 {
     if (!usb_maintenance || cmd == NULL) {
         return;
@@ -792,7 +806,7 @@ extern char log_buf[SYS_LOG_BUFSIZE];
 
 static void __attribute__((target("thumb"))) flush_usb_log_once(void)
 {
-    if (g_CDC_TransTo != CDC_PATH_LOADER) {
+    if (!usb_service_is_active() || g_CDC_TransTo != CDC_PATH_LOADER) {
         return;
     }
     for (int pass = 0; pass < 2; pass++) {
@@ -838,8 +852,11 @@ static void __attribute__((target("thumb"))) battery_mon_step(bool verbose_log)
      * stays live on battery-only power (keeps EN_BATADJ and DVFS accurate). */
     (void)portLRADCConvCh(7, 2);
     uint32_t batt_voltage = portGetBatterVoltage_mv();
+    HW_LRADC_CTRL2_CLR(BM_LRADC_CTRL2_TEMPSENSE_PWD);
+    portDelayus(50);
     int32_t ch4 = (int32_t)portLRADCConvCh(4, 5);
     int32_t ch3 = (int32_t)portLRADCConvCh(3, 5);
+    HW_LRADC_CTRL2_SET(BM_LRADC_CTRL2_TEMPSENSE_PWD);
     int32_t coreTemp = ((ch4 - ch3) * 253 - 273150) / 1000;
 
     if (portPowerUpdateForBattery(batt_voltage)) {
@@ -958,15 +975,18 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
         }
         if ((tick100 % 10U) == 0U) {
             update_cpu_freq();
-#if CONFIG_ENABLE_USB_CHARGING
             battery_mon_step(false);
-#endif
         }
         if ((tick100 % 30U) == 0U) {
-            battery_mon_step(tud_cdc_connected());
+            (void)update_mem_comp_rate();
+            if (usb_service_is_active() && tud_cdc_connected()) {
+                battery_mon_step(true);
+            }
         }
         if ((tick100 % 300U) == 0U) {
-            printTaskList();
+            if (usb_service_is_active() && tud_cdc_connected()) {
+                printTaskList();
+            }
         }
 
         int adj = contrast_adj;

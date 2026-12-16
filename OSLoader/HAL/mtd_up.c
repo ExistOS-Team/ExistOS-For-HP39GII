@@ -27,6 +27,34 @@ uint32_t g_mtd_ecc_fatal_cnt = 0;
 uint32_t last_read_page = 0xFFFFFFFFU;
 static int last_read_status = 0;
 
+#if defined(HP39_FTL_META)
+#include "journal.h"
+/* Sole owner: MTD_Task, after dequeue. A hit never jumps a writer and
+ * never changes the legacy page buffer. This is regular page payload,
+ * not ECC/OOB or filesystem data. Zero can't name a metadata slice. */
+enum { META_SLOTS = 7 };
+static struct {
+    uint32_t keys[META_SLOTS];
+    unsigned next;
+    uint8_t bytes[META_SLOTS][DHARA_META_SIZE];
+} ftl_meta __attribute__((section(".ftl_meta_bss"), aligned(4)));
+
+static void forget_meta(void)
+{
+    memset(ftl_meta.keys, 0, sizeof(ftl_meta.keys));
+}
+
+static uint32_t meta_key(const MTD_Operates *r)
+{
+    if (!r->needToMoveData || !r->buf || mtdinfo.PageSize_B != 2048U ||
+        r->page > (UINT32_MAX >> 11) || r->len != DHARA_META_SIZE ||
+        r->offset < DHARA_HEADER_SIZE + DHARA_COOKIE_SIZE ||
+        r->offset > 2048U - DHARA_META_SIZE)
+        return 0;
+    return (r->page << 11) | r->offset;
+}
+#endif
+
 void MTD_InterfaceInit()
 {
     portMTDInterfaceInit();
@@ -73,6 +101,16 @@ void MTD_Task()
     while (1) {
 
         if (xQueueReceive(MTD_Operates_Queue, &curOpa, portMAX_DELAY) == pdTRUE) {
+#if defined(HP39_FTL_META)
+            uint32_t key = 0;
+            if (curOpa.opa == MTD_PHY_FTL_META) {
+                curOpa.opa = MTD_PHY_READ;
+                key = meta_key(&curOpa);
+            } else if (curOpa.opa != MTD_PHY_READ || !curOpa.buf) {
+                /* Includes raw mutations, verify, spare reads and probes. */
+                forget_meta();
+            }
+#endif
             if ((curOpa.opa == MTD_PHY_READ) &&
                 curOpa.needToMoveData &&
                 (curOpa.buf != NULL) &&
@@ -91,6 +129,18 @@ void MTD_Task()
                 continue;
             }
 
+#if defined(HP39_FTL_META)
+            if (key) {
+                unsigned i;
+                for (i = 0; i < META_SLOTS; ++i)
+                    if (ftl_meta.keys[i] == key) break;
+                if (i != META_SLOTS) {
+                    memcpy(curOpa.buf, ftl_meta.bytes[i], DHARA_META_SIZE);
+                    xTaskNotify(curOpa.task, 0, eSetValueWithOverwrite);
+                    continue;
+                }
+            }
+#endif
             retry_cnt = 5;
 retry:
             MTD_INFO("MTD REC OPA\n");
@@ -173,11 +223,6 @@ retry:
                 break;
             }
 
-            case MTD_PHY_COPY:
-                last_read_page = 0xFFFFFFFFU;
-                portMTDCopyPage(curOpa.page, curOpa.copyDstPage);
-                break;
-
             default:
                 MTD_WARN("UNEXPECTED MTD REC OPA:%d\n", curOpa.opa);
                 if (curOpa.task != NULL) {
@@ -195,6 +240,10 @@ retry:
                 INFO("Cur opa.buf:%p\n", curOpa.buf);
 
                 last_read_page = 0xFFFFFFFFU;
+#if defined(HP39_FTL_META)
+                forget_meta();
+                key = 0;
+#endif
                 portMTDReset();
 
                 if (retry_cnt > 0) {
@@ -207,6 +256,17 @@ retry:
             }
 
             uint32_t eccRes = ECCResult;
+#if defined(HP39_FTL_META)
+            if (eccRes != 0) {
+                /* No admission of corrected, erased or failed reads. */
+                forget_meta();
+            } else if (key) {
+                unsigned slot = ftl_meta.next;
+                memcpy(ftl_meta.bytes[slot], MTD_PageBuffer + curOpa.offset, DHARA_META_SIZE);
+                ftl_meta.keys[slot] = key;
+                ftl_meta.next = slot + 1U == META_SLOTS ? 0U : slot + 1U;
+            }
+#endif
 
             switch (curOpa.opa) {
             case MTD_PHY_READ_META: {
@@ -288,20 +348,6 @@ retry:
                 xTaskNotify(curOpa.task, (eccRes != 0) ? (uint32_t)-1 : 0, eSetValueWithOverwrite);
                 break;
 
-            case MTD_PHY_COPY:
-                if (uncorrectable_ecc(eccRes)) {
-                    g_mtd_ecc_fatal_cnt++;
-                    MTD_WARN("BAD BLOCK:%lu\n", (unsigned long)curOpa.page);
-                    xTaskNotify(curOpa.task, (uint32_t)-1, eSetValueWithOverwrite);
-                } else {
-                    if ((eccRes != 0) && (eccRes != 0x0F0F0F0F)) {
-                        g_mtd_ecc_cnt++;
-                    }
-                    xTaskNotify(curOpa.task, 0, eSetValueWithOverwrite);
-                }
-
-                break;
-
             default:
                 break;
             }
@@ -372,7 +418,14 @@ static uint32_t *MTD_GetStatusBuf()
 
 */
 
+#if defined(HP39_FTL_META)
+/* Keep the original raw read frame in vmMgr; cache eligibility is
+ * a compile-time constant at both entry points. */
+static inline __attribute__((always_inline)) int mtd_read(
+    uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffer, MTD_OPAS op)
+#else
 int MTD_ReadPhyPage(uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffer)
+#endif
 {
     MTD_Operates newOpa = {0};
     int retVal = -1;
@@ -385,7 +438,11 @@ int MTD_ReadPhyPage(uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffe
         return -1;
     }
 
+#if defined(HP39_FTL_META)
+    newOpa.opa = op;
+#else
     newOpa.opa = MTD_PHY_READ;
+#endif
     newOpa.page = page;
     newOpa.offset = offset;
     newOpa.buf = buffer;
@@ -414,6 +471,18 @@ int MTD_ReadPhyPage(uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffe
     MTD_INFO("POST READ RET:%d\n", retVal);
     return retVal;
 }
+
+#if defined(HP39_FTL_META)
+int MTD_ReadPhyPage(uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffer)
+{
+    return mtd_read(page, offset, len, buffer, MTD_PHY_READ);
+}
+
+int MTD_ReadFtlMeta(uint32_t page, uint32_t offset, uint8_t *buffer)
+{
+    return mtd_read(page, offset, DHARA_META_SIZE, buffer, MTD_PHY_FTL_META);
+}
+#endif
 
 int MTD_VerifyPhyPage(uint32_t page, uint8_t *data, uint32_t meta_len, uint8_t *meta)
 {

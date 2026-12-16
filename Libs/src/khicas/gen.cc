@@ -1,5 +1,9 @@
 // -*- mode:C++ ; compile-command: "g++ -I.. -I../include -DHAVE_CONFIG_H -DIN_GIAC -DGIAC_GENERIC_CONSTANTS -fno-strict-aliasing -g -c gen.cc -Wall" -*-
 #include "giacPCH.h"
+#ifdef HP39
+#include "hp_factorial_scope.h"
+#include "hp_integer_power.h"
+#endif
 #ifdef KHICAS
 #include "kdisplay.h"
 #if defined DEVICE && !defined NSPIRE_NEWLIB
@@ -111,6 +115,36 @@ namespace giac {
 
 #ifdef ALLOCSMALL
 #include "gen_slab.h"
+#ifdef HP39_MONOMIAL_ALLOCATOR_H
+#include "hp39_monomial_slots.h"
+#endif
+#if defined(HP39) && defined(ALLOC32) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && MP_PREC==32
+#include "hp39_limb_slots.h"
+#endif
+#if defined(HP39) && defined(GIAC_NO_OPTIMIZATIONS)
+  // A CAS-only 24-byte object uses only the lower half of the existing
+  // slab. The upper 256 slots remain available to other Giac types. A
+  // missing, occupied or uninitialized slab preserves ::new/::delete.
+  static_assert(sizeof(ref_index_t)==sizeof(six_int) &&
+                alignof(ref_index_t)<=alignof(six_int), "HP39 index slab ABI");
+  void * ref_index_t::operator new(size_t n) {
+#if !defined(HP39_INDEX_HEAP_ONLY)
+    // Summary bits are MSB-first. One bit covers 32 objects.
+    static_assert(sizeof(slab24.used)==16*sizeof(unsigned), "24-byte slab size");
+    constexpr unsigned words=8;
+    constexpr unsigned lowerHalf=~0u << (32-words);
+    if (n==sizeof(ref_index_t) && (slab24.available & lowerHalf))
+      if (six_int *p=slab24.take(tab24)) return p;
+#endif
+    return ::operator new(n);
+  }
+  void ref_index_t::operator delete(void *p) noexcept {
+#if !defined(HP39_INDEX_HEAP_ONLY)
+    if (slab24.release(tab24,p)) return;
+#endif
+    ::operator delete(p);
+  }
+#endif
 #else // ALLOCSMALL
   size_t freeslotmem(){
     return 0;
@@ -6534,6 +6568,68 @@ namespace giac {
     return res;
   }
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+#define GIAC_HP39_IPOW
+#endif
+
+#ifdef GIAC_HP39_IPOW
+  // ARM integers: no lossy log estimate, no conversion of an exponent
+  // through a 28-bit digit, no mutation of the operand even on failure.
+  static gen hp_power_error(bool memory){
+    if (memory) HpFactorialScope::noteMemory();
+    else HpFactorialScope::notePower();
+    return undef;
+  }
+
+  static gen hp_integer_power(const mp_int *large,unsigned magnitude,
+                              bool negative,unsigned e){
+    if (!e) return 1;
+    if (ctrl_c || interrupted) return undef;
+    const bool neg=negative && (e&1u);
+    mp_digit raw[2];
+    const mp_digit *x;
+    unsigned n;
+    if (large){
+      if (!large->dp) return hp_power_error(true);
+      if (!large->used) return zero;
+      x=large->dp; n=unsigned(large->used);
+    } else {
+      unsigned word;
+      if (hp39_power::word(magnitude,e,word))
+        return neg?-int(word):int(word);
+      raw[0]=magnitude&MP_MASK;
+      raw[1]=magnitude>>MP_DIGIT_BIT;
+      x=raw; n=raw[1]?2:1;
+    }
+    hp39_power::Plan p;
+    if (!hp39_power::plan(x,n,e,p)) return hp_power_error(false);
+    ref_mpz_t *out=new(std::nothrow) ref_mpz_t(p.space*MP_DIGIT_BIT);
+    if (!out || !out->z.dp || unsigned(out->z.alloc)<p.space){
+      delete out;
+      return hp_power_error(true);
+    }
+    mp_digit *work=nullptr;
+    if (!p.single && e>2){
+      work=static_cast<mp_digit *>(malloc(p.space*sizeof(mp_digit)));
+      if (!work){
+        delete out;
+        return hp_power_error(true);
+      }
+    }
+    unsigned used=0;
+    const auto status=hp39_power::compute(x,n,e,p,out->z.dp,work,used,
+                                        [](){return ctrl_c || interrupted;});
+    if (work) free(work);
+    if (status!=hp39_power::Done){
+      delete out;
+      return status==hp39_power::Stopped?undef:hp_power_error(false);
+    }
+    out->z.used=int(used);
+    out->z.sign=neg?MP_NEG:MP_ZPOS;
+    return out;
+  }
+#endif
+
   gen pow(const gen & base,const gen & exponent,GIAC_CONTEXT){
     // if (!( (++control_c_counter) & control_c_counter_mask))
 #ifdef TIMEOUT
@@ -6546,6 +6642,10 @@ namespace giac {
     if (exponent.type==_INT_){
       if (exponent.val==1) return base;
       if (exponent.val==2 && base.type<=_CPLX){
+#ifdef GIAC_HP39_IPOW
+        if (base.type==_ZINT || (base.type==_INT_ && (base.val>46340 || base.val< -46340)))
+          return pow(base,2UL);
+#endif
 	if (base.type==_CPLX && base.subtype==3){
 	  double a=base._CPLXptr->_DOUBLE_val,b=(base._CPLXptr+1)->_DOUBLE_val;
 	  return gen(a*a-b*b,2.0*a*b);
@@ -7441,14 +7541,21 @@ namespace giac {
       interrupted = true; ctrl_c=false;
       return gensizeerr(gettext("Stopped by user interruption.")); 
     }
+#ifndef GIAC_HP39_IPOW
     ref_mpz_t * e;
+#endif
     gen res;
     switch (base.type ) {
     case _INT_: 
+#ifdef GIAC_HP39_IPOW
+      return hp_integer_power(nullptr,base.val<0?0u-unsigned(base.val):unsigned(base.val),
+                              base.val<0,exponent);
+#else
       if (base.val<0 && (exponent % 2))
 	return(-pow(-base.val,exponent));
       else
 	return(pow(absint(base.val),exponent));
+#endif
     case _DOUBLE_:
 #ifdef _SOFTMATH_H
       return std::giac_gnuwince_pow(base._DOUBLE_val,double(exponent));
@@ -7458,9 +7565,13 @@ namespace giac {
     case _FLOAT_:
       return fpow(base._FLOAT_val,giac_float(double(exponent)));
     case _ZINT: 
+#ifdef GIAC_HP39_IPOW
+      return hp_integer_power(base._ZINTptr,0,base._ZINTptr->sign==MP_NEG,exponent);
+#else
       e=new ref_mpz_t;
       mpz_pow_ui(e->z,*base._ZINTptr,exponent);
       return e;
+#endif
     case _VECT:
       if (base.subtype==_POLY1__VECT && base._VECTptr->size()<5){
 	vecteur res;
@@ -7527,8 +7638,8 @@ namespace giac {
       return plus_inf;
     }
     if (exponent<0){
-      if (-exponent<0)
-	return gensizeerr("pow: int exponent underflow");
+      if (exponent==INT_MIN)
+        return gensizeerr("pow: int exponent underflow");
       return inv(pow(base,-exponent),context0);
     }
     if (is_one(base))
@@ -7536,6 +7647,12 @@ namespace giac {
     if (is_minus_one(base))
       return exponent%2?base:base*base;
     unsigned long int expo=exponent;
+#ifdef GIAC_HP39_IPOW
+    // 32768 binary digits have log magnitude below 23000. Honour
+    // explicitly smaller legacy thresholds and noninteger semantics.
+    if ((base.type==_INT_ || base.type==_ZINT) && powlog2float>=23000.)
+      return pow(base,expo);
+#endif
     gen b;
     if (base.type<=_ZINT && has_evalf(base,b,0,context0) && !is_inf(b) &&
 	is_greater(abs(exponent*log(abs(b,context0),context0),context0),powlog2float,context0)){
@@ -7550,6 +7667,9 @@ namespace giac {
   }
 
   gen pow(unsigned long int base, unsigned long int exponent){
+#ifdef GIAC_HP39_IPOW
+    return hp_integer_power(nullptr,base,false,exponent);
+#else
     ref_mpz_t *e=new ref_mpz_t;
 #if defined(EMCC) || defined(EMCC2)
     mpz_set_si(e->z,base);
@@ -7565,6 +7685,7 @@ namespace giac {
 #endif
     mpz_ui_pow_ui(e->z,base,exponent);
     return e;
+#endif
   }
 
   static void _ZINTdiv (const gen & a,const gen & b,ref_mpz_t * & quo){
@@ -10469,7 +10590,12 @@ namespace giac {
   }
 #else
   void my_mpz_gcd(mpz_t &z,const mpz_t & a,const mpz_t & b){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS)
+    if (!a.dp || !b.dp || !z.dp || mpz_gcd(z,a,b)!=MP_OKAY)
+      HpFactorialScope::noteMemory();
+#else
     mpz_gcd(z,a,b);
+#endif
   }
   void my_mpz_gcdext(mpz_t & d,mpz_t & u,mpz_t &v,const mpz_t & a,const mpz_t & b){
     mpz_gcdext(d,u,v,a,b);
@@ -10731,6 +10857,18 @@ namespace giac {
     return r2sym(g,l,context0); // ok
   }
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+  extern "C" unsigned hp39_gcd_word(const mp_int *,unsigned);
+  static gen hp39MixedGcd(const mp_int &a,int x){
+    if (!a.dp){
+      HpFactorialScope::noteMemory();
+      return undef;
+    }
+    const unsigned word=x<0 ? 0u-unsigned(x) : unsigned(x);
+    const unsigned r=hp39_gcd_word(&a,word);
+    return r<=0x7fffffffu ? gen(int(r)) : gen(longlong(r));
+  }
+#endif
   gen gcd(const gen & a,const gen & b){
     return gcd(a,b,context0);
   }
@@ -10741,12 +10879,20 @@ namespace giac {
       return(gcd(a.val,b.val)); 
     case _INT___ZINT: 
       if (a.val)
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+        return hp39MixedGcd(*b._ZINTptr,a.val);
+#else
 	return(int(mpz_gcd_ui(NULL,*b._ZINTptr,absint(a.val))));
+#endif
       else 
 	return is_positive(b,contextptr)?b:-b;
     case _ZINT__INT_:
       if (b.val)
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+        return hp39MixedGcd(*a._ZINTptr,b.val);
+#else
 	return(int(mpz_gcd_ui(NULL,*a._ZINTptr,absint(b.val))));
+#endif
       else
 	return is_positive(a,contextptr)?a:-a;
     case _ZINT__ZINT: 
@@ -10759,8 +10905,18 @@ namespace giac {
 	  return abs(a,contextptr);
       }
 #endif
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS)
+      res = new(std::nothrow) ref_mpz_t;
+      if (!res || !res->z.dp || !a._ZINTptr->dp || !b._ZINTptr->dp ||
+          mpz_gcd(res->z,*a._ZINTptr,*b._ZINTptr)!=MP_OKAY){
+        delete res;
+        HpFactorialScope::noteMemory();
+        return undef;
+      }
+#else
       res = new ref_mpz_t;
       my_mpz_gcd(res->z,*a._ZINTptr,*b._ZINTptr);
+#endif
       return(res);
     case _INT___CPLX: case _ZINT__CPLX:
     case _CPLX__INT_: case _CPLX__ZINT:
@@ -11201,7 +11357,14 @@ namespace giac {
     mpz_set_si(u,0);
     mpz_set_si(u1,1);
     mpz_tdiv_q_2exp(q,*m._ZINTptr,1);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+    if (mpz_sqrt(sqrtm,q)==MP_MEM){
+      HpFactorialScope::noteMemory();
+      return false;
+    }
+#else
     mpz_sqrt(sqrtm,q);
+#endif
     // int signe;
     for (;;){
       mpz_abs(absd1,d1);
@@ -11419,6 +11582,59 @@ namespace giac {
     return smod(A*amod+a,amod*bmod);
   }
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+  extern "C" unsigned hp39_sqrt_u32(unsigned);
+  extern "C" int hp39_sqrt_integer(const mp_int *,mp_int *,int *);
+  extern "C" int hp39_square_candidate(const mp_int *);
+
+  // Internal exact integers only. 1: accepted, 0: no such square,
+  // -1: resource refusal (publish undef, never a made-up zero).
+  int hp39IntegerRoot(const gen &a, gen *out, bool squareOnly){
+    if (a.type==_INT_){
+      if (a.val<0 || (squareOnly && !a.val)) return 0;
+      const unsigned n=unsigned(a.val), r=hp39_sqrt_u32(n);
+      if (squareOnly && r*r!=n) return 0;
+      if (out) *out=int(r);
+      return 1;
+    }
+    if (a.type!=_ZINT) return 0;
+    const mp_int &z=*a._ZINTptr;
+    if (z.dp){
+      if (z.sign==MP_NEG || (squareOnly && !hp39_square_candidate(&z)))
+        return 0;
+      ref_mpz_t *r=out ? new(std::nothrow) ref_mpz_t : 0;
+      int exact=MP_NO;
+      if ((!out || (r && r->z.dp)) &&
+          hp39_sqrt_integer(&z,out ? &r->z : 0,squareOnly ? &exact : 0)==MP_OKAY){
+        if (squareOnly && !exact){
+          delete r;
+          return 0;
+        }
+        if (out) *out=r; // gen takes ownership and narrows when possible.
+        return 1;
+      }
+      delete r;
+    }
+    HpFactorialScope::noteMemory();
+    if (out) *out=undef;
+    return -1;
+  }
+
+  gen isqrt(const gen &a){
+    if (a.type!=_INT_ && a.type!=_ZINT)
+      return gentypeerr(gettext("isqrt"));
+    // Preserve the old internal helper's zero for a negative operand.
+    // Giac sqrt itself handles negative arguments on its complex path.
+    gen r(0);
+    hp39IntegerRoot(a,&r,false);
+    return r;
+  }
+
+  int is_perfect_square(const gen &a){
+    return hp39IntegerRoot(a,0,true)>0;
+  }
+
+#else
   gen isqrt(const gen & a){
     if ( (a.type!=_INT_) && (a.type!=_ZINT))
       return gentypeerr(gettext("isqrt"));
@@ -11459,6 +11675,8 @@ namespace giac {
       delete aptr;
     return res;
   }
+
+#endif
 
   bool miller_rabin(const gen & a,const gen & p){
     gen p1=p-1,q,s(p1),r;
@@ -11663,7 +11881,88 @@ namespace giac {
     return e;
   }
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  // Apply one exact binomial step or a product of adjacent steps.
+  // The divisor is odd: its inverse modulo B=2^28 gives each quotient
+  // digit from the low end without a multi-precision divide. The
+  // original low digit minus the carry is q*d (mod B). Both factors
+  // and the carry fit in 32 bits, and q*d + carry < 2^60.
+  static bool hp39_comb_block(mp_int &z,mp_digit a,mp_digit d,
+                              unsigned twos,unsigned limit){
+    if (a!=1 && mp_mul_d(&z,a,&z)!=MP_OKAY)
+      return false;
+    if (d!=1){
+      mp_digit inv=d,carry=0;
+      // d*d == 1 modulo 8; four doublings cover all 28 bits.
+      for (unsigned p=0;p<4;++p)
+        inv*=2u-d*inv;
+      for (int i=0;i<z.used;++i){
+        const mp_digit q=((z.dp[i]-carry)*inv)&MP_MASK;
+        carry=mp_digit((mp_word(q)*d+carry)>>MP_DIGIT_BIT);
+        z.dp[i]=q;
+      }
+      if (carry)
+        return false;
+      mp_clamp(&z);
+    }
+    return unsigned(z.used)*MP_DIGIT_BIT+twos<=limit ||
+      unsigned(mp_count_bits(&z))+twos<=limit;
+  }
+
+  // C(n-k+r,r), r=1..k, increases monotonically. Strip factors of
+  // two into one final shift. Each completed block divides exactly,
+  // even if neither its numerator nor denominator divides the other.
+  static bool hp39_comb_product(mp_int &z,unsigned n,unsigned k,unsigned limit){
+    if (!z.dp)
+      return false;
+    mp_set(&z,1);
+    mp_digit a=1,d=1;
+    unsigned twos=0;
+    for (unsigned r=1;r<=k;++r){
+      if (ctrl_c || interrupted)
+        return false;
+      unsigned u=n-k+r,v=r,s=0,t=0;
+      while (!(u&1u)) { u>>=1; ++s; }
+      while (!(v&1u)) { v>>=1; ++t; }
+      const mp_word x=mp_word(a)*u,y=mp_word(d)*v;
+      if (x>UINT_MAX || y>UINT_MAX){
+        if (!hp39_comb_block(z,a,d,twos,limit))
+          return false;
+        a=u; d=v;
+      } else {
+        a=mp_digit(x); d=mp_digit(y);
+      }
+      if (twos+s<t)
+        return false;
+      twos+=s;
+      twos-=t;
+    }
+    return hp39_comb_block(z,a,d,twos,limit) &&
+      (!twos || mp_mul_2d(&z,int(twos),&z)==MP_OKAY);
+  }
+#endif
+
   gen comb(unsigned long int i,unsigned long j){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (i<j)
+      return zero;
+    j=std::min(j,i-j);
+    if (!j)
+      return 1;
+    if (j==1 && i<=INT_MAX)
+      return int(i);
+    const unsigned bits=hp39CombinationBits(FACTORIAL_SIZE_LIMIT);
+    // k<=n/2 implies C(n,k)>=2^k and C(n,k)>=4^k/(2*k+1).
+    // After the first test 2*k+1<4096. At most 849 iterations.
+    if (j>=bits || 2*j>=bits+12)
+      return undef;
+    ref_mpz_t *e=new(std::nothrow) ref_mpz_t;
+    if (!e || !hp39_comb_product(e->z,unsigned(i),unsigned(j),bits)){
+      delete e;
+      return undef;
+    }
+    return e;
+#else
     if (i>(unsigned long int)FACTORIAL_SIZE_LIMIT){
       double d=std::min(j,i-j)*std::log10(double(i));
       if (d>2*FACTORIAL_SIZE_LIMIT){
@@ -11690,6 +11989,7 @@ namespace giac {
     mpz_clear(tmp); mpz_clear(tmp1);
 #endif
     return e;
+#endif
   }
 
   gen perm(unsigned long int i,unsigned long j){

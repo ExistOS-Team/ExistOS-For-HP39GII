@@ -9,6 +9,11 @@ static uint8_t PageBuffer[2048] __attribute__((aligned(32)));
 
 static struct dhara_nand nandDevice;
 static struct dhara_map FTLmap;
+#if defined(HP39_FTL_META)
+/* Only the single FTL worker calls the private map. Never cache during
+ * recovery, synchronization, writes (including GC), trim or clear. */
+static bool reading_sector;
+#endif
 //#define PR_FTL_TIMING_STATUS
 #ifdef PR_FTL_TIMING_STATUS
 #include "regsdigctl.h"
@@ -142,8 +147,15 @@ int dhara_nand_read(const struct dhara_nand *n, dhara_page_t p,
     int ret;
     (void)n;
 
-    ret = MTD_ReadPhyPage(p + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock),
-                          offset, length, data);
+#if defined(HP39_FTL_META)
+    if (reading_sector && length == DHARA_META_SIZE) {
+        ret = MTD_ReadFtlMeta(p + DATA_START_BLOCK * pMtdinfo->PagesPerBlock, offset, data);
+    } else
+#endif
+    {
+        ret = MTD_ReadPhyPage(p + DATA_START_BLOCK * pMtdinfo->PagesPerBlock,
+                              offset, length, data);
+    }
 
     dhara_set_error(err, DHARA_E_NONE);
     if (ret < 0) {
@@ -303,7 +315,13 @@ void FTL_task() {
                     #ifdef PR_FTL_TIMING_STATUS
                     ftl_rdt = HW_DIGCTL_MICROSECONDS_RD();
                     #endif
+#if defined(HP39_FTL_META)
+                    reading_sector = true;
+#endif
                     ret = dhara_map_read(&FTLmap, curOpa.sector++, curOpa.buf, &err);
+#if defined(HP39_FTL_META)
+                    reading_sector = false;
+#endif
                     #ifdef PR_FTL_TIMING_STATUS
                     INFO("frd=%ld\n", HW_DIGCTL_MICROSECONDS_RD() - ftl_rdt);
                     #endif

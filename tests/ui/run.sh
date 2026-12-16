@@ -12,3 +12,8 @@ export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
   -I"$tmp" -ISystem -ISystem/core -ISystem/graphics -ISystem/drivers -I"$calc" \
   tests/ui/ui.cpp "$calc/CalcCatalog.cpp" "$calc/CalcPretty.cpp" -o "$tmp/test"
 "$tmp/test"
+# Packed spans: the transfer must see the completed draw, including odd nibbles.
+"${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -fno-sanitize-recover=all \
+  -fsanitize=address,undefined -no-pie -ISystem/graphics -ISystem/drivers \
+  tests/ui/bands.cpp -o "$tmp/test"
+"$tmp/test"

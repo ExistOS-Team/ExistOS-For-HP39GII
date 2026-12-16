@@ -49,6 +49,21 @@ template<int Height> struct Projector {
         top = int(intercept*unit);
     }
 
+    // Local samples are rounded differences from a binary64 origin. If
+    // the +/-127 possible float bins all stay within one binade, all input
+    // doubles and their rounded differences are multiples of that binade's
+    // double ULP. Origin + difference is then exact, as is ymax - origin
+    // below (Sterbenz). The same row safety proof applies without a new
+    // tolerance. Otherwise leave the caller on absolute double projection.
+    void localize(double origin, double ymax, double scale) {
+        factor = 0;
+        const uint32_t fraction = bits(float(origin)) & 0x7fffffu;
+        if (fraction <= 128 || fraction >= 0x7fffffu - 128) return;
+        const double top_offset = ymax - origin;
+        if (fabs(top_offset) > 0.25 * fabs(origin)) return;
+        *this = Projector(top_offset, scale);
+    }
+
     // Caller checks factor!=0. Only accept unambiguous classifications.
     // If the ordinate would be near clipping or rounding boundaries,
     // preserve the original double expression in the caller.

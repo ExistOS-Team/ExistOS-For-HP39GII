@@ -41,9 +41,10 @@ def menu(path, old=False):
     return sum(blocks), views
 
 
+# Real multi-curve fixture: confirm the starter sin(x) in f1 before saving f2.
 def immediate(path):
     # Do not idle before NUM. Both columns must use the verified off-pixel x.
-    seq = 'SYMB DOWN '+PAIR+' ENTER . PLOT . . 2 MATH 1 NUM'
+    seq = 'SYMB ENTER ENTER DOWN '+PAIR+' ENTER . PLOT . . 2 MATH 1 NUM'
     t = probe(path, seq)
     assert t[-1].samples[:2] == [(.123, 0), (.123, 1)], t[-1].samples
     for formula in (QUAD+' PLUS 0 DOT 0 0 0 0 0 1', '1 SLASH LP '+LINE+' RP'):

@@ -12,6 +12,7 @@
 #include "board_up.h"
 #include "display_up.h"
 #include "keyboard_up.h"
+#include "rtc_up.h"
 #include "services.h"
 
 #include "llapi.h"
@@ -56,7 +57,7 @@ volatile bool g_llapi_fin = true;
 TimerHandle_t vm_timer = NULL;
 TaskHandle_t vm_sys = NULL;
 
-volatile uint32_t vm_saved_context[VM_SAVED_CONTEXT_WORDS]; /* {SPSR, R0-R14, ret_PC} */
+volatile uint32_t vm_saved_context[VM_SAVED_CONTEXT_WORDS] __attribute__((section(".cached_bss.vm_saved_context"))); /* {SPSR, R0-R14, ret_PC} */
 volatile uint32_t context_ptr = 0U;
 
 volatile bool isSaved = false;
@@ -455,13 +456,13 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                     if (ch == '\0') {
                         break;
                     }
-                    if (g_CDC_TransTo == CDC_PATH_SYS) {
+                    if (g_CDC_TransTo == CDC_PATH_SYS && usb_service_is_active()) {
                         tud_cdc_write_char(ch);
                     }
                     putchar((unsigned char)ch);
                     written++;
                 }
-                if (g_CDC_TransTo == CDC_PATH_SYS) {
+                if (g_CDC_TransTo == CDC_PATH_SYS && usb_service_is_active()) {
                     tud_cdc_write_flush();
                 }
                 *currentCall.pRet = written;
@@ -480,12 +481,12 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 }
                 const char *s = (const char *)currentCall.para0;
                 for (uint32_t i = 0U; i < len; i++) {
-                    if (g_CDC_TransTo == CDC_PATH_SYS) {
+                    if (g_CDC_TransTo == CDC_PATH_SYS && usb_service_is_active()) {
                         tud_cdc_write_char(s[i]);
                     }
                     putchar((unsigned char)s[i]);
                 }
-                if (g_CDC_TransTo == CDC_PATH_SYS) {
+                if (g_CDC_TransTo == CDC_PATH_SYS && usb_service_is_active()) {
                     tud_cdc_write_flush();
                 }
                 *currentCall.pRet = len;
@@ -494,7 +495,7 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
 
             case LL_SWI_PUT_CH: {
                 putchar((int)(currentCall.para0 & 0xFFU));
-                if (g_CDC_TransTo == CDC_PATH_SYS) {
+                if (g_CDC_TransTo == CDC_PATH_SYS && usb_service_is_active()) {
                     tud_cdc_write_char((char)(currentCall.para0 & 0xFFU));
                     tud_cdc_write_flush();
                 }
@@ -503,12 +504,12 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
             }
 
             case LL_SWI_SERIAL_RX_COUNT:
-                *currentCall.pRet = tud_cdc_available();
+                *currentCall.pRet = usb_service_is_active() ? tud_cdc_available() : 0U;
                 INFO("get cnt:%lu\n", (unsigned long)*currentCall.pRet);
                 break;
 
             case LL_SWI_SERIAL_GETCH:
-                *currentCall.pRet = (uint32_t)tud_cdc_read_char();
+                *currentCall.pRet = usb_service_is_active() ? (uint32_t)tud_cdc_read_char() : (uint32_t)-1;
                 break;
 
             case LL_SWI_SET_KEY_REPORT:
@@ -615,9 +616,24 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                     *currentCall.pRet = (uint32_t)-1;
                     break;
                 }
-                setHCLKDivider(HCLK_DIV);
-                setCPUDivider(CPU_DIV);
-                setCPUFracDivider(CPU_FRAC);
+                uint32_t min_frac = (portPowerGetProfile() == PWR_PERF_HIGH) ? 20U : 30U;
+                if (CPU_FRAC < min_frac) {
+                    CPU_FRAC = min_frac;
+                }
+                if ((CPU_FRAC < 24U) && (HCLK_DIV < 2U)) {
+                    HCLK_DIV = 2U;
+                }
+                uint32_t cur_hdiv = 2U;
+                portGetCoreFreqDIV(NULL, NULL, &cur_hdiv);
+                if (HCLK_DIV > cur_hdiv) {
+                    setHCLKDivider(HCLK_DIV);
+                    setCPUDivider(CPU_DIV);
+                    setCPUFracDivider(CPU_FRAC);
+                } else {
+                    setCPUDivider(CPU_DIV);
+                    setCPUFracDivider(CPU_FRAC);
+                    setHCLKDivider(HCLK_DIV);
+                }
                 *currentCall.pRet = 0U;
                 break;
             }
@@ -796,6 +812,15 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 *currentCall.pRet = 0U;
                 break;
             }
+
+            case LL_FAST_SWI_RTC_GET_SEC:
+                *currentCall.pRet = rtc_get_seconds();
+                break;
+
+            case LL_FAST_SWI_RTC_SET_SEC:
+                rtc_set_seconds(currentCall.para0);
+                *currentCall.pRet = 0U;
+                break;
 
             default: {
                 taskENTER_CRITICAL();

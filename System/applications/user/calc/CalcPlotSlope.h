@@ -72,6 +72,9 @@ static CALC_PLOT_ARM_O2 bool calcRpnSlope(const uint8_t *ops, const uint8_t *arg
         }
         case OP_EXP:
             a.y = exp(a.y);
+            // A positive exponential rounded to zero cannot certify a
+            // horizontal tangent. Leave this to the sample resolution gate.
+            if (plotZero(a.y)) return false;
             a.d *= a.y;
             break;
         default:

@@ -9,15 +9,42 @@ extern "C" {
 typedef mp_int mpz_t;
 
 inline int mpz_init(mpz_t &  a){ return mp_init(&a);}
+#ifdef HP39
+// GMP reserves bits; LibTomMath mp_init_size reserves base-2^MP_DIGIT_BIT
+// digits and adds its own padding. Preserve that padding even for zero.
+// Subtract first so the ceiling is safe for INT_MAX as well.
+inline int mpz_init2(mpz_t &a,int nbits){
+  const int digits=nbits>0 ? 1+(nbits-1)/MP_DIGIT_BIT : 0;
+  return mp_init_size(&a,digits);
+}
+#else
 inline int mpz_init2(mpz_t &  a,int size){ return mp_init_size(&a,size);}
+#endif
 inline int mpz_init_set(mpz_t &  a,const mpz_t & b){ return mp_init_copy(&a,(mp_int *)&b);}
+#if defined(HP39) && defined(MP_28BIT) && __SIZEOF_INT__ == 4 && __SIZEOF_LONG__ == 4
+// Magnitude in unsigned arithmetic, including LONG_MIN.
+inline void mpz_init_set_si(mpz_t &a,long b){
+  const unsigned long bits=static_cast<unsigned long>(b);
+  if (mp_init_set_int(&a,b<0 ? 0ul-bits : bits)==MP_OKAY && b<0)
+    a.sign=MP_NEG;
+}
+#else
 inline void mpz_init_set_si(mpz_t &  a,long b){ mp_init_set_int(&a,b>0?b:-b); if (b<0) mp_neg(&a,&a);}
+#endif
 inline int mpz_init_set_ui(mpz_t &  a,unsigned long b){ return mp_init_set_int(&a,b); }
 inline void mpz_clear(mpz_t & a){ mp_clear(&a);}
 inline int mpz_sgn(const mpz_t & a){ return mp_cmp_d((mp_int *)&a,0);}
 inline int mpz_set(mpz_t &  a,const mpz_t & b){ return mp_copy((mp_int *)&b,&a);}
 inline void mpz_set_ui(mpz_t &  a,unsigned int ui){ mp_set_int(&a,ui); }
+#if defined(HP39) && defined(MP_28BIT) && __SIZEOF_INT__ == 4 && __SIZEOF_LONG__ == 4
+inline void mpz_set_si(mpz_t &a,int b){
+  const unsigned bits=static_cast<unsigned>(b);
+  if (mp_set_int(&a,b<0 ? 0u-bits : bits)==MP_OKAY && b<0)
+    a.sign=MP_NEG;
+}
+#else
 inline void mpz_set_si(mpz_t &  a,int ui){ mp_set_int(&a,ui>0?ui:-ui); if (ui<0) mp_neg(&a,&a); }
+#endif
 inline int mpz_mod(mpz_t & c,const mpz_t & a,const mpz_t & b){ return mp_mod((mp_int *)&a,(mp_int *)&b,&c); }
 inline int mpz_add(mpz_t & c,const mpz_t & a,const mpz_t & b){ return mp_add((mp_int *)&a,(mp_int *)&b,&c); }
 inline void mpz_add_ui(mpz_t & c,const mpz_t & a,unsigned int B){ mp_int b; mp_init_set_int(&b,B); mp_add((mp_int *)&a,&b,&c); mp_clear(&b); }
@@ -67,9 +94,36 @@ inline int mpz_neg(mpz_t &  a,const mpz_t & b){ return mp_neg((mp_int *)&b,&a);}
 inline int mpz_abs(mpz_t &  a,const mpz_t & b){ return mp_abs((mp_int *)&b,&a);}
 inline int mpz_cmp(const mpz_t &  a,const mpz_t & b){ return mp_cmp((mp_int *)&a,(mp_int *)&b);}
 inline int mpz_cmp_ui(const mpz_t &  a,unsigned int B){ return mp_cmp_d((mp_int *)&a,B);}
+#if defined(HP39) && defined(MP_28BIT) && UINT_MAX == 0xffffffffU
+// Compare a normalized signed-magnitude integer with a 32-bit int in place.
+// Use unsigned subtraction for INT_MIN; no temporary bignum, heap, or write.
+inline int mpz_cmp_si(const mpz_t &a,int b){
+  const bool neg=b<0;
+  if ((a.sign==MP_NEG)!=neg) return neg ? MP_GT : MP_LT;
+  const int dir=neg ? MP_LT : MP_GT;
+  if (a.used>2) return dir;
+  const unsigned mag=neg ? 0u-unsigned(b) : unsigned(b);
+  const mp_digit hi=a.used==2 ? a.dp[1] : 0;
+  const mp_digit lo=a.used ? a.dp[0] : 0;
+  if (hi!=(mag>>28)) return hi>(mag>>28) ? dir : -dir;
+  if (lo!=(mag&MP_MASK)) return lo>(mag&MP_MASK) ? dir : -dir;
+  return MP_EQ;
+}
+#else
 inline int mpz_cmp_si(const mpz_t &  a,int B){ mp_int b; int res; mp_init(&b); mpz_set_si(b,B); res=mp_cmp((mp_int *)&a,&b); mp_clear(&b); return res;}
+#endif
 inline int mpz_sizeinbase(const mpz_t & a,int radix){ int size; mp_radix_size((mp_int *)&a,radix,&size); return size; }
 inline int mpz_get_si(const mpz_t & a){
+#if defined(HP39) && defined(MP_28BIT) && __SIZEOF_INT__ == 4 && __SIZEOF_LONG__ == 4
+  // Match the signed low 32 bits of the old target ABI. Never flip
+  // the sign of a const operand, even briefly. This conversion also
+  // avoids negating INT_MIN or narrowing an out-of-range unsigned value.
+  if (!a.used) return 0;
+  unsigned bits=a.dp[0];
+  if (a.used>1) bits|=unsigned(a.dp[1])<<28;
+  if (a.sign==MP_NEG) bits=0u-bits;
+  return (bits>>31) ? -1-int(~bits) : int(bits);
+#else
 #if 1
   if (a.sign!=MP_NEG)
     return mp_get_int((mp_int *)&a);
@@ -97,6 +151,7 @@ inline int mpz_get_si(const mpz_t & a){
   mp_clear(&tmp);
   mp_clear(&res);
   return neg*strtol(s,0,10);
+#endif
 #endif
 } // WARNING
 inline unsigned mpz_get_ui(const mpz_t & a){
@@ -240,17 +295,39 @@ inline bool mpz_perfect_square_p(const mpz_t & a){
   mp_is_square((mp_int *)&a,&res);
   return res!=0;
 }
-inline int mpz_popcount(const mpz_t & a){
-  return 0; // FIXME, should be numbers of bits set to 1
+// Read-only magnitude Hamming distance. The legacy mp_xor signature
+// is (left, right, destination); neither source may be used as scratch.
+inline int hpCountDigit(mp_digit v){
+#if defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+  return __builtin_popcount((unsigned)v);
+#else
+  int n=0;
+  while (v){ v &= v-1; ++n; }
+  return n;
+#endif
 }
-inline int mpz_hamdist(const mpz_t & a,const mpz_t & b){
-  mpz_t c;
-  mp_init(&c);
-  mp_xor(&c,(mp_int *) &a,(mp_int *)&b);
-  int res=mpz_popcount(c);
-  mp_clear(&c);
-  return res;
+inline int mpz_popcount(const mpz_t &a){
+  int n=0;
+  for (int i=0;i<a.used;++i) n+=hpCountDigit(a.dp[i]);
+  return n;
 }
+inline int mpz_hamdist(const mpz_t &a,const mpz_t &b){
+  const mpz_t &longer=a.used>b.used?a:b;
+  int i=0,n=0;
+  for (;i<a.used && i<b.used;++i)
+    n+=hpCountDigit(a.dp[i]^b.dp[i]);
+  for (;i<longer.used;++i) n+=hpCountDigit(longer.dp[i]);
+  return n;
+}
+#if defined(HP39) && defined(MP_28BIT) && __SIZEOF_INT__ == 4
+// Match the previous mpz_set_ui conversion for a mixed small/large pair.
+// The view is valid only during this read-only call and owns no heap.
+inline int hp39HamdistWord(const mpz_t &a,unsigned word){
+  mp_digit digits[2]={word & MP_MASK,word>>28};
+  const mpz_t view={digits[1]?2:digits[0]?1:0,2,MP_ZPOS,digits};
+  return mpz_hamdist(a,view);
+}
+#endif
 
 #define LONGFLOAT_DOUBLE
 typedef double mpf_t;

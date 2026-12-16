@@ -71,6 +71,7 @@ static void testAnalyticSlope() {
         assert(p.parse(expr, false));
         assert(!slope(2, false, y, d));
     }
+    assert(p.parse("exp(x)", false) && !slope(-1000, false, y, d));
     assert(p.parse("x", false) && !slope(NAN, false, y, d));
     p.len = 1;
     for (auto op : {OP_VAR_Y, OP_SIN, OP_ADD, OP_CONST}) {
@@ -88,6 +89,29 @@ static void testAnalyticSlope() {
     assert(y == 7 && d == 8);
     auto corner = [](double x, double &f) { f = 1e15 + fabs(x); return true; };
     assert(!CalcMeasure(corner).slope(0, 13, d, y));
+    // Trace and its two copy actions must agree: no resolved change or
+    // persistent mismatch of left and right -> no export. A horizontal
+    // tangent with resolved symmetric samples, on the other hand, is valid.
+    auto stationary = [](double x,double &v){ v=1./(1.+x*x); return true; };
+    auto flat = [](double x,double &v){ v=1.+1e-15*fabs(x); return true; };
+    auto small = [](double x,double &v){ v=x+1e-7*fabs(x); return true; };
+    auto vanished = [](double x,double &v){ v=exp(x); return true; };
+    auto rational = [](double x,double &v){ v=(x-1)/(x+1); return true; };
+    assert(CalcMeasure(stationary).slope(0, 13, d, y, true) && d==0. && y==1.);
+    assert(!CalcMeasure(flat).slope(0, 13, d, y, true));
+    assert(!CalcMeasure(small).slope(0, 13, d, y, true));
+    assert(!CalcMeasure(vanished).slope(-1000., 13, d, y, true));
+    assert(!CalcMeasure(stationary).slope(0, 1e-315, d, y, true));
+    assert(!CalcMeasure(stationary).slope(0, 1e-14, d, y, true));
+    assert(!CalcMeasure(stationary).slope(0, NAN, d, y, true));
+    unsigned stable=0;
+    for (int n=-64; n<=512; ++n) {
+        double x=n/128.;
+        assert(CalcMeasure(rational).slope(x, 13, d, y, true));
+        assert(std::fabs(d-2./((x+1.)*(x+1.)))<1e-9);
+        ++stable;
+    }
+    printf("PASS %u tangent checks: sampled derivatives, cusp and resolution guards\n",stable);
     printf("PASS %u RPN smooth slopes, values bit-identical, unresolved corner rejected\n", checks);
 }
 

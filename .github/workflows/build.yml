@@ -57,16 +57,29 @@ jobs:
         run: |
           STAMP="${GITHUB_REF_NAME}"
           if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            STAMP="Gemini+GPT v3.0 b${GITHUB_RUN_NUMBER}"
+            STAMP="Gemini+GPT v3.5 b${GITHUB_RUN_NUMBER}"
           fi
           {
             echo "#pragma once"
             echo "#define BUILD_STAMP \"${STAMP}\""
           } > System/graphics/UI_build_stamp.h
 
-      - name: Configure and build firmware (USB charging OFF)
+      - name: Configure and build firmware (v3.5 GCC 10.3.1 release, USB charging OFF)
         run: |
-          cmake -S . -B build -DEXISTOS_ENABLE_USB_CHARGING=OFF
+          cmake -S . -B build \
+            -DEXISTOS_ENABLE_USB_CHARGING=OFF \
+            -DHP39_ENABLE_AUDITED_SQRT_STREAM=ON \
+            -DHP39_TEXT6=ON \
+            -DHP39_VROM_ARM_COPY=ON \
+            -DHP39_VROM_BORROW_KIB=64 \
+            -DHP39_ZRAM_CLEAN_RETRY=ON \
+            -DHP39_PAGER_DIAGNOSTICS=ON \
+            -DHP39_VROM_INDEXED=OFF \
+            -DHP39_VROM_PTE=SHADOW \
+            -DHP39_ZRAM_BURST=ALL \
+            -DHP39_LCD_STRIPS=WIDE \
+            -DHP39_MMU_LINES=ON \
+            -DHP39_FTL_META=ON
           cmake --build build -j"$(nproc)"
 
       - name: Verify firmware outputs
@@ -95,8 +108,8 @@ jobs:
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v3.0-build.{0}', github.run_number) }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ExistOS HP 39gII (Gemini+GPT Refactored) {0}', github.ref_name) || format('ExistOS HP 39gII (Gemini+GPT Refactored) v3.0-b{0}', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v3.5-build.{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ExistOS HP 39gII (Gemini+GPT Refactored) {0}', github.ref_name) || format('ExistOS HP 39gII (Gemini+GPT Refactored) v3.5-b{0}', github.run_number) }}
           body_path: RELEASE_NOTES.md
           files: |
             build/OSLoader/OSLoader.sb

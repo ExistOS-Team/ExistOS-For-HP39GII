@@ -5232,7 +5232,16 @@ DO_COMPRESS      ( const lzo_bytep in , lzo_uint  in_len,
         if ((ll_end + ((t + ll) >> 5)) <= ll_end || (const lzo_bytep)(ll_end + ((t + ll) >> 5)) <= ip + ll)
             break;
 #if (LZO_DETERMINISTIC)
+#if defined(HP39_ZRAM_DICTIONARY)
+        /* Same work area and reset length as the original deterministic
+         * stream. Never shortcut a clear or alter the dictionary shape. */
+        _Static_assert((((lzo_uint)1 << D_BITS) * sizeof(lzo_dict_t)) == 2048U,
+                       "Unexpected MiniLZO dictionary size");
+        extern void hp39_zram_zero_dict(void *);
+        hp39_zram_zero_dict(wrkmem);
+#else
         lzo_memset(wrkmem, 0, ((lzo_uint)1 << D_BITS) * sizeof(lzo_dict_t));
+#endif
 #endif
         t = do_compress(ip,ll,op,out_len,t,wrkmem);
         ip += ll;

@@ -36,6 +36,10 @@ using namespace std;
 #include "ti89.h"
 #include "alg_ext.h"
 #include "giacintl.h"
+#ifdef HP39
+#include "hp_radical.h"
+#include "CalcDefaultEpsilon.h"
+#endif
 
 #ifndef NO_NAMESPACE_GIAC
 namespace giac {
@@ -2697,9 +2701,378 @@ namespace giac {
   static define_unary_function_eval (__expln2trig,&expln2trig,_expln2trig_s);
   define_unary_function_ptr5( at_expln2trig ,alias_at_expln2trig,&__expln2trig,0,true);
 
+#ifdef HP39
+  static bool hpDirectPower(const gen &g,gen &out,GIAC_CONTEXT);
+  static bool hpNestedProduct(const gen &g,gen &out,GIAC_CONTEXT);
+  static bool hpMixedProduct(const gen &g,gen &out,GIAC_CONTEXT);
+
+  bool __attribute__((noinline)) hpSimplifyRadical(const gen &g,gen &out,GIAC_CONTEXT){
+    if (g.type!=_SYMB || step_infolevel(contextptr)) return false;
+    if (hpDirectPower(g,out,contextptr)) return true;
+    if (approx_mode(contextptr)) return false;
+    hp_radical field;
+    hp_radical::number x;
+    if (!field.read(g,x)) return hpNestedProduct(g,out,contextptr);
+    if (field.terms==1) return false;
+    out=field.write(x,contextptr);
+    return true;
+  }
+#endif
+
+#ifdef HP39
+// Domain: a bounded element of Z[x,y]. A failed bound, non-exact
+// quotient or unsupported node is not a mathematical answer: fall back.
+static bool hpAngleLeaf(const gen &f,const gen *&id) {
+  if (f.type==_IDNT){id=&f;return true;}
+  if (!f.is_symb_of_sommet(at_prod)) return false;
+  const gen &z=f._SYMBptr->feuille;
+  if (z.type!=_VECT || z.subtype!=_SEQ__VECT || z._VECTptr->size()!=2)
+    return false;
+  const gen &k=z._VECTptr->front();
+  id=&z._VECTptr->back();
+  return k.type==_INT_ && !k.subtype && k.val==2 && id->type==_IDNT;
+}
+static const unsigned hpAngleFlag=1u<<30;
+static const unsigned hpS=256u,hpC=4096u;
+struct hpRatPoly {
+  static unsigned degree(unsigned p) {
+    return (p&15)+((p>>4)&15)+((p>>8)&15)+(p>>12);
+  }
+  static bool multiple(unsigned a,unsigned b) {
+    return (a&15)>=(b&15) && (a&240)>=(b&240) &&
+           (a&3840)>=(b&3840) && (a>>12)>=(b>>12);
+  }
+  bool circle(unsigned from,unsigned to) {
+    // Replace all even factors of just one generator. Descending powers
+    // ensure at most capacity * 9 substitutions. No principal square root.
+    for (unsigned k=10;k>=2;--k){
+      for (unsigned i=0;i<n;){
+        const unsigned p=t[i].code;
+        if (((p/from)&15)!=k){++i;continue;}
+        const int c=t[i].coeff;
+        if (ctrl_c || interrupted || !add(-c,p) ||
+            !add(c,p-2*from) || !add(-c,p-2*from+2*to)) return false;
+        i=0;
+      }
+    }
+    return true;
+  }
+  struct Term {
+    short coeff;
+    unsigned short code;  // four 4-bit exponents, low to high: y,x,sin(x),cos(x)
+  };
+  static const unsigned capacity=11;
+  Term t[capacity];
+  unsigned n;
+  bool add(int c,unsigned p){
+    if (!c) return true;
+    unsigned i=0;
+    while (i<n && t[i].code>p) ++i;
+    const bool exists=i<n && t[i].code==p;
+    if (exists) c+=t[i].coeff;
+    if (c< -8191 || c>8191) return false;
+    if (!c){
+      for (++i;i<n;++i) t[i-1]=t[i];
+      --n;
+      return true;
+    }
+    if (!exists){
+      if (n==capacity) return false;
+      for (unsigned k=n;k>i;--k) t[k]=t[k-1];
+      ++n;
+    }
+    t[i].coeff=c;
+    t[i].code=p;
+    return true;
+  }
+  bool literal(int c,unsigned p=0){
+    n=0;
+    return add(c,p);
+  }
+  bool accumulate(const hpRatPoly &x,const hpRatPoly &y){
+    for (unsigned i=0;i<x.n;++i){
+      if (ctrl_c || interrupted) return false;
+      for (unsigned j=0;j<y.n;++j){
+        const unsigned a=x.t[i].code,b=y.t[j].code;
+        if (degree(a)+degree(b)>10 ||
+            !add(x.t[i].coeff*y.t[j].coeff,a+b)) return false;
+      }
+    }
+    return true;
+  }
+  bool times(const hpRatPoly &x){
+    if (x.n==1 && !x.t[0].code && x.t[0].coeff==1) return true;
+    hpRatPoly p={};
+    p.n=0;
+    if (!p.accumulate(*this,x)) return false;
+    *this=p;
+    return true;
+  }
+  bool nonzero() const {
+    if (!n) return false;
+    if (t[0].code<hpS) return true;
+    hpRatPoly checked=*this;
+    return checked.circle(hpC,hpS) && checked.n;
+  }
+  // A single monomial can share only an integer factor, x or y.
+  // A primitive linear denominator is irreducible over Q; if its
+  // leading monomial cannot divide the remainder, no factor survives.
+  bool coprime(const hpRatPoly &d,bool remainder) const {
+    if (!n || !d.n || n>3 || d.n>3 || !d.t[0].code || d.t[0].coeff<=0) return false;
+    if (n!=1 && d.n!=1){
+      if (!remainder || d.t[0].coeff!=1) return false;
+      for (unsigned j=0;j<d.n;++j)
+        if (degree(d.t[j].code)>1) return false;
+      return true;
+    }
+    unsigned axes=3;
+    int g=0;
+    for (unsigned i=0;i<n+d.n;++i){
+      const Term &u=i<n?t[i]:d.t[i-n];
+      if (!(u.code&15)) axes&=~1u;
+      if (!(u.code&240)) axes&=~2u;
+      int k=u.coeff<0?-u.coeff:u.coeff;
+      while (k){int r=g%k;g=k;k=r;}
+    }
+    return !axes && g==1;
+  }
+  bool quotient(const hpRatPoly &d,hpRatPoly &q,bool *remainder=nullptr) const {
+    if (!d.n) return false;
+    if (d.n==1 && !d.t[0].code && d.t[0].coeff==1){
+      q=*this;return true;
+    }
+    hpRatPoly r=*this;
+    q.n=0;
+    const Term &b=d.t[0];
+    while (r.n){
+      const Term &a=r.t[0];
+      if (ctrl_c || interrupted) return false;
+      if (!multiple(a.code,b.code)){
+        if (remainder) *remainder=true;
+        return false;
+      }
+      if (a.coeff%b.coeff) return false;
+      const unsigned p=a.code-b.code;
+      const int c=a.coeff/b.coeff;
+      if (!q.add(c,p)) return false;
+      for (unsigned i=0;i<d.n;++i){
+        const unsigned w=d.t[i].code;
+        if (degree(w)+degree(p)>10 || !r.add(-c*d.t[i].coeff,p+w))
+          return false;
+      }
+    }
+    return true;
+  }
+};
+struct hpRatPair {
+  hpRatPoly num,den;
+  bool join(const hpRatPair &x,bool sum){
+    if (sum){
+      hpRatPoly p={};
+      p.n=0;
+      if (!p.accumulate(num,x.den) || !p.accumulate(den,x.num)) return false;
+      num=p;
+    } else if (!num.times(x.num)) return false;
+    return den.times(x.den);
+  }
+};
+struct hpRatEngine {
+  const gen *ids[2];
+  unsigned first;
+  // The shape certificate has checked node kinds, degree-work and depth.
+  bool read(const gen &g,hpRatPair &r){
+    if (ctrl_c || interrupted) return false;
+    if (g.type==_INT_) return r.num.literal(g.val) && r.den.literal(1);
+    if (g.type==_FRAC)
+      return r.num.literal(g._FRACptr->num.val) && r.den.literal(g._FRACptr->den.val);
+    if (g.type==_IDNT){
+      const unsigned index=(1u<<(*g._IDNTptr->id_name-'a'))==first?0:1;
+      ids[index]=&g;
+      return r.num.literal(1,index?1:16) && r.den.literal(1);
+    }
+    const gen &f=g._SYMBptr->feuille;
+    const unary_function_ptr &op=g._SYMBptr->sommet;
+    if (op==at_sin || op==at_cos){
+      if (!hpAngleLeaf(f,ids[0])) return false;
+      r.den.literal(1);
+      if (f.type==_IDNT) return r.num.literal(1,op==at_sin?hpS:hpC);
+      if (op==at_sin) return r.num.literal(2,hpS+hpC);
+      return r.num.literal(1) && r.num.add(-2,2*hpS);
+    }
+    if (op==at_neg){
+      if (!read(f,r)) return false;
+      for (unsigned i=0;i<r.num.n;++i) r.num.t[i].coeff=-r.num.t[i].coeff;
+      return true;
+    }
+    const bool inv=op==at_inv;
+    if (!read(inv ? f : f._VECTptr->front(),r)) return false;
+    hpRatPair q={};
+    if (inv || op==at_pow){
+      const int power=inv?-1:f._VECTptr->back().val;
+      if (power<0){
+        if (!r.num.nonzero()) return false;
+        q.num=r.num;r.num=r.den;r.den=q.num;
+      }
+      if (power==1 || power==-1) return true;
+      q=r;
+      for (int i=1;i<(power<0?-power:power);++i)
+        if (!r.join(q,false)) return false;
+      return true;
+    }
+    for (unsigned i=1;i<f._VECTptr->size();++i)
+      if (!read((*f._VECTptr)[i],q) || !r.join(q,op==at_plus)) return false;
+    return true;
+  }
+  // Preserve Giac's coefficient / powers / leading sign convention.
+  // At most three immediate entries per vector; never grow an imvector.
+  gen emit(const hpRatPoly &p) const {
+    if (!p.n) return zero;
+    const bool negative=p.t[0].coeff<0;
+    vecteur sum;
+    for (unsigned i=0;i<p.n;++i){
+      const unsigned code=p.t[i].code;
+      const int c=negative?-p.t[i].coeff:p.t[i].coeff;
+      if (!code){sum.push_back(c);continue;}
+      vecteur factors;
+      if (c!=1 && c!=-1) factors.push_back(c<0?-c:c);
+      for (unsigned j=0;j<2;++j){
+        const unsigned n=j?(code&15):(code>>4);
+        if (!n) continue;
+        const gen &x=*ids[j];
+        factors.push_back(n==1?x:gen(symb_pow(x,int(n))));
+      }
+      gen a=factors.size()==1?factors.front():gen(symbolic(at_prod,gen(factors,_SEQ__VECT)));
+      sum.push_back(c<0?-a:a);
+    }
+    gen out=sum.size()==1?sum.front():gen(symbolic(at_plus,gen(sum,_SEQ__VECT)));
+    return negative?-out:out;
+  }
+};
+static __attribute__((noinline)) bool hpRatQuotient(const gen &g,unsigned names,gen &out,bool &rational,GIAC_CONTEXT){
+  if (!tab16 || !tab24 || !tab32 || freeslotmem()<28u*1024u-224u*16u) return false;
+  hpRatEngine x={{nullptr,nullptr},names&-names};
+  hpRatPair r={};
+  hpRatPoly p={};
+  // Verify all intermediate inverses in the bounded polynomial ring.
+  // In particular, a purely syntactic scan cannot certify a reciprocal:
+  // ((x+y)^2 - x^2 - 2*x*y - y^2)^(-1) must remain an error.
+  if (!x.read(g,r) || !r.den.n) return false;
+  rational=!(names&hpAngleFlag);
+  if (names&hpAngleFlag){
+    bool reduced=false;
+    for (unsigned i=0;i<2;++i){
+      hpRatPair q=r;
+      const unsigned from=i?hpS:hpC,to=i?hpC:hpS;
+      if (!q.num.circle(from,to) || !q.den.circle(from,to) ||
+          !q.num.quotient(q.den,p) || p.n>3 || ctrl_c || interrupted) continue;
+      if (!p.n || p.t[0].code<hpS){reduced=true;break;}
+      const int c=p.t[0].coeff;
+      const unsigned v=p.t[0].code;
+      if ((c==1 || c==-1) && p.n==1 && (v==hpS || v==hpC)){
+        gen h=symbolic(v==hpS?at_sin:at_cos,*x.ids[0]);
+        out=c<0?-h:h;
+        return true;
+      }
+    }
+    if (!reduced) return false;
+  } else {
+    bool remainder=false;
+    if (!r.num.quotient(r.den,p,&remainder)){
+      if (!r.num.coprime(r.den,remainder) || ctrl_c || interrupted) return false;
+      const gen n=x.emit(r.num);
+      const gen d=x.emit(r.den);
+      out=rdiv(n,d,contextptr);
+      return true;
+    }
+    if (p.n>3 || ctrl_c || interrupted) return false;
+  }
+  out=x.emit(p);
+  return true;
+}
+
+  struct hpRatShape {
+    unsigned names;
+    unsigned budget;
+    bool angle;
+    bool read(const gen &g, unsigned depth, GIAC_CONTEXT) {
+      if (!depth || !budget || ctrl_c || interrupted) return false;
+      --budget;
+      if (g.type==_INT_) return !g.subtype && -8191<=g.val && g.val<=8191;
+      if (g.type==_FRAC)
+        return g._FRACptr->num.type==_INT_ && g._FRACptr->den.type==_INT_ &&
+               g._FRACptr->den.val>0 && read(g._FRACptr->num,depth-1,contextptr) &&
+               read(g._FRACptr->den,depth-1,contextptr);
+      if (g.type==_IDNT) {
+        const char *s=g._IDNTptr->id_name;
+        if (!s || *s<'a' || *s>'z' || s[1] || *s=='i' || g.subtype) return false;
+        const unsigned bit=1u<<(*s-'a');
+        if (!(names&bit)) {
+          if ((names&(names-1)) || contextptr->tabptr->find(s)!=contextptr->tabptr->end())
+            return false;
+          names|=bit;
+        }
+        return true;
+      }
+      if (g.type!=_SYMB) return false;
+      const gen &v=g._SYMBptr->feuille;
+      const unary_function_ptr &op=g._SYMBptr->sommet;
+      if (op==at_sin || op==at_cos) {
+        angle=true;
+        const gen *id=nullptr;
+        return hpAngleLeaf(v,id) && read(*id,depth-1,contextptr);
+      }
+      if (op==at_neg || op==at_inv) return read(v,depth-1,contextptr);
+      if (v.type!=_VECT || v.subtype!=_SEQ__VECT || v._VECTptr->size()<2) return false;
+      if (op==at_pow) {
+        const gen &power=v._VECTptr->back();
+        if (v._VECTptr->size()!=2 || power.type!=_INT_ || power.subtype ||
+            !power.val || power.val< -10 || power.val>10) return false;
+        const unsigned left=budget;
+        if (!read(v._VECTptr->front(),depth-1,contextptr)) return false;
+        const unsigned weight=(power.val<0 ? -power.val : power.val)*(left-budget);
+        if (weight>left) return false;
+        budget=left-weight;
+        return true;
+      }
+      if (op!=at_plus && op!=at_prod) return false;
+      for (const auto &term:*v._VECTptr)
+        if (!read(term,depth-1,contextptr)) return false;
+      return true;
+    }
+  };
+  static __attribute__((noinline)) unsigned hpRatOnly(const gen &g,GIAC_CONTEXT) {
+    if (g.type!=_SYMB || !contextptr || contextptr->previous ||
+        contextptr->globalcontextptr!=contextptr || !contextptr->tabptr ||
+        (contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()) ||
+        approx_mode(contextptr) || complex_mode(contextptr) || complex_variables(contextptr) ||
+        auto_assume(contextptr) || step_infolevel(contextptr) || debug_infolevel ||
+        calc_mode(contextptr) || xcas_mode(contextptr) || rpn_mode(contextptr) ||
+        python_compat(contextptr) || keep_algext(contextptr) || !convert_rootof(contextptr) ||
+        !hpDefaultEpsilon(contextptr) || autosimplify(contextptr)!="regroup") return false;
+    hpRatShape scan={0,32,false};
+    if (!scan.read(g,10,contextptr) || !scan.names) return 0;
+    if (!scan.angle) return scan.names;
+    // Giac keeps different symbolic forms in DEG/GRAD. Algebraic equality
+    // alone would not preserve op(ans), one-shot preview or later storage.
+    if (!angle_radian(contextptr)) return 0;
+    // Do not mix angles, or silently equate two different identifiers.
+    if (scan.names&(scan.names-1)) return 0;
+    return scan.names|hpAngleFlag;
+  }
+#endif
+
   gen _simplify(const gen & args,GIAC_CONTEXT){
     if ( args.type==_STRNG && args.subtype==-1) return  args;
     gen var,res;
+#ifdef HP39
+    if (const unsigned names=hpRatOnly(args,contextptr)){
+      bool rational=false;
+      if (!increasing_power(contextptr) && hpRatQuotient(args,names,res,rational,contextptr)) return res;
+      if (rational && !ctrl_c && !interrupted) return ratnormal(args,contextptr);
+    }
+    if (hpSimplifyRadical(args,res,contextptr)) return res;
+    if (hpMixedProduct(args,res,contextptr)) return res;
+#endif
     if (is_algebraic_program(args,var,res))
       return symbolic(at_program,makesequence(var,0,_simplify(res,contextptr)));
     if (args.type==_VECT){
@@ -3179,12 +3552,337 @@ namespace giac {
   static define_unary_function_eval (__limite,&_limit,_limite_s);
   define_unary_function_ptr5( at_limite ,alias_at_limite,&__limite,0,true);
 
+#ifdef HP39
+  static const vecteur *hpPowerPair(const gen &g,const unary_function_ptr *op){
+    if (!g.is_symb_of_sommet(op)) return 0;
+    const gen &v=g._SYMBptr->feuille;
+    return v.type==_VECT && v._VECTptr->size()==2 ? v._VECTptr : 0;
+  }
+
+  static int hpSignedRoot(const gen &g,int &sign){
+    sign=g.is_symb_of_sommet(at_neg) ? -1 : 1;
+    const gen *r=sign<0 ? &g._SYMBptr->feuille : &g;
+    // Giac can have canonicalized sqrt(8) to 2*sqrt(2) already.
+    // Test the equivalent positive radicand, not just its square class:
+    // the growth bound needs the magnitude of the multiplier as well.
+    int scale=1;
+    if (const vecteur *z=hpPowerPair(*r,at_prod)){
+      const int i=hp_radical::integer(z->front()) ? 0 : 1;
+      if (!hp_radical::integer((*z)[i])) return 0;
+      scale=(*z)[i].val;
+      if (!scale || scale< -7 || scale>7) return 0;
+      if (scale<0) sign=-sign;
+      r=&(*z)[1-i];
+    }
+    const vecteur *v=hpPowerPair(*r,at_pow);
+    if (!v || !hp_radical::integer(v->front()) || !hp_radical::half(v->back())) return 0;
+    const int n=v->front().val;
+    return n>1 && n<=127/(scale*scale) ? n*scale*scale : 0;
+  }
+
+  // An evaluated principal sqrt(a +/- sqrt(r)). hpSignedRoot absorbs
+  // a small integral scale into r exactly (2 <= r <= 127).
+  static bool hpNestedParts(const gen &g,int &a,int &signedR){
+    const vecteur *root=hpPowerPair(g,at_pow);
+    if (!root || !hp_radical::half(root->back())) return false;
+    const vecteur *sum=hpPowerPair(root->front(),at_plus);
+    if (!sum) return false;
+    const int i=hp_radical::integer(sum->front()) ? 0 : 1;
+    const gen &c=(*sum)[i];
+    if (!hp_radical::integer(c) || c.val<1 || c.val>127) return false;
+    int sign;
+    const int r=hpSignedRoot((*sum)[1-i],sign);
+    if (!r) return false;
+    a=c.val;
+    signedR=sign*r;
+    return true;
+  }
+
+  // The two positive inputs below never exceed 127^2. Seven bounded
+  // bit tests avoid allocating a multiprecision temporary for this guard.
+  static bool hpNestedSquare(int n){
+    int x=0;
+    for (int bit=64;bit;bit>>=1){
+      const int y=x+bit;
+      if (y*y<=n) x=y;
+    }
+    return x*x==n;
+  }
+
+  static __attribute__((noinline)) bool hpNestedProduct(const gen &g,gen &out,GIAC_CONTEXT){
+    const vecteur *v=hpPowerPair(g,at_prod);
+    int a,b,r,s;
+    if (!v || !hpNestedParts(v->front(),a,r) || !hpNestedParts(v->back(),b,s) ||
+        a!=b || r!=-s || keep_algext(contextptr) || !convert_rootof(contextptr) ||
+        abs_calc_mode(contextptr)==38 || autosimplify(contextptr)!="regroup") return false;
+    // a>0 AND a^2>r prove both radicands strictly positive. The
+    // principal product is sqrt(a^2-r), not a chosen numerical branch.
+    // a<=127 keeps the norm <=16129 even before the subtraction.
+    const int norm=a*a-absint(r);
+    if (norm<=0 || hpNestedSquare(absint(r)) || hpNestedSquare(norm)) return false;
+    out=hp_radical::stopped() ? undef : sqrt(gen(norm),contextptr);
+    return true;
+  }
+
+  // simplify only. Keep the evaluated tree grammar finite: operator
+  // subtypes, operand order, exact 1/2 exponents and literal division by
+  // two all matter. Never re-evaluate a user expression on rejection.
+  static const vecteur *hpMixedPair(const gen &g,const unary_function_ptr *op){
+    const vecteur *v=hpPowerPair(g,op);
+    return v && !g.subtype && g._SYMBptr->feuille.subtype==_SEQ__VECT ? v : 0;
+  }
+
+  static const gen &hpMixedMagnitude(const gen &g){
+    return !g.subtype && g.is_symb_of_sommet(at_neg) ? g._SYMBptr->feuille : g;
+  }
+
+  static const gen *hpMixedBase(const gen &g){
+    const vecteur *v=hpMixedPair(g,at_pow);
+    return v && !v->back().subtype && hp_radical::half(v->back()) ? &v->front() : 0;
+  }
+
+  static int hpMixedRoot(const gen &g){
+    const gen *n=hpMixedBase(g);
+    // All positive four-bit integers congruent to 2 mod 4 are square-free.
+    return n && hp_radical::integer(*n) && n->val>0 && n->val<16 && n->val%4==2 ?
+        n->val : 0;
+  }
+
+  static int hpMixedTerm(const gen &g){
+    const vecteur *p=hpMixedPair(g,at_prod);
+    if (!p || p->back().subtype || !p->back().is_symb_of_sommet(at_inv)) return 0;
+    const gen &den=p->back()._SYMBptr->feuille;
+    return hp_radical::integer(den) && den.val==2 ? hpMixedRoot(p->front()) : 0;
+  }
+
+  static __attribute__((noinline)) bool hpMixedProduct(const gen &g,gen &out,GIAC_CONTEXT){
+    const vecteur *p=hpMixedPair(g,at_prod);
+    if (!p || approx_mode(contextptr) || step_infolevel(contextptr)) return false;
+    const int i=p->front().is_symb_of_sommet(at_pow) ? 0 : 1;
+    const gen *root=hpMixedBase((*p)[i]);
+    const vecteur *x=root ? hpMixedPair(*root,at_plus) : 0;
+    const vecteur *y=hpMixedPair((*p)[1-i],at_plus);
+    if (!x || !y || !hp_radical::integer(x->front())) return false;
+    const int a=x->front().val, r=hpMixedRoot(hpMixedMagnitude(x->back()));
+    const int u=hpMixedTerm(y->front()), v=hpMixedTerm(hpMixedMagnitude(y->back()));
+    if (!v || u<=v || (r!=u && r!=v) || a!=(u+v)/4 || a*a<=r ||
+        calc_mode(contextptr) || xcas_mode(contextptr) || python_compat(contextptr) ||
+        complex_mode(contextptr) || complex_variables(contextptr) || increasing_power(contextptr) ||
+        integer_format(contextptr) || keep_algext(contextptr) || !convert_rootof(contextptr) ||
+        autosimplify(contextptr)!="regroup") return false;
+    // T=sqrt(a +/- sqrt(r)), U=sqrt(u), V=sqrt(v). Now a=2..6,
+    // a^2>r, U>V>0, so T and (U +/- V)/2 are positive. The latter is
+    // already denested. Distribute to (TU +/- TV)/2: no common algebraic
+    // extension is needed. Keep simplify's regroup and rational ordering.
+    out=hp_radical::stopped() ? undef : simplifier(g,contextptr);
+    if (!hp_radical::stopped() && !is_undef(out)) out=ratnormal(out,contextptr);
+    if (hp_radical::stopped()) out=undef;
+    return true;
+  }
+
+  static int hpBits(int n){
+    int bits=0;
+    for (--n;n>0;n>>=1) ++bits;
+    return bits;
+  }
+
+  // Only the literal denominator c +/- ( +/-sqrt(a) +/-sqrt(b) )^k.
+  // Do not expand the multivariate conjugate here: the existing e2r
+  // reduction and inversion in Q(sqrt(a),sqrt(b)) have degree <= 4.
+  // Distinct square classes imply that every nonzero integer power
+  // remains irrational, so no denominator pole is removed.
+  enum hpInversePolicy { hpGeneric, hpField, hpBudget };
+  struct hpPowerForm { int a,b,sa,sb,k,c,sign; };
+
+  static hpInversePolicy hpPowerRead(const gen &q,int offset,hpPowerForm &s,GIAC_CONTEXT){
+    s.sign=q.is_symb_of_sommet(at_neg) ? -1 : 1;
+    const vecteur *p=hpPowerPair(s.sign<0 ? q._SYMBptr->feuille : q,at_pow);
+    if (!p || !hp_radical::integer(p->back()) || p->back().val<13 ||
+        step_infolevel(contextptr) || keep_algext(contextptr) ||
+        !convert_rootof(contextptr)) return hpGeneric;
+    const vecteur *z=hpPowerPair(p->front(),at_plus);
+    if (!z) return hpGeneric;
+    const int a=hpSignedRoot(z->front(),s.sa),b=hpSignedRoot(z->back(),s.sb);
+    if (!a || !b || a==b || is_perfect_square(a) || is_perfect_square(b) ||
+        is_perfect_square(a*b)) return hpGeneric;
+    const int k=p->back().val;
+    if (k>32) return hpBudget;
+    // For U=sqrt(a)+sqrt(b), V=abs(sqrt(a)-sqrt(b)), C=abs(c),
+    // (C+U^k)(C+V^k) <= C^2+2*C*(2*(a+b))^(k/2)+abs(a-b)^k.
+    // Bound each summand by 2^53. All four conjugate factors together
+    // are then <2^110; no logarithms or large powers in this probe.
+    const int h=offset ? hpBits(absint(offset)) : 0;
+    if (1+h+(k*hpBits(2*(a+b))+1)/2>53 || k*hpBits(absint(a-b))>53)
+      return k>=20 ? hpBudget : hpGeneric;
+    s.a=a; s.b=b; s.k=k; s.c=offset;
+    return hpField;
+  }
+
+  static hpInversePolicy hpPowerDenominator(const gen &e,hpPowerForm &s,GIAC_CONTEXT){
+    const vecteur *v=hpPowerPair(e,at_plus);
+    if (!v) return hpGeneric;
+    const int i=hp_radical::integer(v->front()) ? 0 : 1;
+    const gen &c=(*v)[i],&q=(*v)[1-i];
+    if (!hp_radical::integer(c) || !c.val || c.val< -127 || c.val>127) return hpGeneric;
+    return hpPowerRead(q,c.val,s,contextptr);
+  }
+
+  static __attribute__((noinline)) hpInversePolicy hpPowerInverse(const gen &e,GIAC_CONTEXT){
+    hpPowerForm s;
+    return hpPowerDenominator(e,s,contextptr);
+  }
+
+
+  // Coefficients of (sqrt(a)+sqrt(b))^(2m) in Q(sqrt(a*b)).
+  // Nonnegative inputs; every intermediate is part of the binomial
+  // expansion for a power <= k. The hpPowerRead magnitude test gives
+  // (sqrt(a)+sqrt(b))^k <= 2^52, including each product and partial sum.
+  struct hpPowerPair64 { longlong r,s; };
+
+  static __attribute__((noinline)) bool hpPowerTimes(hpPowerPair64 &a,const hpPowerPair64 &b,int d){
+    if (ctrl_c || interrupted) return false;
+    const longlong x=a.r*b.r+a.s*b.s*d,y=a.r*b.s+a.s*b.r;
+    a.r=x; a.s=y;
+    return true;
+  }
+
+  static bool hpPowerCoeffs(const hpPowerForm &z,gen &A,gen &B){
+    const int a=z.a,b=z.b;
+    hpPowerPair64 r={1,0},p={a+b,2};
+    for (int m=z.k/2;m;m>>=1){
+      if ((m&1) && !hpPowerTimes(r,p,a*b)) return false;
+      if (m>1 && !hpPowerTimes(p,p,a*b)) return false;
+    }
+    if (ctrl_c || interrupted) return false;
+    // Recover the signs from parity only *after* computing magnitudes.
+    // Positive radicands use principal real roots; no rootof selection.
+    if (z.k&1){
+      A=gen(z.sign*z.sa*(r.r+b*r.s));
+      B=gen(z.sign*z.sb*(r.r+a*r.s));
+    } else {
+      A=gen(z.sign*r.r);
+      B=gen(z.sign*z.sa*z.sb*r.s);
+    }
+    return true;
+  }
+
+  // Write the four coefficients in the basis 1,sqrt(a),sqrt(b),sqrt(ab).
+  // For odd k, X=A*sqrt(a)+B*sqrt(b), rationalise first by c-X,
+  // then by c^2-a*A^2-b*B^2+2*A*B*sqrt(ab). N=a*A^2-b*B^2
+  // equals (a-b)^k and reduces the degree of the intermediate products.
+  // For even k use the ordinary quadratic conjugate. Verify the inverse
+  // by multiplication before taking any gcd.
+  //
+  // Already bounded by hpPowerRead before the first big integer:
+  // |A|,|B|<=2^52, |N|<=2^53, c^2*(x+y)<=2^104. Thus the four
+  // numerators each have <=106 bits, the denominator <=107. A residual
+  // sum has <2^167 magnitude; post-scaling by |j| and a square factor
+  // each <=127 still leaves the reduced output within 120 bits.
+  static __attribute__((noinline)) bool hpPowerInvert(const hpPowerForm &z,
+                              const gen &A,const gen &B,gen (&n)[4],gen &den){
+    if (ctrl_c || interrupted) return false;
+    const int c=z.c,a=z.a,b=z.b;
+    if (z.k&1){
+      const gen x=a*(A*A),y=b*(B*B),norm=x-y;
+      n[0]=c*(c*c-x-y);
+      n[1]=A*(norm-c*c);
+      n[2]=-B*(norm+c*c);
+      n[3]=(2*c)*A*B;
+      den=norm*norm-(2*c*c)*(x+y)+c*c*c*c;
+      if (den!=c*n[0]+a*A*n[1]+b*B*n[2] ||
+          !is_zero(c*n[1]+A*n[0]+b*B*n[3]) ||
+          !is_zero(c*n[2]+B*n[0]+a*A*n[3]) ||
+          !is_zero(c*n[3]+A*n[2]+B*n[1])) return false;
+    } else {
+      n[0]=A+c; n[3]=-B;
+      den=n[0]*n[0]-(a*b)*(B*B);
+      if (den!=(A+c)*n[0]+(a*b)*B*n[3] ||
+          !is_zero((A+c)*n[3]+B*n[0])) return false;
+    }
+    return !is_zero(den) && !ctrl_c && !interrupted;
+  }
+
+  static bool hpPowerWrite(const hpPowerForm &z,int h,int j,gen &out,GIAC_CONTEXT){
+    gen den,n[4];
+    gen A,B;
+    if (!hpPowerCoeffs(z,A,B)) return false;
+    if (!z.c){
+      den=1;
+      if (z.k&1){ n[1]=A; n[2]=B; }
+      else { n[0]=A; n[3]=B; }
+    } else if (!hpPowerInvert(z,A,B,n,den)) return false;
+    if (!is_positive(den,contextptr)){ den=-den; j=-j; }
+    int rad[4]={1,z.a,z.b,z.a*z.b};
+    gen g=den;
+    for (int i=0;i<4;++i){
+      if (ctrl_c || interrupted) return false;
+      int factor=1;
+      for (int p=2;p*p<=rad[i];++p){
+        while (rad[i]%(p*p)==0){ rad[i]/=p*p; factor*=p; }
+      }
+      n[i]=(factor*j)*n[i];
+      if (!i) n[i]=n[i]+h*den;
+      if (!is_one(g) && !is_zero(n[i])) g=gcd(g,n[i]);
+    }
+    if (!is_one(g)){
+      if (!is_strictly_positive(g,contextptr)) return false;
+      for (int i=0;i<5;++i){
+        if (ctrl_c || interrupted) return false;
+        gen &v=i<4 ? n[i] : den;
+        if (is_zero(v)) continue;
+        const gen q=iquo(v,g);
+        if (q*g!=v) return false;
+        v=q;
+      }
+    }
+    if (ctrl_c || interrupted) return false;
+    gen r;
+    for (int i=1;i<4;++i){
+      if (!is_zero(n[i])) r=r+n[i]*sqrt(gen(rad[i]),contextptr);
+    }
+    r=r+n[0];
+    out=is_one(den) ? r : gen(symbolic(at_prod,r,gen(symbolic(at_inv,den))));
+    return true;
+  }
+
+  // Only h + j*X or h + j/(c+X), where h,j,c are small exact integers.
+  // Read an already evaluated AST; no re-evaluation on a refused shape.
+  static __attribute__((noinline)) bool hpDirectPower(const gen &g,gen &out,GIAC_CONTEXT){
+    const gen *t=&g;
+    int h=0,j=1;
+    if (const vecteur *v=hpPowerPair(*t,at_plus)){
+      const int i=hp_radical::integer(v->front()) ? 0 : 1;
+      if (!hp_radical::integer((*v)[i]) || absint((*v)[i].val)>127) return false;
+      h=(*v)[i].val; t=&(*v)[1-i];
+    }
+    if (t->is_symb_of_sommet(at_neg)){ j=-1; t=&t->_SYMBptr->feuille; }
+    if (const vecteur *v=hpPowerPair(*t,at_prod)){
+      const int i=hp_radical::integer(v->front()) ? 0 : 1;
+      if (!hp_radical::integer((*v)[i]) || !(*v)[i].val ||
+          absint((*v)[i].val)>127) return false;
+      j*=(*v)[i].val; t=&(*v)[1-i];
+    }
+    hpPowerForm z;
+    const hpInversePolicy policy=t->is_symb_of_sommet(at_inv) ?
+      hpPowerDenominator(t->_SYMBptr->feuille,z,contextptr) :
+      hpPowerRead(*t,0,z,contextptr);
+    if (policy!=hpField) return false;
+    if (hpPowerWrite(z,h,j,out,contextptr)) return true;
+    if (ctrl_c || interrupted){ out=undef; return true; }
+    return false;
+  }
+#endif
   static gen symb_inv_mult_conjugate(const gen & e,GIAC_CONTEXT){
 #ifdef TIMEOUT
     control_c();
 #endif
     if (ctrl_c || interrupted)
       return gensizeerr(gettext("Interrupted"));
+#ifdef HP39
+    const hpInversePolicy policy=hpPowerInverse(e,contextptr);
+    if (policy==hpField) return symb_inv(e);
+    if (policy==hpBudget) return gensizeerr("Radical power exceeds exact budget");
+#endif
     // find fractional powers in e and multiply by conjugate expression
     // this should speedup normal because inv_EXT is slow 
     // with common extensions

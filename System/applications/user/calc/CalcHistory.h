@@ -58,6 +58,35 @@ public:
     Entry &operator[](unsigned i) { return items[order[i]]; }
     const Entry &operator[](unsigned i) const { return items[order[i]]; }
 
+    // Search stored inputs as literal bytes, newest first or immediately
+    // before the focused card. Wrap once. Only the caller's scratch changes.
+    // A linear prefix table bounds a miss even for 20 long repeated strings.
+    int findInput(unsigned count, int focus, const char *text, unsigned length,
+                  char *scratch, unsigned room) const {
+        if (!count || count > Capacity || focus < -1 || focus >= int(count) ||
+            !text || !scratch || !length || length > room || length > 255 ||
+            length >= sizeof(items[0].expr)) return -1;
+        unsigned char *skip = reinterpret_cast<unsigned char *>(scratch);
+        skip[0] = 0;
+        unsigned n = 0;
+        for (unsigned i = 1; i < length; ++i) {
+            while (n && text[n] != text[i]) n = skip[n - 1];
+            if (text[n] == text[i]) ++n;
+            skip[i] = static_cast<unsigned char>(n);
+        }
+        unsigned index = focus < 0 ? count : unsigned(focus);
+        for (unsigned left = count; left; --left) {
+            if (!index) index = count;
+            const auto &input = (*this)[--index].expr;
+            n = 0;
+            for (unsigned i = 0; i < sizeof(input) && input[i]; ++i) {
+                while (n && text[n] != input[i]) n = skip[n - 1];
+                if (text[n] == input[i] && ++n == length) return int(index);
+            }
+        }
+        return -1;
+    }
+
     void erase(unsigned i, unsigned count) {
         if (i >= count || count > Capacity) return;
         uint8_t slot = order[i];

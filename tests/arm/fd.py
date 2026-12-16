@@ -128,8 +128,14 @@ def alternates(path):
         c.worker()
         assert take(c) == ((0,'[.5,.333333333]','[1/2,1/3]') if dec else
                             (0,'[1/2,1/3]','[0.5,0.333333333333]'))
+        # A bounded large exact ratio has a live decimal preview. DEC
+        # must not manufacture an exact alternate by reversing a float.
+        begin(c, '10^40/3', dec)
+        c.worker()
+        assert take(c) == ((0, '3.33333333333e39', '') if dec else
+                           (0, str(10**40)+'/3', '3.33333333333e39'))
         for expr in ('0.75','1.0*1/3','1+i','[1/2,i]','1/0','x','1e-300',
-                     '10^40/3','10^400','10^(-400)'):
+                     '10^400','10^(-400)'):
             begin(c, expr, dec)
             c.worker()
             code, text, alt = take(c)

@@ -1,15 +1,16 @@
-# ExistOS for HP 39gII `v3.0` User Guide
+# ExistOS for HP 39gII `v3.5` Complete User Guide
 
-[简体中文](USER_GUIDE.md) · [v3.0 Release Notes](RELEASE_NOTES.md) · [Installation and build](README_en.md) · [Current release and checksums](RELEASE_CANDIDATE.md)
+[简体中文](USER_GUIDE.md) · [v3.5 Release Notes](RELEASE_NOTES.md) · [Installation & Build](README_en.md) · [v3.5 Phase 5 Report](tests/arm/PHASE5.md) · [Hardware Validation](DEVICE_VALIDATION.md)
 
-This guide matches the **`v3.0`** (`opt37`) firmware and physical HP 39gII keypad. To maximize on-chip SRAM and Flash headroom, **`v3.0` is English-only** (legacy configs migrate automatically to English while preserving all other preferences). Press key sequences separated by `→` in order; `F1`–`F6` follow the softkey bar on the current screen. The current `v3.0` release has passed host regression, ARM926 emulation, and physical HP 39gII hardware verification with good results.
+This guide covers all operations and keybindings in **ExistOS `v3.5`**. To maximize on-chip SRAM and Flash headroom, the UI remains **English-only** (legacy configs migrate automatically while preserving all other preferences). Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (inverted fill marks the primary action or active tab; dynamic `SHIFT` layers darken the top border).
 
-- [Quick start](#quick-start)
-- [1. Global & Boot Shortcuts](#keys)
+- [Quick start](#quick-start) · [v3.5 Highlights](#v35-highlights) · [Feature Walkthrough Checks](#candidate-checks)
+- [1. Global 49-Key Conventions & Boot Shortcuts](#keys)
 - [2. Launcher, 3D Plot & Desktop Pages](#launcher)
-- [3. Native Calc, History, Matrix/List, Statistics & 2D Plotting](#calc)
-- [4. MicroPython](#python)
-- [5. Precision, Limits & Storage Recovery](#limits)
+- [3. Study Lab (`Apps 4–9` / `SHIFT + F5`)](#study-lab)
+- [4. Native `Calc`, Command Guide, Data Pipeline, t-Test & 2D Plotting](#calc)
+- [5. MicroPython & Code Lens](#python)
+- [6. Precision, Math Boundaries, Limits & Storage Recovery](#limits)
 
 ---
 
@@ -22,22 +23,156 @@ Press `HOME` for the launcher or `APPS` for `Calc`. Inside `Calc`, use `VIEWS` t
 1. **Live fraction/decimal preview**: Open `Calc`, evaluate `1/3` in `EXACT`, press `F3` (`F<>D`) to preview the decimal, and press again to restore the fraction. Even with the decimal shown, `3*ans` still evaluates to the exact integer `1`.
 2. **2D plot & signed integral**: Enter `x²` in `Calc`, press `PLOT` → `0` → `→` → `←` (Trace returns to exact `x=0`), then press `9` → `F3` → `ENTER` to estimate the signed integral on `0..1` (approx. `1/3`).
 3. **List statistics & linear fit**: Open `SHIFT + 7` to save `L1=[1,2,3]` and `L2=[5,7,9]` (press `F5` for each). In the list catalog highlight `L1` and press `NUM` → `2` → `F3` to see `y=2x+3`.
-4. **3D surface & MicroPython**: On the launcher press `3` for `3D Plot` (`PLOT` shows cross-sections) or `2` for `Python` (`SYMB` opens the RAM-only scratchpad).
+4. **3D surface & MicroPython**: On the launcher press `3` for `3D Plot` (hold arrows for a live `13×13` preview; release for full `25×25`; `PLOT` opens cross-sections) or `2` for `Python` (`SYMB` opens the RAM-only scratchpad; `SHIFT + F4` loads 5 starter templates).
+5. **Study Lab & Data Pipeline (`v3.5`)**: On the launcher press `5`–`9` for Units / Base-N / Solver / Probability / Complex, or `0` for the Keys reference; in 2D `NUM`, press `SHIFT + F5` to copy a function column, switch to an empty List slot and press `SHIFT + F1` to import, then press `NUM → SHIFT + F5` for a one-sample t-test.
+
+<a id="v35-highlights"></a>
+
+### v3.5 Highlights & Boundaries
+
+- **CAS acceleration & pole fixes**: Exact binomial `texpand(tan(n*x))` and pole-filtered `solve(tan(m*x)*tan(n*x)=±1, x)`; 2–8×8 integer/rational matrix `det`/`inv`/`charpoly`; univariate & `Q(i)` factoring, exact Laplace, partial fractions, oscillatory integration, reversed numerical integration fix, and tiny-scale `fsolve` (`1e-180*(x^2-2)`). Symmetric definite integrals with non-integrable poles (`1/x`, `x/(1+x^2)` on `(-oo,oo)`, `sin(x)/(x^2-1/4)` on `[-1,1]`) now reject as `undef`, while removable/regular odd integrands (`sin(x)^2/x`, `sin(x)/(1+x^4)`) return exact `0`.
+- **End-to-end data transfer & one-sample t-test**: Copy `NUM` rows/columns (`SHIFT + F1..F5`) → paste into empty List/Matrix slots (`SHIFT + F1` / `SHIFT + )`, or `SHIFT + F2` for `Last`) → export stats & regression line/points (`SHIFT + F1..F5`) → one-sample t-test (`SHIFT + F5`, two-/one-sided `p` & 95% CI) → Study Lab `SHIFT + F3/F4/F5` paste/`Last`/copy.
+- **Unified 49-key ergonomics & 16-gray polish**: Shared `UI_SoftBar` (6×12 centered, max 6 chars, `F5` confirm / `F6` back) across Desktop, Calc, 3D, Python, and Lab; redesigned enlarged right-hand launcher icons (`20×14` / `15×15` dual-grayscale Python emblem) with unified `font=8` labels (`2 Python`); fixed 17/17 blank-screen `UI_Resume` states in Calc; one-shot desktop `SHIFT` prevents accidental shutdown after paging.
+
+<a id="candidate-checks"></a>
+
+### Feature walkthrough checks: nesting, sums, field selection & radicals
+
+Use these quick examples to try out Calc's editing and CAS behavior. Press `APPS` for Calc, starting with an empty editor, `EXACT`, and ALPHA off (skip examples that use an already-assigned `x` or `m`). Spaces separate keys; arrows are physical keys; `S+` means press SHIFT first, `A` is ALPHA, `X` is `X,T,Φ,n`, `BS` is Backspace, and `(-)` is negation (not subtraction).
+
+1. **Nested brackets**: `( 1 + 2 3 ← ← ( 4 + 5 → × ENTER` submits `(1+(4+5)*23)` and gives **208** (the inner pair never consumes an outer closing bracket).
+2. **Symbolic upper bound**: `F2 7 2 ^ X ↓ ← BS BS A ) A A ENTER` submits `sum(2^x,x,1,m)` and gives `2^(m+1)-2` (`A )` enters `m`; press `A` twice more to exit letter lock; exact geometric sums also support bounds of the form `m ± small integer`).
+3. **Negative bounds**: Press `X ENTER` to confirm `x`, then `F2 7 S+ENTER S+↓ S+↓ BS (-) 2 S+↓ BS BS (-) 1 ENTER` to evaluate `sum(ans,x,-2,-1)` → **−3**.
+4. **Whole field selection**: `S+5 2 , 1 6 , 9 S+↑ ← ←` leaves `[2,|16,9]` (`|` marks the caret). Press `S+F1`, then `,` at `Comma:Arg`, then `F4 ENTER` to wrap only `16` in a square root, giving `[2,4,9]`. Use `,` at either field edge before extending a selection; arrows keep their usual movement; cancel with `ON/C` or `F6`.
+5. **Leading minus sign & clipboard**: With natural display, `Auto`, and 12 digits, evaluate `rref([sqrt(3),sqrt(2),1],[1,2,3])`, then press `F3 ↑ F2 ← S+↑ ← S+F1 , S+( ON/C S+) ENTER` to copy and paste **−1.09403081017** (`F3` changes only the display; use `ans[0,2]` for the exact entry).
+6. **Conjugate radical products**: In `EXACT`, `simplify(sqrt(2+sqrt(2))*sqrt(2-sqrt(2)))` → `sqrt(2)`. If `normal` reports a long result and keeps `Ans`, try `ratnormal(ans)` to recover a shorter exact form.
+
+For the full recurrence, sum, and cancellation checks, see the [HP39gII hardware acceptance checklist](DEVICE_VALIDATION.md) (Chinese).
+
+<a id="atan-checks"></a>
+
+### Substituting into an inverse tangent
+
+In Calc, select `EXACT` and leave `x` unbound. Enter `atan((1+x)/(1-x))`, then `subst(ans,x,0)`. Expect `π/4` in `RAD` or `45` in `DEG`. Re-enter the first expression before each new substitution, since a successful calculation replaces `Ans`.
+
+- `subst(ans,x,1)` gives `undef` and leaves the expression in `Ans`. The denominator is zero; this is not 90°.
+- `evalf(subst(ans,x,2))` in `DEG` gives approximately `−71.5650511771`. The sign matters.
+- `atan(2-sqrt(3))` gives `π/12` in `RAD` or 15 in `DEG`. `atan(267949192/1000000000)` is only close to that angle. Expect a reduced fraction inside atan; press `F3` for a decimal preview.
+
+<a id="word-radical"></a>
+### Small radicals and real cube roots
+
+In `EXACT`, enter `sqrt(72)` to get `6*sqrt(2)`. Press `F3` for a decimal preview and again to return to the exact result. For the **real cube root** of a negative number, use `surd(-8,3)` to get `-2`. The fractional power `(-8)^(1/3)` uses the principal branch instead.
+
+Calc specializes square roots of ordinary signed 32-bit integers and selected exact powers, while leaving the existing rules for larger, symbolic, and complex inputs in place. It neither changes global precision nor makes `ON` undo an assignment that already completed.
+
+<a id="integer-roots"></a>
+### Exact integer square roots
+
+`sqrt(81)` gives `9`; `sqrt((2^70+3)^2)` gives `1180591620717411303427`. Large perfect squares now need only one root calculation. Fractions and complex roots keep their normal rules, e.g. `sqrt(-9)` gives `3*i`. An `Integer out of memory` message means the root was not computed, not that it is zero. Display length limits still apply.
+
+### ON during assignment
+
+If ON is handled while the right-hand side is still being computed, the pending assignment is skipped. For example, set `q:=19`, `a:=(2^70+3)^2` and cancel `q:=sqrt(a)` during evaluation; `q` should remain 19, even after leaving and reopening Calc. **ON is not Undo.** A write already entering its commit step, or an earlier completed assignment on the same line, may take effect. Use a separate destination variable when you need the original value.
+
+<a id="integer-powers"></a>
+### Large powers and remainders
+
+To get the remainder of 2⁹⁹⁹⁹⁹⁹⁹ divided by 97, type `powmod(2,9999999,97)`. The answer is **79**. Writing `(2^9999999)%97` asks for the enormous integer first.
+
+`Integer power >32768 bits` means an exact integer power exceeded 32,768 **binary** digits. A negative exponent can hit the same limit in its denominator. The rejected assignment leaves the previous variable and Ans unchanged. Switching to DEC does not turn an exact integer expression into a modular one. A long answer that still fits may instead say `Result too long - use ans`: that result has been kept. The arithmetic limit is not a promise that every result fits the display or Ans.
+
+<a id="integer-safety"></a>
+### Comparing large integers
+
+`hamdist(a,b)` counts differing bits for positive integers. With `a:=2^60+1`, `b:=2^64+5`, and `q:=b`, the result is 3. Both `b` and `q` must still be 18446744073709551621. Equal-length lists count unequal elements. For negative values the historical representation matters: two small integers use the low 31 bits, large integers use magnitudes, and a small operand paired with a large one uses unsigned 32-bit conversion. Older simulated builds could overwrite a second large operand; compare saved values with the original source if affected. This fix cannot reconstruct overwritten data.
+
+`gcd(2^1901+7,3^41+17)` returns 13. If the calculation reports `Integer out of memory`, the failed assignment does not store zero or replace the previous Ans. Earlier successful changes in the same expression still count.
+
+<a id="saved-bindings"></a>
+### Keeping a running total
+
+Set `a:=3`, leave Calc normally and reopen it. Evaluate `a+=4`. After another normal exit and reopen, `a` is 7. For `b:=[1,2,3]`, `b[0]++` changes the first element; `b` reopens as `[2,2,3]`. Enter `:=` with Shift + 1.
+
+If `a+=300!` is rejected, the previous `a` and `ans` remain. A separate edit already completed earlier in the same input is not undone. Saves still happen on normal exit, not at every keystroke. The existing limits for ordinary variables still apply: 24 entries, 4 KiB total, values over 96 encoded bytes or too large to serialize may be skipped. Sudden power loss is not a normal exit.
+
+<a id="exact-input"></a>
+
+### Faster exact entries
+
+In Calc, choose EXACT and enter `1/3+1/7`. The result is `10/21`. `F3` toggles the decimal preview, and `ans*21` still returns `10`. For a matrix, enter `[[1,2],[3,4]]` then `det(ans)` to get `-2`. No new key or setting is needed.
+
+The shortcut covers complete expressions built from decimal integers, +, −, ×, ÷ and parentheses, or a plain signed-integer list or rectangular matrix. Its internal stack, intermediate arithmetic and array length are bounded. Variables, decimals, powers, nonpositive divisors, other syntax and larger inputs use Giac as before. These bounds are not new input limits.
+
+<a id="special-functions"></a>
+
+### Gamma, Beta, Psi and the beta distribution
+
+These are ARM simulation expectations, not a hardware sign-off. In EXACT mode, `evalf(ans)` evaluates the previous result separately without switching settings.
+
+1. **Angles should not change these constants.** In DEG + EXACT, try `Beta(1/2,1/2)`, `Gamma(2/3)` and `Psi(1/3)`, each followed by `evalf(ans)`. Expect approximately **3.14159265359**, **1.35411793943** and **−3.13203378002**. Then `int(1/sqrt(2*x*(1-x)),x,0,1)` should give π/√2 (about **2.22144146908**), while `sin(30)` is still 1/2. Repeating the first three in RAD should give the same numbers. Equivalent symbolic factor order may differ.
+2. **Size is not a pole or a zero.** EXACT `Beta(255,1)` gives 1/255 and `Beta(128,128)` is about **2.70860185672e-78**. Enter 43/47, then `Gamma(256)`: expect `Gamma/Beta exact size limit`, not infinity; `ans` should still be 43/47. Floating `Beta(700.,700.)` and `Gamma(-176.5)` exceed the compact number range and report `Gamma/Beta/Psi range`. Exact `Beta(700,700)` can still be kept as a fraction: `Result too long - use ans` means the stored result is available, not that a decimal preview is guaranteed.
+3. **Repeat the same request.** `betad_icdf(600,800,0.75)` should consistently give about **0.437474466068**. `betad_icdf(700,700,0.25)` should give **0.490985874544**. Even if the complete beta normalizer is too small for direct floating storage, `betad(700,700,0.5)` is about **29.8487759932** and `betad_cdf(700,700,0.5)` is **0.5**. The former is a density, so it can exceed 1.
+4. **Limits and cancellation.** The new real quantile iteration supports positive shapes from 1/128 to 1,000,000. Analytic unit-shape cases and symmetric medians are separate. Unresolved extremes, out-of-range inputs or failed convergence are rejected instead of returning a stale iterate. Actual probability endpoints 0 and 1 retain their direct answers. Use ON during a calculation and confirm that a failed result does not replace the previous answer, stored variables or history. Non-regularized incomplete beta and arbitrary complex branches are outside this guarantee.
+
+**Two bounds near 1:** the current four-argument CDF subtracts two rounded probabilities. `betad_cdf(2.,3.,1.-1./2^20,1.)` can still read zero even though the interval contains about 3.47e−18 probability. For an interval ending at 1 use symmetry here: `betad_cdf(3.,2.,1./2^20)`.
+
+<a id="arc-preview"></a>
+
+### Circular areas and one-shot F<>D
+
+- In the default real settings, `int(sqrt(1-x^2),x,0,1/2)` must give **one** area in both RAD and DEG, equivalent to `pi/12+sqrt(3)/8`, about `0.478305738745`. Swapping the limits changes only the sign. An older DEG result included a spurious answer near 859.65; these are not two valid solutions.
+- Run `int(sqrt(1-x^2),x,-3/5,3/5)` directly and press **F<>D** to see `1.12350110879`. Press again to return to the exact answer. A narrow cap such as `int(sqrt(1-x^2),x,32765/32766,32766/32767)` previews as about `7.27673483037e-12`. This live preview evaluates the area from the input, not two rounded primitives. It leaves exact Ans, history and global settings untouched. Copying the displayed decimal inserts that number. Overlong answers, reloaded history, compound expressions and arbitrary inverse trigonometric formulas need not have the same preview.
+- The bounded paths target an unassigned single-letter variable, a concave quadratic Q with integer coefficients, integer or literal rational limits, and `sqrt(Q)`, `1/sqrt(Q)` or simple multiples. Q must be positive inside; a simple zero at a reciprocal-root endpoint is handled by its finite one-sided integral. DEC admits more coefficient combinations; dedicated exact previews also require bounded square reductions of the leading coefficient, discriminant and normalized endpoints. Decimal input, custom modes and other integrands may use the original integrator.
+- If the interval enters Q<0, recognized EXACT+DEG cases report `Non-real interval: use RAD` and leave previous Ans intact. Use RAD for complex integrals. The original RAD and numerical complex branches remain available.
+- **After changing angle units, run the integral again.** Exact expressions with unevaluated `asin` or `atan` follow the current angle setting. Typing `evalf(ans)` after switching modes reinterprets those functions; it is not the original area preview. Press F<>D before changing modes, or rerun the original expression in the new mode.
+- If you only need a number over a very narrow interval, select DEC before evaluating. EXACT constructs the whole expression and can take longer on large rational bounds.
+
+<a id="integral-checks"></a>
+
+### Integrating a square root versus its reciprocal
+
+Open Calc with `APPS`. Select `EXACT`, `RAD` and default simplification. Use an unassigned `x` with no assumptions. Press `ENTER` for each row and enter the first two rows consecutively.
+
+| Enter | Expected result |
+|---|---|
+| `int((1-x^2)^(-1/2),x)` | `asin(x)` |
+| `normal(subst(diff(ans,x),x,3/5))` | `5/4`. The root at this point is `4/5`; the negative half power takes its reciprocal. |
+| `int((1-x^2)^(-1/2),x,0,1)` | `π/2`. Older builds could return the conflicting pair `[π/4,1.5707939]`. The first value integrates the **positive** half power. |
+| `int(1/sqrt(1-x^2),x,-1,1)` | `π` |
+| `int(1/sqrt(1-x^2),x,1,0)` | `-π/2` |
+
+Repeat the first two rows in `DEG`. The primitive becomes `π/180*asin(x)` but its derivative is still `5/4`; the three definite integrals are unchanged as well. The real derivative applies on `-1<x<1`. The integrals at `±1` use finite one-sided limits, not division by zero.
+
+The interval `0,2` leaves the real domain. For a recognized input of this kind, `DEG` reports `Non-real interval: use RAD` and preserves the last successful `ans`. For a complex result, switch to `RAD` and re-enter the expression to use the general integrator's complex branch. Decimal bounds, assigned variables, complex settings and other radicals need not use this shortcut.
+
+<a id="combination-checks"></a>
+
+#### Combinations and limit messages
+
+`comb(n,k)` and two-argument `binomial(n,k)` give the coefficient. The three-argument form is for the binomial distribution. `comb(500,498)` and `comb(500,2)` both give **124750**. `binomial(-3,2)` gives **6**.
+
+- `Result too long - use ans`: the answer exists, but it does not fit on the card. Continue with `ans`. For example, `comb(1000,500)` is too long to display in exact mode.
+- `Combination limit exceeded`: the request did not yield a usable result. The exact coefficient has a budget of at most 1,688 bits, independent of the display limit. Insufficient memory may also trigger this message. A rejected right-hand side does not overwrite its assignment target or the previous Ans. Factorial has its own limit; `300!` is not infinity.
 
 ---
 
 <a id="keys"></a>
 
-## 1. Global & Boot Shortcuts
+## 1. Global 49-Key Conventions & Boot Shortcuts
 
 | Key / Combo | Action |
 | :--- | :--- |
 | **`F1`–`F6`** (Desktop) | Jump directly to `Apps` / `Files` / `Term` / `Sys` / `Set` / `Info` |
 | **`HOME`** | Return to launcher (prompts to save or discard dirty Matrix/List edits); hold at boot to skip auto-start |
-| **`HOME` → `2` / `3`** | Launch **MicroPython** (`2`) or **3D Plot** (`3`) directly from `Apps` |
+| **`HOME` → `1`–`9` / `0`** | Direct launch from `Apps`: `1 Calc`, `2 Python`, `3 3D Plot`, `4 Lab`, `5 Units`, `6 Base-N`, `7 Solver`, `8 Probability`, `9 Complex`, `0 Keys` |
 | **`APPS`** | Open `Calc`, or return to its editor without restarting the active session |
+| **`ON` / `F6`** | `ON` interrupts active evaluation/plotting/scripts first, then backs out one level; `F6` matches `ON` when labeled `Back`/`Close` (in Base-N hex mode `F6` types `F`, use `ON`; in `Term` `ON` clears the line) |
+| **`ENTER` / `F5`** | Consistent confirm (`Open`/`Insert`/`Solve`/`Run`/`Done`) across Menu, Templates, Catalog, VARS, Clock, Study Lab, and Solver; in Python Source preview, `ENTER` opens a RAM edit copy and **never executes** |
+| **`SHIFT + ↑/↓`** | Unified paging/ends: Files 5 rows, File Finder 4 rows, Viewer 1 page, Set 5 rows, Calc Menu first/last, VARS 5 rows, NUM 6 rows, Python Library/Source/Result page, Lab Constants/Formulas 4 items (inside Calc/SYMB drafts, jumps between arguments) |
+| **One-shot Desktop `SHIFT`** | Outside `Term`, `SHIFT` applies to the next key only (including ignored keys) with a top-bar `SH` pill, preventing a stale Shift from turning the next `ON` into shutdown |
 | **`VIEWS`** | In `Calc` choose `1 Calc / 2 SYMB / 3 Plot / 4 NUM / 5 Matrix / 6 List` (or arrows + `ENTER`/`F5`); back in dialogs; parent/last tab on desktop; hold at boot to skip auto-start |
-| **`SHIFT + ON`** | Persist config, history & variables, sync flash, and power off safely |
+| **`SHIFT + ON`** | Persist config, history & variables, sync flash, and power off safely (preserves dirty-draft confirmation) |
 | **`ON + [+]` / `ON + [-]`** | Adjust LCD contrast in real time from any screen |
 | **`ON + F5`** | Open OSLoader Maintenance Menu (Erase All Flash / Reboot) |
 | **`ON + F6`** | Hardware forced reboot |
@@ -55,8 +190,14 @@ Press `HOME` for the launcher or `APPS` for `Calc`. Inside `Calc`, use `VIEWS` t
 
 | Left Primary Tiles | Middle Column | Right Column |
 | :--- | :--- | :--- |
-| **Calc** (or `APPS` anywhere) | **Files** (`F2`) | **Term** (`F3`) |
-| **3D Plot** (or `3` on `Apps`) | **Python** (or `2` on `Apps`) | **Set** (`F5`) |
+| **Calc** (`1` or `APPS` anywhere) | **Files** (`F2`) | **Term** (`F3`) |
+| **3D Plot** (`3`) | **2 Python** (`2`, `15×15` dual-gray Python emblem) | **Set** (`F5`) |
+
+- **Top bar & 6-pill Study Rail**: The top bar shows `0 Keys` when space permits (`0` opens the Keys reference directly, same as `4 Lab → F4`); the bottom 6 light-gray pills launch `4 Lab`, `5 Unit`, `6 Base`, `7 Solv`, `8 Prob`, and `9 Cpx` (see [Section 3: Study Lab](#study-lab)).
+- **2D 3-Mode Ring (`Func ↔ Param ↔ Polar`, no longer occupying desktop `0`)**:
+  - Press **`SYMB`** in `SYMB` to cycle **Function `Func` → Parametric `X(t),Y(t)` → Polar `R(t)` → `Func`** (inside Param/Polar forms, `F1` or `SYMB` cycles forward, `Shift+F1` backward; `PLOT`/`F5` plots; `F6`/`ON` returns).
+  - Press **`PLOT`** in 2D `PLOT` to cycle **Function graph → Parametric graph → Polar graph → Function graph** (returning to `Func` reuses cached samples with zero recompilation). Parametric/Polar views match native `SYMB`/`PLOT` pixel-for-pixel with a full-bleed `256×98` canvas; press `SYMB`/`F1` to edit or `F6`/`ON` to return.
+- **Unified Matrix/Vector tools**: Press **`MATH`** inside **`M1–M9`** (`Shift+4`) for Matrix tools (`det/inv/rref/tran/rank/trace/eigen/lu/qr/ops`), or inside **`L1–L9`** (`Shift+7`) for Vector tools (`dot/cross/l2norm/sum/abs/ops`).
 
 - **`HOME` during background evaluation**: During a normal `Calc` evaluation, `HOME` shows the launcher without interrupting the job. Move focus freely, press `APPS` to resume the same session, or press `ON` to cancel. Other apps remain locked until the job completes; waiting on the launcher lets `Calc` record the result, exit, and unlock. Reopening restores saved history and variables, not temporary `Ans` or an unsubmitted draft.
 
@@ -64,12 +205,16 @@ Press `HOME` for the launcher or `APPS` for `Calc`. Inside `Calc`, use `VIEWS` t
 
 Open via `HOME` → `3` (or select `3D Plot` and press `ENTER`). Starts with `sin(x)*cos(y)` and includes 6 built-in examples (`sin(x)*cos(y)`, `x^2-y^2`, `cos(2*sqrt(x^2+y^2))`, `sqrt(9-x^2-y^2)`, `x*y`, `exp(-(x^2+y^2)/4)`). The footer displays azimuth `A`, elevation `E`, zoom percentage, and domain limits.
 
+<a id="surface-camera"></a>
+
+**Orbit the same surface:** After sampling, `4` or `6` turns 90°, `2` / `8` selects the low/high tilt, and 24 right-arrow steps make a full turn. `F3` toggles mesh and shading. `+` / `−` zoom the camera without sampling. To change the input range use `F4`; to reset only the camera use `BS` outside Trace.
+
 | Mode | Key / Combo | Action |
 | :--- | :--- | :--- |
-| **Orbit** | Arrows (hold to repeat) | Fine azimuth / elevation rotation |
+| **Orbit** | Arrows (hold to repeat) | Fine azimuth / elevation rotation (holding uses a live `13×13` preview; release restores the full `25×25` mesh) |
 | | `4` / `6`; `2` / `8` | Turn 90° left/right; jump to 15° / 75° elevation |
 | | `+` / `-`; `BACKSPACE` | Zoom camera (view-only, does not alter XY domain); reset view |
-| | `F1` / `SYMB`; `F2` | Edit `z=f(x,y)`; cycle 6 built-in examples |
+| | `F1` / `SYMB`; `F2`; `SHIFT+F2` | Edit `z=f(x,y)`; cycle demos; from a demo, recall your last custom formula and XY range. After demo six, `F2` also recalls it if available. |
 | | `F3`; `F4` | Toggle wireframe (`Mesh`) / shaded (`Shade`); cycle symmetric XY range (`±1, 2, 4, 8, 16`, auto Z) |
 | | `F5` / `ENTER` / `NUM` | Toggle point tracing (`Trace`) |
 | | `PLOT` / `SHIFT + F5` | Open cross-section view (`Slice`) |
@@ -84,46 +229,79 @@ Open via `HOME` → `3` (or select `3D Plot` and press `ENTER`). Starts with `si
 | **Editor (`F1`)** | `F1` / `SHIFT+F1` / `F2` | Insert `x` / `y` / `y` |
 | | `F3` / `SHIFT+F3` / `F4` | Insert `sqrt(` / `abs(` / Clear |
 | | `SHIFT + LN` / `a b/c` | Insert `exp(` / `pi` (standard trig, log, power keys also work) |
-| | `ENTER` / `F5` / `PLOT` | Draw surface (`ON`/`F6` cancels editing; during sampling `ON`/`F6` cancels and keeps the previous plot) |
+| | `SHIFT+F2`; `ENTER` / `F5` / `PLOT` | Jump to matching parentheses; draw (unchanged input keeps the Trace point and skips resampling). `ON` or `F6` cancels editing or the current sampling pass. |
 
-- **Syntax & limits**: Type explicit multiplications and closing parentheses (e.g. `sqrt(9-x^2-y^2)`). Radians only; uses a `25×25` numerical grid (not full CAS or implicit surfaces). Invalid vertices leave gaps, and poles between grid points can be missed. Slices reuse the 25 committed samples and surface-wide Z scale; a caret at the top marks a missing sample, not zero. The formula is not saved on exit.
+- **Syntax & limits**: Type multiplication explicitly. Functions and `(` normally add a dim closing `)`. Typing `)` steps over a generated match only. Immediate backspace removes the new empty template. When wrapping existing text or correcting unmatched input, check the closing mark. The 95-byte limit includes inserted characters. Radians only; uses a `25×25` numerical grid (not full CAS or implicit surfaces). Invalid vertices leave gaps, and poles between grid points can be missed. Slices reuse the 25 committed samples and surface-wide Z scale; a caret at the top marks a missing sample, not zero. The formula is not saved on exit.
 
 ### 2.2 Other Desktop Pages (`F2`–`F6`)
 
-- **`F2: Files`**: File explorer and text preview. `LEFT` / `VIEWS` moves up; `BACKSPACE` requests deletion (with confirmation). Ordinary files preview up to 4 KiB ASCII with truncation notice; `.py` files open in a dedicated 8 KiB source preview and execute only on `F5`. Non-ASCII filename bytes render as `\xHH`, while FatFs receives original paths without renaming.
+<a id="desktop-scroll"></a>
+
+- **`F2: Files`**: File explorer, live name finder, and text preview. `LEFT` / `ON` / `VIEWS` moves up; `BACKSPACE` requests deletion (with confirmation); `SHIFT + ↑/↓` pages 5 rows. Ordinary files preview up to 4 KiB ASCII with truncation notice; `.py` files open in a dedicated 8 KiB source preview and execute only on `F5`. Non-ASCII filename bytes render as `\xHH`, while FatFs receives original paths without renaming.
+  - **File Finder (`MATH` / `PLOT`)**: Press **`MATH`** to start a case-insensitive lowercase search in the current cached list (up to 21 chars; **`PLOT`** starts filtered to `.py`); `F1`/`NUM`/`ALPHA` toggles `abc`/`123`, `F2` filters `.py`, `F3` filters folders, `F4` resets, `←/→` or `SHIFT + ↑/↓` pages 4 rows; `ENTER`/`F5` locates the matching item without opening it (press `ENTER` again to open); `ON`/`VIEWS`/`F6` cancels. Searches up to 256 cached names only.
+  - **Jump to ends & focus restore**: Press `0` for the first item or `9` for the last loaded item; `−` / `+` or `SHIFT + ↑/↓` pages; `ENTER` or `→` opens. Going up restores the subfolder you left; returning from Python restores the file by name.
+  - **`256+ items` is not a total.** The list holds up to 256 entries and 4096 bytes of names, including terminators. A `+` means another entry was actually seen.
+  - **Ordinary text preview:** `0` / `F1` jumps to start, `9` / **`F4 End`** jumps to the last preview screen; `↑`/`↓` lines, `F2`/`F3`/`−`/`+` or `SHIFT + ↑/↓` pages, `ON`/`VIEWS`/`F6`/`←` returns. Only the first 4 KiB are loaded.
 - **`F3: Term`**: Interactive shell with 4-command history (`UP`/`DOWN`), `ON` or `SHIFT + BACKSPACE` line clear, `LEFT` backspace, and shifted `?`/`%`/`\`. 13 built-in commands:
   `help` · `clear` · `ver` · `free` (RAM/ZRAM/heap/Swap) · `sys` (CPU/temp/battery/time) · `ps` (FreeRTOS tasks) · `df` (disk) · `ls [dir]` · `cat <file>` · `rm <path>` · `sync` · `reboot` · `off`
 - **`F4: Sys`**: Live gauges for dynamic `RAM`, physical `ZRAM` (+ compression ratio), `Disk`, CPU MHz, SoC temperature, and battery voltage.
-- **`F5: Set`**: Scrollable settings (dirty-tracked and persisted atomically to dual slots):
-  `Power Save` (`Save` / `Low` / `Off`) · `LCD Contrast` (`20`–`110`, live) · `Auto Off` (`Off` / `5m` / `10m` / `15m`) · `Memory Swap` (Flash swap, 1 MiB virtual RAM cap, effective after reboot) · `Auto Start` (`Calc` / `Off`) · `Clock` (`ENTER` for inline `HH:MM:SS` edit via `F1`/`F2` or arrows) · `USB Charge` (compile-locked off by default).
-- **`F6: Info`**: Version stamp, UTC build timestamp, and quick shortcut reference.
+- **`F5: Set`**: Scrollable settings (`SHIFT + ↑/↓` pages 5 rows; dirty-tracked and persisted atomically to dual slots):
+  `Power Save` (`Save` / `Low` / `Off`) · `LCD Contrast` (`20`–`110`, live) · `Auto Off` (`Off` / `5m` / `10m` / `15m`) · `Memory Swap` (Flash swap, 1 MiB virtual RAM cap, effective after reboot) · `Auto Start` (`Calc` / `Off`) · `Clock` (`ENTER` for inline `HH:MM:SS` edit via `F1`/`F2` or arrows; **`ENTER`/`F5` Done**, **`ON`/`VIEWS`/`F6` exit**; edits take effect immediately) · `USB Charge` (compile-locked off by default).
+- **`F6: Info`**: Version stamp (`Gemini+GPT v3.5`), UTC build timestamp, and quick shortcut reference.
+
+---
+
+<a id="study-lab"></a>
+
+## 3. Study Lab (`Apps 4–9` / `SHIFT + F5`)
+
+Open via **`4`** on the launcher (or `5`–`9` directly, `0` for Keys), or **`SHIFT + F5`** / `F5 Menu → 0` inside `Calc`. Study Lab shares the active Calc session with zero extra storage writes; every "Insert" pastes at the Calc cursor without auto-evaluating.
+
+- **Clipboard & `Last` integration (v3.5 Phase 2)**: In numeric fields of Units, Probability, Solver, and Complex, press **`SHIFT + F3`** or **`SHIFT + )`** to paste the clipboard, or **`SHIFT + F4`** to pull the most recent visible Calc result card (`Last`, never pulling past an error). Converting fractions or wide numbers shows `Approx` without truncating exponents. In Units/Constants, **`SHIFT + F5`** copies the displayed number without units.
+- **9 Tools**:
+  1. **`1 Units` (Launcher `5`)**: 16 groups, 112 units (including temperature-delta, US/UK gallons, `lb` vs `lbf`, `kB` vs `KiB`). `F1`/`F2` group, `↑/↓` row, `←/→` unit, `(-)` sign, `x^y` exponent, `F3` swap, `F4` chain, `F5`/`ENTER` insert (up to 14 sig digits).
+  2. **`2 Constants`**: BIPM defining & NIST CODATA 2022 constants. `↑/↓` or `F1`/`F2` step, `←/→` or `SHIFT + ↑/↓` page 4, `F3` first, `F4` decimal, `F5`/`ENTER` exact integer-ratio spelling.
+  3. **`3 Base-N` (Launcher `6`)**: 8/16/32/64-bit signed/unsigned `DEC`/`HEX`/`OCT`/`BIN` + bitwise ops. In hex mode `F6` enters digit `F`; use `ON` to back out.
+  4. **`4 Matrices` / `5 Lists`**: Direct shortcuts to `M1–M9` / `L1–L9`.
+  5. **`6 Formulas`**: Common math/physics reference formulas (`←/→` or `SHIFT + ↑/↓` pages 4).
+  6. **`7 Solver` (Launcher `7`, Lab `F3`)**: `F1` cycles **Poly** (deg 2–6 real roots + quadratic complex pair), **Linear** (2–4 unknowns), **Find x** (interval multi-root search, up to 6), and **Find xy** (local 2D root). `F2` changes degree/size or imports the Calc draft into an expression field (`SHIFT + F3` pastes clipboard expression); `F4` on input copies a `solve(...)` call; `F5` solves; `F4`/`F5` on results copy/insert.
+  7. **`8 Chance / Probability` (Launcher `8`)**: `F1` cycles **Normal / Student t / χ² / F / Binomial / Poisson**, `F2` or `←/→` cycles lower tail / upper tail / interval / quantile / density(mass). Results support `F2` tail flip, `F3` shaded 16-gray chart (with endpoint ticks, symmetric center `0` tick, and cut marks), `F4` copy, and `F5` insert.
+  8. **`9 Complex` (Launcher `9`)**: `F3` toggles rectangular `a+bi` and polar `r∠θ` (follows Calc `DEG`/`RAD`), with 9 operations (convert, `+ − × ÷`, conjugate, reciprocal, square, principal sqrt); use `(-)` for sign and `−` for subtraction; `F4`/`F5` copy/insert whole value or individual components.
 
 ---
 
 <a id="calc"></a>
 
-## 3. Native `Calc`, History, Matrix/List, Statistics & 2D Plotting
+## 4. Native `Calc`, Command Guide, Data Pipeline, t-Test & 2D Plotting
 
-### 3.1 Calc Editor, Softkeys & Direct Keys
+### 4.1 Calc Editor, Softkeys & Direct Keys
 
 - **Editing & evaluation**: Stack-based bracket auto-completion (`([{}])`), `SHIFT` scientific functions (`sqrt`, `asin`/`acos`/`atan`, `exp`, `10^()`, `pi`, `e`, `i`, `!`, `ans`), `ALPHA` letter entry (prefix search in `MATH` types letters directly without `ALPHA`), and auto `ans` continuation. `SHIFT + ←/→` jumps to line start/end. Pressing `ENTER` auto-closes missing trailing brackets outside double-quoted strings; if the closed string would exceed 191 bytes, the draft and cursor stay intact without submitting. Press `ON/C` during evaluation to interrupt Giac immediately.
-- **Live pairs (Calc and SYMB expression editor)**: At the end of the line, or before a space, comma or closing bracket, type `(`, `[` (`SHIFT + 5`) or `{` (`SHIFT + 8`) to get a pair with the caret inside. Type `)`, `]` (`SHIFT + 6`) or `}` (`SHIFT + 9`) to step over a matching generated closer, including one from a template such as `sin()`. Backspace between an empty generated pair deletes both. Matched brackets next to the caret are shaded and underlined; an unmatched bracket appears in reverse video.
+- **Live pairs (Calc and SYMB)**: Type `(`, `[` (`SHIFT + 5`) or `{` (`SHIFT + 8`) to insert a pair with the caret inside in most positions. A new opener never takes an existing outer closer. Generated closers appear lighter; typing the same key confirms and steps past them, and Backspace between an empty generated pair deletes both. Matched brackets next to the caret are shaded and underlined; mismatches are shown in reverse video.
 - **Jump to the matching bracket**: In a Calc draft or an active SYMB formula, press `SHIFT → F2` next to a bracket to jump to the inside edge of its partner. Repeat to move back; inside a term it finds the innermost enclosing close. Inside an empty pair it exits to the right. A dark edge pointer indicates a mate outside the viewport. No jump occurs in quoted text or across a mismatch. In history, `F2` still means CopyR.
-- **Literal editing**: Insert a single opening bracket before an existing number to wrap an expression yourself. Quoted strings do not auto-pair. Recalled, pasted or manually accepted closers remain ordinary text. Near 191 bytes, actual input takes priority over trailing generated closers; if `ENTER` cannot close the draft, it will not submit a shorter number.
+- **Jump to the previous/next argument end**: In a nonempty Calc draft or an active SYMB formula, use `SHIFT + ↑/↓` within the nearest comma-separated group. Commas in quotes are ignored, and a nested single-argument call does not trap navigation. In History, the shortcuts still select the oldest/newest entry.
+- **Literal editing**: Before a top-level operand, when no existing closer could be taken, a single opener still lets you wrap existing text manually. Quotes do not auto-pair; recalled, pasted, and confirmed closers are ordinary text, and moving the caret does not confirm a closer. Near 191 bytes, insertion of a new pair is atomic and cannot take space from an outer generated closer. Ordinary text can reclaim a generated suffix, but `ENTER` refuses to submit a shorter draft if the missing closers do not fit.
+- **System-wide dynamic `SHIFT` softkey bar**: Pressing `SHIFT` keeps the top status bar clean (`SH` or `SH Wrap`) and immediately flips the bottom `F1–F6` softkey labels with a dark top border cue (Calc editor: `Wrap / Pair / Find / 2D / Lab / Guide`; History `F3→Find`; Wrap `Exit / Pair / Copy / / / Cancel`; SYMB inline edit `Wrap / Pair`; 2D Plot `F4→Math`; Catalog `F4→<Page`; Result Rows `F1/F2→First/Last`; Study Lab / Curves / MicroPython synchronized).
+- **Partial selection (`SHIFT + F1`) & unrestricted copy (`SHIFT + (` / `SHIFT + F3`)**: In a nonempty Calc draft or SYMB inline editor, press `SHIFT + F1` to start `Wrap` selection, then move boundaries with arrows, `F5 All`, or `,` (argument field). Wrapping (`F1–F4` / function keys) keeps token/quote/balanced-group safety guards, whereas **`SHIFT + (`** and **`SHIFT + F3`** copy **any** selected substring without syntax restrictions (partial identifiers like `sin`/`in` in `sin(x)`, number fragments, quoted substrings, or unbalanced brackets) while leaving the draft untouched.
+- **Command Guide (`SHIFT + F6`), Unified Popups & Study Lab (`SHIFT + F5`)**:
+  - **`SHIFT + F6` (`Guide`)**: Type a lowercase prefix (e.g. `so`) and press `SHIFT + F6` to filter 43 common commands; `1–4` / `ENTER` / `F5` inserts the template (preserves existing arguments if `(` already follows; immediate `BS` undoes an empty template); `SHIFT + F5` inserts an editable example without running it; `F1`/`F2` jumps argument slots, `MATH`/`SHIFT + F2` finds matching delimiters, `F3`/`VARS` switches to complete variable names, `F4` toggles inline hints, `F6`/`ON` closes.
+  - **Unified popups**: `Menu`, `CAS/Func Templates`, `CAS Catalog`, `VARS`, and `VIEWS` all highlight **`F5` (`Open`/`Insert`)** as the primary action matching `ENTER`, with `F6`/`ON` to back out; from Templates, **`SHIFT + F5`** switches to Menu; `SHIFT + ↑/↓` jumps Menu ends or pages VARS by 5 rows.
+  - **`SHIFT + F5`**: Opens `Study Lab` directly (or `F5 Menu → 0`).
+- **Pretty-print scroll rails**: Clipped long inputs and wide scalar results in the 2D viewer now show outer-gutter scroll thumbs just like matrices.
 - **Destructive confirmations**: Clear History and Restart CAS (which clears session variables) require confirmation with `ENTER` or `F5`; press `F6` to cancel.
 
-| Editor Softkeys (`F1`–`F6`) | Action |
+| Editor Softkeys (`F1`–`F6`: Normal / `SHIFT`) | Action |
 | :--- | :--- |
-| **`F1: CAS`** | 10 calculus/algebra templates (select with `1`–`0` or arrows) |
-| **`F2: Func`** | 10 common function/constant/matrix templates (press `F2` inside popup for full Catalog); **`SHIFT + F2`** jumps to the matching bracket in Calc / SYMB |
-| **`F3: F<>D`** | **Temporarily toggles only the latest live result's display** (unshifted `a b/c` when editor is empty) |
-| **`F4: Rad/Deg`** | Toggle Radians / Degrees (persisted); **`SHIFT + F4`** opens full-screen 2D viewer on latest result |
-| **`F5: Menu`** | 9-item menu: `CAS Catalog`, `Variables (VARS)`, `Matrix Editor (SH+4)`, `List Editor (SH+7)`, `Plot f1..f4 (SYMB)`, `2D Math View`, `Modes (SH+HOME)`, `Clear History`, `Restart CAS` |
-| **`F6: Plot`** | Same as physical **`PLOT`** key: non-destructively imports editor/selected expression to an empty plot slot |
+| **`F1: CAS` / `Wrap`** | 10 calculus/algebra templates / **`SHIFT + F1`** enter range selection & unrestricted substring copy |
+| **`F2: Func` / `Pair`** | 10 function/constant/matrix templates (press `F2` inside for full Catalog) / **`SHIFT + F2`** jump to matching bracket |
+| **`F3: F<>D` / `Find`** | Temporarily toggle latest live result display (empty editor `a b/c` also works) / **`SHIFT + F3`** search history by text before cursor (falls back to `F<>D` at cursor 0) |
+| **`F4: Rad/Deg` / `2D`** | Toggle Radians / Degrees (persisted) / **`SHIFT + F4`** open full-screen 2D viewer on latest result |
+| **`F5: Menu` / `Lab`** | 10-item menu (incl. `0 Study Lab`) / **`SHIFT + F5`** open `Study Lab` directly |
+| **`F6: Plot` / `Guide`** | Same as physical **`PLOT`** key / **`SHIFT + F6`** open Command Guide |
 
 #### Live `F3: F<>D` Preview Rules & Limits
 
-> **[opt38 candidate](RELEASE_CANDIDATE.md#opt38): stable input.** With natural display on, evaluate `rref([sqrt(3),sqrt(2),1],[1,2,3])`. The input shows radicals immediately. Tapping `F3` switches just the answer, without turning the radicals back into `sqrt(...)`. The card reserves room for the taller answer, so the shorter one may have more white space. An input too wide or tall to fit stays linear in both views. Press `↑ → F4` for the 2D viewer and cycle Both, Result and Input with `F2`. Input alone has no `F<>D`. With natural display off, the card stays linear.
+> **Stable 2D input layout**: With natural display on, evaluate `rref([sqrt(3),sqrt(2),1],[1,2,3])`. The input shows radicals immediately. Tapping `F3` switches just the answer, without turning the radicals back into `sqrt(...)`. The card reserves room for the taller answer, so the shorter one may have more white space. An input too wide or tall to fit stays linear in both views. Press `↑ → F4` for the 2D viewer and cycle Both, Result and Input with `F2`. Input alone has no `F<>D`. With natural display off, the card stays linear.
 
 - **Display-only toggle (exact `ans` preserved)**: In `EXACT`, evaluate `1/3`, press `F3` for a decimal preview, and press again to restore the fraction; even with the decimal shown, `3*ans` yields exact `1`. No expression is rerun, and variables, `ans`, the draft, and saved history remain untouched. To change the default mode for future calculations, press `SHIFT + HOME` → `↓` → `←/→` → `F6` (`EXACT`/`DEC`). `CopyR` and `SHIFT + (` on an empty editor copy the displayed text (which may be rounded); use `ans` for the exact value. Submitting a new calculation or resetting CAS ends the preview; errors, cancellation, deleting the newest card, or reopening `Calc` never reactivate older cards. While busy, `ON` cancels.
 - **Matrices, radicals & flat lists**:
@@ -146,11 +324,38 @@ Open via `HOME` → `3` (or select `3D Plot` and press `ENTER`). Starts with `si
 | **`VARS`** / **`SHIFT + VARS`** | Variable Manager / 24-item Special Chars grid (`:=`, `->`, `!=`, `<=`, `>=`, Greek letters) |
 | **`SHIFT + 4`** / **`SHIFT + 7`** | 5×5 **Matrix Catalog/Editor** (`M1..M9`) / 24-item **List & Stats Catalog/Editor** (`L1..L9`) |
 | **`SHIFT + (`** / **`SHIFT + )`** | Clipboard Copy / Paste (`SHIFT+(` on empty editor copies latest result) |
-| **`SHIFT + 1`** / **`(-)`** / **`+`** / **`-`** | `:=` / `abs()` / `sum(,x,1,10)` / `\|_` |
+| **`SHIFT + 1`** / **`SHIFT + (-)`** / **`SHIFT + +`** / **`SHIFT + -`** | `:=` / `abs()` / `sum(,x,1,10)` / `\|_` |
 | **`SHIFT + a b/c`** / **`SHIFT + ,`** | `*pi/180` / Free RAM toast |
 | **`SHIFT + HOME`** / **`SHIFT + VIEWS`** (`SHIFT + 0`) | Modes & live LCD contrast / 2-page Keymap Help |
 
-### 3.2 History & Full-Screen 2D Math Viewer
+<a id="scalar-solve"></a>
+#### One-variable equations, inequalities and exclusions
+
+Enter one line at a time in Calc. Constraints in the same square brackets must all hold. Equivalent radical forms may look different on screen.
+
+| Input | What to check |
+| --- | --- |
+| `solve([x^2=4,x!=2],x)` | Only −2 remains. The exclusion applies to solutions, not an early Boolean comparison. |
+| `solve(2*x^2<1,x)` | −√2/2 < x < √2/2; neither endpoint is included. |
+| `solve([x^2<=2,x^2>=2],x)` | Both −√2 and √2 must appear. |
+| `solve(x^2-8191*x+1=0,x)` | The smaller root is `2/(sqrt(67092477)+8191)`, about 0.000122085217300061. In EXACT, enter `normal(ans[0]*ans[1])` next; the product is 1. |
+
+**Why can DEC show an exact answer?** Try `solve([x^2+1998*x-2000>0,2001*x^2-2003*x+1<0,x>1],x)`. The two endpoints are only about 6.25×10⁻¹⁴ apart. Printing both as 1.0005 would make a nonempty open interval look empty. At risk of a collision, the current card stays exact and an ambiguous F<>D preview is withheld. A direct `ans` replay also checks the result. The next `1/3` still uses your DEC setting. Compound DEC answers use Giac's nine significant digits, not nine decimal places.
+
+**Two different size messages.** `Result too long - use ans` means the text is too long but the complete result is available. Use `size(ans)` or `ans[0]`; each successful evaluation replaces Ans. `Solve result too large` means the one-variable solution tree itself exceeded the budget: the previous Ans is retained. A refusal or ON interruption is not an empty solution; no solutions display as `[]`.
+
+This special path covers direct `solve` calls in default real mode, one unbound lowercase variable (not e or i), up to six constraints and bounded integer/rational polynomials of degree at most two. Nondefault epsilon, complex mode, assigned or assumed variables, variable denominators, decimal input, nested calls and unsupported sizes continue through the original Giac path. They do not necessarily get these corrections or speedups.
+
+<a id="removable-limit"></a>
+### Removable limits: when Calc can return an exact value directly
+
+Enter `limit((sin(x)-x)/x^3,x,0)` directly in Calc. In RAD the result is `-1/6`. F<>D toggles the decimal preview; Ans in exact mode stays a fraction. `limit((sqrt(1-2*x+x^2)-1+x)/x^2,x,0)` is `0`: near 0 the radicand is `(1-x)^2` and its positive square root is `1-x`. You do not need to factor this expression by hand.
+
+The shortcut needs a quotient of functions proved analytic near a **finite integer point**. The first nonzero denominator derivative must be of order 1 through 6, with every lower numerator derivative zero. This is not a general order limit. Exponentials, logarithms and positive square roots do not depend on the angle unit: for example, `limit((exp(x)-1)/x,x,0)` also gives `1` in DEG. Use RAD for circular and inverse circular functions.
+
+Other inputs stay with the general CAS. These include poles, limits at infinity, floating-point constants, and variables with assignments or assumptions. In particular, `sqrt(x^2)` is `abs(x)`, not `x`, near zero. `limit((sqrt(x^2)-x)/x^2,x,0,-1)` gives positive infinity from the left; changing direction to `1` gives `0` from the right. There is no single two-sided value.
+
+### 4.2 History & Full-Screen 2D Math Viewer
 
 | View | Key / Combo | Action |
 | :--- | :--- | :--- |
@@ -165,46 +370,106 @@ Open via `HOME` → `3` (or select `3D Plot` and press `ENTER`). Starts with `si
 - **Infinity and long formulas**: For positive infinity use `oo` (two lowercase letters o), for negative infinity use `-oo`. For example, `int(1/(1+x^2),x,-oo,oo)` returns π in EXACT. To see both bounds, press `↑ → F4` and use `F2` to switch from Both to Result to Input. In natural display, `oo`, `inf`, and `infinity` use the same seven-column ∞ glyph; a leading sign is separate. This is a display convention, not a rewrite of Giac values. A wide formula can still be partially outside the viewport: use `SHIFT + ←/→` to inspect either end.
 - **History persistence & recovery**: Up to 20 entries are written on clean exit from `Calc` (`/calc_history.txt` and `.bak`). If `History read failed - session only` (`HIST!`) appears, new entries live only for the current session and existing files stay untouched; back up both files before attempting recovery.
 
-### 3.3 Matrix / List Catalogs (`M1..M9` / `L1..L9`) & Statistics
+<a id="history-find"></a>
+#### Find an earlier calculation
+
+Type part of an expression, then **Shift+F3**, or **F5 → F3 Find**. Search uses the characters **from the beginning of the draft to the cursor**. For example, typing `SIN` gives `sin()` with the cursor before `)`. The query is `sin(` and can find `2*sin(7)`. Matching is literal and case-sensitive in the last 20 input expressions, not in answers.
+
+- Find focuses the newest hit. Repeat **Shift+F3** for the previous one, wrapping around. Up/Down still browse all cards, not just hits. **F6** or **ON** returns to the unchanged draft. A directly preceding one-key template correction still works after a read-only Find round trip.
+- **F1** replaces the draft with the highlighted expression, **F2** inserts the displayed result. Find never evaluates it. In the history view, **F5/Backspace deletes the card**. Use F6 to leave.
+- A plain **F3** still controls the result. With no characters before the cursor, Shift+F3 keeps its old result action. If the desired calculation is the very last one, Up is faster.
+
+<a id="harmonic-division"></a>
+#### Harmonic numbers and long fractions
+
+- **Exact values.** In EXACT, `harmonic(5)` returns `137/60`. For squared reciprocals put the order first: `harmonic(2,5)` returns `5269/3600`. The specialized arithmetic also applies to common forms such as `sum(1/x,x,1,100)`, `sum(1/x^2,x,1,100)` and some positive integer or positive rational `Psi` inputs.
+- **Decimals.** In DEC with AUTO and 12 digits, `harmonic(5000)` and `sum(1/x,x,1,5000)` each show `9.09450885298`; `harmonic(2,5000)` and `sum(1/x^2,x,1,5000)` each show `1.64473408685`. A dedicated DEC path handles direct order-one and order-two harmonic numbers for 128 to 9,999,999 terms. For example, `harmonic(9999999)` shows `16.6953112659`. This does not extend general sums to ten million terms or allow cancellation across a zero denominator.
+- **Retained, but too long to print.** In EXACT, `harmonic(1000)` reports `Result too long - use ans`. Press F3 (F<>D) for `7.48547086055` and press again to switch back. For `harmonic(2,500)`, expect `1.64293606551`. `numer(ans)` and `denom(ans)` still operate on the exact result. F3 does not recompute the sum or switch global modes. Very wide fractions need two bounds to round to the same value. Near a rounding boundary or outside the exponent range there may be no preview.
+- **Too large to retain.** `Series too large - try DEC` means the complete result exceeds the storage budget; `Harmonic resource limit` indicates the exact method's range or a failed allocation. Enter `q:=19`, `43/47`, `q:=harmonic(2000)`; after the error, check `ans` first for `43/47`, then `q` for `19`. In EXACT, `harmonic(10001)` triggers the second message. Oversized grouped stores, cells or slices are rejected. In-place slices may be declined early using a conservative upper bound. Earlier completed assignments are not rolled back. ON during computation, before commit, should leave no intermediate assignment.
+- **Live is not saved.** A long exact value can fit Ans or a live variable but exceed the serialized length for ordinary variables. Save the expression if you need it next time rather than treating a temporary preview or an in-memory value as a backup.
+
+### 4.3 Matrix / List Catalogs (`M1..M9` / `L1..L9`) & Statistics
+
+<a id="grid-memory"></a>
+**Long integers and retries.** In Calc press `SHIFT + 7 → 1` to open `L1` (use an empty slot), enter `123456789012` and press `F5`. Wait for `L1 saved` before leaving. Reopen it to see the same exact integer. For matrices use `SHIFT + 4`. Plain decimal integers do not pass through a floating-point value. Do not pad IDs with zeros: `012` still follows the CAS radix rules. The limit is 25 characters per cell including a sign, and 431 serialized bytes per slot including commas and brackets. A full matrix cannot hold 25 digits in every cell.
+
+- `Low memory - not saved`: keep the editor open. Retry `F5` without retyping. If it keeps failing, note the new values before leaving. A draft is not a saved record.
+- `Save failed - check storage` means an I/O failure rather than the specific low-memory condition above.
+- `VARS read failed - session only` at startup or `VARS read failed - reopen Calc` during save protects the prior file. Note important new input before exiting and reopening Calc.
+
+<a id="matrix-precision"></a>
+**Matrices and precision.** Use the display settings under `SHIFT + HOME` to change just the readout. Entering `Digits(6)` is a CAS command instead. Neither should make `rref(M1)` unexpectedly slow. With the default tolerance, eligible small radical matrices still use the verified pivot path after `Digits`. Near-dependent rows, complex entries or a custom tolerance still use the general solver. Do not raise `epsilon` for speed: it can change which values count as zero.
 
 Open via `SHIFT + 4` (Matrix), `SHIFT + 7` (List), or `VIEWS → 5/6`. `Empty` denotes an unused slot; `Other` denotes an incompatible type or shape. Stock `M0`/`L0` and transfers are outside this catalog.
 
 | Context | Key / Combo | Action |
 | :--- | :--- | :--- |
 | **Catalog** | `1`–`9` or arrows + `ENTER`/`F1` | Open slot in editor |
-| | `F2` / `BACKSPACE` | Clear selected slot (`F5`/`ENTER` confirm, `F6` cancel) |
-| | `F3` / `F4` / `F5` | Cycle operation (e.g. `det`, `rref`, `mean`) / insert reference / evaluate (e.g. `det(M1)`, `mean(L8)`) |
-| | `NUM` (List catalog) | Open **List Statistics** for highlighted list X |
+| | **`SHIFT + F1` / `SHIFT + )`**; **`SHIFT + F2`** | **Direct import into empty slot**: paste clipboard (e.g. from `NUM` or Calc) or `Last` as a 1–24 List or up to 5×5 Matrix draft (finite numbers or signed integer fractions only; non-empty/mismatched/oversized inputs refused; press `F5` to save) |
+| | `F2` / `BACKSPACE`; **`MATH`** | Clear selected slot (`F5`/`ENTER` confirm, `F6` cancel); open unified **Matrix / Vector tools** |
+| | `F3` / `F4` / `F5` | Cycle operation / insert reference / evaluate |
+| | `NUM` (List catalog) | Open **List Statistics, Regression & One-Sample t-Test** for highlighted list X |
 | **Matrix Editor** (1–5) | `F1` / `F2` (`SHIFT` shrinks) | Add / remove row or column (blank cells count as `0`) |
 | **List Editor** (up to 24) | `F1` / `SHIFT+F1` / `F2`; `←`/`→` | Append / insert before cursor / delete row; jump 5 rows |
-| **Shared Editor Keys** | `ENTER`; `SHIFT + ↑/↓`; `SHIFT + BACKSPACE` | Advance cell; jump to first / last row; clear cell |
-| | `F5`; `F4`; `SHIFT + F5`; `F6` | Save; insert reference (`S+Ins` saves first); evaluate (`S+Eval` saves first); back (asks before discarding changes) |
-| **List Statistics & Plots** | `1`–`9` / `F5` | Pick equal-length partner Y / cycle equal-length partners |
-| | `F1` / `F2`; press same key again or `NUM` | View X / Y summary (n, mean, pop/sample SD, min/max); toggle **5-Number Summary & Boxplot** |
-| | `F3`; `F4`; `F6` | Least-squares fit & Pearson `r`; scatter + fit line (`←/→` trace original row order, `↑/↓` first/last row); return (no history/Ans write) |
+| **Shared Editor Keys** | `ENTER`; `SHIFT + ↑/↓`; `SHIFT + BACKSPACE`; `SHIFT + )` | Advance cell; jump first/last row; clear cell; `SHIFT + )` fills a single empty cell while editing |
+| | `F5`; `F4`; `SHIFT + F5`; `F6` | Save; insert reference (`S+Ins` saves first); evaluate (`S+Eval` saves first); back (`Drop` / `Cancel` prompt if dirty) |
+| **Stats, Export & t-Test** | `1`–`9` / `F5` | Pick equal-length partner Y / cycle equal-length partners |
+| | `F1` / `F2`; press again or `NUM` | View X / Y summary; toggle **5-Number Summary & Boxplot** |
+| | **`SHIFT + F1..F4`** (X/Y stats or boxplot) | Copy **mean / pop SD / sample SD / 5-number summary** to clipboard |
+| | **`SHIFT + F5`** (X/Y stats or boxplot) | **One-sample t-test**: default $\mu_0=0$; `F1` two-/left-/right-sided, `F2` paste, `F3` clear, `F4` Last, `F5`/`ENTER` run; results `F2` switch tail, `F3`/`F4`/`F5` copy `t` / `p` / two-sided 95% CI (e.g. `[1,2,3]` vs $\mu_0=1$: $t\approx 1.732051$, two-sided $p\approx 0.225403$, 95% CI $\approx [-0.484138, 4.484138]$; requires $n=2..24$, non-constant, `ON` cancels) |
+| | `F3`; `F4`; **`SHIFT + F1..F5`** (fit/scatter/residuals) | Least-squares fit & Pearson `r`; scatter / [residuals](#residuals); `SHIFT + F1..F4` copy **slope / intercept / `r` / fitted line** (e.g. `(2.0*x+3.0)` pastes into `SYMB` or `Solver`); scatter adds **`SHIFT + F5`** for raw points |
+| | `F6` / `ON` | Return (no history/Ans write) |
 
 - **Limits & blank-row handling**: Limits are 25 bytes per cell and 431 printed bytes per evaluated slot (including brackets and separators); failed saves preserve the draft, and unsaved drafts do not survive shutdown. Trailing blank list rows are ignored; **if a blank precedes data**, Save/Insert/Evaluate stops at the first gap (`ENTER`/`F6` returns to fill it, while a separate `F5 Omit` removes all gaps and shifts later values up—check paired lists, as the other column does not shift).
 - **Statistics & boxplot definitions**: Statistics are numerical approximations; undefined metrics display `n/a`. Example: `L1=[1,2,3]`, `L2=[5,7,9]` → highlight `L1`, press `NUM → 2` for slope `2` and intercept `3`. For boxplots, `Q1`/`Q3` use 1-based sorted ranks `ceil(n/4)` and `ceil(3n/4)`, even-`n` median averages the middle pair, and whiskers reach both extremes (including outliers); `[1,2,3,4]` yields `1, 1, 2.5, 3, 4` (unlike default Giac `median`, which returns `2`).
 
-### 3.4 4-Curve 2D Plotter (`SYMB` / `PLOT` / `NUM`) & 9-Action Analysis
+<a id="residuals"></a>
+
+#### Which row is farthest from the fitted line?
+
+For X = `[0,1,2,3,4]` and Y = `[0,1,7,3,4]` the least-squares line is `Y=X+1`. Row three has X=2, a predicted value of 3 and an observed value of 7. The signed residual is **+4**.
+
+- **Lists:** Save X and Y to two free slots. If these are `L1` and `L2`, highlight `L1` in the catalog and press `NUM → 2 → F4 Plot → F4 Resid → ↑`. Expect `#3 X=2 e=4`. Substitute the actual Y slot number for `2`.
+- **Python:** Run `show_data([0,1,2,3,4],[0,1,7,3,4])` and press `F4 Data → F4 Resid → ↑`. No list slots are needed.
+- **Reading:** The center line is zero. Above it means the observation exceeds the fitted value. `←/→` wrap through original rows, `↓` goes to the last, `↑` jumps to the largest absolute residual (first in an exact tie). `F4 Plot` returns to the same row on the scatter plot. `F3 Fit` shows the fit. A large residual alone is not evidence of an outlier. No point is removed, and neither the fit nor `Ans` is changed.
+- **Limits:** One row is insufficient, and equal X values do not define a unique slope. Two distinct X values in a two-point dataset or a constant Y give a perfect line. `~0` indicates roundoff-scale noise. If all residuals are this small, the plot stays flat and `↑` returns to the first row. `out of range` and `below range` flag overflow and underflow of a residual.
+
+### 4.4 4-Curve 2D Plotter (`SYMB` / `PLOT` / `NUM`) & 9-Action Analysis
 
 Draws up to 4 solid 2 px 16-level grayscale curves (`f1..f4`: shades `0 / 68 / 119 / 153`) for explicit `y=f(x)` and implicit equations `F(x,y)=G(x,y)` on a default `1:1` square window. Pressing `PLOT` from `Calc` reuses a matching curve or empty slot; if all 4 slots are full, `SYMB` opens without overwriting. Enable at least one curve when all are off. Invalid setup forms remain open for correction.
+
+The initial `sin(x)` is a placeholder. Sending `x^2` directly from Calc uses f1; picking f2 explicitly keeps the curve in f2 without the placeholder. Confirm or toggle the starter in SYMB if you want to keep it as a real curve.
 
 | View | Key / Combo | Action |
 | :--- | :--- | :--- |
 | **`SYMB`** | `↑/↓`; `ENTER` / `F1` or direct typing | Select `f1..f4`; inline edit (`F3` inserts `y`, `F4` inserts `=`) |
-| | `F2`; `F3` / `BACKSPACE`; `F4`; `F5` / `PLOT` | Enable/disable slot; clear slot; Window Setup; draw plot |
-| **`PLOT`** | `F1`; `←/→` (`SHIFT` 10 cols); `↑/↓` | Toggle `Trace` / `Pan`; trace or pan; in `Trace`, `↑/↓` cycles enabled curves & visible implicit branches top-to-bottom (reversible; still pans if only one point), `1`–`4` jumps to `f1..f4` |
-| | `F2` / `+`; `F3` / `-`; `F4`; `BACKSPACE` | Zoom In; Zoom Out; merged explicit `Auto Y` ↔ `1:1`; reset default `1:1` window |
+| | `F2`; `F3` / `BACKSPACE`; `F4`; `F5` / `PLOT`; `SYMB` | Enable/disable slot; clear slot; Window Setup; draw plot; **`SYMB`** cycles **`Func → Param → Polar → Func`** |
+| **`PLOT`** | `F1`; `←/→` (`SHIFT` 10 cols); `↑/↓` | Toggle `Trace` / `Pan`; trace or pan (hold-to-preview); in `Trace`, `↑/↓` cycles enabled curves & visible implicit branches top-to-bottom (reversible; still pans if only one point), `1`–`4` jumps to `f1..f4` |
+| | `F2` / `+`; `F3` / `-`; `F4` / `SH+F4`; `BACKSPACE` | Zoom In; Zoom Out; merged explicit `Auto Y` ↔ `1:1` (`SHIFT+F4` flips to `Math` for Plot Analysis); reset default `1:1` window |
 | | **`0`**; **`6`** (or `MATH → 6`) | **Pin `x`**: jump to `x=0` or enter any `x` (works in `Pan` too; returning to anchor, switching curves, Trace zoom, and `NUM` keep the exact abscissa; horizontal Pan, Pan zoom, or reopening releases it) |
-| | **`5`** | **Live slope `d/dx`**: binary64 chain-rule derivative on compiled explicit curves (e.g. `x+10^15` gives `1` at `0`); crosshair stays on `f(x)`; unsupported/corner/unstable shows `undef`; press `5` again for `y` (use `MATH → 5` for slow Giac curves) |
+| | **`5`**; **`7`**; **`8`** | [Live slope and tangent](#trace-tangent); **`7` Box Zoom**; **`8` Shade / Region / Integral Bounds** |
 | | **`9`** (or `MATH → 9`) | **Signed integral** (explicit curves): defaults to visible x-interval; `↑/↓` picks From/To, `F1` clears, `F2` uses Trace `x`, `F3` sets `0..1`, `F4` swaps bounds, `F5`/`ENTER` estimates (`ON`/`F6` cancels, `F6` returns, no `Ans` change) |
 | | `MATH` / `SHIFT + F4` | **9-Action Plot Analysis**: `1 Root`, `2 Minimum`, `3 Maximum`, `4 Intersect` (active + next enabled curve, ≥1 explicit), `5 Slope dy/dx`, `6 Jump x`, `7 Window Setup`, `8 Value Table (NUM)`, `9 Signed integral` |
-| | `F5` / `SYMB`; `NUM`; `SHIFT + PLOT` | Back to `SYMB`; open Value Table; Window Setup |
-| **`NUM`** | `↑/↓`; `F1` / `F2`; `F3`; `←/→` or `F4` | Scroll rows; page; jump to `x=0`; change step (`SHIFT+NUM` manual start/step) |
+| | `F5` / `SYMB`; `PLOT`; `NUM`; `SHIFT + PLOT` | Back to `SYMB`; **`PLOT`** cycles **`Func → Param → Polar → Func`**; open Value Table; Window Setup |
+| **`NUM`** | `↑/↓`; `F1` / `F2` or `SHIFT + ↑/↓`; `F3`; `←/→` or `F4` | Scroll rows; page 6 rows; jump to `x=0`; change step (`SHIFT+NUM` manual start/step) |
 | | `1`–`4`; `F5` | Select curve; cycle columns when >2 curves are active |
-| | **`NUM`** (press again in table) | **Single-row full readout**: shows current `x`, step, and all enabled curves (up to 17 significant digits, not extra precision); `↑/↓` steps rows, `NUM`/`F6` returns to grid |
-| | `ENTER` / `PLOT`; `F6` | Trace first row in `PLOT` (pans only if outside window); back without moving Trace |
+| | **`SHIFT + F1..F5`** (Table export) | Copy top-row `x` (`F1`), `f(x)` (`F2`), `[x,y]` (`F3`), or the 6 visible `X` (`F4`) / `f(x)` (`F5`) values to the clipboard (detail view supports `F1..F3`; paste directly into an empty List slot via `SHIFT + F1`; refuses implicit, undefined, or double-spacing-collapsed columns without touching the prior clipboard) |
+| | **`NUM`** (press again in table) | **Single-row full readout**: shows current `x`, step, and all enabled curves (up to 17 significant digits, not extra precision); `↑/↓` steps rows, `NUM`/`ON`/`F6` returns to grid |
+| | `ENTER` / `PLOT`; `ON` / `F6` | Trace first row in `PLOT` (pans only if outside window); back one level (detail → table → plot) without moving Trace |
+
+- **2D Region Tools (`PLOT 7` / `PLOT 8`) & Unambiguous Axis Labels**:
+  - **`PLOT 7` (Box Zoom)**: Arrows move solid corner, `F1` switches corner, `F2` moves whole box, `F3` toggles 4px/1px step, `F4` resets centered box, `F5`/`ENTER` zooms (works on implicit plots too).
+  - **`PLOT 8` (Shade / Region / Integral Bounds)**: Left/right moves bounds, `F1` switches bound, `F2` drags span, `F3` cycles fill (to x-axis / $y>f$ / $y<f$ / between active & next explicit curve), `F4` full/center span, `↑/↓` or `1–4` selects curve; in x-axis style, `F5`/`ENTER` opens the signed-integral form.
+  - **Axis clarity**: X labels cap at 20 chars to protect the 4-curve legend and switch to `x span:...` rather than truncating exponents or repeating rounded endpoints; narrow local Y windows show `y~center +/-half`.
+
+<a id="trace-tangent"></a>
+#### Copy a slope or tangent from Trace
+
+Trace `x^2` at `x = −2` with `6 → −2 → ENTER`. Press `5` to see `f'=-4`. Open `MATH` (or `SHIFT + F4`); the bottom row now reads `Copy X`, `Copy m`, `Line`.
+
+- `F2` copies the slope. `F3` copies a numerical line such as `(-4.0*(x+2.0)+4.0)`. Calc opens without changing its draft or submitting an expression. Press `SHIFT + )` to paste, then calculate or send it to PLOT. The two curves touch at `(-2,4)` but at `x=0` the line gives −4, not 0.
+- `f'=` means the derivative was propagated alongside function values using the chain rule; `f'~` is a two-sided numerical estimate. Both are snapshots, not symbolic results or live links. The angle unit matters: for `sin(x)` at zero the slope is 1 in RAD, about 0.0174533 in DEG.
+- `undef` or an unstable slope leaves the previous clipboard intact when copying the slope or line. Use compiled explicit curves for these actions. Corners, poles, endpoints or unresolved samples may be refused. A finite check cannot guarantee smoothness. For slow Giac curves, use the one-shot `MATH → 5`. For ordinary `Copy X`, `Copy Y` and `CopyXY`, toggle `5` back to the y readout before opening the menu.
 
 - **Analysis, branch & integral notes**:
   - `MATH → 2/3` finds sampled min/max on the visible x-interval including endpoints. Example: `max((x-0.123)^2, x-0.25)` gives minimum at `x≈0.123` and `MATH → 6` (`0.25`) → `MATH → 5` gives slope `≈0.254`. Cancel slow curves with `ON/C`; finite grids can miss narrow peaks or unsampled gaps.
@@ -216,20 +481,25 @@ Draws up to 4 solid 2 px 16-level grayscale curves (`f1..f4`: shades `0 / 68 / 1
 
 <a id="python"></a>
 
-## 4. MicroPython
+## 5. MicroPython & Code Lens
 
-### 4.1 Try Python without a computer (RAM-only Scratchpad)
+### 5.1 Try Python without a computer (RAM-only Scratchpad)
 
 Press `HOME` → `2` → `SYMB` to open the **RAM-only scratchpad**. Press `F4` → `ENTER` to insert `print()`, type `2`, press the square key, and press `F5` to see `4`. From results, `F1` returns to the editor and jumps to the failing line when the VM supplies one. In any source preview, `F1 Edit` or `SYMB` copies the snapshot into RAM without modifying the file.
 
+- Use the arrows to move within the draft. `SHIFT + ←/→` goes to the start/end of the line; `SHIFT + ↑/↓` goes to the start/end of the draft. The separate `input()` field during execution never changes the draft.
 - Cap: **1,024 bytes** of printable ASCII and line breaks. When copying a file, UTF-8 BOM is excluded, but the cap applies to raw bytes before `CRLF`/`CR` → `LF` conversion. Scripts containing tabs or non-ASCII bytes can still be previewed and run, not edited.
 - **Nothing is saved to disk; confirming exit, auto power-off, or power loss discards the draft.** Edit persistent programs on a computer and copy them over.
 
-### 4.2 Copy a program from your computer and run it
+### 5.2 Copy a program from your computer and run it
 
 1. Save a script on your PC (e.g. [hello.py](examples/python/hello.py)) as UTF-8 with a short ASCII name. File limit: **8 KiB** (including optional BOM; CRLF allowed; empty files and embedded NULs rejected).
 2. **Hold `F2` at boot** for USB MSC data drive mode and copy `.py` files to the root (do not use `F3` EDB maintenance). **Eject on your PC first, then press `VIEWS` on the calculator.** No desktop Python or serial driver is needed.
 3. On the launcher press `2` for `Python` (the built-in Math demo works without a disk): `ENTER` previews only; `F5` runs or repeats the loaded snapshot. The quick list scans up to 512 root entries and shows up to 24 ASCII `.py` names (≤63 bytes); use `F2 → Files` for subfolders, longer names, or more files.
+
+<a id="python-rerun"></a>
+
+**Rerun and reload are different.** On the result screen, `F5` restarts the loaded code with fresh Python variables. If you changed the file on your computer, safely eject the drive, return to the program list and open the file again.
 
 ```python
 import math
@@ -243,19 +513,20 @@ for i in range(1, 6):
 - **Interactive `input()`**: Copy [scale.py](examples/python/scale.py), press `F5`, and enter `34` then `-1.25e1` (`ENTER` after each) to get `Total: -425.0`. `input()` returns a string (empty line allowed, up to 64 ASCII chars) and echoes input (do not enter secrets). Wait time pauses the 30-second execution budget, not idle power-off.
 - **Plot script data (`show_data()`)**: Run the built-in demo via `HOME → 2 → F5`, press `F4 Data` for the scatter plot, and press `F3` for `y=2x+3` (or copy [fit.py](examples/python/fit.py)). `show_data(x)` shows 1-column stats; `show_data(x, y)` shows a paired plot/fit/boxplot. Pass equal-length lists or tuples of 1–24 finite floats or integers with `abs(i) < 2**53`. Only the last valid snapshot of a successful run is shown; no `L` slots, `Ans`, or disk state are modified.
 
-### 4.3 MicroPython Keybindings & Runtime Limits
+### 5.3 MicroPython Keybindings & Runtime Limits
 
 | Screen | Key / Combo | Action |
 | :--- | :--- | :--- |
-| **Library** | `↑/↓`; `←/→`; `ENTER` / `F1`; `F5` | Select / page; preview source; run directly |
+| **Library** | `↑/↓`; `←/→` or `SHIFT + ↑/↓`; `ENTER` / `F1`; `F5` | Select / page; preview source; run directly |
 | | `SYMB` / `SHIFT + F1`; `F2`; `F3`; `F4` | New RAM scratchpad; open `Files`; rescan preserving name; transfer help |
-| **Source / Result** | `↑/↓` / `←/→`; `F2` / `F3` | Scroll / page; jump to top / end |
-| | `F1`; `F4`; `F5`; `F6` / `ON` | Edit source (or `Locate`/`Fix` error line / back to source); `Data` when available (else Help); run / rerun; back |
-| **Scratchpad (`Editor`)** | `F1` / `ALPHA`; `F2` / `SHIFT+F2`; `F3` / `F4` | Cycle `123`/`abc`/`ABC`; 1 space / 4 spaces; symbols / templates |
+| **Source / Result** | `↑/↓`; `←/→` or `SHIFT + ↑/↓`; `F2` / `F3` | Scroll / page; jump to top / end |
+| | `ENTER` (Source); `F1`; `F4`; `F5`; `F6` / `ON` | Source `ENTER` opens a RAM edit copy (**never runs**); `F1` edits (on Result with error, labeled `Locate` first); `Data` when available (else Help); run / rerun; back |
+| **Scratchpad (`Editor`)** | `F1` / `ALPHA`; `F2` / `SHIFT+F2`; `F3` / `F4` / `SHIFT+F4` | Cycle `123`/`abc`/`ABC`; 1 space / 4 spaces (`Tab`); symbols / snippets / starter templates (`Start`, softkey bar flips on `SHIFT`) |
+| | `NUM` / `SHIFT+NUM`; `PLOT` | Toggle line numbers / go to line; Code Lens matching-bracket jump & highlight |
 | | `ENTER`; `SHIFT + arrows`; `SHIFT + BS`; `VIEWS` | New line keeping indent (+4 spaces after `:`); line / document ends; clear (`F5` confirm, `F6` keep); help |
 | **Running / `input()`** | `ON` / `F6`; `HOME` / `APPS` | Request stop immediately; stop, reclaim worker, then switch |
 | | `F1`/`ALPHA`, `F2`, `F3`, `F4`, `ENTER`/`F5`, `SHIFT+BS` | `input()` charset cycle, space, `e`, EOF on empty line, send, clear (`←/→` move, `↑/↓` ends) |
-| **Data View** | `F1` / `F2` (press again for boxplot); `F3`; `F4`; `F5`; `F6` | Select X/Y; linear fit; scatter; rerun script; back to output |
+| **Data View** | `F1` / `F2` (press again for boxplot); `F3`; `F4`; `F5`; `F6` | Select X/Y; linear fit; scatter / [residuals](#residuals); rerun script; back to output |
 
 - **Runtime limits**: Built-in [MicroPython 1.28.0](System/third_party/micropython/vendor/LICENSE) (MIT; double precision, `math`, big integers, GC) with no REPL, script filesystem I/O, or package installs. Each run starts a fresh VM and keeps the last 64 `print()` rows. Compilation shares the **24 KiB GC arena** (even short scripts can raise `MemoryError`). Limits of **30 seconds** or **1,000,000 checkpoints** are cooperative (a single C operation can delay cancellation; not a security sandbox—run trusted code only).
 
@@ -263,16 +534,43 @@ for i in range(1, 6):
 
 <a id="limits"></a>
 
-## 5. Precision, Limits & Storage Recovery
+## 6. Precision, Math Boundaries, Limits & Storage Recovery
+
+### v3.5 CAS & Definite-Integral Pole Boundaries
+
+- **Tangent expansion & multiple-angle equations**: Exact binomial `texpand(tan(n*x))` ($2\le n\le 63$) and pole-filtered `solve(tan(m*x)*tan(n*x)=±1, x)` (unbound real variable, RAD/DEG, $m,n\le 12$, $|m\pm n|\le 12$), strictly excluding denominator poles where $\cos(m x)=0$ or $\cos(n x)=0$.
+- **Symmetric definite-integral pole rejection**: Non-integrable poles on symmetric finite or infinite intervals no longer return `0`: `int(1/x,x,-1,1)`, `int(1/x^3,x,-1,1)`, `int(cos(x)/x,x,-1,1)`, `int(sin(x)/(x^2-1/4),x,-1,1)`, and `int(x/(1+x^2),x,-oo,oo)` all return `undef`; `int(1/x^2,x,-1,1)` gives `oo` and `int(1/x^2,x,-1,2)` gives `undef`; removable/regular odd integrands `int(sin(x)^2/x,x,-1,1)`, `int(sin(x)/(1+x^2),x,-1,1)`, and `int(sin(x)/(1+x^4),x,-1,1)` return exact `0`.
+- **Reversed numerical integrals & tiny-scale `fsolve`**: Reversed limits (e.g. `evalf(int(abs(x-1),x,5,-2))` → `-12.5`) no longer stop early on negative step norms; interval `fsolve` scales out tiny nonzero real factors (`fsolve(1e-180*(x^2-2),x,0..2)` → `[1.41421356]`).
 
 | Resource | Limit / Rule |
 | :--- | :--- |
 | **Variable payload** | `12 KiB` total (`/calc_vars.txt` and `.bak` alternating) |
-| **Ordinary variables** | Up to `24` bindings sharing `4 KiB`; values over `96` printed bytes or overly complex values are skipped; `VARS` truncates names `>23` bytes with ellipsis and blocks insert/delete on shortened rows |
+| **Ordinary variables** | Up to `24` bindings sharing `4 KiB`; values still exceeding `96` bytes after available encoding fallbacks, or too complex to serialize, are skipped; `VARS` truncates names `>23` bytes with ellipsis and blocks insert/delete on shortened rows |
 | **Matrix / List slots** | `18` dedicated slots (`M1..M9`, `L1..L9`), up to `25` bytes/cell and `431` printed bytes/slot |
 | **History / Editor** | Up to `20` history entries (`255` bytes/result); Calc editor holds `191` bytes (oversized copy leaves input unchanged; use `ans`) |
 
+<a id="ratio-round"></a>
+### Why does `23/20` display as `1.2`?
+
+**Fractions to decimals (F3 / DEC).** In Exact mode run `Digits(2)`, then `solve([20*x-23=0,3*y-1=0],[x,y])`. The answer is `list[[23/20,1/3]]`. F3 shows `list[[1.2,0.33]]`; press it again for the fractions. Two significant digits are not two decimal places. At an exact halfway point the even last digit wins, so 1.15 becomes 1.2. Use `Digits(12)` to restore the default precision after this check.
+
+F3 leaves exact Ans, variables, history and mode intact. DEC uses machine approximations in subsequent steps. A residual around 10⁻¹³ is possible when you enter `23/20` in DEC, then `20*Ans-23`; retain fractions for strict equality. The correction applies to evaluated integer ratios and eligible lists and matrices. It does not replace mixed radical, symbolic or floating-point arithmetic. Very long results may still lack a preview; preserving the exact result comes first.
+
+A primary DEC list or matrix may still use Giac’s own formatting. With `Digits(2)`, `solve(20*x=23,x)` in DEC can display `list[1.15]`. Extract `Ans[0]` to see the scalar `1.2`. Old history cards are not recalculated. Run the original expression again to refresh its preview.
+
+<a id="vars-status"></a>
+### Which values disappear when I leave Calc?
+
+**`*q` means you can still use `q`, but its current value will not fit in an ordinary variable snapshot.** The star is not part of the name. Open `VARS` before leaving Calc. If you see `VARS: *RAM only`, keep the original input or save a shorter result if that meets your needs. An `F3` preview does not shrink the stored value.
+
+- In `EXACT` with an unused `q`, enter `q:=harmonic(1000)`. `F3: view; variable RAM only` means you can still preview the decimal and use the exact value. `q:=2^3800` instead shows `Large variable: RAM only`. Only some direct assignments give an immediate hint; check `VARS` even if none appeared. An error from an unavailable `F3` preview may briefly cover the header, but the star remains visible.
+- `VARS: first 24` is a display limit including matrix/list slots. `VARS: *RAM only (24+)` also indicates starred rows. The separate ordinary-name limit may exclude names that are not shown. An unstarred row does not guarantee enough total space or a successful write. Large integers may fit through the hexadecimal fallback even if their decimal display looks long.
+- `Some variables not saved` means a snapshot **was committed but omitted some ordinary names**. Neither an omitted value nor the value it replaced can be relied on after restart. `Variables not saved` means a failed commit. `VARS: session only` after a failed read prevents overwriting the old snapshot. Dedicated `M1..M9` and `L1..L9` slots retain their all-or-nothing protection.
+
+### Other limits and recovery
+
 - **`VARS!` & `HIST!` protection**: If a direct CAS assignment makes a Matrix/List slot too large to serialize, commit fails rather than skipping the slot and overwriting the backup—simplify or clear it first. `VARS!` indicates a failed restore and blocks variable writes for the session rather than showing an empty catalog; inspect storage, exit via `HOME`, and reopen with `APPS`. Restore only trusted backups (Giac evaluates saved expressions). `HIST!` keeps new history session-only while protecting existing history files; variable and history files are independent. Ordinary decimal cells keep extra precision beyond Calc's rounded display (inspect in the cell editor); digits already rounded in older snapshots cannot be recovered.
-- **Quick sum & summation limits**: Press `SHIFT + +` or `F2 → 7` for `sum(,x,1,10)` with the cursor in the summand; `X,T,Φ,n → ENTER` gives `55` (add square for `385`). `MATH` templates for `sum`, `product`, and `seq` also use `x` (manual `k` still works; `i` is the imaginary unit; bounds are editable numbers). There is no single ceiling: `sum(x^2,x,1,1000000)` returns exact `333333833333500000`; in `DEC`, real sums of `sin(x)`, `cos(x)`, `sqrt(x)`, `1/x`, and `1/x^2` over consecutive increasing integers stream up to `10,000` terms (interruptible with `ON/C`); other forms use Giac and `EXACT` never silently switches to `DEC`.
+- **Quick sum & summation limits**: Press `SHIFT + +` or `F2 → 7` for `sum(,x,1,10)` with the cursor in the summand; `X,T,Φ,n → ENTER` gives `55` (add square for `385`). `MATH` templates for `sum`, `product`, and `seq` also use `x` (manual `k` still works; `i` is the imaginary unit; bounds are editable numbers). There is no single ceiling: `sum(x^2,x,1,1000000)` returns exact `333333833333500000`. In `DEC`, the bounded real stream handles eligible real expressions up to 10,000 terms within a work budget: `sum(ln(x),x,1,5000)` gives `37591.1435089` at default precision. Positive log progressions also have a dedicated analytic shortcut: `sum(ln(x),x,1,1000000)` gives `12815518.3847`. This does not expand list limits. Unsupported expressions fall back to Giac; `EXACT` does not silently switch to `DEC`.
+- **Closed form vs. prefix sum**: In `EXACT`, enter `rsolve(u(n+2)=u(n+1)+u(n),u(n),[u(0)=0,u(1)=1])` to obtain a list of closed forms, not a sum. Enter `sum(ans[0],n,0,10)` immediately afterward for `143` (terms 0 through 10, inclusive). To verify term 10 instead, enter `normal(subst(ans[0],n,10))` immediately after the original `rsolve` for `55`. A top-level `rsolve` in Calc keeps its exact closed form even in `DEC`, without changing the mode for later expressions. A new result replaces `ans`. For this Fibonacci recurrence, `normal(subst(ans[0],n,12)-1)` is another way to obtain `143`; that identity does not hold for arbitrary recurrences. If the display seems inconsistent with the initial values, use `CopyE` and `CopyR` on the history card to inspect the submitted expression and the result as text.
 - **Display digits & scientific notation**: `SHIFT + HOME → ↑` chooses significant digits (CAS default `12`, or force `6`/`9`/`12`/`13`), and another `↑` toggles `Auto`/`SCI` (`←/→` changes, `F6` closes). Saved preferences affect new scalar decimals and `F<>D` decimal previews only (including matrices; the original `DEC` matrix follows Giac formatting)—not `ans`, stored values, plots, or prior history. `1e-309` is visible (subnormals lose precision); use `EXACT` `10^(-400)` instead of out-of-range `1e-400`. Extra display digits do not enable arbitrary-precision floating-point arithmetic.
 - **Integer bases**: `integer_format(2)`, `integer_format(8)`, or `integer_format(16)` switches output base (`integer_format(10)` restores decimal); input accepts `0b`, `0o`, and `0x`. Prefixed 32-bit words use two's complement (`0xFFFFFFFF` = `-1`), so ambiguous magnitudes `2147483648…4294967295` stay decimal. M/L cells and snapshots prefer decimal (a shorter explicit `0x` literal may be used when needed). Legacy ambiguous leading-zero integers overflowing signed 64-bit octal trigger `VARS!` and protect the file in place; see [recovery notes](HANDOFF.md#integer-recovery).

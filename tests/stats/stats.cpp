@@ -1,4 +1,4 @@
-#include "../../System/applications/user/calc/CalcStats.h"
+#include "../../System/applications/user/calc/CalcResidual.h"
 #include "../../System/applications/user/calc/CalcDecimal.h"
 #include <algorithm>
 #include <cassert>
@@ -141,7 +141,93 @@ static void decimals() {
     printf("PASS %u decimal UI strings vs %%g\n",total);
 }
 
+static void residualOracle() {
+    using calc_stats::residuals;
+    using calc_stats::summarize;
+    calc_stats::Residuals r;
+    CalcStats s={};
+    assert(!residuals(s,r));
+    double x[]={0,0,0,1},y[]={DBL_MAX,-DBL_MAX,-DBL_MAX,DBL_MAX};
+    assert(summarize(x,y,4,1,s) && residuals(s,r));
+    assert(r.peak==0 && !std::isfinite(r.value(0)) && r.raw[0]>0 && !r.uncertain(0));
+    double u[]={0,0,1},v[]={0,std::numeric_limits<double>::denorm_min(),0};
+    assert(summarize(u,v,3,1,s) && residuals(s,r));
+    assert(r.peak==0 && r.raw[0]<0 && !r.value(0) && !r.uncertain(0));
+    double x0[]={0,0}, y0[]={1,2};
+    assert(summarize(x0,y0,2,1,s) && !residuals(s,r));
+    assert(summarize(x0,y0,1,1,s) && !residuals(s,r));
+    assert(summarize(x0,nullptr,2,0,s) && !residuals(s,r));
+    std::mt19937 seed(2439);
+    int exact=0, roundoff=0, tested=0;
+    for (int test=0; test<7200; ++test) {
+        const int n=2+int(seed()%23);
+        double xs[24],ys[24];
+        const int size=16384/n;
+        constexpr double big=9007199254740992.0;
+        for (int i=0; i<n; ++i) {
+            const int a=i<2 ? (i ? size : 0) : int(seed()%(size+1));
+            const int b=test%3 ? int(seed()%(size+1)) : size-a;
+            switch(test%6) {
+            case 0: xs[i]=a-big; ys[i]=big-b; break;
+            case 1: xs[i]=big-a; ys[i]=b-big; break;
+            case 2: xs[i]=a/13.0; ys[i]=b/11.0; break;
+            case 3: xs[i]=a/7.0; ys[i]=.7*xs[i]+1.1; break;
+            case 4: xs[i]=a*1e-300; ys[i]=b*1e290; break;
+            default:xs[i]=a*1e290; ys[i]=b*1e-300; break;
+            }
+        }
+        assert(summarize(xs,ys,n,1,s));
+        CalcStats saved;
+        memcpy(&saved,&s,sizeof(s));
+        assert(residuals(s,r));
+        assert(!memcmp(&saved,&s,sizeof(s)));
+        // Pairwise differences instead of the implementation's centered
+        // normal equations. Power scaling protects even narrow long doubles.
+        int ex=0,ey=0;
+        std::frexp(std::max(std::fabs(s.x.low),std::fabs(s.x.high)),&ex);
+        std::frexp(std::max(std::fabs(s.y.low),std::fabs(s.y.high)),&ey);
+        auto delta=[&](int i,int j,int axis) {
+            const int scale=axis ? -ey : -ex;
+            return std::ldexp((long double)s.pair[i][axis],scale)-
+                   std::ldexp((long double)s.pair[j][axis],scale);
+        };
+        long double d=0,p=0;
+        for (int i=0; i<n; ++i) for (int j=0; j<i; ++j) {
+            d+=delta(i,j,0)*delta(i,j,0);
+            p+=delta(i,j,0)*delta(i,j,1);
+        }
+        assert(d>0);
+        const long double span=std::ldexp((long double)s.y.high,-ey)-
+                               std::ldexp((long double)s.y.low,-ey);
+        long double mx=0;
+        int k=0;
+        for (int i=0; i<n; ++i) {
+            long double ref=0;
+            for (int j=0; j<n; ++j)
+                ref+=delta(i,j,1)-delta(i,j,0)*(p/d);
+            ref/=n;
+            assert(r.at(s,i)==r.raw[i]);
+            assert(r.height(r.raw[i])>=36 && r.height(r.raw[i])<=78);
+            const long double got=std::ldexp((long double)r.value(i),-ey);
+            assert(std::fabs(got-ref)<3e-14L*span+1e-34L);
+            if (std::fabs(ref)>mx) { mx=std::fabs(ref); k=i; }
+            assert(std::fabs(r.raw[i])<=std::fabs(r.raw[r.peak]));
+            if (test%6==0) assert(r.raw[i]==0);
+        }
+        const long double peak=std::ldexp(std::fabs((long double)r.value(r.peak)),-ey);
+        if (k!=r.peak) assert(std::fabs(peak-mx)<6e-14L*span+1e-34L);
+        if (r.denominator) ++exact;
+        if (r.uncertain(r.peak)) ++roundoff;
+        if (test%6==3 && n>2) assert(r.uncertain(r.peak));
+        ++tested;
+    }
+    assert(exact>=2400 && roundoff>1000);
+    printf("PASS %d independent residual projections, %d exact, %d near roundoff; no-fit, extremes and order\n",
+           tested,exact,roundoff);
+}
+
 int main() {
+    residualOracle();
     decimals();
     boxes();
     double x[24]={}, y[24]={};

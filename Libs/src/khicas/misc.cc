@@ -28,6 +28,10 @@ using namespace std;
 #include <fstream>
 #include <string>
 #include "misc.h"
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS)
+#include "hp_factorial_scope.h"
+#include <new>
+#endif
 #include "usual.h"
 #include "sym2poly.h"
 #include "rpn.h"
@@ -5928,10 +5932,50 @@ static define_unary_function_eval (__simplex_reduce,&_simplex_reduce,_simplex_re
 static define_unary_function_eval (__spline,&_spline,_spline_s);
   define_unary_function_ptr5( at_spline ,alias_at_spline,&__spline,0,true);
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && __SIZEOF_INT__ == 4
+  enum HpBitOp { HpAnd, HpOr, HpXor };
+  // LibTomMath 0.39 uses magnitude bits, not two's complement. The sign
+  // is copied from the longer input (right operand on equal limb count)
+  // and a zero result is positive. A mixed small input uses mpz_set_ui's
+  // unsigned conversion. Neither caller-owned input is ever the output.
+  static gen hp39BitPair(const gen &a,const gen &b,HpBitOp op){
+    const unsigned word=a.type==_INT_?unsigned(a.val):
+                        b.type==_INT_?unsigned(b.val):0u;
+    mp_digit digits[2]={word & MP_MASK,word>>28};
+    const mp_int small={digits[1]?2:digits[0]?1:0,2,MP_ZPOS,digits};
+    const mp_int &left=a.type==_INT_?small:*a._ZINTptr;
+    const mp_int &right=b.type==_INT_?small:*b._ZINTptr;
+    const mp_int &longer=left.used>right.used?left:right;
+    const int both=left.used<right.used?left.used:right.used;
+    const int length=op==HpAnd?both:longer.used;
+    ref_mpz_t *out=new(std::nothrow) ref_mpz_t;
+    if (!out || !out->z.dp || !left.dp || !right.dp ||
+        (length>out->z.alloc && mp_grow(&out->z,length)!=MP_OKAY)){
+      delete out;
+      HpFactorialScope::noteMemory();
+      return undef;
+    }
+    mp_int &z=out->z;
+    int i=0;
+    for (;i<both;++i){
+      const mp_digit x=left.dp[i], y=right.dp[i];
+      z.dp[i]=op==HpAnd?(x & y):op==HpOr?(x | y):(x ^ y);
+    }
+    for (;i<length;++i) z.dp[i]=longer.dp[i];
+    z.sign=longer.sign;
+    z.used=length;
+    mp_clamp(&z);
+    return out;
+  }
+#endif
   gen giac_bitand(const gen & a,const gen & b){
     register unsigned t=(a.type<< _DECALAGE) | b.type;
     if (!t)
       return( a.val & b.val);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && __SIZEOF_INT__ == 4
+    if (t==_ZINT__ZINT || t==_INT___ZINT || t==_ZINT__INT_)
+      return hp39BitPair(a,b,HpAnd);
+#else
     register ref_mpz_t * e;
     switch ( t ) {
     case _ZINT__ZINT:
@@ -5949,12 +5993,17 @@ static define_unary_function_eval (__spline,&_spline,_spline_s);
       mpz_and(e->z,*a._ZINTptr,e->z);
       return(e);
     }
+#endif
     return symbolic(at_bitand,gen(makevecteur(a,b),_SEQ__VECT));
   }
   gen giac_bitor(const gen & a,const gen & b){
     register unsigned t=(a.type<< _DECALAGE) | b.type;
     if (!t)
       return( a.val | b.val);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && __SIZEOF_INT__ == 4
+    if (t==_ZINT__ZINT || t==_INT___ZINT || t==_ZINT__INT_)
+      return hp39BitPair(a,b,HpOr);
+#else
     register ref_mpz_t * e;
     switch ( t ) {
     case _ZINT__ZINT:
@@ -5972,12 +6021,17 @@ static define_unary_function_eval (__spline,&_spline,_spline_s);
       mpz_ior(e->z,*a._ZINTptr,e->z);
       return(e);
     }
+#endif
     return symbolic(at_bitor,gen(makevecteur(a,b),_SEQ__VECT));
   }
   gen giac_bitxor(const gen & a,const gen & b){
     register unsigned t=(a.type<< _DECALAGE) | b.type;
     if (!t)
       return( a.val ^ b.val);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && __SIZEOF_INT__ == 4
+    if (t==_ZINT__ZINT || t==_INT___ZINT || t==_ZINT__INT_)
+      return hp39BitPair(a,b,HpXor);
+#else
     register ref_mpz_t * e;
     switch ( t ) {
     case _ZINT__ZINT:
@@ -5995,6 +6049,7 @@ static define_unary_function_eval (__spline,&_spline,_spline_s);
       mpz_xor(e->z,*a._ZINTptr,e->z);
       return(e);
     }
+#endif
     return symbolic(at_bitxor,gen(makevecteur(a,b),_SEQ__VECT));
   }
 
@@ -6008,6 +6063,20 @@ static define_unary_function_eval (__spline,&_spline,_spline_s);
       }
       return int(res);
     }
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && __SIZEOF_INT__ == 4
+    // Preserve the established 31-bit small/small path above and the
+    // unsigned conversion for mixed operands. No mutable big-int scratch.
+    switch (t){
+    case _ZINT__ZINT:
+      return mpz_hamdist(*a._ZINTptr,*b._ZINTptr);
+    case _INT___ZINT:
+      return hp39HamdistWord(*b._ZINTptr,unsigned(a.val));
+    case _ZINT__INT_:
+      return hp39HamdistWord(*a._ZINTptr,unsigned(b.val));
+    default:
+      return symbolic(at_hamdist,gen(makevecteur(a,b),_SEQ__VECT));
+    }
+#else
     ref_mpz_t *  e = new ref_mpz_t;
     switch ( t ) {
       /*
@@ -6033,6 +6102,7 @@ static define_unary_function_eval (__spline,&_spline,_spline_s);
     }
     delete e;
     return longlong(t);
+#endif
   }
 
   gen binop(const gen & g,gen (* f) (const gen &, const gen &)){

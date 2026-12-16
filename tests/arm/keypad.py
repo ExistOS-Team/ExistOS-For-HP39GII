@@ -23,7 +23,7 @@ KEYS = {'F1':0, 'F2':9, 'F3':1, 'F4':2, 'F5':3, 'F6':11, 'UP':4, 'DOWN':28, 'LEF
 
 
 def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=0,
-        pause_at=("sin",73)):
+        pause_at=("sin",73), physical=None, desk=False):
     c = Calc(path, volume=volume, ui=True)
     u, sym = c.u, c.sym
     stack = c.stack = sym['g_cas_stack']
@@ -47,6 +47,7 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
     outstanding = False
     press = None
     event = None
+    tick_ms, held = 1, None
 
     def task():
         nonlocal engine
@@ -62,7 +63,7 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
 
     def pop():
         nonlocal press
-        u.reg_write(UC_ARM_REG_R0, 0xffffffff if press is None else (0x10000 | press))
+        u.reg_write(UC_ARM_REG_R0, 0xffffffff if press is None else (press if physical else (0x10000 | press)))
         press = None
 
     def stop(which):
@@ -75,8 +76,17 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
                  'config_get_calc_pretty', 'config_get_calc_deg',
                  'config_flush_if_dirty', 'config_get_power_save', 'll_get_core_temp', 'll_get_cur_freq',
                  'll_mem_comprate', 'll_mem_phy_info'):
+        if physical and name == 'll_vm_is_key_down':
+            continue
         if not (settings and name.startswith('config_')):
             hook(name)
+    if physical:
+        # Test-only FIFO/time schedule. Hook after the constant stand-ins.
+        hook('ll_get_time_ms', lambda: u.reg_write(UC_ARM_REG_R0,tick_ms))
+        # The ordinary hook above always returns 0; detach it in this mode
+        # by skipping that registration, so the raw key argument survives.
+        hook('ll_vm_is_key_down',lambda: u.reg_write(UC_ARM_REG_R0,
+             int(held is not None and u.reg_read(UC_ARM_REG_R0)==held)))
     if settings:
         # Real SystemConfig, including the legacy JSON parser and two slots.
         # Run it before scheduling; only platform/mutex entry points are stubs.
@@ -85,6 +95,10 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
         hook('ll_flash_sync')
         c.call(sym['config_init'])
     else:
+        # In stub mode a real getter acquires the config mutex before
+        # the worker exists. Its queue send is not a Calc request.
+        if 'config_get_calc_alpha_once' in sym:
+            hook('config_get_calc_alpha_once')
         hook('config_set_calc_approx')
         hook('config_get_calc_digits')
         hook('config_get_calc_scientific')
@@ -116,10 +130,13 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
     assert c.read32(page) == 0 and not engine  # HOME stays on the launcher
     c.call(menu, KEYS['VIEWS'], 0)
     assert c.read32(page) == 5
+    if desk:
+        c.call(menu, KEYS['HOME'], 0)
+        assert c.read32(page)==0
     u.mem_write(SP - 128 - 4096, b'\xa5' * 4096)
     u.reg_write(UC_ARM_REG_SP, SP - 128)
     u.reg_write(UC_ARM_REG_LR, RETURN)
-    u.reg_write(UC_ARM_REG_R0, KEYS['APPS'])
+    u.reg_write(UC_ARM_REG_R0, KEYS[desk if isinstance(desk,str) else '4' if desk else 'APPS'])
     u.reg_write(UC_ARM_REG_R0 + 1, 0)  # KEY_TRIG
     pc = menu
     keys = iter(names.split())
@@ -202,8 +219,11 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
         u.reg_write(UC_ARM_REG_R0, 1)
         if event == 'tick':
             key = next(keys)
-            press = KEYS.get(key)
-            assert press is not None or key == '.'
+            if physical:
+                press, tick_ms, held = physical(key)
+            else:
+                press = KEYS.get(key)
+                assert press is not None or key == '.'
     raise AssertionError('UI did not exit')
 
 

@@ -10,8 +10,9 @@ namespace giac {
 // The basis is linearly independent, so zero detection is exact. Each row has
 // an implicit common denominator. A false return always means retry with the
 // original Giac matrix, which this scratch computation never modifies.
-struct small_rref {
-  enum { max_rows=5, max_cols=6, max_terms=16 };
+template<int Rows,int Cols>
+struct small_qmatrix {
+  enum { max_rows=Rows, max_cols=Cols, max_terms=16 };
   struct element { int v[max_terms]; };
   element data[max_rows][max_cols];
   int rad[max_terms]; // square-free radicand of each basis element
@@ -122,16 +123,25 @@ struct small_rref {
         for (int k=0;k<terms;++k) row[j].v[k]/=d;
   }
 
+  using pivot_guard=bool (*)(const small_qmatrix &,int,int,int);
   template<class Stop>
-  bool solve(int rows,int cols,const Stop &stop){
+  bool solve(int rows,int cols,const Stop &stop,pivot_guard guard=nullptr){
     if (rows<0 || rows>max_rows || cols<0 || cols>max_cols) return false;
+    // A guarded square solve rejects every skipped or uncertified pivot.
+    // Full rank proves identity, so eliminating ABOVE the diagonal could
+    // only add work or overflow. The lower rows and guards are unchanged.
+    const bool prove_identity=guard && rows==cols;
     int pivots[max_rows];
     int rank=0;
     for (int c=0;c<cols && rank<rows;++c){
       if (stop()) return false;
       int pivot=rank;
       while (pivot<rows && zero(data[pivot][c])) ++pivot;
-      if (pivot==rows) continue;
+      if (pivot==rows){
+        if (guard) return false; // Guarded call requires the full leading rank.
+        continue;
+      }
+      if (guard && !guard(*this,pivot,c,cols)) return false;
       if (pivot!=rank){
         for (int j=0;j<cols;++j){
           element tmp=data[pivot][j];
@@ -140,7 +150,7 @@ struct small_rref {
         }
       }
       pivots[rank]=c;
-      for (int r=0;r<rows;++r){
+      for (int r=prove_identity ? rank+1 : 0;r<rows;++r){
         if (r==rank || zero(data[r][c])) continue;
         const element factor=data[r][c];
         for (int j=0;j<cols;++j){
@@ -152,6 +162,15 @@ struct small_rref {
         reduce(data[r],cols);
       }
       ++rank;
+    }
+    if (prove_identity){
+      if (rank!=rows) return false;
+      for (int r=0;r<rows;++r){
+        if (stop()) return false;
+        for (int j=0;j<cols;++j) data[r][j]=element{};
+        data[r][r].v[0]=1;
+      }
+      return true;
     }
     // Multiply the row by each needed conjugate. This removes one
     // generator at a time from the pivot, leaving an integer denominator.
@@ -188,5 +207,7 @@ struct small_rref {
     return true;
   }
 };
+
+using small_rref=small_qmatrix<5,6>;
 
 } // namespace giac

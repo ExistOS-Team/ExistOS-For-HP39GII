@@ -6773,8 +6773,64 @@ namespace giac {
     return ppush/lgcd(ppush);
   }
 
+#if defined(HP39) && defined(__GNUC__)
+  static inline bool hp39_factor_stop() { return ctrl_c || interrupted || kbd_interrupted; }
+#include "hp39_word_factor.h"
+  static __attribute__((noinline)) bool hp39_primitive_factor(
+      const polynome &p,factorization &f,bool with_sqrt,bool gaussian=false) {
+    if (p.dim!=1 || p.coord.empty() || !f.empty() || hp39_factor_stop()) return false;
+    const int degree=p.lexsorted_degree();
+    if (degree<2 || degree>hp39_factor::max_degree) return false;
+    int coeff[hp39_factor::max_degree+1]={};
+    int prev=degree+1;
+    for (unsigned i=0;i<p.coord.size();++i) {
+      const monomial<gen> &m=p.coord[i];
+      if (m.index.size()!=1 || m.value.type!=_INT_ || m.value.subtype) return false;
+      const int k=m.index[0];
+      if (k<0 || k>=prev) return false;
+      coeff[k]=m.value.val;
+      prev=k;
+    }
+    hp39_factor::Plan plan;
+    if (gaussian && coeff[degree]!=1) return false;
+    if (!plan.factor(coeff,degree,gaussian ? false : with_sqrt)) return false;
+    f.reserve(gaussian ? unsigned(degree) : plan.count);
+    for (unsigned i=0;i<plan.count;++i) {
+      const hp39_factor::Piece &e=plan.terms[i];
+      int u,v;
+      if (gaussian && hp39_factor::gaussian(e,u,v)) {
+        for (int sign=1;sign>=-1;sign-=2) {
+          polynome t(1);
+          t.coord.reserve(2);
+          t.coord.push_back(monomial<gen>(1,1,1,1));
+          t.coord.push_back(monomial<gen>(gen(u,sign*v),0,1,1));
+          f.push_back(facteur<polynome>(t,e.m));
+        }
+        continue;
+      }
+      polynome t(1);
+      t.coord.reserve((e.a!=0)+(e.b!=0)+(e.c!=0));
+      if (e.a) t.coord.push_back(monomial<gen>(e.a,2,1,1));
+      if (e.b) t.coord.push_back(monomial<gen>(e.b,1,1,1));
+      if (e.c) t.coord.push_back(monomial<gen>(e.c,0,1,1));
+      if (gaussian && with_sqrt && e.a) {
+        // Already irreducible over Q(i): reuse Giac's root representation.
+        vectpoly radical;
+        addtov(t,radical,true,true);
+        for (unsigned h=0;h<radical.size();++h)
+          f.push_back(facteur<polynome>(radical[h],e.m));
+      }
+      else f.push_back(facteur<polynome>(t,e.m));
+    }
+    return true;
+  }
+#endif
+
   static bool do_factor_hensel(const polynome &p,polynome& p_primit,polynome & p_content,factorization & f,bool isprimitive,bool with_sqrt,bool complexmode,const gen & divide_an_by,gen & extra_div,bool hensel_only){
     if (p.dim==1){
+#if defined(HP39) && defined(__GNUC__)
+      if (!complexmode && hp39_primitive_factor(p_primit,f,with_sqrt)) return true;
+#endif
       // FIXME: if p_primit has num coeffs, we must check the leading coeff
       // and adjust p_content
       if (has_num_coeff(p_primit)){
@@ -7198,6 +7254,11 @@ namespace giac {
     }
     // check if one coefficient is complex
     if (complexmode || !is_zero(im(p))){
+#if defined(HP39) && defined(__GNUC__)
+      // The certificate is monic, so there is no content or denominator
+      // adjustment. Integer reality is proven on every primitive coefficient.
+      if (complexmode && hp39_primitive_factor(p_primit,f,with_sqrt,true)) return true;
+#endif
       gen an;
       bool res=cfactor(p_primit,an,f,with_sqrt,extra_div);
       if (!res)

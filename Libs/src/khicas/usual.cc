@@ -1,5 +1,9 @@
 // -*- mode:C++ ; compile-command: "g++-3.4 -I.. -I../include -g -c usual.cc -Wall -D_I386_ -DHAVE_CONFIG_H -DIN_GIAC -msse" -*-
 #include "giacPCH.h"
+#include "hp_factorial_scope.h"
+#ifdef HP39
+#include <new>
+#endif
 
 /*
  *  Copyright (C) 2000,14 B. Parisse, Institut Fourier, 38402 St Martin d'Heres
@@ -29,6 +33,8 @@ using namespace std;
 #include "symbolic.h"
 #include "poly.h"
 #include "usual.h"
+#include "hp_special_phase.h"
+#include "hp_harmonic.h"
 #include "series.h"
 #include "modpoly.h"
 #include "sym2poly.h"
@@ -579,6 +585,40 @@ namespace giac {
   static gen atanasln(const gen & e,GIAC_CONTEXT){
     return plus_one_half*cst_i*ln(rdiv(cst_i+e,cst_i-e,contextptr),contextptr);
   }
+  static gen hpAtanQuarter(GIAC_CONTEXT){
+#ifdef HP39
+    if (!angle_radian(contextptr)) return angle_degree(contextptr)?45:50;
+#endif
+    return cst_pi/4;
+  }
+#ifdef HP39
+  // tan(k*pi/12) at k=1..5: 2-sqrt(3), sqrt(3)/3, 1, sqrt(3), 2+sqrt(3).
+  // Check the proposed signed root exactly instead of accepting a small
+  // value of the (ill-conditioned) tenth-degree polynomial in e.
+  static bool hpAtanTwelfths(const gen &e,int k,GIAC_CONTEXT){
+    int phase=k<0?-k:k;
+    if (!phase || phase>5 || ctrl_c || interrupted) return false;
+    const bool neg=e.is_symb_of_sommet(at_neg);
+    const gen &arg=neg?e._SYMBptr->feuille:e;
+    // A reciprocal's sign is unchanged and its acute angle is the
+    // complement: verify the denominator against tan((6-k)*pi/12).
+    const bool reciprocal=arg.is_symb_of_sommet(at_inv);
+    const gen &u=reciprocal?arg._SYMBptr->feuille:arg;
+    if (u.type==_INT_ || u.type==_ZINT ||
+        (u.type==_FRAC && is_integer(u._FRACptr->num) && is_integer(u._FRACptr->den)))
+      return false; // +/-1 and zero were already handled
+    if (taille(u,24)>=24 || has_num_coeff(u)) return false;
+    if (reciprocal) phase=6-phase;
+    const gen ref=phase==1?2-plus_sqrt3:phase==2?plus_sqrt3_3:
+      phase==3?gen(1):phase==4?plus_sqrt3:2+plus_sqrt3;
+    const gen d=((k<0)!=neg?-u:u)-ref;
+    if (d.type==_INT_) return !d.val;
+    if ((d.type!=_SYMB && d.type!=_FRAC) || taille(d,24)>=24) return false;
+    const gen residue=normal(d,contextptr);
+    return residue.type==_INT_ && !residue.val;
+  }
+#endif
+
   gen atan(const gen & e0,GIAC_CONTEXT){
     if (e0.type==_FLOAT_)
 #ifdef BCD
@@ -706,10 +746,17 @@ namespace giac {
       edh=horner(makevecteur(-3,55,-198,198,-55,3),tmp*tmp);
       if (absdouble(edh._DOUBLE_val)<1e-7){      
 	int res=int(std::floor(std::atan(absdouble(ed))*12/M_PI+.5));
-	int den=12;
-	int g=gcd(res,den);
-	res /=g; den /=g;
-	return (ed>0?res:-res)*(angle_radian(contextptr)?cst_pi/den:(angle_degree(contextptr)?gen(15*g):rdiv(50,3)*gen(g))); //grad   50/3*g grads
+#ifdef HP39
+        // A floating residual only proposes an angle; never turn proximity
+        // into an exact result, not even for a rational near tan(pi/12).
+        if (hpAtanTwelfths(e,ed>0?res:-res,contextptr))
+#endif
+        {
+          int den=12;
+          int g=gcd(res,den);
+          res /=g; den /=g;
+          return (ed>0?res:-res)*(angle_radian(contextptr)?cst_pi/den:(angle_degree(contextptr)?gen(15*g):rdiv(50,3)*gen(g))); //grad   50/3*g grads
+        }
       }
       edh=horner(makevecteur(1,-6,1),ed*ed);
       if (absdouble(edh._DOUBLE_val)<1e-7 &&
@@ -756,18 +803,26 @@ namespace giac {
     if (ve.size()==1){
       // atan((1+t)/(1-t))=atan((tan(pi/4)+t)/(1-tan(pi/4+t)))=atan(tan(pi/4+atan(t)))
       gen t=ve.front();
+#ifdef HP39
+      // For symbolic t this rewrite erases the pole at t=+1 or -1:
+      // substituting 1 into atan((1+t)/(1-t)) would give a finite angle.
+      // Keep the original quotient (and its domain). This also avoids
+      // two speculative rational normalizations on ordinary atan(x).
+      if (t.type==_IDNT || taille(t,24)>=24 || !lidnt(t).empty())
+        return symb_atan(e);
+#endif
       gen test=(1+t)/(1-t);
       test=ratnormal(e/test,contextptr);
       if (is_one(test))
-	return atan(symbolic(at_tan,cst_pi/4+atan(t,contextptr)),contextptr);
+	return atan(symbolic(at_tan,hpAtanQuarter(contextptr)+atan(t,contextptr)),contextptr);
       if (is_minus_one(test))
-	return -atan(symbolic(at_tan,cst_pi/4+atan(t,contextptr)),contextptr);
+	return -atan(symbolic(at_tan,hpAtanQuarter(contextptr)+atan(t,contextptr)),contextptr);
       test=(-1+t)/(1+t);
       test=ratnormal(e/test,contextptr);
       if (is_one(test))
-	return atan(symbolic(at_tan,-cst_pi/4+atan(t,contextptr)),contextptr);
+	return atan(symbolic(at_tan,-hpAtanQuarter(contextptr)+atan(t,contextptr)),contextptr);
       if (is_minus_one(test))
-	return -atan(symbolic(at_tan,-cst_pi/4+atan(t,contextptr)),contextptr);
+	return -atan(symbolic(at_tan,-hpAtanQuarter(contextptr)+atan(t,contextptr)),contextptr);
     }
     return symb_atan(e);
   }
@@ -970,6 +1025,9 @@ namespace giac {
 
   // static symbolic symb_sqrt(const gen & e){  return symbolic(at_sqrt,e);  }
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+  void hp39SplitWord(unsigned n,unsigned &simple,unsigned &whole);
+#endif
   void zint2simpldoublpos(const gen & e,gen & simpl,gen & doubl,bool & pos,int d,GIAC_CONTEXT){
     simpl=1;
     doubl=1;
@@ -979,9 +1037,23 @@ namespace giac {
       return;
     }
     if (is_zero(e)){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+      pos=true; // callers inspect this value even for zero
+#endif
       simpl=e;
       return;
     }
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+    if (d==2 && e.type==_INT_ && !e.subtype && e.val){
+      const unsigned bits=unsigned(e.val);
+      unsigned simple,whole;
+      pos=e.val>0;
+      hp39SplitWord(pos ? bits : 0u-bits,simple,whole);
+      simpl=int(simple);
+      doubl=int(whole);
+      return;
+    }
+#endif
     gen e_copy;
     pos=ck_is_positive(e,context0); // ok
     if (!pos)
@@ -1209,6 +1281,10 @@ namespace giac {
     return oldres;
   }
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+  int hp39IntegerRoot(const gen &,gen *,bool);
+#endif
+
   gen sqrt(const gen & e,GIAC_CONTEXT){
     // if (abs_calc_mode(contextptr)==38 && do_lnabs(contextptr) &&!complex_mode(contextptr) && (e.type<=_POLY || e.type==_FLOAT_) && !is_positive(e,contextptr)) return gensizeerr(contextptr);
     if (!escape_real(contextptr) && !complex_mode(contextptr) && (e.type<=_POLY || e.type==_FLOAT_) && !is_positive(e,contextptr)) return gensizeerr(contextptr);
@@ -1300,8 +1376,13 @@ namespace giac {
     }
     if ( (is_zero(e) && !e.is_symb_of_sommet(at_unit)) || is_undef(e) || (e==plus_inf) || (e==unsigned_inf))
       return e;
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+    // Use the root and its remainder from the same pass.
+    if (hp39IntegerRoot(e,&a,true)) return a;
+#else
     if (is_perfect_square(e))
       return isqrt(e);
+#endif
     if (e.type==_INT_ || e.type==_ZINT){ 
       // factorization 
       if (e.type==_INT_ && e.val>0){
@@ -2115,6 +2196,10 @@ namespace giac {
     return -cst_i*ln(cst_i*x+sqrt(1-x*x,contextptr),contextptr);
     // return cst_i*ln(sqrt(x*x-1,contextptr)+x,contextptr)+cst_pi_over_2;
   }
+#if defined(HP39) && !defined(GIAC_GENERIC_CONSTANTS) && !defined(VISUALC)
+  static const gen &hp_normal_sin_pi_12();
+  static const gen &hp_normal_cos_pi_12();
+#endif
   gen * normal_sin_pi_12_ptr_(){
     static gen * ans=0;
     if (!ans) ans=new gen(normal(sin_pi_12,context0));
@@ -2142,7 +2227,10 @@ namespace giac {
       return asin(get_double(e0._FLOAT_val),contextptr);
 #endif
     }
-#ifndef VISUALC
+#if defined(HP39) && !defined(GIAC_GENERIC_CONSTANTS) && !defined(VISUALC)
+    const gen *normal_sin_pi_12_ptr=&hp_normal_sin_pi_12();
+    const gen *normal_cos_pi_12_ptr=&hp_normal_cos_pi_12();
+#elif !defined(VISUALC)
     gen * normal_sin_pi_12_ptr=normal_sin_pi_12_ptr_();
     gen * normal_cos_pi_12_ptr=normal_cos_pi_12_ptr_();
 #endif
@@ -3360,6 +3448,32 @@ namespace giac {
   gen sto(const gen & a,const gen & b,const context * contextptr){
     return sto(a,b,false,contextptr);
   }
+  // A small element can make a large complete answer. Copy-on-write
+  // assembles the exact new vector before sto. In-place cannot use a copy
+  // (array aliases are observable); forecast a single cell, counting shared
+  // rows by address. For a mutable range use an upper bound before resizing.
+  static unsigned hp39SeriesEditSize(const gen &g,const gen *cell,unsigned cost,
+                                     unsigned depth=12){
+    if (&g==cell) return cost;
+    if (g.type!=_VECT) return taille(g,256);
+    if (!depth) return 257;
+    unsigned total=0;
+    const vecteur &v=*g._VECTptr;
+    for (const_iterateur i=v.begin();i!=v.end();++i){
+      const unsigned part=hp39SeriesEditSize(*i,cell,cost,depth-1);
+      if (part>256-total) return 257;
+      total+=part;
+    }
+    return total;
+  }
+  static bool hp39SeriesSpan(const gen &old,const gen &rhs,unsigned rows,
+                             unsigned cols,GIAC_CONTEXT){
+    const unsigned used=taille(old,256), add=taille(rhs,256);
+    // Count all possibly shared destinations, including zero-filled gaps.
+    const unsigned bound=(used>256 || add>256 || rows>256 || cols>256)
+      ? 257 : used+rows*cols*(add+1);
+    return HpFactorialScope::rejectSeriesSize(bound,contextptr);
+  }
   // in_place==true to store in vector/matrices without making a new copy
   gen sto(const gen & a,const gen & b,bool in_place,const context * contextptr_){
     if (a.type==_STRNG && is_undef(a))
@@ -3596,6 +3710,9 @@ namespace giac {
 	  }
 	  else
 	    (*symtabptr)[name]=aa;
+#ifdef HP39
+          HpFactorialScope::stored(contextptr->globalcontextptr?contextptr->globalcontextptr:contextptr);
+#endif
 	}
 #ifdef HAVE_SIGNAL_H_OLD
 	if (!child_id && signal_store)
@@ -3865,6 +3982,11 @@ namespace giac {
 	  return sto(m,destination,in_place,contextptr);
 	}
       } // valeur.type==_MAP
+      const auto commitVector=[&](const gen &next)->gen {
+        if (HpFactorialScope::rejectSeriesTree(next,contextptr)) return undef;
+        return sto(next,destination,in_place,contextptr);
+      };
+      const bool checkEdit=in_place && HpFactorialScope::activeSeries(contextptr);
       vecteur * vptr=0;
       vecteur v;
       if (in_place)
@@ -3885,6 +4007,7 @@ namespace giac {
 	  return gendimerr();
 	if (a.type==_VECT && a._VECTptr->size()!=fin.val-deb.val+1)
 	  return gendimerr(contextptr);
+        if (checkEdit && hp39SeriesSpan(valeur,a,unsigned(fin.val)+1u,1,contextptr)) return undef;
 	int is=int(in_place?vptr->size():v.size());
 	for (;is<=fin.val;++is){
 	  vptr->push_back(zero);
@@ -3899,7 +4022,7 @@ namespace giac {
 	}
 	if (in_place)
 	  return valeur; // string2gen("Done",false);
-	return sto(gen(v,valeur.subtype),destination,in_place,contextptr);
+	return commitVector(gen(v,valeur.subtype));
       }
       if (indice.type!=_VECT){
 	if (indice.type==_INT_ && indice.val<0)
@@ -3907,6 +4030,13 @@ namespace giac {
 	if (indice.type!=_INT_ || indice.val<0 || indice.val>=LIST_SIZE_LIMIT)
 	  return gentypeerr(gettext("Bad index (in sto) ")+indice.print(contextptr));
 	// check size
+        if (checkEdit){
+          const unsigned j=unsigned(indice.val), n=unsigned(vptr->size());
+          const unsigned cost=taille(a,256);
+          const unsigned size=j<n ? hp39SeriesEditSize(valeur,&(*vptr)[j],cost) :
+            taille(valeur,256)+(j-n)+cost;
+          if (HpFactorialScope::rejectSeriesSize(size,contextptr)) return undef;
+        }
 	int is=int(vptr->size());
 	for (;is<=indice.val;++is){
 	  vptr->push_back(zero);
@@ -3915,7 +4045,7 @@ namespace giac {
 	(*vptr)[indice.val]=a;
 	if (in_place)
 	  return valeur; // string2gen("Done",false);
-	return sto(gen(v,valeur.subtype),destination,in_place,contextptr);
+	return commitVector(gen(v,valeur.subtype));
       }
       // here indice is of type _VECT, we store inside a matrix
       vecteur empile;
@@ -3939,6 +4069,8 @@ namespace giac {
 	  gen add=zero*vptr->front();
 	  int is=int(vptr->size());
 	  int cols=int(vptr->front()._VECTptr->size());
+          if (checkEdit && hp39SeriesSpan(valeur,a,std::max(is,fin.val+1),cols,contextptr))
+            return undef;
 	  for (;is<=fin.val;++is){
 	    vptr->push_back(add);
 	  }
@@ -3970,7 +4102,7 @@ namespace giac {
 	      }
 	      if (in_place)
 		return valeur; // string2gen("Done",false);
-	      return sto(gen(v,valeur.subtype),destination,in_place,contextptr);
+	      return commitVector(gen(v,valeur.subtype));
 	    }
 	    if (fin2.val-deb2.val!=fin.val-deb.val)
 	      return gendimerr(contextptr);	      
@@ -3999,7 +4131,7 @@ namespace giac {
 	  }
 	  if (in_place)
 	    return valeur; // string2gen("Done",false);
-	  return sto(gen(v,valeur.subtype),destination,in_place,contextptr);
+	  return commitVector(gen(v,valeur.subtype));
 	} // end first value interval
 	if (it->type==_INT_ && it->val<0) it->val += vptr->size();
 	if (it->type!=_INT_ || it->val<0)
@@ -4009,6 +4141,9 @@ namespace giac {
 	if ( (i2.is_symb_of_sommet(*at_interval) || i2deuxpoints) && i2._SYMBptr->feuille.type==_VECT && i2._SYMBptr->feuille._VECTptr->size()==2){
 	  if (!ckmatrix(*vptr))
 	    return gendimerr(contextptr);
+          if (unsigned(i1)>=vptr->size()) return gendimerr(contextptr);
+          if (checkEdit && hp39SeriesSpan(valeur,a,vptr->size(),(*vptr)[i1]._VECTptr->size(),contextptr))
+            return undef;
 	  if (!in_place)
 	    (*vptr)[i1]=*(*vptr)[i1]._VECTptr;
 	  gen deb2=i2._SYMBptr->feuille._VECTptr->front();
@@ -4029,7 +4164,7 @@ namespace giac {
 	  }
 	  if (in_place)
 	    return valeur; // string2gen("Done",false);
-	  return sto(gen(v,valeur.subtype),destination,in_place,contextptr);	  
+	  return commitVector(gen(v,valeur.subtype));
 	}
       } // end itend-it==2
       for (;;){
@@ -4062,6 +4197,9 @@ namespace giac {
       }
       --itend;
       if (in_place){
+        if (checkEdit && HpFactorialScope::rejectSeriesSize(
+              hp39SeriesEditSize(valeur,&(*vptr)[itend->val],taille(a,256)),contextptr))
+          return undef;
 	(*vptr)[itend->val]=a;
 	return valeur; // string2gen("Done",false);
       }
@@ -4077,7 +4215,7 @@ namespace giac {
 	oldv[itend->val]=v;
 	v=oldv;
       }
-      return sto(v,destination,in_place,contextptr);
+      return commitVector(v);
     }
     if (b.type==_FUNC){
       if (b==at_of || b==at_index){ // shortcut for python_compat(0 or 1): of:=1 or 0
@@ -4138,12 +4276,30 @@ namespace giac {
   define_unary_function_ptr5( at_sto ,alias_at_sto,&__sto,0,true); 
   // NB argument quoting for sto is done in eval in symbolic.cc
 
+  // A successful array_sto can edit a referenced element without going
+  // through a table insertion. Never infer such a write from the spelling.
+  static gen updated_element(const gen & value,const gen & var,GIAC_CONTEXT){
+#ifdef HP39
+    if (HpFactorialScope::tracks(contextptr)){
+      if (is_undef(value) || ctrl_c || interrupted) return value;
+      if (HpFactorialScope::rejectSeriesTree(value,contextptr)) return undef;
+      gen result=sto(value,var,true,contextptr);
+      if (!is_undef(result)) HpFactorialScope::changedShared(contextptr);
+      return result;
+    }
+#endif
+    return sto(value,var,true,contextptr);
+  }
+
   gen _array_sto(const gen & a,const context * contextptr){
     if ( a.type==_STRNG && a.subtype==-1) return  a;
     if (a.type!=_VECT ||a._VECTptr->size()!=2)
       return gentypeerr(contextptr);
+    const unsigned before=HpFactorialScope::refusals();
     gen value=a._VECTptr->front().eval(eval_level(contextptr),contextptr);
-    return sto(value,a._VECTptr->back(),true,contextptr);
+    if (before!=HpFactorialScope::refusals())
+      return undef;
+    return updated_element(value,a._VECTptr->back(),contextptr);
   }
   static const char _array_sto_s []="array_sto";
   static define_unary_function_eval_quoted (__array_sto,&_array_sto,_array_sto_s);
@@ -4196,67 +4352,65 @@ namespace giac {
     return printasincdec(feuille,'/',true,contextptr);
   }
 
-  static gen in_increment3(const gen & prev,const gen & val,const gen & var,int mult,GIAC_CONTEXT){
+  // Compute once before changing a destination. The same operators are
+  // used for a direct binding, a cell, or a fallback lvalue.
+  static gen increment_value(const gen & prev,const gen & val,int mult,GIAC_CONTEXT){
     if (mult==0)
-      return sto(prev+val,var,true,contextptr);
+      return prev+val;
     if (mult==1)
-      return sto(prev*val,var,true,contextptr);
+      return prev*val;
     if (mult==2)
-      return sto(_iquo(makesequence(prev,val),contextptr),var,true,contextptr);
+      return _iquo(makesequence(prev,val),contextptr);
     if (mult==3)
-      return sto(_irem(makesequence(prev,val),contextptr),var,true,contextptr);
+      return _irem(makesequence(prev,val),contextptr);
     if (mult==4)
-      return sto(_bitand(makesequence(prev,val),contextptr),var,true,contextptr);
+      return _bitand(makesequence(prev,val),contextptr);
     if (mult==5)
-      return sto(_bitor(makesequence(prev,val),contextptr),var,true,contextptr);
+      return _bitor(makesequence(prev,val),contextptr);
     if (mult==6){
       if (python_compat(contextptr))
-	return sto(_bitxor(makesequence(prev,val),contextptr),var,true,contextptr);
-      return sto(_pow(makesequence(prev,val),contextptr),var,true,contextptr);
+	return _bitxor(makesequence(prev,val),contextptr);
+      return _pow(makesequence(prev,val),contextptr);
     }
     if (mult==7)
-      return sto(_shift(makesequence(prev,val),contextptr),var,true,contextptr);
+      return _shift(makesequence(prev,val),contextptr);
     if (mult==8)
-      return sto(_rotate(makesequence(prev,val),contextptr),var,true,contextptr);
+      return _rotate(makesequence(prev,val),contextptr);
     if (mult==9)
-      return sto(_pow(makesequence(prev,val),contextptr),var,true,contextptr);
+      return _pow(makesequence(prev,val),contextptr);
     return gensizeerr(gettext("Increment"));
   }
 
+  static gen in_increment3(const gen & prev,const gen & val,const gen & var,int mult,GIAC_CONTEXT){
+    const unsigned before=HpFactorialScope::refusals();
+    gen next=increment_value(prev,val,mult,contextptr);
+    if (HpFactorialScope::refusals()!=before) return undef;
+    return updated_element(next,var,contextptr);
+  }
+
   static gen in_increment2(gen & prev,const gen & val,int mult,GIAC_CONTEXT){
-    if (mult==0)
-      return prev=prev+val;
-    if (mult==1)
-      return prev=prev*val;
-    if (mult==2)
-      return prev=_iquo(makesequence(prev,val),contextptr);
-    if (mult==3)
-      return prev=_irem(makesequence(prev,val),contextptr);
-    if (mult==4)
-      return prev=_bitand(makesequence(prev,val),contextptr);
-    if (mult==5)
-      return prev=_bitor(makesequence(prev,val),contextptr);
-    if (mult==6){
-      if (python_compat(contextptr))
-	return prev=_bitxor(makesequence(prev,val),contextptr);
-      return prev=_pow(makesequence(prev,val),contextptr);
-    }
-    if (mult==7)
-      return prev=_shift(makesequence(prev,val),contextptr);
-    if (mult==8)
-      return prev=_rotate(makesequence(prev,val),contextptr);
-    if (mult==9)
-      return prev=_pow(makesequence(prev,val),contextptr);
-    return gensizeerr(gettext("Increment"));
+    return prev=increment_value(prev,val,mult,contextptr);
   }
 
   // mult==0 for +/-, mult=1 for * and /, mult==2 for iquo (negatif=false), mult==3 for irem (negatif=false), mult==4 for &=, 5 for |=, 6 for ^=, 7 for !=
   static gen increment(const gen & var,const gen & val_orig,bool negatif,int mult,GIAC_CONTEXT){
+#ifdef HP39
+    const unsigned before=HpFactorialScope::refusals();
+#endif
     gen val=val_orig.eval(1,contextptr);
+#ifdef HP39
+    // A failed bounded RHS must not replace the destination with undef or
+    // the diagnostic object. This also covers compound writes in a vector.
+    if (HpFactorialScope::refusals()!=before) return undef;
+    if (HpFactorialScope::tracks(contextptr) && is_undef(val)) return val;
+#endif
     if (negatif)
       val=mult==1?inv(val,contextptr):-val;
     if (var.type!=_IDNT){
       gen prev=eval(var,1,contextptr);
+#ifdef HP39
+      if (HpFactorialScope::refusals()!=before) return undef;
+#endif
       return in_increment3(prev,val,var,mult,contextptr);
     }
     if (contextptr){
@@ -4267,17 +4421,31 @@ namespace giac {
 	itend=cptr->tabptr->end();
 	if (it!=itend)
 	  break;
-	if (!cptr->previous){
-	  it=cptr->globalcontextptr->tabptr->find(var._IDNTptr->id_name);
-	  if (it!=itend)
-	    break;
-	}
+        if (!cptr->previous && cptr->globalcontextptr && cptr!=cptr->globalcontextptr){
+          const context *global=cptr->globalcontextptr;
+          it=global->tabptr->find(var._IDNTptr->id_name);
+          if (it!=global->tabptr->end()){
+            cptr=global;
+            break;
+          }
+        }
 	cptr=cptr->previous;
       }
       if (!cptr){
 	gen prev=eval(var,1,contextptr);
 	return in_increment3(prev,val,var,mult,contextptr);
       }
+#ifdef HP39
+      if (HpFactorialScope::tracks(contextptr)){
+        gen next=increment_value(it->second,val,mult,contextptr);
+        if (HpFactorialScope::refusals()!=before) return undef;
+        if (is_undef(next) || ctrl_c || interrupted) return next;
+        if (HpFactorialScope::rejectSeriesTree(next,contextptr)) return undef;
+        it->second=next;
+        HpFactorialScope::stored(cptr);
+        return next;
+      }
+#endif
       return in_increment2(it->second,val,mult,contextptr);
     }
     if (!var._IDNTptr->localvalue)
@@ -7283,10 +7451,53 @@ namespace giac {
     return Psi(args+1,0)*_factorial(args,contextptr);
   }
   define_partial_derivative_onearg_genop( D_at_factorial," D_at_factorial",&d_factorial);
+#ifdef HP39
+  HpFactorialScope *HpFactorialScope::active_=nullptr;
+  HpFactorialScope::HpFactorialScope(const context *owner):
+    owner_(owner),previous_(active_),issue_(None),stored_(false),seriesUsed_(false),refusals_(0) { active_=this; }
+  HpFactorialScope::~HpFactorialScope() { active_=previous_; }
+  bool HpFactorialScope::tracks(const context *ctx) {
+    return active_ && ctx && (ctx==active_->owner_ || ctx->globalcontextptr==active_->owner_);
+  }
+  bool HpFactorialScope::rejectSeriesTree(const gen &rhs,const context *ctx){
+    return activeSeries(ctx) && rejectSeriesSize(taille(rhs,256),ctx);
+  }
+  bool HpFactorialScope::rejectSeriesSize(unsigned cost,const context *ctx){
+    if (cost<=256 || !activeSeries(ctx)) return false;
+    ++active_->refusals_;
+    if (!active_->exceeded()) active_->issue_=SeriesTree;
+    return true;
+  }
+  void HpFactorialScope::stored(const context *destination) {
+    if (active_ && destination && active_->owner_ &&
+        destination->tabptr==active_->owner_->tabptr)
+      active_->stored_=true;
+  }
+  void HpFactorialScope::note(const context *ctx,bool combination) {
+    if (active_ && (!ctx || active_->owner_==ctx ||
+                    active_->owner_==ctx->globalcontextptr)){
+      ++active_->refusals_;
+      if (!active_->exceeded())
+        active_->issue_=combination ? Combination : Factorial;
+    }
+  }
+#endif
+
   gen _factorial(const gen & args,GIAC_CONTEXT){
     if ( args.type==_STRNG && args.subtype==-1) return  args;
     if (args.type==_VECT)
       return apply(args,_factorial,contextptr);
+#ifdef HP39
+    // A finite exact positive integer remains finite above the arithmetic
+    // budget. Do not turn it into plus_inf, nor enter the gamma path for
+    // a large exact integer. Preserve nonintegers and genuine infinities.
+    if (FACTORIAL_SIZE_LIMIT>=0 &&
+        ((args.type==_INT_ && !args.subtype && args.val>FACTORIAL_SIZE_LIMIT) ||
+         (args.type==_ZINT && mpz_cmp_ui(*args._ZINTptr,unsigned(FACTORIAL_SIZE_LIMIT))>0))) {
+      HpFactorialScope::note(contextptr);
+      return gensizeerr(gettext("factorial size limit"));
+    }
+#endif
     gen tmp=evalf_double(args,1,contextptr);
     if (tmp.type>=_IDNT)
       return symbolic(at_factorial,args);
@@ -7311,9 +7522,98 @@ namespace giac {
     else
       return g;
   }
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  static bool hp39_comb_operand(const gen &x){
+    return x.type==_INT_ || x.type==_ZINT;
+  }
+
+  // A Giac _ZINT is not necessarily very large (e.g. -2147483648).
+  // Keep exact integer inputs away from Gamma. For a wide upper term
+  // use a rising product with exact division at each step. No n! or k!.
+  static gen hp39_comb_wide(const gen &a,const gen &b,bool negative,GIAC_CONTEXT){
+    if (is_zero(b) || is_minus_one(a) || (!negative && a==b))
+      return 1;
+    if (!negative && is_strictly_greater(b,a,contextptr))
+      return zero;
+    const unsigned limit=hp39CombinationBits(FACTORIAL_SIZE_LIMIT);
+    // For nontrivial C(n,k), n>=2, the answer is at least n.
+    if ((a.type==_ZINT && unsigned(mp_count_bits(a._ZINTptr))>limit) ||
+        (b.type==_ZINT && unsigned(mp_count_bits(b._ZINTptr))>limit))
+      return undef;
+    const gen other=negative ? -a-1 : a-b;
+    if (!hp39_comb_operand(other))
+      return undef;
+    const bool reverse=is_strictly_greater(b,other,contextptr);
+    const gen &small=reverse ? other : b,&large=reverse ? b : other;
+    if (small.type!=_INT_ || small.val<0 || small.val>=850)
+      return undef;
+    const unsigned k=unsigned(small.val);
+    if (!k)
+      return 1;
+    if (large.type==_INT_)
+      return comb((unsigned long)large.val+k,(unsigned long)k);
+    mp_int *top=large._ZINTptr;
+    const unsigned width=unsigned(mp_count_bits(top));
+    if (width<=32 && mp_get_int(top)<=UINT_MAX-k)
+      return comb(mp_get_int(top)+k,(unsigned long)k);
+    // large>=2^31, k<1024. Bound the result below by (large/k)^k.
+    if (width<32 || (width-11)*k>=limit)
+      return undef;
+    ref_mpz_t *e=new(std::nothrow) ref_mpz_t;
+    mp_int h;
+    if (!e || !e->z.dp || mp_init(&h)!=MP_OKAY){
+      delete e;
+      return undef;
+    }
+    mp_set(&e->z,1);
+    bool ok=mp_copy(top,&h)==MP_OKAY;
+    for (unsigned j=1;ok && j<=k;++j){
+      mp_digit rem=0;
+      ok=!ctrl_c && !interrupted && mp_add_d(&h,1,&h)==MP_OKAY &&
+        mp_mul(&e->z,&h,&e->z)==MP_OKAY &&
+        mp_div_d(&e->z,j,&e->z,&rem)==MP_OKAY && !rem &&
+        unsigned(mp_count_bits(&e->z))<=limit;
+    }
+    mp_clear(&h);
+    if (ok)
+      return e;
+    delete e;
+    return undef;
+  }
+
+  // Share the same signed policy for comb and two-argument binomial.
+  static gen hp39_comb_integer(const gen &a,const gen &b,GIAC_CONTEXT){
+    const bool neg=a.type==_INT_ ? a.val<0 : a._ZINTptr->sign==MP_NEG;
+    if (b.type==_INT_ ? b.val<0 : b._ZINTptr->sign==MP_NEG)
+      return neg ? gensizeerr(contextptr) : zero;
+    gen result;
+    if (a.type==_INT_ && b.type==_INT_){
+      // C(-m,k) = (-1)^k C(m+k-1,k); even INT_MIN need not be negated.
+      const unsigned n=neg ? unsigned(-(a.val+1))+unsigned(b.val) : unsigned(a.val);
+      result=comb((unsigned long)n,(unsigned long)b.val);
+    } else {
+      result=hp39_comb_wide(a,b,neg,contextptr);
+    }
+    if (is_undef(result)){
+      HpFactorialScope::note(contextptr,true);
+      return result;
+    }
+    return neg && (b.type==_INT_ ? b.val&1 : mp_isodd(b._ZINTptr)) ? -result : result;
+  }
+#endif
+
   gen comb(const gen & a_orig,const gen &b_orig,GIAC_CONTEXT){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (hp39_comb_operand(a_orig) && hp39_comb_operand(b_orig))
+      return hp39_comb_integer(a_orig,b_orig,contextptr);
+#endif
     gen a=double_is_int(a_orig,contextptr);
     gen b=double_is_int(b_orig,contextptr);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (hp39_comb_operand(a) && hp39_comb_operand(b))
+      return hp39_comb_integer(a,b,contextptr);
+    return Gamma(a+1,contextptr)/Gamma(b+1,contextptr)/Gamma(a-b+1,contextptr);
+#else
     if (a.type!=_INT_ || b.type!=_INT_)
       return Gamma(a+1,contextptr)/Gamma(b+1,contextptr)/Gamma(a-b+1,contextptr);
     if (a.val<0 || b.val<0){
@@ -7321,6 +7621,7 @@ namespace giac {
       //return gensizeerr(contextptr);
     }
     return comb((unsigned long int) a.val,(unsigned long int) b.val);
+#endif
   }
   gen _comb(const gen & args,GIAC_CONTEXT){
     if ( args.type==_STRNG && args.subtype==-1) return  args;
@@ -7329,6 +7630,9 @@ namespace giac {
     if ( (args.type!=_VECT) || (args._VECTptr->size()!=2))
       return gentypeerr(contextptr);
     vecteur & v=*args._VECTptr;
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    return comb(v.front(),v.back(),contextptr);
+#else
     if (v.front().type!=_INT_ || v.back().type!=_INT_)
       return comb(v.front(),v.back(),contextptr); 
     if (v.front().val<0){
@@ -7345,6 +7649,7 @@ namespace giac {
     if (v.front().val<v.back().val)
       return zero;
     return comb((unsigned long int) v.front().val,(unsigned long int) v.back().val);
+#endif
   }
   static const char _comb_s []="comb";
   static define_unary_function_eval (__comb,&_comb,_comb_s);
@@ -7980,6 +8285,45 @@ namespace giac {
     return Psi(args,0)*Gamma(args,contextptr);
   }
   define_partial_derivative_onearg_genop( D_at_Gamma," D_at_Gamma",&d_Gamma);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  // Reduce the phase before multiplying by pi. A literal -1.0 is a
+  // pole, not a large finite ordinate obtained from a rounded sin(-pi).
+  // Work in log magnitude so Gamma(1-x) need not fit for negative x.
+  static gen hpRealGamma(double x,GIAC_CONTEXT){
+    if (x==1. || x==2.) return gen(1.);
+    if (x>=.5) return hpSpecialNumber(std::exp(lngamma(x)),contextptr);
+    const double s=hpSinPi(x);
+    if (s==0.) return unsigned_inf;
+    const double h=std::exp(1.14472988584940017414-std::log(std::fabs(s))-lngamma(1.-x));
+    return hpSpecialNumber(s<0?-h:h,contextptr);
+  }
+  // Gamma(1/2 +/- m). A single exact odd product and a power of two,
+  // without growing two copied gen temporaries at each recurrence step.
+  static gen hpHalfGamma(int n,GIAC_CONTEXT){
+    const bool negative=n<0;
+    const unsigned m=negative ? unsigned(-(n+1))/2+1 : unsigned(n)/2;
+    const unsigned limit=hp39CombinationBits(FACTORIAL_SIZE_LIMIT);
+    if (m>=limit || ctrl_c || interrupted) return hpSpecialLimit(contextptr);
+    ref_mpz_t *v=new(std::nothrow)ref_mpz_t;
+    if (!v || !v->z.dp){
+      delete v;
+      return hpSpecialLimit(contextptr);
+    }
+    mp_set(&v->z,1);
+    for (unsigned k=1;k<=m;++k){
+      if (ctrl_c || interrupted || mp_mul_d(&v->z,2*k-1,&v->z)!=MP_OKAY ||
+          unsigned(mp_count_bits(&v->z))>limit){
+        delete v;
+        return hpSpecialLimit(contextptr);
+      }
+    }
+    const gen prod(v),scale=pow(gen(2),int(m),contextptr);
+    if (!hpSpecialFit(scale)) return hpSpecialLimit(contextptr);
+    const gen coeff=negative ? rdiv(m&1 ? -scale : scale,prod,contextptr)
+                             : rdiv(prod,scale,contextptr);
+    return coeff*sqrt(cst_pi,contextptr);
+  }
+#endif
   gen Gamma(const gen & x,GIAC_CONTEXT){
     if (x.type==_VECT && x.subtype==_SEQ__VECT && x._VECTptr->size()>=2){
       gen s=x._VECTptr->front(),z=(*x._VECTptr)[1];
@@ -8007,6 +8351,14 @@ namespace giac {
       return fgamma(x._FLOAT_val);
 #endif
     // return Gamma(get_double(x._FLOAT_val),contextptr);
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (x.type==_DOUBLE_ && std::isfinite(x._DOUBLE_val))
+      return hpRealGamma(x._DOUBLE_val,contextptr);
+    if (FACTORIAL_SIZE_LIMIT>=0 &&
+        ((x.type==_INT_ && !x.subtype && x.val>0 && x.val-1>FACTORIAL_SIZE_LIMIT) ||
+         (x.type==_ZINT && mpz_cmp_ui(*x._ZINTptr,unsigned(FACTORIAL_SIZE_LIMIT)+1u)>0)))
+      return hpSpecialLimit(contextptr);
+#endif
     if (x.type==_INT_){
       if (x.val<=0)
 	return unsigned_inf;
@@ -8016,6 +8368,9 @@ namespace giac {
       if (x._FRACptr->den==2){
 	int n=x._FRACptr->num.val;
 	// compute Gamma(n/2)
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+        if ((n&1) && (n>15 || n<-15)) return hpHalfGamma(n,contextptr);
+#endif
 	gen factnum=1,factden=1;
 	for (;n>1;n-=2){
 	  factnum=(n-2)*factnum;
@@ -8030,16 +8385,15 @@ namespace giac {
       // additions by L.Marohnić: reduction for x=p/q in (-1,1) to Gamma(min(abs(p),abs(q-p))/q)
       if (x._FRACptr->num.type==_INT_ && !is_zero(x._FRACptr->num) &&
           is_strictly_greater(x._FRACptr->den,_abs(x._FRACptr->num,contextptr),contextptr)) {
-        int p=x._FRACptr->num.val,q=x._FRACptr->den.val;
         if (!is_positive(x._FRACptr->num,contextptr))
           return ratnormal(_inv(x,contextptr)*Gamma(1+x,contextptr),contextptr);
         if (is_strictly_greater(2*x._FRACptr->num,x._FRACptr->den,contextptr))
-          return ratnormal(cst_pi/(Gamma(1-x,contextptr)*sin(cst_pi*x,contextptr)),contextptr);
+          return ratnormal(cst_pi/(Gamma(1-x,contextptr)*sin(hpSpecialHalfTurn(contextptr)*x,contextptr)),contextptr);
         return symbolic(at_Gamma,x);
       }
       // handle negative fractions
       if (x._FRACptr->num.type==_INT_ && !is_positive(x,contextptr))
-        return ratnormal(-cst_pi/(Gamma(-x,contextptr)*x*sin(cst_pi*x,contextptr)),contextptr);
+        return ratnormal(-cst_pi/(Gamma(-x,contextptr)*x*sin(hpSpecialHalfTurn(contextptr)*x,contextptr)),contextptr);
       // end additions by L.Marohnić
       // normalize Gamma(n/d) to fractional part ?
       gen xd=evalf_double(x,1,contextptr),X=x;
@@ -8465,14 +8819,92 @@ namespace giac {
   }
   define_partial_derivative_onearg_genop( D_at_Psi," D_at_Psi",&d_Psi);
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  gen hp39SeriesLimit(GIAC_CONTEXT){
+    if (ctrl_c || interrupted) return undef;
+    HpFactorialScope::noteSeries(contextptr);
+    // Do not allocate a diagnostic on the same low-memory Calc path.
+    if (HpFactorialScope::refusals()) return undef;
+    return gensizeerr(gettext("series resource limit"));
+  }
+  // step * sum_{j=0..count-1} 1/(first+j*step), gcd(first,step)=1.
+  // The denominator is generated reduced; since every divisor is
+  // coprime to step, scaling the numerator needs no second large GCD.
+  struct HpSeriesStop {
+    bool operator()()const{return ctrl_c || interrupted;}
+  };
+  gen hp39ScaledHarmonic(unsigned first,unsigned step,unsigned count,GIAC_CONTEXT,bool square,bool negative){
+    if (!count) return 0;
+    if (!first || first>hp39series::lastLimit || !step || step>12 || (square && step!=1) ||
+        count>1u+(hp39series::lastLimit-first)/step || ctrl_c || interrupted)
+      return hp39SeriesLimit(contextptr);
+    HpFactorialScope::usedSeries(contextptr);
+    const unsigned cap=hp39series::space(count,first+step*(count-1),square);
+    ref_mpz_t *n=new(std::nothrow)ref_mpz_t;
+    ref_mpz_t *d=new(std::nothrow)ref_mpz_t;
+    if (n && d && n->z.dp && d->z.dp &&
+        mp_grow(&n->z,int(cap))==MP_OKAY && mp_grow(&d->z,int(cap))==MP_OKAY){
+      const unsigned words=hp39series::sum(first,step,count,n->z.dp,d->z.dp,cap,HpSeriesStop(),square);
+      if (words>0){
+        n->z.used=d->z.used=int(words);
+        mp_clamp(&n->z);mp_clamp(&d->z);
+        if (n->z.used && d->z.used && !ctrl_c && !interrupted &&
+            (step==1 || mp_mul_d(&n->z,step,&n->z)==MP_OKAY)){
+          if (negative) n->z.sign=MP_NEG;
+          const gen num(n),den(d);
+          if (is_undef(num) || is_undef(den)) return hp39SeriesLimit(contextptr);
+          if (is_one(den)) return num;
+#ifndef SMARTPTR64
+          // Same owning representation as gen(const fraction &), but
+          // the certified nonzero integer pair needs no normalization
+          // and the last allocation must also be allowed to fail.
+          ref_fraction *f=new(std::nothrow)ref_fraction(fraction(num,den));
+          if (!f) return hp39SeriesLimit(contextptr);
+          gen value(0);
+          value.__FRACptr=f;value.type=_FRAC;value.subtype=0;
+          return value;
+#else
+          return fraction(num,den);
+#endif
+        }
+      }
+    }
+    delete n;delete d;
+    return hp39SeriesLimit(contextptr);
+  }
+#endif
   gen Psi(const gen & x,GIAC_CONTEXT){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    // Unambiguous real input: reflect relative to the nearest integer.
+    // A floating nonpositive integer is a pole, not a huge finite number
+    // produced by first rounding x*pi. This phase is independent of DEG.
+    if (x.type==_DOUBLE_ && std::isfinite(x._DOUBLE_val)){
+      const double z=x._DOUBLE_val;
+      if (z==0.) return unsigned_inf;
+      if (std::fabs(z)<5.5626846462680035e-309)
+        return hpSpecialRange(contextptr); // magnitude of 1/z overflows
+      if (z<0.){
+        const double r=z-std::round(z);
+        if (r==0.) return unsigned_inf;
+        const gen a=Psi(gen(1.-z),contextptr);
+        if (ctrl_c || interrupted) return undef;
+        if (std::fabs(r)==.5) return a;
+        const double cot=M_PI/std::tan(M_PI*r);
+        if (a.type==_DOUBLE_){
+          const double y=a._DOUBLE_val-cot;
+          return std::isfinite(y)?gen(y):hpSpecialRange(contextptr);
+        }
+        return a-gen(cot);
+      }
+    }
+#endif
     if (x.type==_FLOAT_)
       return Psi(get_double(x._FLOAT_val),contextptr);
     if (is_positive(-x,contextptr)){
       if (is_integer(x))
 	return unsigned_inf;
       if (!is_positive(x,contextptr)) // check added for HP for Σ(1/x,x,a,b)
-	return Psi(ratnormal(1-x,contextptr),contextptr)-cst_pi/tan(cst_pi*x,contextptr);
+	return Psi(ratnormal(1-x,contextptr),contextptr)-cst_pi/tan(hpSpecialHalfTurn(contextptr)*x,contextptr);
     }
     if (x==plus_inf)
       return x;
@@ -8482,6 +8914,9 @@ namespace giac {
       return undef;
     if ( (x.type==_INT_) && (x.val<10000) && (x.val>=1)){
       identificateur tt(" t");
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+      if (x.val>=9) return -cst_euler_gamma+hp39ScaledHarmonic(1,1,x.val-1,contextptr);
+#endif
       return -cst_euler_gamma+sum_loop(inv(tt,contextptr),tt,1,x.val-1,contextptr);
     }
     if (x.type==_FRAC){
@@ -8492,15 +8927,28 @@ namespace giac {
       if (num.type==_INT_ && den.type==_INT_ && den.val<13){
 	int m=num.val,k=den.val;
 	gen res;
-	int mk=m/k;
+	int mk=m/k,scale=k;
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+        // Reduce a rational order by a certified, bounded progression.
+        if (mk>=8){
+          if (m-k>int(hp39series::lastLimit)) return symbolic(at_Psi,x);
+          m%=k;
+          res=hp39ScaledHarmonic(m,k,mk,contextptr);
+          if (is_undef(res)) return res;
+          scale=1;mk=0;
+        }
+#endif
 	for (int i=mk;i>0;--i){
+#ifdef HP39
+          if (ctrl_c || interrupted) return undef;
+#endif
 	  m -= k;
 	  res += inv(m,contextptr);
 	}
-	res = k*res - cst_euler_gamma - ln(2*k,contextptr) - cst_pi/2/tan(m*cst_pi/k,contextptr);
+	res = scale*res - cst_euler_gamma - ln(2*k,contextptr) - cst_pi/2/tan(m*hpSpecialHalfTurn(contextptr)/k,contextptr);
 	gen res1 ;
 	for (int n=1;n<=(k-1)/2;n++){
-	  res1 += cos(2*n*m*cst_pi/k,contextptr)*ln(sin(n*cst_pi/k,contextptr),contextptr);
+	  res1 += cos(2*n*m*hpSpecialHalfTurn(contextptr)/k,contextptr)*ln(sin(n*hpSpecialHalfTurn(contextptr)/k,contextptr),contextptr);
 	}
 	return res + 2*res1;
       }
@@ -10973,6 +11421,31 @@ namespace giac {
   const define_alias_gen(alias_sin_pi_12,_SYMB,0,&sin_pi_12_symb);
   const gen & sin_pi_12 = *(const gen *)&alias_sin_pi_12;
 
+#if defined(HP39) && !defined(VISUALC)
+  // The two HP39 normal forms have the radical terms in the opposite
+  // order from the sine table. Compare against these exact ROM aliases,
+  // (-sqrt(2)+sqrt(6))/4 and (sqrt(2)+sqrt(6))/4, rather than factoring
+  // both radicals into permanent heap objects on the first asin call.
+  // Leave the owning pointer API and the sine table unmodified.
+  const define_tab2_alias_gen(alias_hp_normal_sin_pi_12_4_tab,_SYMB,0,&minus_sqrt2_symb,_SYMB,0,&plus_sqrt6_symb);
+  const define_alias_ref_vecteur2(hp_normal_sin_pi_12_4_refv,alias_hp_normal_sin_pi_12_4_tab);
+  const define_alias_ref_symbolic( hp_normal_sin_pi_12_4_symb ,alias_at_plus,_VECT,_SEQ__VECT,&hp_normal_sin_pi_12_4_refv);
+  const define_tab2_alias_gen(alias_hp_normal_sin_pi_12_tab,_SYMB,0,&hp_normal_sin_pi_12_4_symb,_SYMB,0,&inv_4_symb);
+  const define_alias_ref_vecteur2(hp_normal_sin_pi_12_refv,alias_hp_normal_sin_pi_12_tab);
+  const define_alias_ref_symbolic( hp_normal_sin_pi_12_symb ,alias_at_prod,_VECT,_SEQ__VECT,&hp_normal_sin_pi_12_refv);
+  const define_alias_gen(alias_hp_normal_sin_pi_12,_SYMB,0,&hp_normal_sin_pi_12_symb);
+  static const gen &hp_normal_sin_pi_12(){ return *(const gen *)&alias_hp_normal_sin_pi_12; }
+  const define_tab2_alias_gen(alias_hp_normal_cos_pi_12_4_tab,_SYMB,0,&plus_sqrt2_symb,_SYMB,0,&plus_sqrt6_symb);
+  const define_alias_ref_vecteur2(hp_normal_cos_pi_12_4_refv,alias_hp_normal_cos_pi_12_4_tab);
+  const define_alias_ref_symbolic( hp_normal_cos_pi_12_4_symb ,alias_at_plus,_VECT,_SEQ__VECT,&hp_normal_cos_pi_12_4_refv);
+
+  const define_tab2_alias_gen(alias_hp_normal_cos_pi_12_tab,_SYMB,0,&hp_normal_cos_pi_12_4_symb,_SYMB,0,&inv_4_symb);
+  const define_alias_ref_vecteur2(hp_normal_cos_pi_12_refv,alias_hp_normal_cos_pi_12_tab);
+  const define_alias_ref_symbolic( hp_normal_cos_pi_12_symb ,alias_at_prod,_VECT,_SEQ__VECT,&hp_normal_cos_pi_12_refv);
+  const define_alias_gen(alias_hp_normal_cos_pi_12,_SYMB,0,&hp_normal_cos_pi_12_symb);
+  static const gen &hp_normal_cos_pi_12(){ return *(const gen *)&alias_hp_normal_cos_pi_12; }
+#endif
+
   const define_tab2_alias_gen(alias_minus_sin_pi_12_4_tab,_SYMB,0,&plus_sqrt2_symb,_SYMB,0,&minus_sqrt6_symb);
   const define_alias_ref_vecteur2(minus_sin_pi_12_4_refv,alias_minus_sin_pi_12_4_tab);
   const define_alias_ref_symbolic( minus_sin_pi_12_4_symb ,alias_at_plus,_VECT,_SEQ__VECT,&minus_sin_pi_12_4_refv);
@@ -11012,7 +11485,7 @@ namespace giac {
 
   const define_tab2_alias_gen(alias_rad2deg_e_tab,_INT_,0,180,_SYMB,0,&inv_pi_symb);
   const define_alias_ref_vecteur2(rad2deg_e_refv,alias_rad2deg_e_tab);
-  const define_alias_ref_symbolic( rad2deg_e_symb ,(size_t)&_prod,_VECT,_SEQ__VECT,&rad2deg_e_refv);
+  const define_alias_ref_symbolic( rad2deg_e_symb ,alias_at_prod,_VECT,_SEQ__VECT,&rad2deg_e_refv);
   const define_alias_gen(alias_rad2deg_e,_SYMB,0,&rad2deg_e_symb);
   const gen & rad2deg_e = *(const gen *)&alias_rad2deg_e;
 
@@ -11025,7 +11498,7 @@ namespace giac {
   //grad
   const define_tab2_alias_gen(alias_rad2grad_e_tab, _INT_, 0, 200, _SYMB, 0, &inv_pi_symb);
   const define_alias_ref_vecteur2(rad2grad_e_refv, alias_rad2grad_e_tab);
-  const define_alias_ref_symbolic(rad2grad_e_symb, (size_t)&_prod, _VECT, _SEQ__VECT, &rad2grad_e_refv);
+  const define_alias_ref_symbolic(rad2grad_e_symb, alias_at_prod, _VECT, _SEQ__VECT, &rad2grad_e_refv);
   const define_alias_gen(alias_rad2grad_e, _SYMB, 0, &rad2grad_e_symb);
   const gen & rad2grad_e = *(const gen *)&alias_rad2grad_e;
 

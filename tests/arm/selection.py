@@ -11,8 +11,9 @@ from fatfs import FatFs
 from keypad import run
 
 Tick = namedtuple("Tick", "key frame blocks area")
-EXPLICIT = "SYMB DOWN X X2 ENTER . DOWN 1 SLASH X ENTER . DOWN SIN X TIMES 2 ENTER . PLOT . . 1 ."
-MIXED = "SYMB DOWN X X2 PLUS F3 X2 F4 1 ENTER . PLOT . . 1 ."
+# Real multi-curve fixture: confirm the starter sin(x) in f1 before saving f2.
+EXPLICIT = "SYMB ENTER ENTER DOWN X X2 ENTER . DOWN 1 SLASH X ENTER . DOWN SIN X TIMES 2 ENTER . PLOT . . 1 ."
+MIXED = "SYMB ENTER ENTER DOWN X X2 PLUS F3 X2 F4 1 ENTER . PLOT . . 1 ."
 
 
 def measure(path, setup, keys):

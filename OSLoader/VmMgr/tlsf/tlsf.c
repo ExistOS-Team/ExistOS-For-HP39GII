@@ -108,6 +108,9 @@
 #endif
 
 #include "tlsf.h"
+#if defined(HP39_VROM_PTE)
+#include <stdint.h>
+#endif
 
 #if !defined(__GNUC__)
 #ifndef __inline__
@@ -598,6 +601,50 @@ void destroy_memory_pool(void *mem_pool)
 
 
 /******************************************************************/
+#if HP39_VROM_BORROW_KIB
+/*
+ * Private contract between the one fixed ZRAM pool and its only allocator
+ * client. Not counted, promised or exposed as allocated memory. The last N
+ * KiB of the trailing free payload may be used for discardable copies only
+ * while outside the allocator and under the serialized pager protocol.
+ *
+ * Revalidate BEFORE every allocation. The next request may not exceed 1 KiB:
+ * after ROUNDUP_SIZE and MAPPING_SEARCH this still fits 1024 (a power of two).
+ * If that allocation splits the tail, the next free header and its intrusive
+ * links need at most sizeof(bhdr_t) immediately after the new payload.
+ * No overlap with the end sentinel or the free-list links is permitted.
+ * A free can only expand the last free block toward lower addresses.
+ * No realloc, other allocator client, second area, mmap or sbrk is supported.
+ */
+#if USE_MMAP || USE_SBRK
+#error "Page scratch requires a fixed allocator"
+#endif
+__attribute__((noinline,optimize("Os")))
+void *tlsf_page_scratch(void *pool)
+{
+    const size_t n = HP39_VROM_BORROW_KIB * 1024U;
+    const tlsf_t *tlsf = (const tlsf_t *)pool;
+    const area_info_t *area = tlsf->area_head;
+    if (!area || area->next)
+        return NULL;
+    const bhdr_t *limit = area->end;
+    if (!(limit->size & PREV_FREE))
+        return NULL;
+    const bhdr_t *tail = limit->prev_hdr;
+#if defined(HP39_VROM_PTE)
+    /* Occupy whole 1 KiB PAs inside the actual free payload. Reserve
+     * the complete alignment gap as well. Never round through the sentinel. */
+    const size_t pad = (uintptr_t)limit & 1023U;
+#else
+    const size_t pad = 0U;
+#endif
+    if (!(tail->size & FREE_BLOCK) ||
+        (tail->size & BLOCK_SIZE) < n + pad + 1024U + sizeof(bhdr_t))
+        return NULL;
+    return (unsigned char *)limit - (n + pad);
+}
+#endif
+
 void *tlsf_malloc(size_t size)
 {
 /******************************************************************/

@@ -30,7 +30,8 @@ typedef enum {
     MTD_PHY_READ_META,
     MTD_PHY_WRITE_META,
     MTD_PHY_COPY,
-    MTD_PHY_VERIFY
+    MTD_PHY_VERIFY,
+    MTD_PHY_FTL_META
     
 }MTD_OPAS;
 
@@ -69,6 +70,10 @@ bool MTD_isDeviceInited(void);
 mtdInfo_t *MTD_getDeviceInfo();
 
 int MTD_ReadPhyPage(uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffer);
+#if defined(HP39_FTL_META)
+/* Internal FTL read-only transaction, not spare/OOB or raw metadata. */
+int MTD_ReadFtlMeta(uint32_t page, uint32_t offset, uint8_t *buffer);
+#endif
 int MTD_WritePhyPage(uint32_t page,uint8_t *buffer);
 int MTD_ErasePhyBlock(uint32_t block);
 //int MTD_WritePhyPageMeta(uint32_t page, uint32_t len, uint8_t *buffer);

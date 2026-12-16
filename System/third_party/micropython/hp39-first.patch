@@ -1,0 +1,49 @@
+--- a/py/parse.c
++++ b/py/parse.c
+@@ -108,6 +108,10 @@
+ };
+ 
+ #ifdef HP39_PARSE_DESCENT
++#if defined(HP39_FIRST_CODE)
++// Exact, mandatory FIRST sets for the checked HP39 grammar.
++#include "hp39_first.inc"
++#else
+ // A leading literal of an AND-rule is mandatory. A different lookahead
+ // token fails this child without consuming a token or touching the tree.
+ // 0 means no shortcut (also for MP_TOKEN_END).
+@@ -140,6 +144,8 @@
+ };
+ #endif
+ 
++#endif
++
+ // Define the argument data for each rule, as a combined array
+ static const uint16_t rule_arg_combined_table[] = {
+ #define tok(t)                  (RULE_ARG_TOK | MP_TOKEN_##t)
+@@ -349,6 +355,18 @@
+ }
+ 
+ #ifdef HP39_PARSE_DESCENT
++#if defined(HP39_FIRST_CODE)
++static inline bool hp39_cannot_start(size_t arg, mp_token_kind_t kind) {
++    unsigned leading = hp39_first_token[arg & RULE_ARG_ARG_MASK];
++    if (leading < 128) {
++        return leading && leading != (unsigned)kind;
++    }
++    if ((unsigned)kind >= 128) {
++        return false;
++    }
++    return !hp39_first_member(leading,(unsigned)kind);
++}
++#else
+ static inline bool hp39_cannot_start(size_t arg, mp_token_kind_t kind) {
+     // Only the first, mandatory token of a new AND rule is predictable.
+     // No check is made for a resumed rule, a nullable head, or a child
+@@ -356,6 +374,7 @@
+     uint8_t leading = hp39_first_token[arg & RULE_ARG_ARG_MASK];
+     return leading && leading != kind;
+ }
++#endif
+ #else
+ static void push_rule_from_arg(parser_t *parser, size_t arg) {
+     assert((arg & RULE_ARG_KIND_MASK) == RULE_ARG_RULE || (arg & RULE_ARG_KIND_MASK) == RULE_ARG_OPT_RULE);

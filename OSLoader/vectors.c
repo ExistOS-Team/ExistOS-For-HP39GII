@@ -19,6 +19,7 @@
 #include "keyboard_up.h"
 #include "llapi.h"
 #include "llapi_code.h"
+#include "regsrtc.h"
 #include "rtc_up.h"
 
 _Static_assert(portCONTEXT_FRAME_SIZE == (18U * 4U * 4U),
@@ -41,7 +42,7 @@ uint32_t faultAddress = 0U;
 uint32_t FSR = 0U;
 volatile uint32_t swapping = 0U;
 
-uint32_t vm_temp_storage[16];
+uint32_t vm_temp_storage[16] __attribute__((section(".cached_bss.vm_temp_storage")));
 
 extern TaskHandle_t pSysTask;
 extern volatile uint32_t g_latest_key_status;
@@ -171,12 +172,17 @@ void arm_do_swi(uint32_t *pRegFram)
             break;
 
         case LL_FAST_SWI_RTC_GET_SEC:
-            pRegFram[0 + 2] = rtc_get_seconds();
+            if (((HW_RTC_CTRL_RD() & (BM_RTC_CTRL_SFTRST | BM_RTC_CTRL_CLKGATE)) == 0U) &&
+                ((HW_RTC_STAT_RD() & BM_RTC_STAT_STALE_REGS) == 0U)) {
+                pRegFram[0 + 2] = HW_RTC_SECONDS_RD();
+            } else {
+                enqueue_llapi_from_swi(SWINum, pRegFram);
+            }
             break;
 
         case LL_FAST_SWI_RTC_SET_SEC:
-            rtc_set_seconds(pRegFram[0 + 2]);
-            pRegFram[0 + 2] = 0U;
+            /* Forward to LLAPI_Task (IRQs enabled) so up-to-100ms RTC analog sync never blocks IRQs. */
+            enqueue_llapi_from_swi(SWINum, pRegFram);
             break;
 
         case LL_FAST_SWI_MEM_COMPRATE: {

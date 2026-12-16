@@ -435,13 +435,21 @@ void portCLKCtrlInit(void)
     setCPU_HFreqDomain(true);
 
     setHCLKDivider(2U);
+    BF_CS1(CLKCTRL_HBUS, SLOW_DIV, BV_CLKCTRL_HBUS_SLOW_DIV__BY4);
+    HW_CLKCTRL_HBUS_SET(BM_CLKCTRL_HBUS_CPU_INSTR_AS_ENABLE |
+                        BM_CLKCTRL_HBUS_CPU_DATA_AS_ENABLE |
+                        BM_CLKCTRL_HBUS_APBHDMA_AS_ENABLE |
+                        BM_CLKCTRL_HBUS_APBXDMA_AS_ENABLE |
+                        BM_CLKCTRL_HBUS_TRAFFIC_AS_ENABLE |
+                        BM_CLKCTRL_HBUS_TRAFFIC_JAM_AS_ENABLE |
+                        BM_CLKCTRL_HBUS_AUTO_SLOW_MODE);
     setCPUFracDivider(target_frac); /* HIGH: 432 MHz base, MID/LOW: 288 MHz base */
 
     /* Keep DIV_CPU >= 2 during boot (216 MHz on HIGH, 144 MHz on MID/LOW) until
      * LCD charge pump + FTL + System init complete and portPowerCompleteBoot() runs. */
     setCPUDivider(CPU_DIVIDE_NORMAL);
 
-    enableUSBClock(true);
+    enableUSBClock(portPowerHas5V());
 }
 
 void portGetCoreFreqDIV(uint32_t *CPU_DIV, uint32_t *CPU_Frac, uint32_t *HCLK_DIV)

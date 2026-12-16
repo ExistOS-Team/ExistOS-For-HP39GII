@@ -1,4 +1,5 @@
 #include <tommath.h>
+#include "hp39_digit_lease.h"
 #ifdef BN_MP_CLEAR_C
 /* LibTomMath, multiple-precision integer library -- Tom St Denis
  *
@@ -29,7 +30,7 @@ mp_clear (mp_int * a)
     }
 
     /* free ram */
-    XFREE(a->dp);
+    s_hp_release(a->dp,a->alloc);
 
     /* reset members to make debugging easier */
     a->dp    = NULL;

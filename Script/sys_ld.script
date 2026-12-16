@@ -58,17 +58,23 @@ SECTIONS
 	. = ALIGN(4);
 	.text :
 	{
-		/* Tier 1 (pinned first 16 KB of VROM): IRQ/SWI, FreeRTOS, LLAPI, malloc lock, libgcc soft-float */
+		/* Tier 1 (pinned first 16 KB of VROM): IRQ/SWI, FreeRTOS, LLAPI, malloc lock, libgcc soft-float.
+		 * Qualify FreeRTOS paths so MicroPython's builtinimport.c.obj / objlist.c.obj are never matched. */
 		*sys_startup.S.obj(.text .text.*)
-		*SysIRQ.c.obj(.text .text.*)
-		*port.c.obj(.text .text.*)
-		*portISR.c.obj(.text .text.*)
-		*sys_llapi.c.obj(.text .text.*)
-		*tasks.c.obj(.text .text.*)
-		*queue.c.obj(.text .text.*)
-		*list.c.obj(.text .text.*)
-		*memMang.c.obj(.text .text.*)
-		*newlib_stub.c.obj(.text .text.*)
+		*core/SysIRQ.c.obj(.text .text.*)
+		*freertos/port/port.c.obj(.text .text.*)
+		*freertos/port/portISR.c.obj(.text .text.*)
+		*utils/sys_llapi.c.obj(.text .text.*)
+		*utils/newlib_stub.c.obj(.text .text.*)
+		*libgcc.a:*df3.o(.text .text.*)
+		*libgcc.a:*df2.o(.text .text.*)
+		*libgcc.a:*sf3.o(.text .text.*)
+		*libgcc.a:*sf2.o(.text .text.*)
+		*libgcc.a:*div*.o(.text .text.*)
+		*freertos/core/tasks.c.obj(.text .text.*)
+		*freertos/core/queue.c.obj(.text .text.*)
+		*freertos/core/list.c.obj(.text .text.*)
+		*freertos/memory/memMang.c.obj(.text .text.*)
 		*libgcc.a:*(.text .text.*)
 		/* Keep ARM/Thumb interwork veneers inside Tier 1 (pinned first 16 KB VROM) */
 		*(.glue_7 .glue_7t)
@@ -114,6 +120,11 @@ SECTIONS
 		*(.text.memset .text.calloc .text._Znaj .text._ZSt8nextpow2i)
 		*(.text._ZN4giac6has_opERKNS_3genERKNS_18unary_function_ptrE .text._ZNK4giac3gen5evalfEiPKNS_7contextE)
 
+		/* Bound the small witness path to the existing pre-Calc
+		 * page tail; no new mapping or pinned data. Recheck after
+		 * changes to the scalar wrappers or ARM toolchain. */
+		*(.text.s_mr_fast32 .text.s_mr_fast32.* .text.mp_prime_miller_rabin)
+
 		/* Tier 2: start the Calc worker on a VROM page and LibTomMath
 		 * on a fresh 2 KiB NAND read, isolating the core numeric path. */
 		. = ALIGN(1024);
@@ -124,6 +135,11 @@ SECTIONS
 		 * conversion loop should not shift the following arithmetic/parser
 		 * cluster within every 2 KiB sector. Replay both VROM suites. */
 		*(.text.mp_toradix)
+		/* Keep the expanded division kernel on one 1 KiB page; on opt55
+		 * it fits in the existing tail before the 2 KiB TomMath group.
+		 * Recheck this slack when CalcEngine or its toolchain changes. */
+		. = ALIGN(1024);
+		*(.text.mp_div)
 		. = ALIGN(2048);
 		*libtommath_hp39.a:*(.text .text.*)
 		*libm.a:*(.text .text.*)

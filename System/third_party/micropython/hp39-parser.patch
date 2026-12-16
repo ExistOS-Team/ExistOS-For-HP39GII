@@ -1,0 +1,159 @@
+--- a/py/parse.c
++++ b/py/parse.c
+@@ -107,6 +107,39 @@
+ #undef list_with_end
+ };
+
++#ifdef HP39_PARSE_DESCENT
++// A leading literal of an AND-rule is mandatory. A different lookahead
++// token fails this child without consuming a token or touching the tree.
++// 0 means no shortcut (also for MP_TOKEN_END).
++static const uint8_t hp39_first_token[MP_ARRAY_SIZE(rule_act_table)] = {
++#define or(n)                   0
++#define and(n)                  1
++#define and_ident(n)            1
++#define and_blank(n)            1
++#define one_or_more             0
++#define list                    0
++#define list_with_end           0
++#define tok(t)                  MP_TOKEN_##t
++#define rule(r)                 0
++#define opt_rule(r)             0
++#define DEF_RULE(name, comp, kind, first, ...) [RULE_##name] = (kind) ? (first) : 0,
++#define DEF_RULE_NC(name, kind, first, ...) [RULE_##name] = (kind) ? (first) : 0,
++#include "py/grammar.h"
++#undef DEF_RULE
++#undef DEF_RULE_NC
++#undef tok
++#undef rule
++#undef opt_rule
++#undef or
++#undef and
++#undef and_ident
++#undef and_blank
++#undef one_or_more
++#undef list
++#undef list_with_end
++};
++#endif
++
+ // Define the argument data for each rule, as a combined array
+ static const uint16_t rule_arg_combined_table[] = {
+ #define tok(t)                  (RULE_ARG_TOK | MP_TOKEN_##t)
+@@ -315,11 +348,21 @@
+     rs->arg_i = arg_i;
+ }
+
++#ifdef HP39_PARSE_DESCENT
++static inline bool hp39_cannot_start(size_t arg, mp_token_kind_t kind) {
++    // Only the first, mandatory token of a new AND rule is predictable.
++    // No check is made for a resumed rule, a nullable head, or a child
++    // beginning with another rule. Preserve normal parsing in those cases.
++    uint8_t leading = hp39_first_token[arg & RULE_ARG_ARG_MASK];
++    return leading && leading != kind;
++}
++#else
+ static void push_rule_from_arg(parser_t *parser, size_t arg) {
+     assert((arg & RULE_ARG_KIND_MASK) == RULE_ARG_RULE || (arg & RULE_ARG_KIND_MASK) == RULE_ARG_OPT_RULE);
+     size_t rule_id = arg & RULE_ARG_ARG_MASK;
+     push_rule(parser, parser->lexer->tok_line, rule_id, 0);
+ }
++#endif
+
+ static uint8_t pop_rule(parser_t *parser, size_t *arg_i, size_t *src_line) {
+     parser->rule_stack_top -= 1;
+@@ -1094,6 +1137,17 @@
+         size_t i; // state for the current rule
+         size_t rule_src_line; // source line for the first token matched by the current rule
+         uint8_t rule_id = pop_rule(&parser, &i, &rule_src_line);
++        #ifdef HP39_PARSE_DESCENT
++        goto enter_rule;
++    enter_child:
++        // Every original child push is immediately followed by its pop,
++        // before tokens or results can change. Keep the parent (if any)
++        // on rule_stack, and pass this fresh child directly in registers.
++        // HP39 inputs are <= 8192 bytes, within rule_stack_t.src_line.
++        rule_src_line = lex->tok_line;
++        i = 0;
++    enter_rule: ;
++        #endif
+         uint8_t rule_act = rule_act_table[rule_id];
+         const uint16_t *rule_arg = get_rule_arg(rule_id);
+         size_t n = rule_act & RULE_ACT_ARG_MASK;
+@@ -1124,11 +1178,21 @@
+                         }
+                     } else {
+                         assert(kind == RULE_ARG_RULE);
++                        #ifdef HP39_PARSE_DESCENT
++                        if (hp39_cannot_start(rule_arg[i], lex->tok_kind)) {
++                            continue;
++                        }
++                        #endif
+                         if (i + 1 < n) {
+                             push_rule(&parser, rule_src_line, rule_id, i + 1); // save this or-rule
+                         }
++                        #ifdef HP39_PARSE_DESCENT
++                        rule_id = rule_arg[i] & RULE_ARG_ARG_MASK;
++                        goto enter_child;
++                        #else
+                         push_rule_from_arg(&parser, rule_arg[i]); // push child of or-rule
+                         goto next_rule;
++                        #endif
+                     }
+                 }
+                 backtrack = true;
+@@ -1138,6 +1202,9 @@
+
+                 // failed, backtrack if we can, else syntax error
+                 if (backtrack) {
++                    #ifdef HP39_PARSE_DESCENT
++                and_backtrack:
++                    #endif
+                     assert(i > 0);
+                     if ((rule_arg[i - 1] & RULE_ARG_KIND_MASK) == RULE_ARG_OPT_RULE) {
+                         // an optional rule that failed, so continue with next arg
+@@ -1177,9 +1244,22 @@
+                             }
+                         }
+                     } else {
++                        #ifdef HP39_PARSE_DESCENT
++                        if (hp39_cannot_start(rule_arg[i], lex->tok_kind)) {
++                            // Resume the normal failed-child path at i + 1.
++                            ++i;
++                            backtrack = true;
++                            goto and_backtrack;
++                        }
++                        #endif
+                         push_rule(&parser, rule_src_line, rule_id, i + 1); // save this and-rule
++                        #ifdef HP39_PARSE_DESCENT
++                        rule_id = rule_arg[i] & RULE_ARG_ARG_MASK;
++                        goto enter_child;
++                        #else
+                         push_rule_from_arg(&parser, rule_arg[i]); // push child of and-rule
+                         goto next_rule;
++                        #endif
+                     }
+                 }
+
+@@ -1307,9 +1387,21 @@
+                             }
+                         } else {
+                             assert((arg & RULE_ARG_KIND_MASK) == RULE_ARG_RULE);
++                            #ifdef HP39_PARSE_DESCENT
++                            if (hp39_cannot_start(arg, lex->tok_kind)) {
++                                ++i;
++                                backtrack = true;
++                                goto list_backtrack;
++                            }
++                            #endif
+                             push_rule(&parser, rule_src_line, rule_id, i + 1); // save this list-rule
++                            #ifdef HP39_PARSE_DESCENT
++                            rule_id = arg & RULE_ARG_ARG_MASK;
++                            goto enter_child;
++                            #else
+                             push_rule_from_arg(&parser, arg); // push child of list-rule
+                             goto next_rule;
++                            #endif
+                         }
+                     }
+                 }

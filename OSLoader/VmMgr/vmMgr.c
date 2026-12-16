@@ -32,6 +32,38 @@
     #include "tlsf/tlsf.h"
 #endif
 
+#if (defined(HP39_PAGER_DIAGNOSTICS) || defined(HP39_ZRAM_CLEAN_RETRY) || \
+     defined(HP39_VROM_INDEXED)) && (!SEPARATE_VMM_CACHE || VROM_PAGE_SIZE != 1024U)
+    #error Pager diagnostics, indexing and clean retry require the split 1 KiB pager
+#endif
+
+// The optional full build must not push USB buffers across an alignment
+// boundary or consume an additional 4 KiB from the runtime heap. Keep the
+// ARM instruction set and narrow the size policy to the selected functions.
+#if defined(__GNUC__) && !defined(__clang__) && \
+    (defined(HP39_PAGER_DIAGNOSTICS) || (defined(HP39_ZRAM_CLEAN_RETRY) && defined(HP39_VROM_INDEXED)))
+    #define PAGER_FIT __attribute__((optimize("Os")))
+#else
+    #define PAGER_FIT
+#endif
+#if defined(__GNUC__) && !defined(__clang__) && \
+    (defined(HP39_VROM_BORROW_KIB) || defined(HP39_PAGER_DIAGNOSTICS) || \
+     (defined(HP39_ZRAM_CLEAN_RETRY) && defined(HP39_VROM_INDEXED)))
+    #define PAGER_COLD __attribute__((optimize("Os")))
+#else
+    #define PAGER_COLD
+#endif
+
+// Keep the optional pager below the next USB/BSS alignment cliff.
+// The off and indexed-only builds use the existing compiler options.
+#if defined(HP39_VROM_BORROW_KIB) && HP39_VROM_BORROW_KIB && defined(__GNUC__) && !defined(__clang__)
+    #define VROM_SMALL __attribute__((optimize("Os")))
+    #define VROM_WRITE static __attribute__((noinline,optimize("Os")))
+#else
+    #define VROM_SMALL
+    #define VROM_WRITE static inline
+#endif
+
 #if SEPARATE_VMM_CACHE
     #define CACHE_IDX_NONE    (0xFFU)
     #define CACHE_FLAG_DIRTY  (1U << 0)
@@ -39,6 +71,20 @@
     #define CACHE_FLAG_PINNED (1U << 2)
     #define VROM_PINNED_PAGES (16U * 1024U / VROM_PAGE_SIZE) /* Pin first 16 KB of VM_ROM */
     #define VROM_L2_SLOTS     (10U) /* 10 x 1 KB exclusive LRU victim + sibling read-ahead cache */
+    #ifndef HP39_VROM_BORROW_KIB
+        #define HP39_VROM_BORROW_KIB 0U
+    #endif
+    #define VROM_L2_CAPACITY (VROM_L2_SLOTS + HP39_VROM_BORROW_KIB)
+    #if HP39_VROM_BORROW_KIB
+        #if !defined(HP39_VROM_INDEXED) || VROM_PAGE_SIZE != 1024U || (HP39_VROM_BORROW_KIB != 32U && HP39_VROM_BORROW_KIB != 64U)
+            #error Invalid elastic VROM configuration
+        #endif
+        // Discardable scratch at a free block tail. No TLSF allocation.
+        static uint8_t *vrom_loan;
+        #define VROM_L2_ACTIVE (vrom_loan != NULL ? VROM_L2_CAPACITY : VROM_L2_SLOTS)
+    #else
+        #define VROM_L2_ACTIVE VROM_L2_SLOTS
+    #endif
     #define VRAM_CLOCK_MAX    (8U)  /* Bounded second-chance sweep */
     #define ZRAM_FLAG_RAW     (0x8000U)
     #define ZRAM_LEN_MASK     (0x7FFFU)
@@ -46,6 +92,8 @@
     #define VROM_VA_SLOTS     (VM_ROM_SIZE / VROM_PAGE_SIZE)
     #define VRAM_VA_SLOTS     (VM_RAM_SIZE / VRAM_PAGE_SIZE)
 
+    _Static_assert(NUM_CACHEPAGE_VROM + VROM_L2_CAPACITY < CACHE_IDX_NONE,
+                   "Combined VROM tags do not fit");
     _Static_assert(NUM_CACHEPAGE_VROM < 255U && NUM_CACHEPAGE_VRAM < 255U,
                    "CachePage index must fit in uint8_t");
     _Static_assert(ZRAM_SIZE <= (65535U * 8U),
@@ -73,14 +121,46 @@
     static uint8_t VramVaToCache[VRAM_VA_SLOTS] __attribute__((section(".cached_bss")));
     static uint32_t zram_staging_buf[VRAM_PAGE_SIZE / sizeof(uint32_t)]
         __attribute__((section(".cached_bss"), aligned(32)));
+#if defined(HP39_VROM_PTE)
+    /* PTE indices and physical frame ownership are distinct. The 128-entry
+     * active list uses CachePageInfoVROM[].pad as its physical index. All
+     * other owners are in the exclusive shadow list, including empty slots. */
+    #if !defined(HP39_VROM_INDEXED) || !defined(HP39_VROM_ARM_COPY) || \
+        defined(HP39_VROM_ARM_SWAP) || !USE_TINY_PAGE || NUM_CACHEPAGE_VROM != 128U || VROM_PAGE_SIZE != 1024U
+        #error HP39_VROM_PTE requires the 1 KiB split ARM-copy profile
+    #endif
+    #if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
+        #define VROM_INIT __attribute__((target("thumb"),noinline,optimize("Os")))
+    #else
+        #define VROM_INIT
+    #endif
+    #define VROM_PERMANENT (NUM_CACHEPAGE_VROM + VROM_L2_SLOTS)
+    static uint8_t vrom_l2_frame[VROM_L2_CAPACITY] __attribute__((section(".cached_bss")));
+    static uint32_t vrom_l2_data[VROM_L2_SLOTS][VROM_PAGE_SIZE / sizeof(uint32_t)]
+        __attribute__((section(".cached_bss.vrom_frame"), aligned(1024)));
+#else
+    #define VROM_INIT
     static uint32_t vrom_l2_data[VROM_L2_SLOTS][VROM_PAGE_SIZE / sizeof(uint32_t)]
         __attribute__((section(".cached_bss"), aligned(32)));
-    static uint32_t vrom_l2_va[VROM_L2_SLOTS] __attribute__((section(".cached_bss")));
-    static uint8_t vrom_l2_prev[VROM_L2_SLOTS] __attribute__((section(".cached_bss")));
-    static uint8_t vrom_l2_next[VROM_L2_SLOTS] __attribute__((section(".cached_bss")));
+#endif
+    static uint32_t vrom_l2_va[VROM_L2_CAPACITY] __attribute__((section(".cached_bss")));
+    static uint8_t vrom_l2_prev[VROM_L2_CAPACITY] __attribute__((section(".cached_bss")));
+    static uint8_t vrom_l2_next[VROM_L2_CAPACITY] __attribute__((section(".cached_bss")));
     static uint8_t vrom_l2_head = CACHE_IDX_NONE;
     static uint8_t vrom_l2_tail = CACHE_IDX_NONE;
     uint32_t g_page_vrom_l2_hit_cnt = 0U;
+#if defined(HP39_PAGER_DIAGNOSTICS)
+    /* Snapshot with the loader's existing status, never print in the pager.
+     * [probe: 0 pending, 1 passed, 2 mismatch (byte fallback), active KiB,
+     *  lifetime revocations, backed retries, terminal OOM, failed ROM reads].
+     * Independent 32-bit counters; read when idle and difference modulo 2^32. */
+    volatile uint32_t g_page_diag[6] __attribute__((section(".cached_bss.g_page_diag")));
+    #define PG_EVENT(slot) (++g_page_diag[slot])
+    #define PG_SET(slot, value) (g_page_diag[slot] = (value))
+#else
+    #define PG_EVENT(slot) ((void)0)
+    #define PG_SET(slot, value) ((void)0)
+#endif
     static bool zram_pool_inited = false;
     static SemaphoreHandle_t zram_mutex = NULL;
 
@@ -159,7 +239,7 @@ uint8_t *VMMGR_GetCacheAddress(void)
 #endif
 }
 
-static void taskAccessFaultAddr(pageFaultInfo_t *info, const char *res)
+PAGER_COLD static void taskAccessFaultAddr(pageFaultInfo_t *info, const char *res)
 {
     VM_ERR("Access Invalid Address:%08lx\n", (unsigned long)info->FaultMemAddr);
     VM_ERR("%s\n", (res != NULL) ? res : "(null)");
@@ -307,12 +387,17 @@ static void lru_move_to_tail_idx(CachePageInfo_t *arr, uint8_t *head, uint8_t *t
 static inline uint8_t vrom_lookup_idx(uint32_t page_va)
 {
     if ((page_va >= VM_ROM_BASE) && ((page_va - VM_ROM_BASE) < VM_ROM_SIZE)) {
+#if defined(HP39_VROM_INDEXED)
+        uint8_t index = VromVaToCache[(page_va - VM_ROM_BASE) / VROM_PAGE_SIZE];
+        return index < NUM_CACHEPAGE_VROM ? index : CACHE_IDX_NONE;
+#else
         return VromVaToCache[(page_va - VM_ROM_BASE) / VROM_PAGE_SIZE];
+#endif
     }
     return CACHE_IDX_NONE;
 }
 
-static inline void vrom_set_idx(uint32_t page_va, uint8_t idx)
+VROM_WRITE void vrom_set_idx(uint32_t page_va, uint8_t idx)
 {
     if ((page_va >= VM_ROM_BASE) && ((page_va - VM_ROM_BASE) < VM_ROM_SIZE)) {
         VromVaToCache[(page_va - VM_ROM_BASE) / VROM_PAGE_SIZE] = idx;
@@ -327,14 +412,14 @@ static inline uint8_t vram_lookup_idx(uint32_t page_va)
     return CACHE_IDX_NONE;
 }
 
-static inline void vram_set_idx(uint32_t page_va, uint8_t idx)
+VROM_WRITE void vram_set_idx(uint32_t page_va, uint8_t idx)
 {
     if ((page_va >= VM_RAM_BASE) && ((page_va - VM_RAM_BASE) < VM_RAM_SIZE)) {
         VramVaToCache[(page_va - VM_RAM_BASE) / VRAM_PAGE_SIZE] = idx;
     }
 }
 
-static uint8_t vrom_select_evict_idx(void)
+PAGER_FIT static uint8_t vrom_select_evict_idx(void)
 {
     for (uint32_t tries = 0U; tries < NUM_CACHEPAGE_VROM; tries++) {
         uint8_t cand = lru_pop_head_to_tail_idx(CachePageInfoVROM, &CachePageVROMHead, &CachePageVROMTail);
@@ -345,7 +430,7 @@ static uint8_t vrom_select_evict_idx(void)
     return lru_pop_head_to_tail_idx(CachePageInfoVROM, &CachePageVROMHead, &CachePageVROMTail);
 }
 
-static uint8_t vram_select_evict_idx(void)
+PAGER_FIT static uint8_t vram_select_evict_idx(void)
 {
     for (uint32_t tries = 0U; tries < VRAM_CLOCK_MAX; tries++) {
         uint8_t cand = lru_pop_head_to_tail_idx(CachePageInfoVRAM, &CachePageVRAMHead, &CachePageVRAMTail);
@@ -357,31 +442,90 @@ static uint8_t vram_select_evict_idx(void)
     return lru_pop_head_to_tail_idx(CachePageInfoVRAM, &CachePageVRAMHead, &CachePageVRAMTail);
 }
 
-static void vrom_l2_init(void)
+#if defined(HP39_ZRAM_CLEAN_RETRY)
+/* No space for the chosen dirty victim. Keep it mapped and authoritative;
+ * save_cache_page() has cleaned its cache alias, not invalidated its PTE
+ * or cleared its dirty flag on allocation failure. Reuse the oldest clean
+ * VRAM frame with an existing ZRAM backing if possible. This is not a
+ * second compression attempt, a free of the incoming page, or a swap IO.
+ * Skip unbacked, unmapped, dirty and non-ZRAM pages. One bounded pass. */
+PAGER_COLD static uint8_t vram_backed_victim(void)
+{
+    uint8_t i = CachePageVRAMHead;
+    for (uint32_t n = 0; n < NUM_CACHEPAGE_VRAM && i < NUM_CACHEPAGE_VRAM; ++n) {
+        const CachePageInfo_t *c = &CachePageInfoVRAM[i];
+        const uint32_t va = c->mapToVirtAddr;
+        const uint32_t k = (va - VM_RAM_BASE) / VRAM_PAGE_SIZE;
+        if ((c->flags & CACHE_FLAG_DIRTY) == 0U && k < ZRAM_MAX_PAGES &&
+            vram_lookup_idx(va) == i && ZRAMOffset_Tab[k] && ZRAMSize_Tab[k]) {
+            lru_move_to_tail_idx(CachePageInfoVRAM, &CachePageVRAMHead, &CachePageVRAMTail, i);
+            return i;
+        }
+        i = c->next;
+    }
+    return CACHE_IDX_NONE;
+}
+#endif
+
+PAGER_COLD static void vrom_l2_init(void)
 {
     memset(vrom_l2_va, 0, sizeof(vrom_l2_va));
-    for (uint32_t i = 0U; i < VROM_L2_SLOTS; i++) {
+    for (uint32_t i = 0U; i < VROM_L2_ACTIVE; i++) {
+#if defined(HP39_VROM_PTE)
+        vrom_l2_frame[i] = (uint8_t)(NUM_CACHEPAGE_VROM + i);
+#endif
         vrom_l2_prev[i] = (i > 0U) ? (uint8_t)(i - 1U) : CACHE_IDX_NONE;
-        vrom_l2_next[i] = ((i + 1U) < VROM_L2_SLOTS) ? (uint8_t)(i + 1U) : CACHE_IDX_NONE;
+        vrom_l2_next[i] = ((i + 1U) < VROM_L2_ACTIVE) ? (uint8_t)(i + 1U) : CACHE_IDX_NONE;
     }
     vrom_l2_head = 0U;
-    vrom_l2_tail = (uint8_t)(VROM_L2_SLOTS - 1U);
+    vrom_l2_tail = (uint8_t)(VROM_L2_ACTIVE - 1U);
 }
 
-static uint8_t vrom_l2_find(uint32_t va)
+static uint8_t VROM_SMALL vrom_l2_find(uint32_t va)
 {
     if (va == 0U) {
         return CACHE_IDX_NONE;
     }
+#if defined(HP39_VROM_INDEXED)
+    // The L1 and L2 are exclusive. The upper tag range is not mapped.
+    if (va >= VM_ROM_BASE && va - VM_ROM_BASE < VM_ROM_SIZE) {
+        unsigned s = VromVaToCache[(va - VM_ROM_BASE) / VROM_PAGE_SIZE] - NUM_CACHEPAGE_VROM;
+        if (s < VROM_L2_ACTIVE && vrom_l2_va[s] == va) return (uint8_t)s;
+    }
+#else
     for (uint32_t i = 0U; i < VROM_L2_SLOTS; i++) {
         if (vrom_l2_va[i] == va) {
             return (uint8_t)i;
         }
     }
+#endif
     return CACHE_IDX_NONE;
 }
 
-static void vrom_l2_unlink(uint8_t s)
+// These updates run only in the single serialized pager. Once an L2 tag
+// is retired there must be no route to the old bytes, even on I/O failure.
+#if defined(HP39_VROM_INDEXED)
+static inline void VROM_SMALL vrom_l2_retag(uint8_t s, uint32_t va)
+{
+    vrom_set_idx(vrom_l2_va[s], CACHE_IDX_NONE);
+    vrom_l2_va[s] = va;
+    vrom_set_idx(va, (uint8_t)(NUM_CACHEPAGE_VROM + s));
+}
+#else
+    #define vrom_l2_retag(s, va) (vrom_l2_va[(s)] = (va))
+#endif
+
+#if HP39_VROM_BORROW_KIB
+static inline void *vrom_l2_at(uint8_t s)
+{
+    return s < VROM_L2_SLOTS ? (void *)vrom_l2_data[s] :
+           (void *)(vrom_loan + ((uint32_t)s - VROM_L2_SLOTS) * VROM_PAGE_SIZE);
+}
+#else
+    #define vrom_l2_at(s) (vrom_l2_data[(s)])
+#endif
+
+static void VROM_SMALL vrom_l2_unlink(uint8_t s)
 {
     uint8_t p = vrom_l2_prev[s];
     uint8_t n = vrom_l2_next[s];
@@ -399,7 +543,29 @@ static void vrom_l2_unlink(uint8_t s)
     vrom_l2_next[s] = CACHE_IDX_NONE;
 }
 
-static void vrom_l2_touch_mru(uint8_t s)
+#if HP39_VROM_BORROW_KIB
+// Enter only from the pager while holding the ZRAM lock, prior to allocating
+// backing for mutable data. Keep L1 and the fixed ten slots intact. No loan
+// lookup or copy is in flight. No allocation/free is done for scratch.
+#if defined(HP39_VROM_PTE)
+static void VROM_INIT vrom_rehome(void);
+#endif
+static void VROM_INIT VROM_SMALL vrom_drop_loan(void)
+{
+#if defined(HP39_VROM_PTE)
+    vrom_rehome();
+#endif
+    for (uint8_t s = VROM_L2_SLOTS; s < VROM_L2_CAPACITY; ++s) {
+        vrom_l2_retag(s, 0U);
+        vrom_l2_unlink(s);
+    }
+    vrom_loan = NULL;
+    PG_SET(1, 0U);
+    PG_EVENT(2);
+}
+#endif
+
+static void VROM_SMALL vrom_l2_touch_mru(uint8_t s)
 {
     if ((s == CACHE_IDX_NONE) || (s == vrom_l2_tail)) {
         return;
@@ -440,7 +606,306 @@ static uint8_t vrom_l2_pop_lru(void)
     return s;
 }
 
-static void vrom_l2_insert(uint32_t va, const void *src)
+/* Private non-overlapping VROM pages. With HP39_ZRAM_BURST, also
+ * use for whole private RAM pages between staging and backing.
+ * Never use this on a mapped VA, a peripheral, or while DMA is live.
+ * Fixed buffers have 32-byte alignment; the optional TLSF tail needs
+ * word alignment only. Page offsets preserve both guarantees.
+ * Mapping, cache operations, DMA waits and victim selection stay put. */
+#if defined(HP39_VROM_ARM_COPY) && HP39_VROM_ARM_COPY && \
+    VROM_PAGE_SIZE == 1024U && defined(__arm__) && !defined(__thumb__)
+_Static_assert(__alignof__(CachePageTotal) >= 32 && __alignof__(vm_dma_buf) >= 32 &&
+               __alignof__(vrom_l2_data) >= 32 && __alignof__(zram_staging_buf) >= 32,
+               "Aligned private VROM pages required");
+_Static_assert(VROM_PAGE_SIZE % 32 == 0 && sizeof(vm_dma_buf) == 2 * VROM_PAGE_SIZE &&
+               sizeof(vrom_l2_data[0]) == VROM_PAGE_SIZE &&
+               sizeof(zram_staging_buf) >= VROM_PAGE_SIZE, "Whole VROM pages required");
+
+static __attribute__((noinline)) void vrom_copy_page(void *dst, const void *src)
+{
+#if defined(HP39_PAGER_DIAGNOSTICS)
+    if (g_page_diag[0] == 2U) {
+        memcpy(dst, src, VROM_PAGE_SIZE);
+        return;
+    }
+#endif
+    uint8_t *restrict d = __builtin_assume_aligned(dst, 4);
+    const uint8_t *restrict p = __builtin_assume_aligned(src, 4);
+    const uint8_t *end = p + VROM_PAGE_SIZE;
+    __asm__ volatile(
+        "1: ldmia %[p]!, {r2-r8,r12}\n\t"
+        "   stmia %[d]!, {r2-r8,r12}\n\t"
+        "   cmp %[p], %[end]\n\t"
+        "   bne 1b"
+        : [p] "+&r"(p), [d] "+&r"(d)
+        : [end] "r"(end)
+        : "r2","r3","r4","r5","r6","r7","r8","r12","cc","memory");
+}
+#else
+#define vrom_copy_page(dst, src) memcpy(dst, src, VROM_PAGE_SIZE)
+#endif
+
+#if defined(HP39_ZRAM_BURST)
+/* Keep the original cache, staging, compression, map and error protocol.
+ * Only private 1 KiB frames and the exact 2 KiB work array qualify. */
+#if !defined(HP39_VROM_ARM_COPY) || !SEPARATE_VMM_CACHE || VRAM_PAGE_SIZE != 1024U || VROM_PAGE_SIZE != VRAM_PAGE_SIZE
+#error HP39_ZRAM_BURST requires split 1 KiB pages plus ARM_COPY
+#endif
+_Static_assert(__alignof__(ZRAM) >= 8 && __alignof__(zram_staging_buf) >= 4 &&
+               __alignof__(CachePageTotal) >= 4 && sizeof(zram_staging_buf) == 1024U,
+               "private frame alignment");
+/* In the GCC 14 ARM build all callers use exactly 1024/2048.
+ * Keep the range/alignment guards in the private entry even after IPA,
+ * so offline entry testing and future caller changes remain bounded. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 9
+__attribute__((noipa))
+#else
+__attribute__((noinline))
+#endif
+static void zram_zero_private(void *base, unsigned n)
+{
+#if defined(__arm__) && !defined(__thumb__)
+    if (((uintptr_t)base & 3U) == 0U && (n == 1024U || n == 2048U)
+#if defined(HP39_PAGER_DIAGNOSTICS)
+        && g_page_diag[0] != 2U
+#endif
+    ) {
+        uint8_t *p = (uint8_t *)base;
+        const uint8_t *end = p + n;
+        __asm__ volatile(
+            "   mov r2, #0\n\t"
+            "   mov r3, #0\n\t"
+            "   mov r4, #0\n\t"
+            "   mov r5, #0\n\t"
+            "   mov r6, #0\n\t"
+            "   mov r7, #0\n\t"
+            "   mov r8, #0\n\t"
+            "   mov r12,#0\n\t"
+            "1: stmia %[p]!, {r2-r8,r12}\n\t"
+            "   stmia %[p]!, {r2-r8,r12}\n\t"
+            "   cmp %[p], %[end]\n\t"
+            "   bne 1b"
+            : [p] "+&r"(p) : [end] "r"(end)
+            : "r2","r3","r4","r5","r6","r7","r8","r12","cc","memory");
+        return;
+    }
+#endif
+    memset(base, 0, n);
+}
+#if defined(HP39_ZRAM_DICTIONARY)
+#if MEM_COMPRESSION_ALGORITHM != MINILZO
+#error HP39_ZRAM_DICTIONARY requires MiniLZO
+#endif
+_Static_assert(sizeof(comp_wrkbuffer)==2048U && __alignof__(comp_wrkbuffer)>=4,
+               "MiniLZO private working array");
+void hp39_zram_zero_dict(void *p)
+{
+    if (p == (void *)comp_wrkbuffer)
+        zram_zero_private(p, sizeof(comp_wrkbuffer));
+    else
+        memset(p, 0, sizeof(comp_wrkbuffer));
+}
+#endif
+#define zram_private_copy(dst, src) vrom_copy_page((dst), (src))
+#define zram_private_zero(dst) zram_zero_private((dst), VRAM_PAGE_SIZE)
+#else
+#define zram_private_copy(dst, src) memcpy((dst), (src), VRAM_PAGE_SIZE)
+#define zram_private_zero(dst) memset((dst), 0, VRAM_PAGE_SIZE)
+#endif
+
+#if defined(HP39_VROM_ARM_SWAP)
+/* Exchange the *unmapped* L1 victim and a distinct L2 slot, never a live
+ * CPU mapping or DMA buffer. Both words of the pair are read before either
+ * store. A borrowed L2 slot is 8-byte but not necessarily cache-line aligned.
+ * Keep the read-only mapping protocol, drain and queue transitions intact. */
+#if !defined(HP39_VROM_ARM_COPY) || !SEPARATE_VMM_CACHE || VROM_PAGE_SIZE != 1024U
+    #error HP39_VROM_ARM_SWAP requires the split 1 KiB ARM-copy profile
+#endif
+static __attribute__((noinline)) void vrom_exchange_page(void *left, void *right)
+{
+#if defined(HP39_PAGER_DIAGNOSTICS)
+    if (g_page_diag[0] == 2U) {
+        memcpy(zram_staging_buf, left, VROM_PAGE_SIZE);
+        memcpy(left, right, VROM_PAGE_SIZE);
+        memcpy(right, zram_staging_buf, VROM_PAGE_SIZE);
+        return;
+    }
+#endif
+    uint8_t *restrict a = __builtin_assume_aligned(left, 4);
+    uint8_t *restrict b = __builtin_assume_aligned(right, 4);
+#if defined(__arm__) && !defined(__thumb__)
+    const uint8_t *end = a + VROM_PAGE_SIZE;
+    __asm__ volatile(
+        "1: ldmia %[a], {r2-r5}\n\t"
+        "   ldmia %[b], {r6-r8,r12}\n\t"
+        "   stmia %[a]!, {r6-r8,r12}\n\t"
+        "   stmia %[b]!, {r2-r5}\n\t"
+        "   ldmia %[a], {r2-r5}\n\t"
+        "   ldmia %[b], {r6-r8,r12}\n\t"
+        "   stmia %[a]!, {r6-r8,r12}\n\t"
+        "   stmia %[b]!, {r2-r5}\n\t"
+        "   cmp %[a], %[end]\n\t"
+        "   bne 1b"
+        : [a] "+&r"(a), [b] "+&r"(b)
+        : [end] "r"(end)
+        : "r2","r3","r4","r5","r6","r7","r8","r12","cc","memory");
+#else
+    /* Host reference path. Avoid word type-punning, including ASan tests. */
+    for (unsigned i = 0; i < VROM_PAGE_SIZE; ++i) {
+        uint8_t v = a[i];
+        a[i] = b[i];
+        b[i] = v;
+    }
+#endif
+}
+#endif
+
+#if defined(HP39_PAGER_DIAGNOSTICS)
+/* Under reset lock, before serving any page. Neither buffer has a live tag.
+ * Exercises the actual copy path without touching the peripheral or a mapped
+ * VA. It is not a DMA or coherency test. A mismatch forces generic memcpy. */
+static __attribute__((noinline,optimize("Os"))) void VROM_INIT vrom_copy_probe(void)
+{
+    PG_SET(0, 0U);
+    for (unsigned i = 0; i < VROM_PAGE_SIZE / sizeof(uint32_t); ++i)
+        zram_staging_buf[i] = (0x01010101U * i) ^ 0xa55a33ccU;
+    memset(vrom_l2_data[0], 0, VROM_PAGE_SIZE);
+    vrom_copy_page(vrom_l2_data[0], zram_staging_buf);
+    PG_SET(0, memcmp(vrom_l2_data[0], zram_staging_buf, VROM_PAGE_SIZE) ? 2U : 1U);
+#if defined(HP39_VROM_ARM_SWAP)
+    if (g_page_diag[0] == 1U) {
+        for (unsigned i = 0; i < VROM_PAGE_SIZE / sizeof(uint32_t); ++i)
+            vrom_l2_data[1][i] = ~zram_staging_buf[i];
+        vrom_exchange_page(vrom_l2_data[0], vrom_l2_data[1]);
+        for (unsigned i = 0; i < VROM_PAGE_SIZE / sizeof(uint32_t); ++i) {
+            if (vrom_l2_data[0][i] != ~zram_staging_buf[i] ||
+                vrom_l2_data[1][i] != zram_staging_buf[i]) {
+                PG_SET(0, 2U);
+                break;
+            }
+        }
+    }
+#endif
+#if defined(HP39_ZRAM_BURST)
+    if (g_page_diag[0] == 1U) {
+        for (unsigned k = 0; k < 2U; ++k) {
+            unsigned n = VROM_PAGE_SIZE << k;
+            memset(vrom_l2_data, 0xA5, 2U*VROM_PAGE_SIZE);
+            zram_zero_private(vrom_l2_data, n);
+            for (unsigned i = 0; i < 2U*VROM_PAGE_SIZE; ++i)
+                if (((const uint8_t *)vrom_l2_data)[i] != (i < n ? 0U : 0xA5U)) {
+                    PG_SET(0, 2U);
+                    break;
+                }
+        }
+    }
+#endif
+#if HP39_VROM_BORROW_KIB
+    if (g_page_diag[0] == 2U && vrom_loan) vrom_drop_loan();
+#endif
+}
+#endif
+
+#if defined(HP39_VROM_PTE)
+_Static_assert(__alignof__(vrom_l2_data) >= VROM_PAGE_SIZE &&
+               __alignof__(CachePageTotal) >= VROM_PAGE_SIZE, "PTE physical alignment");
+static __attribute__((noinline)) uint32_t vrom_physical(uint8_t f)
+{
+    if (f < NUM_CACHEPAGE_VROM) return CACHEVROM_PAGEn_BASE(f);
+    return (uint32_t)(uintptr_t)vrom_l2_at(f - NUM_CACHEPAGE_VROM);
+}
+
+/* Seg-0's alias of the fixed ten frames and the lease is write-back.
+ * Publish only after the entire private write is visible, then never
+ * modify this physical page until all its VROM mappings are retired.
+ * Base frames and the DMA bounce sector remain uncached. */
+static void vrom_fill(uint8_t frame, const void *src)
+{
+    uint32_t addr = vrom_physical(frame);
+    vrom_copy_page((void *)(uintptr_t)addr, src);
+    if (frame >= NUM_CACHEPAGE_VROM) {
+        mmu_clean_invalidated_dcache(addr, VROM_PAGE_SIZE);
+        mmu_drain_buffer();
+    }
+}
+static void vm_evict_unmap_va(uint32_t old_va, bool is_vrom, bool dcache_already_cleaned, bool clean_ro);
+static void vm_post_map_sync(uint32_t va, bool is_vrom);
+static void vrom_publish(uint32_t va, uint8_t frame)
+{
+    mmu_map_page(va, vrom_physical(frame), AP_READONLY, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
+    vm_post_map_sync(va, true);
+}
+
+#if HP39_VROM_BORROW_KIB
+/* Prior to allocator entry, evacuate the remaining active and fixed-shadow
+ * owners from borrowed PAs. The physical-index table is a permutation:
+ * exactly one retired permanent slot per retained borrowed slot. No
+ * allocation, extra memory, MTD, speculative DMA or pinned-page move.
+ * The serialized pager owns both queues throughout the operation. */
+static void VROM_INIT vrom_rehome(void)
+{
+    unsigned i = 0U;
+    for (unsigned spare = VROM_L2_SLOTS; spare < VROM_L2_CAPACITY; ++spare) {
+        if (vrom_l2_frame[spare] >= VROM_PERMANENT) continue;
+        for (; i < VROM_PERMANENT; ++i) {
+            bool active = i < NUM_CACHEPAGE_VROM;
+            uint8_t *f = active ? &CachePageInfoVROM[i].pad : &vrom_l2_frame[i-NUM_CACHEPAGE_VROM];
+            if (*f < VROM_PERMANENT) continue;
+            uint8_t to = vrom_l2_frame[spare];
+            uint32_t va = active ? CachePageInfoVROM[i].mapToVirtAddr : vrom_l2_va[i-NUM_CACHEPAGE_VROM];
+            if (va != 0U) {
+                if (active) vm_evict_unmap_va(va, true, false, true);
+                vrom_fill(to, (const void *)(uintptr_t)vrom_physical(*f));
+                if (active) vrom_publish(va, to);
+            }
+            *f = to;
+            ++i;
+            break;
+        }
+    }
+}
+#endif
+
+/* Preserve the exact logical FIFO, even if a pinned page arrives late.
+ * A/B owners are a permutation and only 128 can be active. At least
+ * ten permanent PAs must be held by shadow slots; move a single such
+ * donor only when a new pin would otherwise use a revocable PA.
+ * Caller has retired the old active mapping and has not published yet.
+ * A miss has no requested bytes to preserve. */
+static void VROM_INIT vrom_pin_frame(uint8_t idx, bool hit)
+{
+#if HP39_VROM_BORROW_KIB
+    uint8_t *a = &CachePageInfoVROM[idx].pad;
+    if (*a < VROM_PERMANENT) return;
+    for (unsigned s=0; s<VROM_L2_CAPACITY; ++s) {
+        uint8_t to = vrom_l2_frame[s];
+        if (to >= VROM_PERMANENT) continue;
+        if (hit)
+            vrom_copy_page(zram_staging_buf, (const void *)(uintptr_t)vrom_physical(*a));
+        if (vrom_l2_va[s])
+            vrom_fill(*a, (const void *)(uintptr_t)vrom_physical(to));
+        if (hit)
+            vrom_fill(to, zram_staging_buf);
+        vrom_l2_frame[s] = *a;
+        *a = to;
+        break;
+    }
+#else
+    (void)idx; (void)hit;
+#endif
+}
+static void vrom_rotate_owner(uint8_t idx, uint8_t slot, uint32_t old_va)
+{
+    uint8_t tmp = CachePageInfoVROM[idx].pad;
+    CachePageInfoVROM[idx].pad = vrom_l2_frame[slot];
+    vrom_l2_frame[slot] = tmp;
+    vrom_l2_retag(slot, old_va);
+    if (old_va) vrom_l2_touch_mru(slot);
+    else vrom_l2_move_to_head(slot);
+}
+#endif
+
+static void VROM_SMALL vrom_l2_insert(uint32_t va, const void *src)
 {
     if ((va == 0U) || (src == NULL)) {
         return;
@@ -452,8 +917,12 @@ static void vrom_l2_insert(uint32_t va, const void *src)
     }
     uint8_t s = vrom_l2_pop_lru();
     if (s != CACHE_IDX_NONE) {
-        vrom_l2_va[s] = va;
-        memcpy(vrom_l2_data[s], src, VROM_PAGE_SIZE);
+        vrom_l2_retag(s, va);
+#if defined(HP39_VROM_PTE)
+        vrom_fill(vrom_l2_frame[s], src);
+#else
+        vrom_copy_page(vrom_l2_at(s), src);
+#endif
     }
 }
 #else
@@ -567,7 +1036,7 @@ static void zram_unlock(void)
     }
 }
 
-void zram_info(uint32_t *free, uint32_t *total)
+PAGER_COLD void zram_info(uint32_t *free, uint32_t *total)
 {
     uint32_t used = ZRAM_SIZE;
 
@@ -654,7 +1123,7 @@ static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
 
         /* Copy once from uncached CachePageVRAM into D-cached staging buffer
          * so zero-check and MiniLZO execute at full cache speed without VIVT aliasing. */
-        memcpy(zram_staging_buf, (const void *)phy_addr, VRAM_PAGE_SIZE);
+        zram_private_copy(zram_staging_buf, (const void *)phy_addr);
 
         if (page_is_all_zero(zram_staging_buf)) {
             cache_page->flags &= (uint8_t)~CACHE_FLAG_DIRTY;
@@ -710,6 +1179,14 @@ static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
         record_comp_rate((uint32_t)store_len);
 
         zram_lock();
+#if HP39_VROM_BORROW_KIB
+        // Revoke BEFORE the allocator can touch this payload. It may only
+        // shrink here: only this one call site allocates in this fixed pool.
+        _Static_assert(VRAM_PAGE_SIZE == 1024U && VROM_PAGE_SIZE == 1024U,
+                       "TLSF scratch contract is for one-KiB pages");
+        if (vrom_loan && (store_len > 1024U || tlsf_page_scratch(ZRAM) != vrom_loan))
+            vrom_drop_loan();
+#endif
         void *new_ptr = tlsf_malloc(store_len);
         if (new_ptr != NULL) {
             ZRAMOffset_Tab[ind] = zram_ptr_to_slot(new_ptr);
@@ -718,11 +1195,17 @@ static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
         zram_unlock();
 
         if (new_ptr == NULL) {
+#if !defined(HP39_ZRAM_CLEAN_RETRY)
             VM_ERR("ZRAM OOM! ind=%lu req=%lu\n", (unsigned long)ind, (unsigned long)store_len);
+#endif
             return -2;
         }
 
-        memcpy(new_ptr, src_data, store_len);
+#if defined(HP39_ZRAM_BURST)
+        if (store_len == VRAM_PAGE_SIZE) zram_private_copy(new_ptr, src_data);
+        else
+#endif
+            memcpy(new_ptr, src_data, store_len);
     } else {
         if (!mem_swap_enable) {
             VM_ERR("SWAP IS NOT ENABLE!!\n");
@@ -750,7 +1233,7 @@ static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
     return 0;
 }
 
-void vmMgr_ReleaseAllPage(void)
+void VROM_INIT VROM_SMALL vmMgr_ReleaseAllPage(void)
 {
     /* Flush all dirty lines and invalidate VIVT caches BEFORE unmapping and zeroing SRAM */
     mmu_clean_invalidate_dcache_all();
@@ -767,6 +1250,9 @@ void vmMgr_ReleaseAllPage(void)
     for (uint32_t i = 0U; i < NUM_CACHEPAGE_VROM; i++) {
         CachePageInfoVROM[i].mapToVirtAddr = 0U;
         CachePageInfoVROM[i].flags = 0U;
+#if defined(HP39_VROM_PTE)
+        CachePageInfoVROM[i].pad = (uint8_t)i;
+#endif
         CachePageInfoVROM[i].prev = (i > 0U) ? (uint8_t)(i - 1U) : CACHE_IDX_NONE;
         CachePageInfoVROM[i].next = (i + 1U < NUM_CACHEPAGE_VROM) ? (uint8_t)(i + 1U) : CACHE_IDX_NONE;
     }
@@ -783,16 +1269,35 @@ void vmMgr_ReleaseAllPage(void)
 
     CachePageVRAMHead = 0U;
     CachePageVRAMTail = (uint8_t)(NUM_CACHEPAGE_VRAM - 1U);
+#if !HP39_VROM_BORROW_KIB
     vrom_l2_init();
+#endif
 
     /* Cold start and subsequent resets both need exactly one fresh pool. */
     zram_lock();
     memset(ZRAMOffset_Tab, 0, sizeof(ZRAMOffset_Tab));
     memset(ZRAMSize_Tab, 0, sizeof(ZRAMSize_Tab));
+#if HP39_VROM_BORROW_KIB
+    vrom_loan = NULL;
+#endif
     if (zram_pool_inited) {
         destroy_memory_pool(ZRAM);
     }
     zram_pool_inited = init_memory_pool(sizeof(ZRAM), ZRAM) != (size_t)-1;
+#if HP39_VROM_BORROW_KIB
+    // Query once per reset. No allocation and no new loan after revocation.
+    vrom_loan = zram_pool_inited ? (uint8_t *)tlsf_page_scratch(ZRAM) : NULL;
+#if defined(HP39_VROM_PTE)
+    if ((uintptr_t)vrom_loan & (VROM_PAGE_SIZE - 1U)) vrom_loan = NULL;
+#else
+    if ((uintptr_t)vrom_loan & 3U) vrom_loan = NULL;
+#endif
+    PG_SET(1, vrom_loan ? HP39_VROM_BORROW_KIB : 0U);
+    vrom_l2_init();
+#endif
+#if defined(HP39_PAGER_DIAGNOSTICS)
+    vrom_copy_probe();
+#endif
     zram_unlock();
     if (!zram_pool_inited) {
         VM_ERR("FATAL: ZRAM TLSF init_memory_pool failed!\n");
@@ -876,7 +1381,7 @@ void vmMgr_ReleaseAllPage(void)
 
 #endif
 
-void vmMgr_task(void)
+PAGER_FIT void vmMgr_task(void)
 {
     pageFaultInfo_t currentFault;
     MapList_t *mapinfo;
@@ -932,7 +1437,11 @@ void vmMgr_task(void)
                     uint8_t existing = vrom_lookup_idx(page_va);
                     if (existing != CACHE_IDX_NONE) {
                         lru_move_to_tail_idx(CachePageInfoVROM, &CachePageVROMHead, &CachePageVROMTail, existing);
+#if defined(HP39_VROM_PTE)
+                        mmu_map_page(page_va, vrom_physical(CachePageInfoVROM[existing].pad),
+#else
                         mmu_map_page(page_va, CACHEVROM_PAGEn_BASE(existing),
+#endif
                                      AP_READONLY, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
 
                         swapping = 0U;
@@ -944,9 +1453,14 @@ void vmMgr_task(void)
                     }
 
                     g_page_vrom_fault_cnt++;
+#if defined(HP39_VROM_PTE)
+                    bool pin = rel_offset / VROM_PAGE_SIZE < VROM_PINNED_PAGES;
+#endif
                     uint8_t idx = vrom_select_evict_idx();
                     uint32_t old_va = CachePageInfoVROM[idx].mapToVirtAddr;
+#if !defined(HP39_VROM_PTE)
                     uint8_t old_flags = CachePageInfoVROM[idx].flags;
+#endif
                     if (old_va != 0U) {
                         vrom_set_idx(old_va, CACHE_IDX_NONE);
                     }
@@ -954,6 +1468,30 @@ void vmMgr_task(void)
                     CachePageInfoVROM[idx].mapToVirtAddr = 0U;
                     CachePageInfoVROM[idx].flags = 0U;
 
+#if defined(HP39_VROM_PTE)
+                    uint8_t child = vrom_l2_find(page_va);
+                    int mtd_ret = 0;
+                    if (child != CACHE_IDX_NONE) {
+                        ++g_page_vrom_l2_hit_cnt;
+                        vrom_rotate_owner(idx, child, old_va);
+                        if (pin) vrom_pin_frame(idx, true);
+                    } else {
+                        if (old_va != 0U) {
+                            vrom_rotate_owner(idx, vrom_l2_head, old_va);
+                        }
+                        if (pin) vrom_pin_frame(idx, false);
+                        mtd_ret = MTD_ReadPhyPage(sector_num, 0U, 2048U, vm_dma_buf);
+                        if (mtd_ret == 1) memset(vm_dma_buf, 0xFF, 2048U);
+                        if (mtd_ret >= 0) {
+                            uint32_t sector_off = rel_offset & 1024U;
+                            vrom_fill(CachePageInfoVROM[idx].pad, vm_dma_buf + sector_off);
+                            uint32_t sib_va = page_va ^ 1024U;
+                            if ((sib_va - VM_ROM_BASE < VM_ROM_SIZE) &&
+                                (vrom_lookup_idx(sib_va) == CACHE_IDX_NONE))
+                                vrom_l2_insert(sib_va, vm_dma_buf + (sector_off ^ 1024U));
+                        }
+                    }
+#else
                     uint32_t phy_addr = CACHEVROM_PAGEn_BASE(idx);
                     int mtd_ret = 0;
                     if (VROM_PAGE_SIZE == 4096U) {
@@ -976,14 +1514,18 @@ void vmMgr_task(void)
                             if ((old_va != 0U) &&
                                 ((old_flags & CACHE_FLAG_PINNED) == 0U) &&
                                 (vrom_l2_find(old_va) == CACHE_IDX_NONE)) {
-                                memcpy(zram_staging_buf, (const void *)phy_addr, VROM_PAGE_SIZE);
-                                memcpy((void *)phy_addr, vrom_l2_data[l2_hit], VROM_PAGE_SIZE);
-                                memcpy(vrom_l2_data[l2_hit], zram_staging_buf, VROM_PAGE_SIZE);
-                                vrom_l2_va[l2_hit] = old_va;
+#if defined(HP39_VROM_ARM_SWAP)
+                                vrom_exchange_page((void *)phy_addr, vrom_l2_at(l2_hit));
+#else
+                                vrom_copy_page(zram_staging_buf, (const void *)phy_addr);
+                                vrom_copy_page((void *)phy_addr, vrom_l2_at(l2_hit));
+                                vrom_copy_page(vrom_l2_at(l2_hit), zram_staging_buf);
+#endif
+                                vrom_l2_retag(l2_hit, old_va);
                                 vrom_l2_touch_mru(l2_hit);
                             } else {
-                                memcpy((void *)phy_addr, vrom_l2_data[l2_hit], VROM_PAGE_SIZE);
-                                vrom_l2_va[l2_hit] = 0U;
+                                vrom_copy_page((void *)phy_addr, vrom_l2_at(l2_hit));
+                                vrom_l2_retag(l2_hit, 0U);
                                 vrom_l2_move_to_head(l2_hit);
                             }
                         } else {
@@ -998,7 +1540,7 @@ void vmMgr_task(void)
                             }
                             if (mtd_ret >= 0) {
                                 uint32_t sector_off = rel_offset & 1024U;
-                                memcpy((void *)phy_addr, vm_dma_buf + sector_off, VROM_PAGE_SIZE);
+                                vrom_copy_page((void *)phy_addr, vm_dma_buf + sector_off);
                                 /* Pre-populate unmapped sibling 1 KB half into exclusive L2 */
                                 uint32_t sib_va = page_va ^ 1024U;
                                 if ((sib_va >= VM_ROM_BASE) &&
@@ -1009,7 +1551,9 @@ void vmMgr_task(void)
                             }
                         }
                     }
+#endif
                     if (mtd_ret < 0) {
+                        PG_EVENT(5);
                         VM_ERR("VROM MTD_ReadPhyPage failed: ret=%d, sec=%lu\n",
                                mtd_ret, (unsigned long)sector_num);
                         currentFault.FSR = FSR_NAND_IO_ERR;
@@ -1024,9 +1568,13 @@ void vmMgr_task(void)
                                                        : 0U;
                     vrom_set_idx(page_va, idx);
 
+#if defined(HP39_VROM_PTE)
+                    vrom_publish(page_va, CachePageInfoVROM[idx].pad);
+#else
                     mmu_map_page(page_va, phy_addr,
                                  AP_READONLY, VM_CACHE_ENABLE, VM_BUFFER_ENABLE);
                     vm_post_map_sync(page_va, true);
+#endif
 
                     swapping = 0U;
                     g_vm_in_pagefault = false;
@@ -1064,7 +1612,22 @@ void vmMgr_task(void)
 
                     bool dcache_cleaned = false;
                     int save_ret = save_cache_page(idx, &dcache_cleaned);
+#if defined(HP39_ZRAM_CLEAN_RETRY)
+                    if (save_ret == -2 && zram_pool_inited) {
+                        const uint8_t clean = vram_backed_victim();
+                        if (clean != CACHE_IDX_NONE) {
+                            PG_EVENT(3);
+                            idx = clean;
+                            /* The preceding clean applied to the dirty page we
+                             * retained. This clean frame still needs its own
+                             * cache invalidation before its alias is reused. */
+                            dcache_cleaned = false;
+                            save_ret = 0;
+                        }
+                    }
+#endif
                     if (save_ret == -2) {
+                        PG_EVENT(4);
                         currentFault.FSR = FSR_ZRAM_OOM;
                         taskAccessFaultAddr(&currentFault, "ZRAM OUT OF MEMORY");
                         g_vm_in_pagefault = false;
@@ -1110,7 +1673,7 @@ void vmMgr_task(void)
                                     g_vm_in_pagefault = false;
                                     break;
                                 }
-                                memcpy((void *)phy_addr, zptr, VRAM_PAGE_SIZE);
+                                zram_private_copy((void *)phy_addr, zptr);
                             } else {
 #if MEM_COMPRESSION_ALGORITHM == QUICKLZ
                                 size_t out_len = qlz_decompress(
@@ -1124,7 +1687,7 @@ void vmMgr_task(void)
                                     g_vm_in_pagefault = false;
                                     break;
                                 }
-                                memcpy((void *)phy_addr, zram_staging_buf, VRAM_PAGE_SIZE);
+                                zram_private_copy((void *)phy_addr, zram_staging_buf);
 #elif MEM_COMPRESSION_ALGORITHM == MINILZO
                                 lzo_uint out_len = VRAM_PAGE_SIZE;
                                 int lzo_ret = LZO_E_ERROR;
@@ -1145,14 +1708,14 @@ void vmMgr_task(void)
                                     g_vm_in_pagefault = false;
                                     break;
                                 }
-                                memcpy((void *)phy_addr, zram_staging_buf, VRAM_PAGE_SIZE);
+                                zram_private_copy((void *)phy_addr, zram_staging_buf);
 #else
-                                memcpy((void *)phy_addr, zptr, VRAM_PAGE_SIZE);
+                                zram_private_copy((void *)phy_addr, zptr);
 #endif
                             }
                         } else {
                             /* First fault on a fresh zero page: zero-fill and map RW directly */
-                            memset((void *)phy_addr, 0, VRAM_PAGE_SIZE);
+                            zram_private_zero((void *)phy_addr);
                             map_rw = true;
                         }
                     } else {
@@ -1375,7 +1938,10 @@ void vmMgr_task(void)
     }
 }
 
-void vmMgr_init(void)
+#ifndef VROM_INIT
+#define VROM_INIT
+#endif
+void VROM_INIT VROM_SMALL vmMgr_init(void)
 {
     PageFaultQueue = xQueueCreate(8, sizeof(pageFaultInfo_t));
     if (PageFaultQueue == NULL) {

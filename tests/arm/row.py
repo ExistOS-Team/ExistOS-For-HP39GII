@@ -56,8 +56,9 @@ def spacing(path, zeros, old):
     return t
 
 
+# Real multi-curve fixture: confirm the starter sin(x) in f1 before saving f2.
 def curves(path):
-    init = ('SYMB DOWN X X2 ENTER . DOWN 1 SLASH X ENTER . DOWN SIN X TIMES 2 ENTER . '
+    init = ('SYMB ENTER ENTER DOWN X X2 ENTER . DOWN 1 SLASH X ENTER . DOWN SIN X TIMES 2 ENTER . '
             'NUM . . 3 F3')
     t = drive(path, init, 'NUM DOWN F5 F5 3 ENTER . NUM NUM F6 F6')
     assert t[1].samples == [(0., j) for j in range(4)]  # f3 pole
@@ -71,7 +72,7 @@ def curves(path):
 
 
 def ordinary(path, count, old):
-    setup = ('SYMB DOWN X X2 ENTER . . ' if count == 2 else '')+'NUM . .'
+    setup = ('SYMB ENTER ENTER DOWN X X2 ENTER . . ' if count == 2 else '')+'NUM . .'
     keys = ' DOWN'*6+' UP'*12+' DOWN'*6+' F2 F2 F1 F1'
     ticks = drive(path, setup, keys)
     assert ticks[0].pixels == ticks[-1].pixels

@@ -102,7 +102,9 @@ def preview_edges(path):
     half = result(c, m+'/2')
     assert len(ast.literal_eval(half[2])) == 8 and half[2].count('.5') == 64
     assert result(c, '2*ans[7,7]')[:2] == (0,'1')
-    for e in ['[[1/2,i]]','[[x,1/3]]','[[1/2],[1,2]]','[[1/2],[0],[0],[0],[0],[0],[0],[0],[0]]']:
+    # A ragged vector tree is valid. A ragged tagged matrix is not.
+    assert result(c, '[[1/2],[1,2]]')[:3] == (0, '[[1/2],[1,2]]', '[[0.5],[1,2]]')
+    for e in ['[[1/2,i]]','[[x,1/3]]','matrix[[1/2],[1,2]]','[[1/2],[0],[0],[0],[0],[0],[0],[0],[0]]']:
         assert not result(c,e)[2]
     assert result(c, '[[1/3,1e-200,-1e-309]]')[2].endswith('1e-200,-1e-309]]')
     assert not result(c, '[[1/3,0.75]]', dec=True)[2]

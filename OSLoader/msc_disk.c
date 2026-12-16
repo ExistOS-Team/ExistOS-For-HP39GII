@@ -46,7 +46,7 @@
 #define MSC_EDB_TOTAL_BYTES (MSC_EDB_BLOCK_COUNT * MSC_EDB_BLOCK_SIZE)
 #define MSC_SYS_BLOCK_SIZE  (2048U)
 
-uint8_t msc_rec_disk_pbr[] =
+const uint8_t msc_rec_disk_pbr[] =
     {
         0xEB, 0x3C, 0x90, 0x4D, 0x53, 0x44, 0x4F, 0x53, 0x35, 0x2E, 0x30, 0x00, 0x02, 0x40, 0x04, 0x00,
         0x02, 0x00, 0x02, /*sectors*/ 0x00, 0x01, /**/ 0xF8, 0x02, 0x00, 0x3F, 0x00, 0xFF, 0x00, 0x3F, 0x00, 0x00, 0x00,
@@ -68,7 +68,7 @@ sector    item
 ...
 */
 
-uint8_t msc_rec_disk_root[] =
+const uint8_t msc_rec_disk_root[] =
     {
         // first entry is volume label
         'E',
@@ -171,7 +171,7 @@ uint8_t msc_rec_disk_root[] =
         0x00,
 };
 
-uint8_t msc_rec_disk_fat[] =
+const uint8_t msc_rec_disk_fat[] =
     {
         0xF8, 0xFF, 0xFF, /*Resv*/ 0xFF, 0xFF, 0xFF, 0x0F};
 

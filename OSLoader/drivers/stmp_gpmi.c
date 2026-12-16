@@ -80,7 +80,7 @@ static uint64_t GPMIFreq;
 static uint64_t DeviceTimeOutCycles;
 
 static volatile GPMI_DMA_Desc chains_cmd[4] __attribute__((aligned(32)));
-static volatile GPMI_DMA_Desc chains_read[8 + 1] __attribute__((aligned(32)));
+static volatile GPMI_DMA_Desc chains_read[8 + 1] __attribute__((section(".vm_dma_bss"), aligned(32)));
 static volatile GPMI_DMA_Desc chains_write[10 + 1] __attribute__((aligned(32)));
 static volatile GPMI_DMA_Desc chains_erase[8 + 1] __attribute__((aligned(32)));
 

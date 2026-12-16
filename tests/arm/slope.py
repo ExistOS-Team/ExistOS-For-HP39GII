@@ -155,7 +155,9 @@ def check(path, baseline):
     for expr in (ABS, '1 SLASH X', 'SH X2 X RP'):
         t = drive(path, 'SYMB DOWN '+expr+' ENTER . PLOT . . 2 MATH 6 0 ENTER', '5 RIGHT 5')
         assert t.info[-3][1] == b"f2 x=0 f'=undef"
-        assert b"f'=" in t.info[-2][1] and b'undef' not in t.info[-2][1]
+        # These nonsmooth/domain-limited programs use resolved, bilateral
+        # differences away from the corner. Trace marks them as estimates.
+        assert b"f'~" in t.info[-2][1] and b'undef' not in t.info[-2][1]
         assert b' y=' in t.info[-1][1]
         assert t.ticks[-4][-1][14*128:] == t.ticks[-3][-1][14*128:]
         frames.extend(q[-1] for q in t.ticks[-4:])

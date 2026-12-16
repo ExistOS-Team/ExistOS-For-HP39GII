@@ -30,6 +30,14 @@ aux_source_directory(./filesystem/fatfs                              SYS_SRCS)
 #aux_source_directory(./filesystem/littlefs                          SYS_SRCS)
 aux_source_directory(./crush                                         SYS_SRCS)
 list(APPEND SYS_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/core/sys_startup.S)
+# The OFF build uses the same Newlib fallback as opt38 (for a hardware A/B).
+option(EXISTOS_FAST_SYSTEM_MEMSET "Use the ARM926 System-only word fill/copy" ON)
+if(EXISTOS_FAST_SYSTEM_MEMSET)
+    list(APPEND SYS_SRCS
+        ${CMAKE_CURRENT_SOURCE_DIR}/utils/fast_memset.S
+        ${CMAKE_CURRENT_SOURCE_DIR}/utils/fast_memcpy.S
+    )
+endif()
 
 #add_subdirectory(gb)
 #add_subdirectory(emu48)
@@ -137,6 +145,40 @@ set(GIAC_CAS_SRCS
     ${KHICAS_DIR}/usual.cc
     ${KHICAS_DIR}/first.cc
 )
+# The short positive sqrt shortcut certifies legacy display using this
+# libm's audited binary64 sqrt. Other libm builds keep the old stream.
+option(HP39_ENABLE_AUDITED_SQRT_STREAM "Enable the validated medium sqrt stream shortcut" OFF)
+set(_hp39_sqrt_audited FALSE)
+if(HP39_ENABLE_AUDITED_SQRT_STREAM AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   CMAKE_OBJDUMP AND
+   (CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "10.3.1" OR
+    CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "14.2.1"))
+    separate_arguments(_hp39_cxx_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
+    execute_process(
+        COMMAND "${CMAKE_CXX_COMPILER}" ${_hp39_cxx_flags}
+                --specs=nano.specs -print-file-name=libm.a
+        RESULT_VARIABLE _hp39_libm_status
+        OUTPUT_VARIABLE _hp39_libm_path
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    if(_hp39_libm_status EQUAL 0 AND IS_ABSOLUTE "${_hp39_libm_path}" AND
+       EXISTS "${_hp39_libm_path}")
+        file(SHA256 "${_hp39_libm_path}" _hp39_libm_sha)
+        if(_hp39_libm_sha STREQUAL "cb6b95f46fa9c81018c5dbc3f77748e8dfb516195c272eae07d16bfaa9fa5567" OR
+           _hp39_libm_sha STREQUAL "76b07f749a700a8aa696b65f35ce730e4528ec076dcaee92490b26eac3ee358a")
+            set(_hp39_sqrt_audited TRUE)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_hp39_libm_path}")
+            set_property(SOURCE "${KHICAS_DIR}/intg.cc" APPEND PROPERTY
+                         COMPILE_DEFINITIONS HP39_AUDITED_SQRT_STREAM)
+            set_property(SOURCE "${KHICAS_DIR}/intg.cc" APPEND PROPERTY COMPILE_OPTIONS
+                         -fno-fast-math -fno-unsafe-math-optimizations -ffp-contract=off)
+        endif()
+    endif()
+endif()
+if(HP39_ENABLE_AUDITED_SQRT_STREAM AND NOT _hp39_sqrt_audited)
+    message(STATUS "Medium sqrt shortcut disabled: legacy toolchain not audited")
+endif()
+
 add_library(giac_cas STATIC ${GIAC_CAS_SRCS})
 target_include_directories(giac_cas SYSTEM PRIVATE ${TOMMATH_DIR} ${KHICAS_DIR})
 target_compile_options(giac_cas PRIVATE
@@ -159,6 +201,7 @@ target_compile_options(giac_cas PRIVATE
     -DHAVE_CONFIG_H
     -ffunction-sections
     -fdata-sections
+    -fno-ipa-sra
     -Wno-psabi
     -w
 )
@@ -217,10 +260,96 @@ list(APPEND SYS_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcStorage.cpp
 )
 
+# These profiles are tied to matching GCC versions. Unmeasured
+# toolchains use the original VM and unmodified linker script by default.
+set(_hp39_profile_known OFF)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   CMAKE_C_COMPILER_ID STREQUAL "GNU" AND
+   CMAKE_C_COMPILER_VERSION VERSION_EQUAL "${CMAKE_CXX_COMPILER_VERSION}" AND
+   (CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "10.3.1" OR
+    CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "14.2.1"))
+    set(_hp39_profile_known ON)
+endif()
 add_subdirectory(third_party/micropython)
 add_executable(sys.elf ${SYS_SRCS} $<TARGET_OBJECTS:calc_engine>)
 
+option(HP39_TEXT6 "Stream packed 6px text rows in A32 on measured ARM926 builds" OFF)
+if(HP39_TEXT6)
+    if(NOT _hp39_profile_known)
+        message(FATAL_ERROR "HP39_TEXT6 requires a measured GNU ARM toolchain")
+    endif()
+    target_compile_definitions(sys.elf PRIVATE HP39_TEXT6=1)
+endif()
+
 set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/Script/sys_ld.script")
+# The balanced .text order comes from 60 calculations and six UI traces.
+# Enabling it never enables a different integral path or a Loader option.
+option(HP39_PROFILE_VROM "Use the measured System function order" ${_hp39_profile_known})
+option(HP39_PROFILE_VROM_OPT55 "Use the older opt55 order instead of the balanced one" OFF)
+option(HP39_DIRECT_BLX "System-only ARMv5 direct interworking trial" OFF)
+if(HP39_PROFILE_VROM_OPT55 AND NOT HP39_PROFILE_VROM)
+    message(FATAL_ERROR "HP39_PROFILE_VROM_OPT55 needs HP39_PROFILE_VROM=ON")
+endif()
+if(HP39_DIRECT_BLX)
+    if(NOT _hp39_profile_known)
+        message(FATAL_ERROR "HP39_DIRECT_BLX requires a measured GNU ARM toolchain")
+    endif()
+    # The explicit ARM entry veneer preserves _sys_entry at +16 and the
+    # Tier-1 symbol positions. This macro is private to the startup object.
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/core/sys_startup.S
+        APPEND PROPERTY COMPILE_DEFINITIONS HP39_DIRECT_BLX)
+    target_link_options(sys.elf PRIVATE "LINKER:--use-blx")
+endif()
+option(HP39_PROFILE_VM "Use the measured fast MicroPython function order" ${_hp39_profile_known})
+if(HP39_PROFILE_VROM OR (HP39_FAST_VM AND HP39_PROFILE_VM))
+    if(NOT _hp39_profile_known)
+        message(FATAL_ERROR "Unknown VROM profile; disable HP39_PROFILE_VROM and HP39_PROFILE_VM")
+    endif()
+    string(REGEX MATCH "^[0-9]+" _profile_gcc "${CMAKE_CXX_COMPILER_VERSION}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LINKER_SCRIPT}")
+    file(READ "${LINKER_SCRIPT}" _script)
+    # Only .text selectors. Keep tier 1 and the page-aligned division
+    # kernel intact. Builds never train on local files or run an emulator.
+    if(HP39_PROFILE_VROM)
+        if(HP39_PROFILE_VROM_OPT55)
+            set(_profile_file "${CMAKE_SOURCE_DIR}/Script/vrom-opt55-gcc${_profile_gcc}.ld")
+        else()
+            set(_profile_file "${CMAKE_SOURCE_DIR}/Script/vrom-gcc${_profile_gcc}.ld")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_profile_file}")
+        file(READ "${_profile_file}" _profile)
+        set(_anchor "/* High-frequency small")
+        string(FIND "${_script}" "${_anchor}" _index)
+        if(_index LESS 0 OR _profile STREQUAL "")
+            message(FATAL_ERROR "Update the VROM layout profile and check the pinned area")
+        endif()
+        string(REPLACE "${_anchor}" "${_profile}${_anchor}" _script "${_script}")
+        message(STATUS "System .text profile: ${_profile_file}")
+    endif()
+    # This archive already follows the rest of the image. Distribute
+    # its frequently co-executed functions within that same final region,
+    # leaving other firmware code and constant order alone.
+    if(HP39_FAST_VM AND HP39_PROFILE_VM)
+        if(HP39_SCRIPT_CORE_ACTIVE)
+            set(_vm_file "${CMAKE_SOURCE_DIR}/Script/python-core-gcc${_profile_gcc}.ld")
+        else()
+            set(_vm_file "${CMAKE_SOURCE_DIR}/Script/python-gcc${_profile_gcc}.ld")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vm_file}")
+        file(READ "${_vm_file}" _vm_profile)
+        set(_vm_anchor "*(.text .text.* .gnu.linkonce.t.*)")
+        string(FIND "${_script}" "${_vm_anchor}" _vm_index)
+        if(_vm_index LESS 0 OR _vm_profile STREQUAL "")
+            message(FATAL_ERROR "Update Python VROM selectors or set HP39_PROFILE_VM=OFF")
+        endif()
+        string(REPLACE "${_vm_anchor}"
+               "EXCLUDE_FILE (*libmicropython_hp39.a:*) ${_vm_anchor}\n${_vm_profile}        ${_vm_anchor}"
+               _script "${_script}")
+        message(STATUS "MicroPython .text profile: ${_vm_file}")
+    endif()
+    set(LINKER_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/sys_profile.script")
+    file(GENERATE OUTPUT "${LINKER_SCRIPT}" CONTENT "${_script}")
+endif()
 target_link_options(sys.elf PRIVATE
     --specs=nano.specs
     -nostartfiles
@@ -284,6 +413,17 @@ target_link_libraries(sys.elf
     -lgcc
     -Wl,--end-group
 )
+
+if(_hp39_sqrt_audited)
+    add_custom_command(TARGET sys.elf POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" "-DLIBM_EXPECTED=${_hp39_libm_path}"
+                "-DLIBM_SHA_EXPECTED=${_hp39_libm_sha}"
+                "-DLINK_MAP=${CMAKE_CURRENT_BINARY_DIR}/sys.map"
+                "-DELF=$<TARGET_FILE:sys.elf>"
+                "-DOBJDUMP=${CMAKE_OBJDUMP}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/VerifySqrtStream.cmake"
+        VERBATIM)
+endif()
 
 # build time in UTC ISO 8601
 FILE (WRITE ${CMAKE_BINARY_DIR}/timestamp.cmake "STRING(TIMESTAMP TIMEZ UTC)\n")

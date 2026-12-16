@@ -132,8 +132,10 @@ def prompts(path):
     result = w.interact(['1 4 LEFT BS 3 ENTER', 'NEG 1 DOT 2 5 F3 1 F5'], True)
     assert result == b'Rows? 34\nScale? -1.25e1\nTotal: -425.0', result
     for fast, full in w.partial:
-        assert fast[2] == 256*34 and full[2] == 256*127, (fast, full)
+        assert 0 < fast[2] <= 256*34 and full[2] == 256*127, (fast, full)
+    assert sum(t[0][2] for t in w.partial) < len(w.partial)*1024
     work = [sum(t[i][0] for t in w.partial) for i in (0, 1)]
+    area = [sum(t[i][2] for t in w.partial) for i in (0, 1)]
     assert work[0]*2 < work[1]
     w.tick('F5')
     assert b'Total: 8.0' in w.interact(['2 ENTER', '4 F5'])
@@ -182,7 +184,7 @@ def prompts(path):
         assert b'Execution stopped.' in w.interact([key]) and w.events == [name]
         stacks.append(w.finish())
     print('input frames', len(frames), hashlib.sha256(b''.join(frames)).hexdigest()[:16],
-          'edit/full ARM blocks', work, 'pixels/key', 256*34, 256*127,
+          'edit/full ARM blocks', work, 'edit/full pixels', area,
           'UI/worker', *map(max, zip(*stacks)))
 
 

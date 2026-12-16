@@ -12,6 +12,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <string>
+#include <cstdlib>
+#include <new>
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -515,3 +517,13 @@ bool textedit(char *s, int bufsize, bool OKparse, const giac::context *ctx, cons
 }
 
 } /* namespace xcas */
+
+#if defined(HP39) && !defined(__EXCEPTIONS)
+// Both ARM nano runtimes otherwise route scalar nothrow new through
+// throwing new, which aborts on a failed malloc.  In this firmware
+// ordinary scalar delete (including sized delete) releases via free.
+// Keep throwing, array and over-aligned entry points untouched.
+void *operator new(std::size_t n, const std::nothrow_t &) noexcept {
+    return std::malloc(n ? n : 1u);
+}
+#endif

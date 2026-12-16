@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "HomeDeck.h"
+#include "FileSpot.h"
 #include "keyboard_gii39.h"
 #include "SysConf.h"
 #include "sys_llapi.h"
@@ -62,6 +64,7 @@ enum UIPage {
 #define VIEWER_MAX_BYTES     (4096U)
 #define VIEWER_COLS          (40U)
 #define VIEWER_VISIBLE_LINES (11U)
+static_assert(VIEWER_COLS == (LCD_PIX_W - 12U) / 6U, "text preview glyphs per row");
 enum SettingRow {
     SET_POWER, SET_CONTRAST, SET_AUTO_OFF, SET_MEM_SWAP,
     SET_AUTO_START, SET_CLOCK, SET_USB_CHARGE, SET_ITEM_COUNT
@@ -130,13 +133,18 @@ struct FmEntry {
     char *name;
     uint32_t size;
     bool is_dir;
+    // Two indirect merge passes fit inside the existing ARM padding.
+    uint8_t order[2];
 };
+static_assert(FM_MAX_ENTRIES <= 256U, "directory order index");
+static_assert(sizeof(void*) != 4 || sizeof(FmEntry) == 12, "unchanged ARM entry budget");
 
 static char *fm_path_buf = NULL;
 static const char *fm_notice = NULL;
 static FmEntry *fm_entries = NULL;
 static char *fm_name_arena = NULL;
-static uint32_t fm_count = 0U;
+static uint16_t fm_count = 0U;  // At most 256 entries, including the full list.
+static bool fm_extra = false;   // At least one name did not fit.
 static uint32_t fm_sel = 0U;
 static uint32_t fm_scroll = 0U;
 
@@ -149,6 +157,10 @@ static uint16_t *viewer_line_ofs = NULL;
 static uint32_t viewer_line_count = 0U;
 static uint32_t viewer_top = 0U;
 static char viewer_name[64];
+static_assert(FM_MAX_ENTRIES<=filefind::Search::Capacity,"search covers every cached name");
+static bool finderActive(){
+    return !viewer_active && filefind::Search(viewer_name).active();
+}
 static const char *viewer_error = NULL;
 
 /* Forward declarations */
@@ -159,11 +171,11 @@ static void renderFullUI(void);
 static void renderContent(void);
 static void drawTopBar(void);
 static void drawSoftkeyBar(void);
-static void drawPageApps(void);
+static void drawPageApps(int previous = -1);
 static void drawPageFiles(void);
-static void drawPageViewer(void);
+static void drawPageViewer(uint32_t previous = UINT32_MAX);
 static void drawPageSys(void);
-static void drawPageSet(void);
+static void drawPageSet(uint32_t rows = UINT32_MAX);
 static void drawPageInfo(void);
 static void initConsole(void);
 static void freeFileManager(void);
@@ -214,19 +226,21 @@ static void refreshIndicator(void) {
     ll_disp_set_indicator((int)ind, -1);
 }
 
-static void getTimeStrHMS(char *s, size_t max_len) {
-    uint32_t sec = ll_rtc_get_sec();
-    snprintf(s, max_len, "%02lu:%02lu:%02lu",
-             (unsigned long)((sec / 3600U) % 24U),
-             (unsigned long)((sec / 60U) % 60U),
-             (unsigned long)(sec % 60U));
+static void twoDigits(char *p, uint32_t n) {
+    p[0] = (char)('0' + n / 10U);
+    p[1] = (char)('0' + n % 10U);
+    p[2] = '\0';
 }
 
-static void getTimeStrHM(char *s, size_t max_len) {
-    uint32_t sec = ll_rtc_get_sec();
-    snprintf(s, max_len, "%02lu:%02lu",
-             (unsigned long)((sec / 3600U) % 24U),
-             (unsigned long)((sec / 60U) % 60U));
+static void formatClock(char (&out)[9], bool seconds) {
+    const uint32_t sec = ll_rtc_get_sec();
+    twoDigits(out, (sec / 3600U) % 24U);
+    out[2] = ':';
+    twoDigits(out + 3, (sec / 60U) % 60U);
+    if (seconds) {
+        out[5] = ':';
+        twoDigits(out + 6, sec % 60U);
+    }
 }
 
 static void adjustClockField(int field, int delta) {
@@ -248,28 +262,46 @@ static void adjustClockField(int field, int delta) {
     ll_rtc_set_sec(new_sec);
 }
 
-static void formatHumanSize(uint32_t bytes, char *out, size_t max_len) {
-    if (bytes < 1024U) {
-        snprintf(out, max_len, "%luB", (unsigned long)bytes);
-    } else if (bytes < 1024U * 1024U) {
-        uint32_t kb = bytes / 1024U;
-        if (kb < 100U) {
-            uint32_t tenth = ((bytes % 1024U) * 10U) / 1024U;
-            snprintf(out, max_len, "%lu.%luK", (unsigned long)kb, (unsigned long)tenth);
-        } else {
-            snprintf(out, max_len, "%luK", (unsigned long)kb);
-        }
-    } else {
-        uint32_t mb = bytes / (1024U * 1024U);
-        uint32_t tenth = ((bytes % (1024U * 1024U)) * 10U) / (1024U * 1024U);
-        snprintf(out, max_len, "%lu.%luM", (unsigned long)mb, (unsigned long)tenth);
+// Fixed, unsigned desktop fields. The caller supplies room for ten
+// digits and the final NUL. Return the end for an optional short suffix.
+static char *desktopDigits(char *out, uint32_t n) {
+    char *p = out;
+    do {
+        *p++ = (char)('0' + n % 10U);
+        n /= 10U;
+    } while (n != 0U);
+    *p = '\0';
+    for (char *end = p - 1; out < end; ++out, --end) {
+        const char tmp = *out;
+        *out = *end;
+        *end = tmp;
     }
+    return p;
+}
+
+static void formatHumanSize(uint32_t bytes, char (&out)[12]) {
+    // At most 4095.9M. Preserve truncated tenths and the 100K cutoff.
+    const unsigned shift = bytes < 1024U ? 0U : (bytes < 1048576U ? 10U : 20U);
+    const uint32_t whole = bytes >> shift;
+    char *p = desktopDigits(out, whole);
+    if (shift == 20U || (shift == 10U && whole < 100U)) {
+        *p++ = '.';
+        const uint32_t fraction = bytes - (whole << shift);
+        *p++ = (char)('0' + ((fraction * 10U) >> shift));
+    }
+    *p++ = shift == 0U ? 'B' : (shift == 10U ? 'K' : 'M');
+    *p = '\0';
 }
 
 static int ciStrCmp(const char *a, const char *b) {
     if (a == NULL) return (b == NULL) ? 0 : -1;
     if (b == NULL) return 1;
     while (*a != '\0' && *b != '\0') {
+        if (*a == *b) {
+            ++a;
+            ++b;
+            continue;
+        }
         int ca = tolower((unsigned char)*a);
         int cb = tolower((unsigned char)*b);
         if (ca != cb) return ca - cb;
@@ -318,13 +350,14 @@ static void sysRefreshDisk(void) {
     }
 }
 
-static void launchCalc(void) {
+static void launchCalc(unsigned desk=0) {
     /* Release file buffers before allocating Calc and always return to Apps. */
     home_sel = 0;
     switchPage(PAGE_APPS, false);
     config_flush_if_dirty();
     drainKeyFifo();
-    int ret = RunNativeCalc(uidisp);
+    int ret = !desk ? RunNativeCalc(uidisp) :
+              desk==KEY_4 ? RunStudyDesk(uidisp) : RunStudyTool(uidisp,desk);
     drainKeyFifo();
     shift = 0;
     alpha = 0;
@@ -476,8 +509,8 @@ static void drawTopBar(void) {
     /* Right-to-left status cluster (font 8, y = 3 centered inside 0..13) */
     int rx = LCD_PIX_W - 5;
 
-    char hm[8];
-    getTimeStrHM(hm, sizeof(hm));
+    char hm[9];
+    formatClock(hm, false);
     int hm_w = uidisp->measure_text_px(hm, 8);
     rx -= hm_w;
     uidisp->draw_text_raw(rx, UI_TOPBAR_Y + 3, 8, UI_COL_WHITE, -1, hm);
@@ -486,11 +519,13 @@ static void drawTopBar(void) {
     uint32_t mv = ll_get_bat_voltage();
     char bat[12];
     if (mv < 400U) {
-        snprintf(bat, sizeof(bat), "USB");
+        memcpy(bat, "USB", 4U);
     } else {
-        snprintf(bat, sizeof(bat), "%lu.%luV",
-                 (unsigned long)(mv / 1000U),
-                 (unsigned long)((mv % 1000U) / 100U));
+        char *p = desktopDigits(bat, mv / 1000U);
+        *p++ = '.';
+        *p++ = (char)('0' + (mv % 1000U) / 100U);
+        *p++ = 'V';
+        *p = '\0';
     }
     int bat_w = uidisp->measure_text_px(bat, 8);
     rx -= bat_w;
@@ -511,6 +546,12 @@ static void drawTopBar(void) {
         uidisp->draw_text_raw(rx, UI_TOPBAR_Y + 3, 8, UI_COL_WHITE, -1, ps_s);
     }
 
+    if (shift) {
+        rx -= 21;
+        uidisp->draw_round_rect(rx,2,16,10,-1,UI_COL_WHITE);
+        uidisp->draw_text_raw(rx+2,3,8,UI_COL_INK,-1,"SH");
+    }
+
     /* Left title clipped cleanly before status cluster (y=0 aligns 12px font with 8px status) */
     int max_title_w = rx - 10;
     if (max_title_w > 16) {
@@ -524,6 +565,8 @@ static void drawTopBar(void) {
             if (label_x + uidisp->measure_text_px(target, 12) <= rx - 5) {
                 uidisp->draw_text_raw(x, UI_TOPBAR_Y + 3, 8, UI_COL_BORDER, -1, "VIEWS");
                 uidisp->draw_text_raw(label_x, UI_TOPBAR_Y, 12, UI_COL_WHITE, -1, target);
+                if (label_x+uidisp->measure_text_px(target,12)+48<=rx-5)
+                    uidisp->draw_text_raw(rx-41,3,8,UI_COL_PILL_BG,-1,"0 Keys");
             }
         }
     }
@@ -542,50 +585,33 @@ static void drawSoftkeyBar(void) {
         labels[0] = UI_SK_TOP;
         labels[1] = UI_SK_PGUP;
         labels[2] = UI_SK_PGDN;
-        labels[3] = "";
+        labels[3] = "End";
         labels[4] = "";
         labels[5] = UI_SK_BACK;
         active_idx = -1;
+    } else if (curPage == PAGE_FILES && finderActive()) {
+        const filefind::Search search(viewer_name);
+        labels[0] = search.numeric()?"abc":"123";
+        labels[1] = ".py";
+        labels[2] = "Dirs";
+        labels[3] = "Reset";
+        labels[4] = search.count()?"Find":"";
+        labels[5] = "Back";
+        if(search.filter())active_idx=int(search.filter());
     } else if (curPage == PAGE_SET && clock_edit_mode) {
         labels[0] = "-";
         labels[1] = "+";
         labels[2] = "<";
         labels[3] = ">";
-        labels[4] = "";
-        labels[5] = UI_SK_DONE;
-        active_idx = 5;
+        labels[4] = UI_SK_DONE;
+        labels[5] = UI_SK_BACK;
+        active_idx = 4;
     } else {
         for (int i = 0; i < UI_SOFTKEY_COUNT; ++i) labels[i] = desktopTitle(i);
         active_idx = curPage;
     }
 
-    uidisp->beginFrame();
-    uidisp->setClip(0, UI_SOFTKEY_Y, LCD_PIX_W - 1, LCD_PIX_H - 1);
-    uidisp->draw_hline(0, LCD_PIX_W - 1, UI_SOFTKEY_Y, UI_COL_BORDER);
-
-    for (int i = 0; i < UI_SOFTKEY_COUNT; i++) {
-        int x0 = (i * LCD_PIX_W) / UI_SOFTKEY_COUNT;
-        int x1 = ((i + 1) * LCD_PIX_W) / UI_SOFTKEY_COUNT - 1;
-        int w = x1 - x0 + 1;
-        bool is_active = (i == active_idx);
-
-        if (is_active) {
-            uidisp->draw_box((uint32_t)x0, UI_SOFTKEY_Y, (uint32_t)x1, LCD_PIX_H - 1, -1, UI_COL_INK);
-        } else {
-            uidisp->draw_box((uint32_t)x0, UI_SOFTKEY_Y + 1, (uint32_t)x1, LCD_PIX_H - 1, -1, UI_COL_SURFACE);
-            if (i + 1 < UI_SOFTKEY_COUNT && (i + 1) != active_idx) {
-                uidisp->draw_vline(x1, UI_SOFTKEY_Y + 2, LCD_PIX_H - 2, UI_COL_BORDER);
-            }
-        }
-
-        if (labels[i] != NULL && labels[i][0] != '\0') {
-            uint8_t fg = is_active ? UI_COL_WHITE : UI_COL_TEXT;
-            uidisp->draw_text_centered(x0 + 1, UI_SOFTKEY_Y + 1, w - 2, 12, fg, -1, labels[i]);
-        }
-    }
-
-    uidisp->resetClip();
-    uidisp->endFrame();
+    UI_SoftBar::paint(uidisp,labels,active_idx);
 }
 
 /* ============================================================================
@@ -593,31 +619,58 @@ static void drawSoftkeyBar(void) {
  * ============================================================================ */
 
 static void drawMicroIcon(int cx, int cy, int tile_idx, uint8_t col) {
-    /* Draw crisp 14x11 vector icon centered around (cx, cy) */
-    int x = cx - 7;
-    int y = cy - 5;
+    /* Draw crisp enlarged icons (20x14 / 15x15) centered around (cx, cy) */
+    const uint8_t col_b = (col == UI_COL_WHITE) ? UI_COL_BORDER : UI_COL_MUTED;
+    int x = cx - 10;
+    int y = cy - 7;
     switch (tile_idx) {
-    case 1: /* Folder (Files) */
-        uidisp->draw_rect(x, y, 6, 3, col, col);
-        uidisp->draw_round_rect(x, y + 2, 14, 9, col, -1);
+    case 1: /* Folder (Files, 20x14) */
+        uidisp->draw_rect(x, y, 8, 3, col, col);
+        uidisp->draw_round_rect(x, y + 2, 20, 12, col, -1);
+        uidisp->draw_hline(x + 1, x + 18, y + 5, col_b);
         break;
-    case 2: /* Terminal >_ (Term) */
-        uidisp->draw_round_rect(x, y, 14, 11, col, -1);
-        uidisp->draw_point((uint32_t)(x + 3), (uint32_t)(y + 3), col);
-        uidisp->draw_point((uint32_t)(x + 4), (uint32_t)(y + 4), col);
-        uidisp->draw_point((uint32_t)(x + 5), (uint32_t)(y + 5), col);
-        uidisp->draw_point((uint32_t)(x + 4), (uint32_t)(y + 6), col);
-        uidisp->draw_point((uint32_t)(x + 3), (uint32_t)(y + 7), col);
-        uidisp->draw_hline(x + 7, x + 10, y + 7, col);
+    case 2: /* Terminal >_ (Term, 20x14) */
+        uidisp->draw_round_rect(x, y, 20, 14, col, -1);
+        uidisp->draw_line(x + 4, y + 4, x + 7, y + 7, col);
+        uidisp->draw_line(x + 5, y + 4, x + 8, y + 7, col);
+        uidisp->draw_line(x + 7, y + 7, x + 4, y + 10, col);
+        uidisp->draw_line(x + 8, y + 7, x + 5, y + 10, col);
+        uidisp->draw_rect(x + 10, y + 9, 6, 2, col, col);
         break;
-    case 3: /* Python launcher; F4 is still the system dashboard. */
-        uidisp->draw_text_raw(cx-9, cy-4, 8, col, -1, "[2]");
+    case 3: { /* Interlocking two-snake Python emblem (15x15, 180-deg symmetric) */
+        static const uint16_t py_a[11] = {
+            0b000011111110000u, /* dy=0:  cols 4..10 */
+            0b000110111111000u, /* dy=1:  cols 3..11, eye @ 5 */
+            0b000111111111000u, /* dy=2:  cols 3..11 */
+            0b000000011111000u, /* dy=3:  cols 7..11 (mouth groove 3..6) */
+            0b011111111111000u, /* dy=4:  cols 1..11 */
+            0b111111111111000u, /* dy=5:  cols 0..11 */
+            0b111111111110000u, /* dy=6:  cols 0..10 */
+            0b111000000000000u, /* dy=7:  cols 0..2  (center 1px gap) */
+            0b111000000000000u, /* dy=8:  cols 0..2 */
+            0b110000000000000u, /* dy=9:  cols 0..1 */
+            0b010000000000000u, /* dy=10: col 1 */
+        };
+        const int ix = cx - 7;
+        const int iy = cy - 8;
+        for (int dy = 0; dy < 11; ++dy) {
+            const uint16_t a = py_a[dy];
+            for (int dx = 0; dx < 15; ++dx) {
+                if (a & (uint16_t)(1u << (14 - dx))) {
+                    uidisp->draw_point((uint32_t)(ix + dx), (uint32_t)(iy + dy), col);
+                    uidisp->draw_point((uint32_t)(ix + 14 - dx), (uint32_t)(iy + 14 - dy), col_b);
+                }
+            }
+        }
         break;
-    case 4: /* Settings sliders (Set) */
-        uidisp->draw_hline(x, x + 13, y + 3, col);
-        uidisp->draw_rect(x + 3, y + 1, 3, 5, -1, col);
-        uidisp->draw_hline(x, x + 13, y + 8, col);
-        uidisp->draw_rect(x + 8, y + 6, 3, 5, -1, col);
+    }
+    case 4: /* Settings sliders (Set, 20x14) */
+        uidisp->draw_rect(x, y + 3, 20, 2, -1, col_b);
+        uidisp->draw_rect(x, y + 3, 5, 2, -1, col);
+        uidisp->draw_rect(x + 4, y + 1, 4, 6, col, col);
+        uidisp->draw_rect(x, y + 10, 20, 2, -1, col_b);
+        uidisp->draw_rect(x, y + 10, 13, 2, -1, col);
+        uidisp->draw_rect(x + 12, y + 8, 4, 6, col, col);
         break;
     default:
         break;
@@ -628,13 +681,13 @@ static void drawMicroIcon(int cx, int cy, int tile_idx, uint8_t col) {
 static void drawAppTile(int y, bool surface) {
     const bool selected = home_sel == (surface ? 3 : 0);
     const int fg = selected ? UI_COL_WHITE : UI_COL_INK;
-    uidisp->draw_round_rect(6, y, 120, 40, selected ? UI_COL_INK : UI_COL_BORDER,
-                            selected ? UI_COL_INK : UI_COL_SURFACE);
+    uidisp->draw_round_rect(6, y, 120, 32, selected ? UI_COL_INK : UI_COL_BORDER,
+                            selected ? UI_COL_INK : UI_COL_ALT_ROW);
     if (surface) {
-        // Isometric saddle, drawn without loading the surface engine.
+        // Isometric saddle; defer loading the 3D engine until launch.
         for (int i=-2; i<=2; ++i) {
             for (int j=-2; j<=1; ++j) {
-                int x=29+4*(i-j), h=y+19+2*(i+j);
+                int x=29+4*(i-j), h=y+15+2*(i+j);
                 int a=i*i-j*j, b=a-2*j-1;
                 uidisp->draw_line(x,h+a,x-4,h+2+b,fg);
                 uidisp->draw_line(58-x,h-a,62-x,h+2-b,fg);
@@ -642,46 +695,65 @@ static void drawAppTile(int y, bool surface) {
         }
     } else {
         static const int8_t wave[] = {0,-5,-9,-11,-9,-5,0,5,9,11,9,5,0};
-        uidisp->draw_hline(11, 47, y+19, UI_COL_BORDER);
-        uidisp->draw_vline(29, y+6, y+32, UI_COL_BORDER);
+        uidisp->draw_hline(11, 47, y+15, UI_COL_BORDER);
+        uidisp->draw_vline(29, y+3, y+28, UI_COL_BORDER);
         for (int i=0; i<12; ++i)
-            uidisp->draw_line(11+3*i, y+19+wave[i], 14+3*i, y+19+wave[i+1], fg);
+            uidisp->draw_line(11+3*i, y+15+wave[i], 14+3*i, y+15+wave[i+1], fg);
     }
-    uidisp->draw_text_raw(54, y+6, 12, fg, -1, surface ? "3D Plot" : "Calc");
-    uidisp->draw_text_raw(54, y+23, 8, selected ? UI_COL_SURFACE : UI_COL_MUTED,
-                          -1, surface ? "[3] z=f(x,y)" : "[APPS] CAS");
+    uidisp->draw_text_raw(54, y+3, 12, fg, -1, surface ? "3D Plot" : "Calc");
+    uidisp->draw_text_raw(54, y+20, 8, selected ? UI_COL_SURFACE : UI_COL_MUTED,
+                          -1, surface ? "3  z=f(x,y)" : "1  APPS");
 }
 
-static void drawPageApps(void) {
-    uidisp->beginFrame();
-    uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
-    drawAppTile(20, false);
-    drawAppTile(65, true);
+static void drawStudyRail() {
+    // Restrained single-line Lab shortcut pills aligned with F1..F6 softbar.
+    // Drawn only on screen entry or forced refresh; Curves lives in 2D PLOT.
+    for (unsigned i=0;i<appsdeck::count;++i) {
+        const auto &s=appsdeck::tool[i];
+        const int x=appsdeck::left(i);
+        uidisp->draw_round_rect(x,91,40,15,UI_COL_BORDER,UI_COL_SURFACE);
+        uidisp->draw_text_centered(x,95,40,8,UI_COL_TEXT,-1,s.label);
+    }
+}
 
-    /* Right 2x2 Quick Tiles (uniform 6px gutters): Files, Term, Python, Set */
-    const char *tile_labels[4] = { UI_TAB_FILES, UI_TAB_TERM, "Python", UI_TAB_SET };
+static void drawPageApps(int previous) {
+    uidisp->beginFrame();
+    // Only a focus move within the normal launcher has a reusable frame.
+    // Page entry, forced refresh and the Calc busy overlay repaint everything.
+    const bool full = previous < 0;
+    if (full) {
+        uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
+    }
+    if (full || previous == 0 || home_sel == 0) drawAppTile(17, false);
+    if (full || previous == 3 || home_sel == 3) drawAppTile(52, true);
+
+    /* Right 2x2 Quick Tiles (uniform 6px gutters): Files, Term, 2 Python, Set */
+    const char *tile_labels[4] = { UI_TAB_FILES, UI_TAB_TERM, "2 Python", UI_TAB_SET };
     const int tx_col[2] = { 132, 194 };
-    const int ty_row[2] = { 20, 65 };
-    const int tw = 56, th = 40;
+    const int ty_row[2] = { 17, 52 };
+    const int tw = 56, th = 32;
 
     for (int t = 0; t < 4; t++) {
         int tx = tx_col[t & 1];
         int ty = ty_row[t >> 1];
-        bool focused = (home_sel == (t < 2 ? t + 1 : t + 2));
+        const int tile = t < 2 ? t + 1 : t + 2;
+        const bool focused = home_sel == tile;
+        if (!full && !focused && previous != tile) continue;
         uint8_t fg = focused ? UI_COL_WHITE : UI_COL_TEXT;
 
         if (focused) {
             uidisp->draw_round_rect(tx, ty, tw, th, UI_COL_INK, UI_COL_INK);
         } else {
-            uidisp->draw_round_rect(tx, ty, tw, th, UI_COL_BORDER, UI_COL_SURFACE);
+            uidisp->draw_round_rect(tx, ty, tw, th, UI_COL_BORDER, UI_COL_ALT_ROW);
         }
 
-        drawMicroIcon(tx + tw / 2, ty + 13, t + 1, fg);
+        drawMicroIcon(tx + tw / 2, ty + 11, t + 1, fg);
         uidisp->setClip(tx + 2, ty + 20, tx + tw - 3, ty + th - 2);
-        uidisp->draw_text_centered(tx + 2, ty + 21, tw - 4, 12, fg, -1, tile_labels[t]);
+        uidisp->draw_text_centered(tx + 2, ty + 21, tw - 4, 8, fg, -1, tile_labels[t]);
         uidisp->resetClip();
     }
 
+    if (full) drawStudyRail();
     uidisp->endFrame();
 }
 
@@ -718,6 +790,7 @@ void SystemDrawCalcHome(int key, bool cancelling) {
  * ============================================================================ */
 
 static void freeDirEntries(void) {
+    if(finderActive())filefind::Search(viewer_name).close();
     if (fm_entries != NULL) {
         free(fm_entries);
         fm_entries = NULL;
@@ -727,6 +800,7 @@ static void freeDirEntries(void) {
         fm_name_arena = NULL;
     }
     fm_count = 0U;
+    fm_extra = false;
     fm_sel = 0U;
     fm_scroll = 0U;
 }
@@ -753,24 +827,47 @@ static void freeFileManager(void) {
     fm_notice = NULL;
 }
 
+static bool fmLess(const FmEntry &a, const FmEntry &b) {
+    if (a.is_dir != b.is_dir) return a.is_dir;
+    return ciStrCmp(a.name, b.name) < 0;
+}
+
 static void sortDirEntries(void) {
-    /* Insertion sort: directories first, then case-insensitive alphabetical */
-    for (uint32_t i = 1U; i < fm_count; i++) {
-        FmEntry key = fm_entries[i];
-        uint32_t j = i;
-        while (j > 0U) {
-            const FmEntry &prev = fm_entries[j - 1U];
-            bool swap_needed = false;
-            if (key.is_dir != prev.is_dir) {
-                swap_needed = key.is_dir; /* dirs come before files */
-            } else if (ciStrCmp(key.name, prev.name) < 0) {
-                swap_needed = true;
+    // Preserve directory order for equal case-folded names. Fast exit on
+    // ordered media; no recursion, extra heap or 256-entry task-stack arrays.
+    uint32_t i = 1U;
+    while (i < fm_count && !fmLess(fm_entries[i], fm_entries[i - 1U])) ++i;
+    if (i >= fm_count) return;
+
+    unsigned src = 0;
+    for (i = 0; i < fm_count; ++i) fm_entries[i].order[src] = (uint8_t)i;
+    for (uint32_t width = 1; width < fm_count; width *= 2U) {
+        for (uint32_t lo = 0; lo < fm_count; lo += 2U * width) {
+            uint32_t mid = lo + width, end = mid + width;
+            if (mid > fm_count) mid = fm_count;
+            if (end > fm_count) end = fm_count;
+            uint32_t a = lo, b = mid;
+            for (uint32_t out = lo; out < end; ++out) {
+                const bool right = a == mid ||
+                    (b < end && fmLess(fm_entries[fm_entries[b].order[src]],
+                                       fm_entries[fm_entries[a].order[src]]));
+                fm_entries[out].order[src ^ 1U] = fm_entries[right ? b++ : a++].order[src];
             }
-            if (!swap_needed) break;
-            fm_entries[j] = fm_entries[j - 1U];
-            j--;
         }
-        fm_entries[j] = key;
+        src ^= 1U;
+    }
+
+    // order[src] maps destination to source; retire each cycle in place.
+    for (i = 0; i < fm_count; ++i) {
+        if (fm_entries[i].order[src] == i) continue;
+        const FmEntry first = fm_entries[i];
+        uint32_t pos = i;
+        do {
+            const uint32_t next = fm_entries[pos].order[src];
+            fm_entries[pos] = next == i ? first : fm_entries[next];
+            fm_entries[pos].order[src] = (uint8_t)pos;
+            pos = next;
+        } while (pos != i);
     }
 }
 
@@ -797,19 +894,22 @@ static void refreshDir(void) {
     size_t arena_pos = 0U;
     FRESULT res = f_opendir(dir, fm_path_buf);
     if (res == FR_OK) {
-        while (fm_count < FM_MAX_ENTRIES) {
+        // Read one extra name only at capacity: exactly 256 entries is
+        // not a truncated listing, whereas 257 is.
+        for (;;) {
             res = f_readdir(dir, fno);
             if (res != FR_OK || fno->fname[0] == '\0') {
                 break;
             }
             size_t nlen = strlen(fno->fname);
-            if (arena_pos + nlen + 1U > FM_NAME_ARENA_BYTES) {
+            if (fm_count >= FM_MAX_ENTRIES || arena_pos + nlen + 1U > FM_NAME_ARENA_BYTES) {
+                fm_extra = true;
                 break;
             }
             char *name = fm_name_arena + arena_pos;
             memcpy(name, fno->fname, nlen + 1U);
             arena_pos += nlen + 1U;
-            fm_entries[fm_count++] = {name, (uint32_t)fno->fsize, (fno->fattrib & AM_DIR) != 0U};
+            fm_entries[fm_count++] = {name, (uint32_t)fno->fsize, (fno->fattrib & AM_DIR) != 0U, {0, 0}};
         }
         FRESULT close_res = f_closedir(dir);
         if (res == FR_OK) {
@@ -926,6 +1026,7 @@ static void openFileViewer(const char *full_path, const char *display_name) {
             res = (viewer_buf != NULL) ? f_read(fp, viewer_buf, to_read, &bytes_read)
                                        : FR_NOT_ENOUGH_CORE;
         }
+        if (res == FR_OK && bytes_read != to_read) res = FR_DISK_ERR;
         FRESULT close_res = f_close(fp);
         if (res == FR_OK) {
             res = close_res;
@@ -955,9 +1056,30 @@ static void openFileViewer(const char *full_path, const char *display_name) {
     }
 }
 
-static void drawPageViewer(void) {
+static void drawPageViewer(uint32_t previous) {
     uidisp->beginFrame();
-    uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
+    const int start_y = UI_CONTENT_Y + 3;
+    constexpr uint32_t line_h = 8U;
+    const uint32_t vis_lines = viewerVisibleLines();
+    uint32_t first = 0, limit = vis_lines;
+    const bool down = viewer_top > previous;
+    const uint32_t step = down ? viewer_top - previous : previous - viewer_top;
+    // Only scroll within the same successfully opened document. Header,
+    // footer and the possible truncation notice are not part of this band.
+    if (previous != UINT32_MAX && step && step < vis_lines &&
+        uidisp->moveScanlines(start_y + (down ? step * line_h : 0),
+                              start_y + (down ? 0 : step * line_h),
+                              (vis_lines - step) * line_h)) {
+        if (down) first = vis_lines - step;
+        else limit = step;
+        uidisp->draw_box(0, start_y + first * line_h, LCD_PIX_W - 1,
+                         start_y + limit * line_h - 1, -1, UI_COL_WHITE);
+        // The moved scanlines included the scrollbar, not only the text.
+        uidisp->draw_box(LCD_PIX_W - 5, start_y, LCD_PIX_W - 3,
+                         UI_CONTENT_Y + UI_CONTENT_H - 5, -1, UI_COL_WHITE);
+    } else {
+        uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
+    }
 
     if (viewer_error != NULL) {
         uidisp->draw_text_centered(8, UI_CONTENT_Y + 40, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, viewer_error);
@@ -971,21 +1093,16 @@ static void drawPageViewer(void) {
     }
 
     bool truncated = (viewer_file_size > VIEWER_MAX_BYTES);
-    constexpr uint32_t line_h = 8U;
-    uint32_t vis_lines = viewerVisibleLines();
-
-    const int start_y = UI_CONTENT_Y + 3;
-    for (uint32_t r = 0U; r < vis_lines; r++) {
+    for (uint32_t r = first; r < limit; r++) {
         uint32_t li = viewer_top + r;
         if (li >= viewer_line_count) break;
         uint32_t ofs = viewer_line_ofs[li];
         uint32_t end = viewer_line_ofs[li + 1U];
         if (end > viewer_len) end = viewer_len;
 
-        int x = 4;
-        int y = start_y + (int)(r * line_h);
-        int max_x = LCD_PIX_W - 8;
-        for (uint32_t p = ofs; p < end && x < max_x; p++) {
+        char line[VIEWER_COLS + 1U];
+        uint32_t n = 0;
+        for (uint32_t p = ofs; p < end && n < VIEWER_COLS; p++) {
             unsigned char ch = (unsigned char)viewer_buf[p];
             if (ch == '\r' || ch == '\n') break;
             if (ch == '\t') {
@@ -993,15 +1110,16 @@ static void drawPageViewer(void) {
             } else if (ch < 0x20U || ch > 0x7EU) {
                 ch = '.';
             }
-            uidisp->draw_char_ascii(x, y, (char)ch, 8, UI_COL_TEXT, -1);
-            x += 6;
+            line[n++] = (char)ch;
         }
+        line[n] = '\0';
+        uidisp->draw_text_raw(4, start_y + (int)(r * line_h), 8, UI_COL_TEXT, -1, line);
     }
 
-    if (truncated) {
+    if (truncated && first == 0 && limit == vis_lines) {
         char tbuf[48];
-        char fsz[16];
-        formatHumanSize(viewer_file_size, fsz, sizeof(fsz));
+        char fsz[12];
+        formatHumanSize(viewer_file_size, fsz);
         snprintf(tbuf, sizeof(tbuf), "[Preview: first 4K of %s]", fsz);
         uidisp->draw_box(0, UI_CONTENT_Y + UI_CONTENT_H - 11, LCD_PIX_W - 7, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_SURFACE);
         uidisp->draw_text_centered(2, UI_CONTENT_Y + UI_CONTENT_H - 10, LCD_PIX_W - 10, 8, UI_COL_MUTED, -1, tbuf);
@@ -1015,7 +1133,110 @@ static void drawPageViewer(void) {
     uidisp->endFrame();
 }
 
+static void drawFileRows(uint32_t previous) {
+    const bool full = previous == FM_MAX_ENTRIES;
+    const bool has_sb = (fm_count > FM_VISIBLE_ROWS);
+    int row_right = has_sb ? (LCD_PIX_W - 8) : (LCD_PIX_W - 2);
+    const int list_y0 = UI_CONTENT_Y + 15; /* y = 29 */
+
+    for (uint32_t r = 0U; r < FM_VISIBLE_ROWS; r++) {
+        uint32_t idx = fm_scroll + r;
+        if (idx >= fm_count) break;
+        if (!full && idx != previous && idx != fm_sel) continue;
+        int ry = list_y0 + (int)(r * 16U);
+        bool selected = (idx == fm_sel);
+
+        if (selected) {
+            // Erase alternating row colour outside the rounded corners.
+            if (!full) uidisp->draw_box(0, ry, row_right, ry + 15, -1, UI_COL_WHITE);
+            uidisp->draw_round_rect(2, ry, row_right - 2, 15, UI_COL_INK, UI_COL_FOCUS_BG);
+        } else {
+            uint8_t bg = (r & 1U) ? UI_COL_ALT_ROW : UI_COL_WHITE;
+            uidisp->draw_box(0, (uint32_t)ry, (uint32_t)row_right, (uint32_t)(ry + 15), -1, bg);
+        }
+
+        uint8_t fg = selected ? UI_COL_WHITE : UI_COL_TEXT;
+        uint8_t muted = selected ? UI_COL_PILL_BG : UI_COL_MUTED;
+
+        const FmEntry &e = fm_entries[idx];
+        if (e.is_dir) {
+            uidisp->draw_text_raw(6, ry + 4, 8, muted, -1, "[D]");
+        }
+
+        int name_right = row_right - 5;
+        if (!e.is_dir) {
+            char sz_buf[12];
+            formatHumanSize(e.size, sz_buf);
+            int sw = uidisp->measure_text_px(sz_buf, 8);
+            uidisp->draw_text_raw(row_right - 5 - sw, ry + 4, 8, muted, -1, sz_buf);
+            name_right = row_right - 10 - sw;
+        }
+
+        int name_x = 26;
+        int max_nw = name_right - name_x;
+        if (max_nw > 12 && e.name != NULL) {
+            uidisp->setClip(name_x, ry, name_right, ry + 15);
+            char escaped[48];
+            uidisp->draw_text_clipped(name_x, ry + 1, max_nw, 12, fg, -1,
+                                      displayFilePath(e.name, escaped));
+            uidisp->resetClip();
+        }
+    }
+
+    if (has_sb && full) {
+        uidisp->draw_scrollbar(LCD_PIX_W - 5, list_y0 + 1, 78, fm_count, FM_VISIBLE_ROWS, fm_scroll);
+    }
+}
+
+static void drawFinder() {
+    const filefind::Search search(viewer_name);
+    const bool scripts=search.filter()==filefind::Search::Scripts;
+    const bool dirs=search.filter()==filefind::Search::Folders;
+    uidisp->beginFrame();
+    uidisp->draw_rect(0,14,256,98,-1,UI_COL_WHITE);
+    uidisp->draw_round_rect(4,16,248,16,UI_COL_BORDER,UI_COL_SURFACE);
+    uidisp->draw_text_raw(9,20,8,UI_COL_MUTED,-1,search.numeric()?"123":"abc");
+    uidisp->draw_text_raw(35,20,8,UI_COL_INK,-1,search.query());
+    const unsigned len=(unsigned)strlen(search.query());
+    if(len<filefind::Search::MaxText)
+        uidisp->draw_vline(35+int(len)*6,19,28,UI_COL_INK);
+    else uidisp->draw_text_raw(165,20,8,UI_COL_MUTED,-1,"max");
+    char buf[16];
+    char *p=desktopDigits(buf,search.count()?search.rank()+1:0);
+    *p++='/';
+    p=desktopDigits(p,search.count());
+    if(fm_extra){*p++='+';*p=0;}
+    uidisp->draw_text_raw(246-int(p-buf)*6,20,8,UI_COL_INK,-1,buf);
+    if(fm_entries==NULL || !SystemFSIsMounted() || search.saved()!=fm_count) {
+        uidisp->draw_text_centered(4,55,248,12,UI_COL_TEXT,-1,"Listing unavailable");
+    } else if(!search.count()) {
+        uidisp->draw_text_centered(4,55,248,12,UI_COL_TEXT,-1,"No matches");
+        uidisp->draw_text_centered(4,72,248,8,UI_COL_MUTED,-1,"BS to edit or F4 to reset");
+    } else for(unsigned i=0,at=search.first();i<filefind::Search::Rows;++i,++at) {
+        unsigned id=search.id(at);
+        if(id>=fm_count)break;
+        const FmEntry &e=fm_entries[id];
+        const int y=34+int(i)*16;
+        const bool focus=at==search.rank();
+        const int fg=focus?UI_COL_WHITE:UI_COL_TEXT;
+        const int bg=focus?UI_COL_FOCUS_BG:(i%2?UI_COL_ALT_ROW:UI_COL_WHITE);
+        uidisp->draw_round_rect(4,y,248,15,bg,bg);
+        uidisp->draw_text_raw(9,y+4,8,focus?UI_COL_PILL_BG:UI_COL_MUTED,-1,
+                               e.is_dir?"DIR":"  >");
+        char text[34];
+        search.label(e.name,text);
+        uidisp->draw_text_raw(34,y+4,8,fg,-1,text);
+    }
+    uidisp->draw_hline(6,249,99,UI_COL_BORDER);
+    uidisp->draw_text_raw(8,102,8,UI_COL_TEXT,-1,
+                         dirs?"Folders":scripts?"Scripts":"All");
+    uidisp->draw_text_raw(61,102,8,UI_COL_MUTED,-1,
+                         fm_extra?"+ loaded only | ENTER: locate":"L/R: page   |   ENTER: locate");
+    uidisp->endFrame();
+}
+
 static void drawPageFiles(void) {
+    if(finderActive()){drawFinder();return;}
     if (viewer_active) {
         drawPageViewer();
         return;
@@ -1029,7 +1250,11 @@ static void drawPageFiles(void) {
     uidisp->draw_hline(0, LCD_PIX_W - 1, UI_CONTENT_Y + 14, UI_COL_BORDER);
 
     char count_buf[24];
-    snprintf(count_buf, sizeof(count_buf), "%lu %s", (unsigned long)fm_count, UI_FILES_ITEMS);
+    static_assert(sizeof(count_buf) >= 5U + sizeof(UI_FILES_ITEMS), "directory count label");
+    char *suffix = desktopDigits(count_buf, fm_count);
+    if (fm_extra) *suffix++ = '+';
+    *suffix++ = ' ';
+    memcpy(suffix, UI_FILES_ITEMS, sizeof(UI_FILES_ITEMS));
     int cw = uidisp->measure_text_px(count_buf, 8);
     uidisp->setClip(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + 13);
     uidisp->draw_text_raw(LCD_PIX_W - 5 - cw, UI_CONTENT_Y + 3, 8, UI_COL_MUTED, -1, count_buf);
@@ -1039,8 +1264,10 @@ static void drawPageFiles(void) {
             uidisp->draw_text_clipped(5, UI_CONTENT_Y + 1, max_path_w, 12, UI_COL_TEXT, -1, fm_notice);
         } else {
             char escaped[48];
-            uidisp->draw_text_clipped(5, UI_CONTENT_Y + 3, max_path_w, 8, UI_COL_TEXT, -1,
-                                      displayFilePath(fm_path_buf != NULL ? fm_path_buf : "/", escaped));
+            const char *label=displayFilePath(fm_path_buf != NULL ? fm_path_buf : "/", escaped);
+            uidisp->draw_text_clipped(5, UI_CONTENT_Y + 3, max_path_w, 8, UI_COL_TEXT, -1,label);
+            if(fm_count && int(strlen(label))*6+70<=max_path_w)
+                uidisp->draw_text_raw(5+max_path_w-60,UI_CONTENT_Y+3,8,UI_COL_MUTED,-1,"MATH: Find");
         }
     }
     uidisp->resetClip();
@@ -1058,55 +1285,7 @@ static void drawPageFiles(void) {
         return;
     }
 
-    bool has_sb = (fm_count > FM_VISIBLE_ROWS);
-    int row_right = has_sb ? (LCD_PIX_W - 8) : (LCD_PIX_W - 2);
-    const int list_y0 = UI_CONTENT_Y + 15; /* y = 29 */
-
-    for (uint32_t r = 0U; r < FM_VISIBLE_ROWS; r++) {
-        uint32_t idx = fm_scroll + r;
-        if (idx >= fm_count) break;
-        int ry = list_y0 + (int)(r * 16U);
-        bool selected = (idx == fm_sel);
-
-        if (selected) {
-            uidisp->draw_round_rect(2, ry, row_right - 2, 15, UI_COL_INK, UI_COL_FOCUS_BG);
-        } else {
-            uint8_t bg = (r & 1U) ? UI_COL_ALT_ROW : UI_COL_WHITE;
-            uidisp->draw_box(0, (uint32_t)ry, (uint32_t)row_right, (uint32_t)(ry + 15), -1, bg);
-        }
-
-        uint8_t fg = selected ? UI_COL_WHITE : UI_COL_TEXT;
-        uint8_t muted = selected ? UI_COL_PILL_BG : UI_COL_MUTED;
-
-        const FmEntry &e = fm_entries[idx];
-        if (e.is_dir) {
-            uidisp->draw_text_raw(6, ry + 4, 8, muted, -1, "[D]");
-        }
-
-        int name_right = row_right - 5;
-        if (!e.is_dir) {
-            char sz_buf[16];
-            formatHumanSize(e.size, sz_buf, sizeof(sz_buf));
-            int sw = uidisp->measure_text_px(sz_buf, 8);
-            uidisp->draw_text_raw(row_right - 5 - sw, ry + 4, 8, muted, -1, sz_buf);
-            name_right = row_right - 10 - sw;
-        }
-
-        int name_x = 26;
-        int max_nw = name_right - name_x;
-        if (max_nw > 12 && e.name != NULL) {
-            uidisp->setClip(name_x, ry, name_right, ry + 15);
-            char escaped[48];
-            uidisp->draw_text_clipped(name_x, ry + 1, max_nw, 12, fg, -1,
-                                      displayFilePath(e.name, escaped));
-            uidisp->resetClip();
-        }
-    }
-
-    if (has_sb) {
-        uidisp->draw_scrollbar(LCD_PIX_W - 5, list_y0 + 1, 78, fm_count, FM_VISIBLE_ROWS, fm_scroll);
-    }
-
+    drawFileRows(FM_MAX_ENTRIES);
     uidisp->endFrame();
 }
 
@@ -1132,6 +1311,76 @@ static void fmEnsureVisible(void) {
     }
 }
 
+static void finderStart(bool scripts) {
+    if(!fm_entries || !fm_count || !SystemFSIsMounted())return;
+    clearDesktopModifiers();
+    filefind::Search search(viewer_name);
+    search.open(scripts);
+    search.index(fm_entries,fm_count,fm_sel);
+    renderFullUI();
+}
+
+static void finderKey(unsigned key,bool repeat) {
+    using filefind::Search;
+    Search search(viewer_name);
+    clearDesktopModifiers();
+    Search::Action action=search.press(key,repeat);
+    if(!fm_entries || !SystemFSIsMounted() || search.saved()!=fm_count)action=Search::Cancel;
+    if(action==Search::Ignore)return;
+    if(action==Search::Accept || action==Search::Cancel) {
+        if(action==Search::Accept) {
+            const unsigned id=search.id(search.rank());
+            if(id<fm_count) {
+                fm_sel=id;
+                fmEnsureVisible();
+            }
+        }
+        search.close();
+        renderFullUI();
+        return;
+    }
+    if(action==Search::Rebuild)search.index(fm_entries,fm_count);
+    uidisp->beginFrame();
+    drawFinder();
+    if(action==Search::Rebuild || key==KEY_F1 || key==KEY_NUM || key==KEY_ALPHA)
+        drawSoftkeyBar();
+    uidisp->endFrame();
+}
+
+static void fmSelect(uint32_t index) {
+    const uint32_t previous = fm_sel, scroll = fm_scroll;
+    fm_sel = index;
+    fmEnsureVisible();
+    if (scroll != fm_scroll || !fm_entries || !SystemFSIsMounted()) {
+        drawPageFiles();
+        return;
+    }
+    uidisp->beginFrame();
+    drawFileRows(previous);
+    uidisp->endFrame();
+}
+
+// The path allocation outlives refreshDir. Temporarily terminate the
+// parent at the first byte of the child and retain its exact suffix
+// in-place, including long multibyte names which cannot fit on screen.
+static void fmReturnToList(char *child, bool directory, uint32_t fallback, uint32_t scroll) {
+    const char first = *child;
+    *child = '\0';
+    refreshDir();
+    if (fm_count == 0U) return;
+    fm_sel = fallback;
+    fm_scroll = scroll;
+    for (uint32_t i = 0U; i < fm_count; ++i) {
+        const FmEntry &entry = fm_entries[i];
+        if (entry.is_dir == directory && entry.name[0] == first &&
+            strcmp(entry.name + 1, child + 1) == 0) {
+            fm_sel = i;
+            break;
+        }
+    }
+    fmEnsureVisible();
+}
+
 static bool fmGoParent(void) {
     if (fm_path_buf == NULL || fm_path_buf[1] == '\0') {
         return false;
@@ -1139,8 +1388,7 @@ static bool fmGoParent(void) {
 
     /* Browsing paths start and end with a slash. */
     fm_path_buf[strlen(fm_path_buf) - 1U] = '\0';
-    strrchr(fm_path_buf, '/')[1] = '\0';
-    refreshDir();
+    fmReturnToList(strrchr(fm_path_buf, '/') + 1, true, 0U, 0U);
     return true;
 }
 
@@ -1205,10 +1453,17 @@ static void fmActivateSelected(void) {
     } else {
         fm_notice = NULL;
         if (IsPythonFile(entry.name)) {
-            // Preview only. Restore the path before a page switch can
-            // release the file manager buffers, including on an OOM exit.
+            /* Release 7 KiB file-list buffers during MicroPython execution, then
+             * restore the directory listing if returning to Files. */
+            uint32_t saved_sel = fm_sel;
+            uint32_t saved_scroll = fm_scroll;
+            freeDirEntries();
             int ret=openPython(fm_path_buf);
-            fm_path_buf[path_len]='\0';
+            if (ret==PY_BACK) {
+                fmReturnToList(fm_path_buf + path_len, false, saved_sel, saved_scroll);
+            } else {
+                fm_path_buf[path_len]='\0';
+            }
             finishPython(ret);
             return;
         }
@@ -1369,8 +1624,8 @@ static void termExecCommand(SimpShell *sh, const char *cmdline) {
         uint32_t mv = ll_get_bat_voltage();
         char ps = config_get_power_save();
         const char *ps_str = (ps == 'S') ? "Save" : ((ps == 'L') ? "Low" : "Off");
-        char hms[12];
-        getTimeStrHMS(hms, sizeof(hms));
+        char hms[9];
+        formatClock(hms, true);
         sh->printf("CPU: %lu MHz  Temp: %ld C\n",
                    (unsigned long)ll_get_cur_freq(),
                    (long)(int32_t)ll_get_core_temp());
@@ -1412,7 +1667,7 @@ static void termExecCommand(SimpShell *sh, const char *cmdline) {
                         sh->printf("[D] %.36s\n", fno->fname);
                     } else {
                         char sz[12];
-                        formatHumanSize((uint32_t)fno->fsize, sz, sizeof(sz));
+                        formatHumanSize((uint32_t)fno->fsize, sz);
                         sh->printf("    %-28.28s %7s\n", fno->fname, sz);
                     }
                     n++;
@@ -1616,7 +1871,7 @@ static void setEnsureVisible(void) {
     if (set_scroll > max_sc) set_scroll = max_sc;
 }
 
-static void drawPageSet(void) {
+static void drawPageSet(uint32_t rows) {
     if (uidisp == NULL || !uidisp->hasBuffer()) return;
 
     const char *row_labels[SET_ITEM_COUNT] = {
@@ -1630,7 +1885,10 @@ static void drawPageSet(void) {
     };
 
     uidisp->beginFrame();
-    uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
+    const bool full = rows == UINT32_MAX;
+    if (full) {
+        uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
+    }
 
     const int row_w = 244;
     const int rx_end = 4 + row_w - 6; /* right-align anchor = 242 */
@@ -1639,8 +1897,10 @@ static void drawPageSet(void) {
         int idx = set_scroll + r;
         if (idx >= SET_ITEM_COUNT) break;
 
+        if (!(rows & (1U << idx))) continue;
         int ry = 18 + r * 18;
         bool focused = (idx == set_sel);
+        if (!full) uidisp->draw_box(4, ry, 4 + row_w - 1, ry + 17, -1, UI_COL_WHITE);
 
         if (focused) {
             uidisp->draw_round_rect(4, ry, row_w, 17, UI_COL_INK, UI_COL_FOCUS_BG);
@@ -1669,7 +1929,7 @@ static void drawPageSet(void) {
         }
         case SET_CONTRAST: { /* LCD Contrast */
             char cbuf[12];
-            snprintf(cbuf, sizeof(cbuf), "%u", (unsigned)config_get_contrast());
+            desktopDigits(cbuf, config_get_contrast());
             int vw = uidisp->measure_text_px(cbuf, 12);
             uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, cbuf);
             break;
@@ -1678,9 +1938,12 @@ static void drawPageSet(void) {
             uint8_t mins = config_get_auto_off_min();
             char abuf[12];
             if (mins == 0U) {
-                snprintf(abuf, sizeof(abuf), "%s", UI_SET_PWR_OFF);
+                static_assert(sizeof(abuf) >= sizeof(UI_SET_PWR_OFF), "setting label");
+                memcpy(abuf, UI_SET_PWR_OFF, sizeof(UI_SET_PWR_OFF));
             } else {
-                snprintf(abuf, sizeof(abuf), "%um", (unsigned)mins);
+                char *p = desktopDigits(abuf, mins);
+                *p++ = 'm';
+                *p = '\0';
             }
             int vw = uidisp->measure_text_px(abuf, 12);
             uidisp->draw_text_raw(rx_end - vw, ry + 2, 12, fg, -1, abuf);
@@ -1711,9 +1974,9 @@ static void drawPageSet(void) {
         case SET_CLOCK: { /* Clock (normal or inline edit mode) */
             uint32_t sec = ll_rtc_get_sec();
             char hh[4], mm[4], ss[4];
-            snprintf(hh, sizeof(hh), "%02lu", (unsigned long)((sec / 3600U) % 24U));
-            snprintf(mm, sizeof(mm), "%02lu", (unsigned long)((sec / 60U) % 60U));
-            snprintf(ss, sizeof(ss), "%02lu", (unsigned long)(sec % 60U));
+            twoDigits(hh, (sec / 3600U) % 24U);
+            twoDigits(mm, (sec / 60U) % 60U);
+            twoDigits(ss, sec % 60U);
 
             const char *parts[3] = { hh, mm, ss };
             /* Total width: 3*14 (field pill) + 2*6 (colons) = 54px */
@@ -1758,8 +2021,16 @@ static void drawPageSet(void) {
         uidisp->resetClip();
     }
 
-    uidisp->draw_scrollbar(LCD_PIX_W - 5, 18, 90, SET_ITEM_COUNT, SET_VISIBLE_ROWS, (uint32_t)set_scroll);
+    if (full) uidisp->draw_scrollbar(LCD_PIX_W - 5, 18, 90, SET_ITEM_COUNT, SET_VISIBLE_ROWS, (uint32_t)set_scroll);
     uidisp->endFrame();
+}
+
+static void setMoveFocus(int next) {
+    const int previous = set_sel, scroll = set_scroll;
+    set_sel = next;
+    setEnsureVisible();
+    if (scroll != set_scroll) drawPageSet();
+    else drawPageSet((1U << previous) | (1U << set_sel));
 }
 
 /* ============================================================================
@@ -1986,7 +2257,7 @@ static void handleSettingsAdjust(int dir) {
         if (next > 110) next = 110;
         config_set_contrast((uint8_t)next);
         ll_disp_set_contrast((uint8_t)next);
-        drawPageSet();
+        drawPageSet(1U << set_sel);
         break;
     }
     case SET_AUTO_OFF: { /* Auto Off: 0 / 5 / 10 / 15 min */
@@ -1998,7 +2269,7 @@ static void handleSettingsAdjust(int dir) {
         }
         idx = (dir >= 0) ? ((idx + 1) & 3) : ((idx + 3) & 3);
         config_set_auto_off_min(kAutoOffSteps[idx]);
-        drawPageSet();
+        drawPageSet(1U << set_sel);
         break;
     }
     case SET_MEM_SWAP: { /* Memory Swap */
@@ -2021,14 +2292,14 @@ static void handleSettingsAdjust(int dir) {
     case SET_AUTO_START: { /* Auto Start: Off / Calc */
         int am = config_get_auto_start();
         config_set_auto_start((am == AUTO_START_CALC) ? AUTO_START_OFF : AUTO_START_CALC);
-        drawPageSet();
+        drawPageSet(1U << set_sel);
         break;
     }
     case SET_CLOCK: { /* Clock -> enter inline field edit */
         clock_edit_mode = true;
         clock_edit_field = 0;
         uidisp->beginFrame();
-        drawPageSet();
+        drawPageSet(1U << set_sel);
         drawSoftkeyBar();
         uidisp->endFrame();
         break;
@@ -2086,6 +2357,7 @@ static void handleTermKey(uint32_t key) {
         if (shift != 0) {
             shift = 0;
             refreshIndicator();
+            drawTopBar();
         }
         console->clearInput();
         return;
@@ -2155,6 +2427,7 @@ static void handleTermKey(uint32_t key) {
     if (consume_shift) {
         shift = 0;
         refreshIndicator();
+        drawTopBar();
     }
     if (out != NULL) {
         console->handleInput(out);
@@ -2175,10 +2448,24 @@ static void keyMsg(uint32_t key, int state) {
         return;
     }
 
+    // Outside the terminal, Shift is a one-shot modifier even on an
+    // ignored key. A consumed page jump must not turn the next ON into Off.
+    const bool paged=shift && (key==KEY_UP || key==KEY_DOWN);
+    if (is_trig && shift && key!=KEY_SHIFT && curPage!=PAGE_TERM) {
+        shift=0;
+        refreshIndicator();
+        drawTopBar();
+    }
+    if(curPage==PAGE_FILES && finderActive() && key!=KEY_SHIFT &&
+       key!=KEY_HOME && key!=KEY_APPS) {
+        finderKey(paged ? (key==KEY_UP ? KEY_LEFT : KEY_RIGHT) : key,is_rep);
+        return;
+    }
     /* Global modifier keys (2-state Shift toggle) */
     if (is_trig && key == KEY_SHIFT) {
         shift = shift ? 0 : 1;
         refreshIndicator();
+        drawTopBar();
         return;
     }
     if (is_trig && key == KEY_ALPHA) {
@@ -2198,8 +2485,9 @@ static void keyMsg(uint32_t key, int state) {
         return;
     }
 
-    /* VIEWS backs out one level. On Apps it reopens the last desktop tab. */
-    if (is_trig && key == KEY_VIEWS) {
+    // ON and VIEWS back out one level. On Apps only VIEWS reopens
+    // the last tab. Term keeps ON for clearing its current input.
+    if (is_trig && (key==KEY_VIEWS || (key==KEY_ON && curPage!=PAGE_APPS && curPage!=PAGE_TERM))) {
         clearDesktopModifiers();
         if (curPage == PAGE_FILES && viewer_active) {
             closeFileViewer();
@@ -2209,7 +2497,7 @@ static void keyMsg(uint32_t key, int state) {
         if (curPage == PAGE_SET && clock_edit_mode) {
             clock_edit_mode = false;
             uidisp->beginFrame();
-            drawPageSet();
+            drawPageSet(1U << SET_CLOCK);
             drawSoftkeyBar();
             uidisp->endFrame();
             return;
@@ -2222,8 +2510,19 @@ static void keyMsg(uint32_t key, int state) {
         return;
     }
 
+    if (paged && curPage==PAGE_FILES)
+        key=key==KEY_UP ? KEY_SUBTRACTION : KEY_PLUS;
+    if (paged && curPage==PAGE_SET && !clock_edit_mode) {
+        int next=set_sel+(key==KEY_UP ? -SET_VISIBLE_ROWS : SET_VISIBLE_ROWS);
+        if (next<0) next=0;
+        if (next>=SET_ITEM_COUNT) next=SET_ITEM_COUNT-1;
+        if (set_sel!=next) setMoveFocus(next);
+        return;
+    }
+
     /* ---- Sub-mode 1: Built-in Text Viewer ---- */
     if (curPage == PAGE_FILES && viewer_active) {
+        const uint32_t previous = viewer_top;
         uint32_t vis_lines = viewerVisibleLines();
         uint32_t max_top = (viewer_line_count > vis_lines)
                                ? (viewer_line_count - vis_lines) : 0U;
@@ -2231,19 +2530,27 @@ static void keyMsg(uint32_t key, int state) {
         case KEY_UP:
             if (viewer_top > 0U) {
                 viewer_top--;
-                drawPageViewer();
+                drawPageViewer(previous);
             }
             break;
         case KEY_DOWN:
             if (viewer_top < max_top) {
                 viewer_top++;
-                drawPageViewer();
+                drawPageViewer(previous);
             }
             break;
+        case KEY_9:
+        case KEY_F4:
+            if (is_trig && viewer_top != max_top) {
+                viewer_top = max_top;
+                drawPageViewer(previous);
+            }
+            break;
+        case KEY_0:
         case KEY_F1:
             if (is_trig && viewer_top != 0U) {
                 viewer_top = 0U;
-                drawPageViewer();
+                drawPageViewer(previous);
             }
             break;
         case KEY_F2:
@@ -2252,7 +2559,7 @@ static void keyMsg(uint32_t key, int state) {
             uint32_t next_top = (viewer_top > step) ? (viewer_top - step) : 0U;
             if (next_top != viewer_top) {
                 viewer_top = next_top;
-                drawPageViewer();
+                drawPageViewer(previous);
             }
             break;
         }
@@ -2263,7 +2570,7 @@ static void keyMsg(uint32_t key, int state) {
             if (next_top > max_top) next_top = max_top;
             if (next_top != viewer_top) {
                 viewer_top = next_top;
-                drawPageViewer();
+                drawPageViewer(previous);
             }
             break;
         }
@@ -2290,7 +2597,7 @@ static void keyMsg(uint32_t key, int state) {
             adjustClockField(clock_edit_field, -1);
             uidisp->beginFrame();
             drawTopBar();
-            drawPageSet();
+            drawPageSet(1U << SET_CLOCK);
             uidisp->endFrame();
             break;
         case KEY_F2:
@@ -2299,29 +2606,30 @@ static void keyMsg(uint32_t key, int state) {
             adjustClockField(clock_edit_field, +1);
             uidisp->beginFrame();
             drawTopBar();
-            drawPageSet();
+            drawPageSet(1U << SET_CLOCK);
             uidisp->endFrame();
             break;
         case KEY_F3:
         case KEY_LEFT:
             if (is_trig) {
                 clock_edit_field = (clock_edit_field + 2) % 3;
-                drawPageSet();
+                drawPageSet(1U << SET_CLOCK);
             }
             break;
         case KEY_F4:
         case KEY_RIGHT:
             if (is_trig) {
                 clock_edit_field = (clock_edit_field + 1) % 3;
-                drawPageSet();
+                drawPageSet(1U << SET_CLOCK);
             }
             break;
+        case KEY_F5:
         case KEY_F6:
         case KEY_ENTER:
             if (is_trig) {
                 clock_edit_mode = false;
                 uidisp->beginFrame();
-                drawPageSet();
+                drawPageSet(1U << SET_CLOCK);
                 drawSoftkeyBar();
                 uidisp->endFrame();
             }
@@ -2350,8 +2658,23 @@ static void keyMsg(uint32_t key, int state) {
     case PAGE_APPS:
         if (!is_trig) break;
         switch (key) {
-        case KEY_RIGHT: case KEY_LEFT: case KEY_DOWN: case KEY_UP:
-            if (moveHomeFocus(key)) drawPageApps();
+        case KEY_RIGHT: case KEY_LEFT: case KEY_DOWN: case KEY_UP: {
+            const int previous = home_sel;
+            if (moveHomeFocus(key)) drawPageApps(previous);
+            break;
+        }
+        case KEY_1:
+            clearDesktopModifiers();
+            launchCalc();
+            break;
+        case KEY_0:
+            clearDesktopModifiers();
+            launchCalc(KEY_0); // same as Lab > Keys
+            break;
+        case KEY_4: case KEY_5: case KEY_6:
+        case KEY_7: case KEY_8: case KEY_9:
+            clearDesktopModifiers();
+            launchCalc(appsdeck::route(key));
             break;
         case KEY_2:
         case KEY_3:
@@ -2378,33 +2701,34 @@ static void keyMsg(uint32_t key, int state) {
 
     case PAGE_FILES:
         switch (key) {
+        case KEY_MATH:
+        case KEY_PLOT:
+            if(is_trig)finderStart(key==KEY_PLOT);
+            break;
+        case KEY_0:
+            if (is_trig && fm_sel > 0U) fmSelect(0U);
+            break;
+        case KEY_9:
+            if (is_trig && fm_sel + 1U < fm_count) fmSelect(fm_count - 1U);
+            break;
         case KEY_UP:
             if (fm_count > 0U && fm_sel > 0U) {
-                fm_sel--;
-                fmEnsureVisible();
-                drawPageFiles();
+                fmSelect(fm_sel - 1U);
             }
             break;
         case KEY_DOWN:
             if (fm_count > 0U && fm_sel + 1U < fm_count) {
-                fm_sel++;
-                fmEnsureVisible();
-                drawPageFiles();
+                fmSelect(fm_sel + 1U);
             }
             break;
         case KEY_SUBTRACTION:
             if (fm_count > 0U && fm_sel > 0U) {
-                fm_sel = (fm_sel > FM_VISIBLE_ROWS) ? (fm_sel - FM_VISIBLE_ROWS) : 0U;
-                fmEnsureVisible();
-                drawPageFiles();
+                fmSelect(fm_sel > FM_VISIBLE_ROWS ? fm_sel - FM_VISIBLE_ROWS : 0U);
             }
             break;
         case KEY_PLUS:
             if (fm_count > 0U && fm_sel + 1U < fm_count) {
-                fm_sel += FM_VISIBLE_ROWS;
-                if (fm_sel >= fm_count) fm_sel = fm_count - 1U;
-                fmEnsureVisible();
-                drawPageFiles();
+                fmSelect(fm_sel + FM_VISIBLE_ROWS);
             }
             break;
         case KEY_LEFT:
@@ -2447,16 +2771,12 @@ static void keyMsg(uint32_t key, int state) {
         switch (key) {
         case KEY_UP:
             if (set_sel > 0) {
-                set_sel--;
-                setEnsureVisible();
-                drawPageSet();
+                setMoveFocus(set_sel - 1);
             }
             break;
         case KEY_DOWN:
             if (set_sel + 1 < SET_ITEM_COUNT) {
-                set_sel++;
-                setEnsureVisible();
-                drawPageSet();
+                setMoveFocus(set_sel + 1);
             }
             break;
         case KEY_ENTER:
@@ -2755,7 +3075,8 @@ static void UI_keyScanner(void *arg) {
                 if (curPage == PAGE_SYS) {
                     drawPageSys();
                 } else if (set_clock_vis || swap_expired) {
-                    drawPageSet();
+                    drawPageSet((set_clock_vis ? 1U << SET_CLOCK : 0U) |
+                                (swap_expired ? 1U << SET_MEM_SWAP : 0U));
                 }
                 uidisp->endFrame();
             }

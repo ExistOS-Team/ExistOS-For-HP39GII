@@ -6,7 +6,62 @@
 
 static_assert(sizeof(CalcHistoryText) == 256, "history RAM budget");
 
+static void findInputCases() {
+    struct Row { char expr[192]; };
+    CalcHistory<Row,20> history;
+    char pi[192];
+    auto query=[&](unsigned count,int focus,const std::string &s) {
+        int reference=-1;
+        int i=focus<0 ? int(count) : focus;
+        if (!s.empty()) for (unsigned hops=0;hops<count;hops++) {
+            i=i==0 ? int(count)-1 : i-1;
+            if (std::string(history[i].expr).find(s)!=std::string::npos) {reference=i;break;}
+        }
+        assert(history.findInput(count,focus,s.data(),s.size(),pi,sizeof(pi))==reference);
+    };
+    std::mt19937 gen(0x391269);
+    const std::string alpha="xxyz0123()+^.-\\/ \x80\xC2\xB1";
+    auto word=[&](unsigned n) {
+        std::string s;
+        while (n--) s+=alpha[gen()%alpha.size()];
+        return s;
+    };
+    for (unsigned i=0;i<20;++i) {
+        memset(history[i].expr,'a',191);
+        history[i].expr[191]=0;
+    }
+    const std::string all(191,'a');
+    history[7].expr[190]='b';
+    for (int i=-1;i<20;++i) {
+        query(20,i,all);query(20,i,all.substr(0,190)+"b");
+        query(20,i,all.substr(0,190)+"c");
+        query(20,i,"");query(20,i,"A");
+    }
+    for (unsigned t=0;t<3000;++t) {
+        const unsigned count=1+gen()%20;
+        for (unsigned i=0;i<count;++i) {
+            const auto s=word(gen()%192);
+            memcpy(history[i].expr,s.c_str(),s.size()+1);
+        }
+        history.erase(gen()%count,count);
+        const int focus=int(gen()%(count+1))-1;
+        query(count-1,focus>=int(count-1) ? -1 : focus,word(1+gen()%91));
+        for (unsigned u=0;u<3;++u) {
+            const std::string s=history[gen()%count].expr;
+            query(count,focus,s.substr(gen()%(s.size()+1),1+gen()%191));
+        }
+    }
+    assert(history.findInput(21,-1,"a",1,pi,sizeof(pi))==-1);
+    assert(history.findInput(20,20,"a",1,pi,sizeof(pi))==-1);
+    assert(history.findInput(20,-2,"a",1,pi,sizeof(pi))==-1);
+    assert(history.findInput(20,-1,"ab",2,pi,1)==-1);
+    assert(history.findInput(20,-1,all.c_str(),192,pi,sizeof(pi))==-1);
+    assert(history.findInput(20,-1,nullptr,1,pi,sizeof(pi))==-1);
+    assert(history.findInput(20,-1,"a",1,nullptr,1)==-1);
+}
+
 int main() {
+    findInputCases();
     CalcHistoryText value;
     auto v=CalcHistoryText::View::Original;
     std::string max(255, '9'), shortText(63, 'x');

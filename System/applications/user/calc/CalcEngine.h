@@ -37,18 +37,18 @@ enum CalcStatus {
 // still stores at most CALC_CONVERSION_MAX bytes per representation.
 constexpr unsigned CALC_PREVIEW_FLAT=0xa0; // + count 1..24; distinct from 8x8
 enum class MatrixPreview : uint8_t {
-    None, Ready, NoExact, Shape, Unsupported, TooLong, Range, NoChange
+    None, Ready, NoExact, Shape, Unsupported, TooLong, Range, NoChange, Empty, Paged
 };
 
 struct CalcEvalResult {
     CalcStatus status;
     char output[CALC_OUT_MAX];
-    char alternate[CALC_OUT_MAX];
+    char alternate[CALC_OUT_MAX]; // Paged carries only a private row envelope
     uint32_t elapsed_ms;
     bool is_approx;
     MatrixPreview matrix;
     uint8_t matrix_digits; // significant-digit cap of a rounded matrix view
-    uint8_t matrix_shape; // rows:cols nibbles, CALC_PREVIEW_FLAT+n or 0 for scalar
+    uint8_t matrix_shape; // rows:cols nibbles (Ready or Paged), count tag, or 0
 };
 static_assert(sizeof(CalcEvalResult)==524, "one extended live preview");
 
@@ -56,7 +56,19 @@ static_assert(sizeof(CalcEvalResult)==524, "one extended live preview");
 
 struct CalcPlotSamples {
     float y[CALC_PLOT_MAX_SAMPLES];
-    CalcPlotEdge edges[CALC_PLOT_MAX_EDGES];
+    // Local ordinates are used only on an entirely finite grid. The
+    // rollback log must have been retired before refining any boundaries.
+    struct Local {
+        double origin;
+        uint8_t bins[CALC_PLOT_MAX_SAMPLES];
+    };
+    static_assert(sizeof(Local) <= sizeof(CalcPlotEdge)*CALC_PLOT_MAX_EDGES,
+                  "No extra cache per curve");
+    union {
+        CalcPlotEdge edges[CALC_PLOT_MAX_EDGES];
+        Local local;
+    };
+    CalcPlotSamples() : y{}, edges{} {}
 };
 
 struct CalcPlotData {
@@ -76,11 +88,23 @@ struct CalcPlotData {
     float y_max_auto;
     // Offset 120 on 32-bit ARM: allocated on demand (3136 B) only when is_implicit.
     uint8_t *implicit_bits;
+    bool local_y = false; // ARM padding; only valid for explicit RPN, edge_count==0
     CalcPlotSamples samples;
 
-    CalcPlotData() : implicit_bits(NULL) {
+    double sampleY(int i) const {
+        return local_y ? samples.local.origin + double(samples.y[i]) : double(samples.y[i]);
+    }
+
+    void clearLocalY() {
+        if (!local_y) return;
+        // Begin the lifetime of the boundary array before any edge references.
+        samples.edges[0].x0 = 0;
+        memset(samples.edges, 0, sizeof(samples.edges));
+        local_y = false;
+    }
+
+    CalcPlotData() : implicit_bits(NULL), samples{} {
         resetMetadata();
-        memset(&samples, 0, sizeof(samples));
     }
 
     ~CalcPlotData() {
@@ -91,6 +115,7 @@ struct CalcPlotData {
     CalcPlotData &operator=(const CalcPlotData &) = delete;
 
     void resetMetadata() {
+        clearLocalY();
         slot = 0;
         valid = false;
         used_fast_rpn = false;
@@ -124,6 +149,7 @@ struct CalcPlotData {
     // An implicit bitmap has one owner, even when the heap is nearly full.
     void adoptResult(CalcPlotData &src) {
         if (this == &src) return;
+        clearLocalY();
         slot = src.slot;
         valid = src.valid;
         used_fast_rpn = src.used_fast_rpn;
@@ -145,9 +171,15 @@ struct CalcPlotData {
             src.valid = false;
         } else {
             samples = src.samples;
+            local_y = src.local_y;
         }
     }
 };
+
+#ifdef __arm__
+static_assert(offsetof(CalcPlotData, samples)==128 && sizeof(CalcPlotData)==1536,
+              "Keep all four curve caches and the worker result at the original size");
+#endif
 
 static inline bool calcPlotImplTestBit(const uint8_t *bits, int px, int py) {
     return bits != NULL && (unsigned)px < CALC_PLOT_IMPL_W && (unsigned)py < CALC_PLOT_IMPL_H &&
@@ -181,8 +213,11 @@ static_assert(sizeof(CalcRootResult) == 32, "Keep the plot reply mailbox unchang
 struct CalcVarItem {
     char name[24];
     char preview[48];
-    bool truncated_name;
+    uint8_t truncated_name : 1;
+    uint8_t session_only : 1;
+    uint8_t more : 1; // used on the first item only
 };
+static_assert(sizeof(CalcVarItem) == 73, "bounded VARS mailbox");
 
 struct CalcVarList {
     int count;
@@ -222,9 +257,11 @@ public:
     bool isReady() const { return m_ready; }
     bool isBusy() const { return m_busy; }
     bool hasAnswer() const { return m_has_answer; }
-    bool varsReadFailed() const { return m_vars_read_failed; }
+    bool ramHint() const { return m_ram_hint; }
+    bool varsReadFailed() const { return m_snapshot == Snapshot::ReadFailed; }
     // After stop() has joined the worker only.
     bool varsUnsavedAfterStop() const { return m_vars_dirty; }
+    bool varsOmittedAfterStop() const { return m_snapshot == Snapshot::Partial; }
 
     /* Async symbolic / numeric evaluation */
     // Capture the UI preference before submit. A Modes key while the
@@ -239,6 +276,7 @@ public:
     // Published answer stays valid until the next successful beginEval.
     // No plot, catalog, or storage job reuses the evaluation mailbox.
     const char *matrixView() const { return m_eval_res.alternate; }
+    bool cancelledStoreHint() const { return m_cancelled_store; }
 
     /* Async 2D plot compile & initial sampling (slot 0 = f1, slot 1 = f2) */
     bool beginPlotCompile(const char *expr, bool deg_mode,
@@ -252,8 +290,10 @@ public:
                                double x_min, double x_max, double near_x);
     bool beginPlotMeasure(CalcPlotAction action, int slot, bool deg_mode,
                           double x_min, double x_max, double near_x);
+    // Request trace_chain for the stricter live Trace/export check.
+    // A false flag on success means resolved bilateral differences, not AD.
     CalcRootResult measureFastPlot(CalcPlotAction action, const CalcPlotData &data,
-                                   bool deg_mode, double near_x) const;
+                                   bool deg_mode, double near_x, bool *trace_chain = nullptr) const;
     // Only explicit, bounded programs, while idle on the UI or from the worker.
     bool tryDirectRoot(bool intersection, int first, int second, bool degrees,
                        double lo, double hi, double near_x, CalcRootResult &out) const;
@@ -355,9 +395,12 @@ private:
     volatile bool m_purge_ready;
     uint8_t m_display_digits = 0;
     bool m_scientific = false;
+    volatile bool m_cancelled_store = false; // one evaluation; not persisted
     volatile int m_cmd;
     bool m_vars_dirty;
-    volatile bool m_vars_read_failed = false;
+    // Partial still has a committed snapshot; only ReadFailed inhibits writes.
+    enum class Snapshot : uint8_t { Ready, ReadFailed, Partial };
+    volatile Snapshot m_snapshot = Snapshot::Ready;
 
     /* Request parameters (written by UI while !m_busy, read by worker) */
     char m_req_expr[CALC_EXPR_MAX];
@@ -370,6 +413,8 @@ private:
     double m_req_ymin;
     double m_req_ymax;
     int m_req_samples;
+    // Worker-to-UI hint for this result only. Occupies ARM alignment padding.
+    volatile bool m_ram_hint = false;
     double m_root_near;
 
     /* Results (written by worker before setting *_ready, read by UI) */

@@ -46,4 +46,4 @@
 #define FUNCKEY_BAR_X                   (0)
 #define FUNCKEY_BAR_WITDH               (LCD_PIX_W)
 #define FUNCKEY_BAR_BG_COLOR            UI_COL_SURFACE
-#define FUNCKEY_ITEM_MAX_CHAR           (8)
+#define FUNCKEY_ITEM_MAX_CHAR           (6)

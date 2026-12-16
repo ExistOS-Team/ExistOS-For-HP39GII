@@ -8,6 +8,7 @@
 /* Poll the digital and analog sides in one snapshot. A timed-out update
  * must not be followed by another write to the shadow registers. */
 #define RTC_SYNC_TIMEOUT_US  (50000U)
+#define RTC_XTAL32_SETTLE_US (250000U)
 #define RTC_BUSY_MASK (BM_RTC_STAT_NEW_REGS | BM_RTC_STAT_STALE_REGS)
 
 static bool rtc_wait(uint32_t mask)
@@ -46,6 +47,12 @@ void portRTC_init(void)
         if (!(p0 & BM_RTC_PERSISTENT0_XTAL32KHZ_PWRUP)) {
             HW_RTC_PERSISTENT0_SET(BM_RTC_PERSISTENT0_XTAL32KHZ_PWRUP);
             if (!rtc_wait(RTC_BUSY_MASK)) return;
+            /* Cold 32.768 kHz quartz startup settling (skipped on warm reboot/wake
+             * where XTAL32KHZ_PWRUP is already 1). */
+            uint32_t t0 = portBoardGetTime_us();
+            while ((uint32_t)(portBoardGetTime_us() - t0) < RTC_XTAL32_SETTLE_US) {
+                ;
+            }
         }
         if (!(p0 & BM_RTC_PERSISTENT0_CLOCKSOURCE)) {
             HW_RTC_PERSISTENT0_SET(BM_RTC_PERSISTENT0_CLOCKSOURCE);

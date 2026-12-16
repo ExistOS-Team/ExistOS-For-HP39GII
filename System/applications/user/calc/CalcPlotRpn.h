@@ -502,9 +502,12 @@ static inline CALC_PLOT_OPT_O2 bool implNearContour(double a, double b, double c
     return closest < .75*(farthest-closest);
 }
 
-static CALC_PLOT_ARM_O2 bool
-evalRpnProgram(const uint8_t *ops, const uint8_t *args, const double *consts, int len,
-               double x, double y, bool deg_mode, double *out_val) {
+// The regular graph evaluator and root-zero audit share the same bytecode.
+// No per-instruction audit branch is compiled into the regular evaluator.
+template<bool audit_zero>
+static inline CALC_PLOT_OPT_O2 __attribute__((always_inline)) bool
+evalRpnBody(const uint8_t *ops, const uint8_t *args, const double *consts, int len,
+            double x, double y, bool deg_mode, double *out_val) {
     double stk[48];
     int sp = 0;
     const double d2r = M_PI / 180.0;
@@ -512,6 +515,8 @@ evalRpnProgram(const uint8_t *ops, const uint8_t *args, const double *consts, in
 
     for (int i = 0; i < len; i++) {
         uint8_t op = ops[i];
+        const double top = audit_zero && sp >= 1 ? stk[sp-1] : 0;
+        const double lhs = audit_zero && sp >= 2 ? stk[sp-2] : 0;
         switch (op) {
         case OP_CONST:
             if (sp >= 48) return false;
@@ -678,6 +683,22 @@ evalRpnProgram(const uint8_t *ops, const uint8_t *args, const double *consts, in
         }
         // A later operation (e.g. sign or an inverse) can hide an overflow.
         if (!plotFinite(stk[sp - 1])) return false;
+        if (audit_zero) {
+            const double v = stk[sp-1];
+            // Do not certify zeros produced by dropping a whole nonzero
+            // addend, or by cancelling two quantized subnormal results.
+            if ((op == OP_ADD || op == OP_SUB) && !plotZero(lhs) && !plotZero(top) &&
+                (v == lhs || v == (op == OP_ADD ? top : -top))) return false;
+            // Both signs of zero and subnormals have exponent field 0.
+            // Exact zero factors and identity operations remain valid.
+            if (((plotDoubleBits(v) >> 52) & 0x7ffU) == 0 &&
+                ((op == OP_MUL && !plotZero(lhs) && !plotZero(top) &&
+                  fabs(lhs) != 1 && fabs(top) != 1) ||
+                 (op == OP_DIV && !plotZero(lhs) && fabs(top) != 1) ||
+                 (op == OP_POW && !plotZero(lhs) && top != 1) ||
+                 ((op == OP_SQUARE || op == OP_CUBE || op == OP_SIN ||
+                   op == OP_TAN) && !plotZero(top)) || op == OP_EXP)) return false;
+        }
     }
 
     if (sp != 1) {
@@ -685,6 +706,12 @@ evalRpnProgram(const uint8_t *ops, const uint8_t *args, const double *consts, in
     }
     *out_val = stk[0];
     return true;
+}
+
+static CALC_PLOT_ARM_O2 bool
+evalRpnProgram(const uint8_t *ops, const uint8_t *args, const double *consts, int len,
+               double x, double y, bool deg_mode, double *out_val) {
+    return evalRpnBody<false>(ops,args,consts,len,x,y,deg_mode,out_val);
 }
 
 static inline bool evalSimpleNumericExpr(const char *expr, bool deg_mode, double *out_val) {

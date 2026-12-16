@@ -149,6 +149,21 @@ namespace std {
     typedef giac_reverse_pointer<_Tp> reverse_iterator;
     typedef giac_reverse_pointer<const _Tp> const_reverse_iterator;
     
+#ifdef HP39
+    // No layout, destruction or ordinary growth change. Only a fresh
+    // four-answer solve requests space beyond three inline gen cells.
+    template<class Make>
+    bool hpTryReserveFour(Make make) {
+      static_assert(sizeof(int)*IMMEDIATE_VECTOR==3*sizeof(_Tp),"fourth cell spill");
+      if (_taille) return false;
+      _Tp *p=make(4);
+      if (!p) return false;
+      _begin_immediate_vect=p;
+      _endalloc_immediate_vect=p+4;
+      _taille=immvector_max;
+      return true;
+    }
+#endif
     imvector():_taille(0) { 
       _zero_tab();
     }

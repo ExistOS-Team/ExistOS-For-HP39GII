@@ -7216,6 +7216,22 @@ unsigned int ConvertUTF8toUTF162 (
     std::string s=autosimplify(contextptr);
     if (s.size()<1 || s=="'nop'")
       return g;
+#ifdef HP39
+    // The native Calc default is a reserved, statically linked token
+    // (static_lexer.h and its matching function table). Re-parsing the
+    // literal "regroup" for each scalar leaf of a vector is unnecessary.
+    // Keep program / assignment / skip-list semantics above and the exact
+    // _FUNC parser scratch value, releasing the previous parse tree.
+    if (s=="regroup" && contextptr && !contextptr->previous &&
+        contextptr->globalcontextptr==contextptr && contextptr->globalptr &&
+        !(contextptr->quoted_global_vars && !contextptr->quoted_global_vars->empty()) &&
+        !python_compat(contextptr) && !xcas_mode(contextptr) && !calc_mode(contextptr) &&
+        !rpn_mode(contextptr) && !step_infolevel(contextptr) && !debug_infolevel &&
+        !first_error_line(contextptr) && !ctrl_c && !interrupted){
+      parsed_gen(gen(at_regrouper),contextptr);
+      return symbolic(at_regrouper,g);
+    }
+#endif
     gen a(s,contextptr);
     if (a.type==_FUNC)
       return symbolic(*a._FUNCptr,g);

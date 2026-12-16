@@ -4747,7 +4747,7 @@ namespace giac {
   }
 #endif
 
-#if !defined NUMWORKS // !defined VISUALC && !defined USE_GMP_REPLACEMENTS && defined GIAC_LLPRECOND // de-recurse
+#if !defined NUMWORKS && !defined HP39 // !defined VISUALC && !defined USE_GMP_REPLACEMENTS && defined GIAC_LLPRECOND // de-recurse
   static void fft2pnopermbefore( longlong *A, longlong n, longlong *W,longlong p,long_double invp,longlong step) {  
     if (n==0)
       CERR << "bug\n";
@@ -4894,7 +4894,7 @@ namespace giac {
   }
 #endif
 
-#if !defined NUMWORKS // !defined VISUALC && !defined USE_GMP_REPLACEMENTS && defined GIAC_LLPRECOND // de-recurse
+#if !defined NUMWORKS && !defined HP39 // !defined VISUALC && !defined USE_GMP_REPLACEMENTS && defined GIAC_LLPRECOND // de-recurse
   static void fft2pnopermafter( longlong *A, longlong n, longlong *W,longlong p,long_double invp,longlong step) {  
     if (n==0)
       CERR << "bug\n";
@@ -12683,7 +12683,7 @@ namespace giac {
     An2 = submod(s,t,p); 
   }
 
-#if !defined NUMWORKS // !defined VISUALC && !defined USE_GMP_REPLACEMENTS && defined GIAC_PRECOND // de-recurse
+#if !defined NUMWORKS && !defined HP39 // !defined VISUALC && !defined USE_GMP_REPLACEMENTS && defined GIAC_PRECOND // de-recurse
   static void fft2pnopermbefore( int *A, int n, int *W,int p,double invp,int step) {  
     if (n==0)
       CERR << "bug\n";
@@ -12882,7 +12882,7 @@ namespace giac {
 #endif
 
 
-#if !defined NUMWORKS && defined GIAC_PRECOND // !defined VISUALC && !defined USE_GMP_REPLACEMENTS // de-recurse
+#if !defined NUMWORKS && !defined HP39 && defined GIAC_PRECOND // !defined VISUALC && !defined USE_GMP_REPLACEMENTS // de-recurse
   static void fft2pnopermafter( int *A, int n, int *W,int p,double invp,int step) {  
     if (n==0)
       CERR << "bug\n";

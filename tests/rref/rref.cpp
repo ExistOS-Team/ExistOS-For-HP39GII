@@ -1,4 +1,5 @@
 #include "../../Libs/src/khicas/small_rref.h"
+#include "../../Libs/src/khicas/small_radical.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -13,7 +14,94 @@ static long double value(const small_rref &m, int i, int j) {
     return sum;
 }
 
+static void radicals() {
+    using Field = giac::small_radical;
+    Field f;
+    Field::number x, y, z;
+    auto keepGoing = []() { return false; };
+    f.init();
+    assert(!f.literal(x, INT32_MIN) && !f.literal(x, 1, 0));
+    assert(!f.literal(x, 1, 1, 32768));
+    assert(f.literal(x, 0) && !f.invert(x, keepGoing));
+    assert(f.literal(x, INT32_MAX) && !f.multiply(x, x));
+    assert(f.literal(x, INT32_MAX) && !f.add(x, x));
+    assert(f.literal(x, 1, INT32_MAX) && f.literal(y, 1, 2) && !f.add(x, y));
+    assert(f.literal(x, 1, 1, 2) && !f.invert(x, []() { return true; }));
+    assert(f.literal(x, 1, 1, 3*5*7) && !f.literal(x, 1, 1, 11));
+    assert(f.literal(x, -1) && !f.denest(x));
+    // The leading sign must select the positive root even under cancellation.
+    for (int sign: {-1, 1}) {
+        f.init();
+        assert(f.literal(x, 5) && f.literal(y, 2*sign, 1, 6) && f.add(x, y));
+        assert(f.denest(x) && f.literal(y, 1, 1, 3) && f.literal(z, sign, 1, 2));
+        assert(f.add(y, z) && x.den == y.den);
+        for (int i = 0; i < f.terms; ++i) assert(x.num.v[i] == y.num.v[i]);
+    }
+    // Check each accepted inverse by exact multiplication. A representable
+    // input need not have a representable intermediate during conjugation.
+    std::mt19937 rng(3901);
+    int passed = 0;
+    const int roots[] = {1, 2, 3, 5, 6, 7, 10, 15};
+    for (int test = 0; test < 2000; ++test) {
+        f.init();
+        assert(f.literal(x, 0));
+        for (int i = 0; i < 4; ++i) {
+            int a = int(rng()%7)-3, b = 1 + int(rng()%3), d = roots[rng()%8];
+            assert(f.literal(y, a, b, d) && f.add(x, y));
+        }
+        if (f.zero(x.num)) {
+            assert(!f.invert(x, keepGoing));
+            continue;
+        }
+        y = x;
+        if (!f.invert(y, keepGoing) || !f.multiply(x, y)) continue;
+        assert(x.den == 1 && x.num.v[0] == 1);
+        for (int i = 1; i < f.terms; ++i) assert(!x.num.v[i]);
+        ++passed;
+    }
+    assert(passed > 1200);
+    printf("PASS %d exact radical inverse identities plus bounds and cancellation\n", passed);
+}
+
+// Exercise the guarded forward-only path independently of the production
+// dyadic gate: row exchange, late rejection, cancellation, rank deficiency,
+// and a non-square system that must still return its nontrivial column.
+static void guarded() {
+    auto accept=[](const small_rref &, int, int, int){return true;};
+    auto stop=[](){return false;};
+    small_rref a;
+    a.init();
+    const int roots[2][2]={{2,3},{5,7}};
+    for (int i=0;i<2;i++) for (int j=0;j<2;j++)
+        assert(a.set(i,j,32767-i*2-j,roots[i][j]));
+    assert(a.terms==16);
+    small_rref b=a;
+    assert(!b.solve(2,2,stop,[](const small_rref &,int,int col,int){return col==0;}));
+    for (int cut=0;cut<4;cut++) {
+        b=a;
+        int n=0;
+        assert(!b.solve(2,2,[&](){return n++==cut;},accept));
+    }
+    assert(a.solve(2,2,stop,accept));
+    for (int i=0;i<2;i++) for (int j=0;j<2;j++) for (int k=0;k<a.terms;k++)
+        assert(a.data[i][j].v[k]==(i==j && !k));
+    a.init();
+    assert(a.set(0,1,1,2) && a.set(1,0,1,3));
+    assert(a.solve(2,2,stop,accept));
+    assert(a.data[0][0].v[0]==1 && a.data[1][1].v[0]==1);
+    a.init();
+    for (int i=0;i<2;i++) assert(a.set(i,0,1,2) && a.set(i,1,1,3));
+    assert(!a.solve(2,2,stop,accept));
+    a.init();
+    assert(a.set(0,0,1,2) && a.set(1,1,1,3) && a.set(1,2,2,3));
+    assert(a.solve(2,3,stop,accept));
+    assert(a.data[1][2].v[0]==2*a.data[1][1].v[0] && a.data[1][1].v[0]);
+    puts("PASS guarded square/rectangular RREF, rejection, cancellation");
+}
+
 int main() {
+    guarded();
+    radicals();
     small_rref m;
     auto keepGoing = []() { return false; };
     m.init();

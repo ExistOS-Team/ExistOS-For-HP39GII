@@ -82,9 +82,23 @@ static LCDIF_DMADesc chains_emitIRQ __attribute__((aligned(32)));
 static volatile bool opaFinish;
 static volatile uint32_t lcdif_err_cnt;
 
-/* Double-buffered 288-byte lines (9 x 32-byte cache lines each) for ping-pong DMA streaming */
-static uint8_t lineBuffers[2][288] __attribute__((aligned(32)));
+#if defined(HP39_LCD_STRIPS) && HP39_LCD_STRIPS == 2
+/* The original uncached 2 x 288 bytes become the first strip. Keep the
+ * 288-byte API for unrelated display operations. The second strip uses
+ * ordinary uncached BSS, independently checked not to advance the heap. */
+static union { uint8_t row[2][288]; uint8_t strip[576]; } lineMemory
+    __attribute__((section(".vm_dma_bss"),aligned(32)));
+#if defined(HP39_FTL_META)
+__attribute__((section(".lcd_strip_bss")))
+#endif
+static uint8_t secondStrip[520] __attribute__((aligned(32)));
+#define lineBuffer (lineMemory.row[0])
+#elif !defined(HP39_LCD_STRIPS) || HP39_LCD_STRIPS == 1
+static uint8_t lineBuffers[2][288] __attribute__((section(".vm_dma_bss"), aligned(32)));
 #define lineBuffer (lineBuffers[0])
+#else
+#error invalid HP39_LCD_STRIPS value
+#endif
 static uint32_t lcdif_dma_buf[8] __attribute__((aligned(32)));
 
 void portDispInterfaceInit(void) {
@@ -158,7 +172,7 @@ static void LCDIF_DMAChainsInit(void) {
     chains_wr.DMA_Semaphore = 1;
     chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);
     chains_wr.DMA_Chain = 0;
-    chains_wr.DMA_IRQOnCompletion = 1;
+    chains_wr.DMA_IRQOnCompletion = 0;
     chains_wr.DMA_NANDLock = 0;
     chains_wr.DMA_NANDWaitForReady = 0;
     chains_wr.DMA_PIOWords = 1;
@@ -508,6 +522,122 @@ void portDispFillArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32
     }
 }
 
+#if defined(HP39_LCD_STRIPS)
+/* Expand four consecutive pixels at once. Read only requested source
+ * bytes. dst may have any alignment in a multi-row strip. Store whole
+ * words only on aligned addresses, without aliasing byte array types. */
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error little-endian display path required
+#endif
+#if defined(__arm__)
+__attribute__((target("arm"),optimize("Os"),noinline))
+#endif
+static void lcd_expand(const uint8_t *row, unsigned x, unsigned end, uint8_t *d)
+{
+    /* First align output and, at worst, leave three scalar pixels at
+     * either edge. The complete framebuffer stride is 128 bytes. */
+    while (x < end && ((uintptr_t)d & 3U)) {
+        unsigned p = row[x >> 1];
+        *d++ = (uint8_t)(((x & 1U) ? (p & 15U) : (p >> 4))*17U);
+        ++x;
+    }
+    const uint8_t *r = row + (x >> 1);
+    const uint8_t *stop = r + ((end-x) & ~3U)/2U;
+    uint32_t mask = 0x0f0f0f0fU;
+#if defined(__arm__)
+    /* Keep a single register mask instead of four BIC immediates per
+     * transfer in the size-optimized ARMv5 build. */
+    __asm__("" : "+r"(mask));
+#endif
+    if (!(x & 1U)) {
+        while (r != stop) {
+            uint32_t w = r[0] | ((uint32_t)r[1] << 16);
+            uint32_t lanes = ((w >> 4) | (w << 8)) & mask;
+            uint32_t word = lanes | (lanes << 4);
+            __builtin_memcpy(__builtin_assume_aligned(d,4), &word, 4);
+            d += 4;
+            r += 2;
+        }
+    } else {
+        while (r != stop) {
+            uint32_t w = r[0] | ((uint32_t)r[1] << 4) |
+                         ((uint32_t)r[1] << 16) | ((uint32_t)r[2] << 20);
+            uint32_t lanes = w & mask;
+            uint32_t word = lanes | (lanes << 4);
+            __builtin_memcpy(__builtin_assume_aligned(d,4), &word, 4);
+            d += 4;
+            r += 2;
+        }
+    }
+    x = end - ((end-x)&3U);
+    while (x < end) {
+        unsigned p = row[x >> 1];
+        *d++ = (uint8_t)(((x & 1U) ? (p & 15U) : (p >> 4))*17U);
+        ++x;
+    }
+}
+
+#if defined(__arm__)
+__attribute__((target("thumb"), optimize("Os")))
+#endif
+void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end,
+                             uint32_t y_end, const uint8_t *fb4bpp)
+{
+    if (!fb4bpp || x_start > x_end || x_end >= SCREEN_WIDTH ||
+        y_start > y_end || y_end >= SCREEN_HEIGHT)
+        return;
+#if HP39_LCD_STRIPS == 2
+    uint8_t *const first = lineMemory.strip;
+    uint8_t *const second = secondStrip;
+    enum { limit = sizeof(secondStrip) - 1U };
+    _Static_assert(sizeof(lineMemory.strip) > limit && limit>=516U, "two full rows plus guard");
+#else
+    uint8_t *const first = lineBuffers[0];
+    uint8_t *const second = lineBuffers[1];
+    enum { limit = sizeof(lineBuffers[0]) - 1U };
+#endif
+    _Static_assert(SCREEN_WIDTH==256U && SCREEN_HEIGHT==127U, "framebuffer geometry");
+    _Static_assert(limit>=258U && limit<65536U, "entire display row and DMA count");
+    /* n=3k+t, n<=255. 171*n=512*k+k+171*t and k+171*t<512.
+     * These are exact column indices without two Thumb software divides. */
+    const unsigned left = (171U*x_start)>>9, right = (171U*x_end)>>9;
+    const unsigned begin = 3U*left, bytes = 3U*(right-left+1U);
+    const unsigned edge = begin+bytes;
+    const unsigned stop = edge<SCREEN_WIDTH ? edge : SCREEN_WIDTH;
+    LCDIF_CMD8(0x2A);
+    _Static_assert(SCREEN_START_Y>=0 && SCREEN_START_Y+SCREEN_HEIGHT<=256U,
+                   "byte-valued ST7586S row index");
+    LCDIF_DAT32((left<<8) | (right<<24));
+    LCDIF_CMD8(0x2B);
+    LCDIF_DAT32(((y_start + SCREEN_START_Y)<<8) | ((y_end + SCREEN_START_Y)<<24));
+    LCDIF_CMD8(0x2C);
+    uint8_t *cur = first;
+    bool busy = false;
+    first[limit] = second[limit] = 0x5AU;
+    unsigned n=0;
+    for (unsigned y=y_start; y<=y_end; ++y) {
+        lcd_expand(fb4bpp + 128U*y, begin, stop, cur+n);
+        n+=bytes;
+        if (edge>SCREEN_WIDTH) {
+            cur[n-2U]=0xffU;
+            cur[n-1U]=0xffU;
+        }
+        if (y==y_end || n+bytes>limit) {
+            if (busy && !LCDIF_WaitIdleFast()) {
+                busy=false;
+                break;
+            }
+            LCDIF_StartDAT_Async(cur,n);
+            busy=true;
+            n=0;
+            cur=(cur==first)?second:first;
+        }
+    }
+    if (busy) (void)LCDIF_WaitIdleFast();
+    if (first[limit]!=0x5AU || second[limit]!=0x5AU)
+        INFO("LineBuffer Error.\n");
+}
+#else
 static const uint8_t kNibTo8[16] = {
     0x00U, 0x11U, 0x22U, 0x33U, 0x44U, 0x55U, 0x66U, 0x77U,
     0x88U, 0x99U, 0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU
@@ -561,6 +691,25 @@ portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uin
             *dst++ = kNibTo8[src_row[x >> 1] & 0x0FU];
             x++;
         }
+        if ((((uintptr_t)dst & 3U) == 2U) && ((x + 1U) < x_limit)) {
+            uint8_t packed = src_row[x >> 1];
+            *dst++ = kNibTo8[packed >> 4];
+            *dst++ = kNibTo8[packed & 0x0FU];
+            x += 2U;
+        }
+        if (((uintptr_t)dst & 3U) == 0U) {
+            uint32_t *dst32 = (uint32_t *)dst;
+            while ((x + 3U) < x_limit) {
+                uint8_t p0 = src_row[x >> 1];
+                uint8_t p1 = src_row[(x >> 1) + 1U];
+                *dst32++ = (uint32_t)kNibTo8[p0 >> 4] |
+                           ((uint32_t)kNibTo8[p0 & 0x0FU] << 8) |
+                           ((uint32_t)kNibTo8[p1 >> 4] << 16) |
+                           ((uint32_t)kNibTo8[p1 & 0x0FU] << 24);
+                x += 4U;
+            }
+            dst = (uint8_t *)dst32;
+        }
         while ((x + 1U) < x_limit) {
             uint8_t packed = src_row[x >> 1];
             *dst++ = kNibTo8[packed >> 4];
@@ -595,6 +744,8 @@ portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uin
     }
 }
 
+#endif
+
 void DisplayPrepareBatchIn(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
     if (x0 > x1 || x1 >= SCREEN_WIDTH || y0 > y1 || y1 > SCREEN_END_Y) {
         return;
@@ -624,9 +775,7 @@ void portDispDeviceInit(void) {
     LCDIF_ResetDMAChannel();
     LCDIF_SetTiming();
 
-    portEnableIRQ(HW_IRQ_LCDIF_DMA, true);
     portEnableIRQ(HW_IRQ_LCDIF_ERROR, true);
-    BF_CS1(APBH_CTRL1, CH0_CMDCMPLT_IRQ_EN, 1);
 
     BF_CLR(LCDIF_CTRL1, MODE86);
     BF_CLR(LCDIF_CTRL1, LCD_CS_CTRL);

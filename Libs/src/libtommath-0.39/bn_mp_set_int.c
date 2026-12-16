@@ -22,6 +22,19 @@ int mp_set_int (mp_int * a, unsigned long b)
 
   mp_zero (a);
   
+#if defined(MP_28BIT) && ULONG_MAX == 0xffffffffUL
+  /* HP39: split the u32 directly, as in LibTomMath 1.3 MP_SET_UNSIGNED.
+   * mp_zero above preserves the 0.39 sign and clears every allocated digit.
+   * The original loop may request up to three slots including its temporary
+   * carry. For smaller/shrunk buffers keep its growth and MP_MEM behavior. */
+  if (a->alloc >= 3) {
+    a->dp[0] = b & MP_MASK;
+    a->dp[1] = b >> 28;
+    a->used = a->dp[1] != 0 ? 2 : (a->dp[0] != 0);
+    return MP_OKAY;
+  }
+#endif
+
   /* set four bits at a time */
   for (x = 0; x < 8; x++) {
     /* shift the number up four bits */

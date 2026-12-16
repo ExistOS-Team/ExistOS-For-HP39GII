@@ -353,7 +353,7 @@ static void innerDispVLine(uint32_t y0, uint32_t y1, uint32_t x, uint8_t c) {
 static void render_glyph_stack(uint32_t x, uint32_t y, char c, uint8_t fg, uint8_t bg) {
     uint8_t glyph_buf[DISP_FONT_WIDTH * DISP_FONT_HEIGHT];
     uint32_t n = disp_glyph_index(c);
-    uint8_t *p = &Ascii1608[DISP_FONT_HEIGHT * n];
+    const uint8_t *p = &Ascii1608[DISP_FONT_HEIGHT * n];
     for (uint32_t py = 0U; py < DISP_FONT_HEIGHT; py++) {
         uint8_t bits = p[py];
         for (uint32_t px = 0U; px < DISP_FONT_WIDTH; px++) {
