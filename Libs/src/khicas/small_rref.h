@@ -150,6 +150,7 @@ struct small_qmatrix {
         }
       }
       pivots[rank]=c;
+      if (max_rows>1)
       for (int r=prove_identity ? rank+1 : 0;r<rows;++r){
         if (r==rank || zero(data[r][c])) continue;
         const element factor=data[r][c];
