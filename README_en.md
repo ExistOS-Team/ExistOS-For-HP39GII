@@ -51,7 +51,7 @@ ExistOS is an open-source custom firmware (microkernel OSLoader + FreeRTOS-based
 | **NAND Flash** | 128 MB SLC NAND | Dhara FTL + per-page write readback verify + dual-copy boot metadata + single 2 KB direct GPMI DMA with sibling read-ahead |
 | **Display** | 256 × 127 grayscale LCD | Packed 4bpp 16-level grayscale framebuffer (`16,256 B`) + ST7586S single-window ping-pong async DMA |
 | **Keypad** | 49-key hardware matrix | 100 Hz (10 ms) scan + column pre-charge anti-ghosting + 32-slot FIFO + key repeat (`260/55 ms` UI, `260/45 ms` Calc) |
-| **USB** | High-Speed OTG | TinyUSB CDC telemetry + MSC volume (read-only `RO=1` by default; hold `F3` at boot for writable `RO=0` EDB mode) |
+| **USB** | High-Speed OTG | TinyUSB CDC; hold `F2` at boot for the writable user drive. EDB is normally read-only; hold `F3` at boot for writable maintenance (`RO=0`). |
 
 ---
 
@@ -248,6 +248,8 @@ ExistOS-For-HP39GII/
 
 For complete keybinding tables, examples, and limits, see the **[v3.6 User Guide (`USER_GUIDE_en.md`)](USER_GUIDE_en.md)**:
 [Quick start](USER_GUIDE_en.md#quick-start) · [v3.6 Highlights](USER_GUIDE_en.md#v36-highlights) · [Global & Boot Keys](USER_GUIDE_en.md#keys) · [Launcher, 3D Plot & Files](USER_GUIDE_en.md#launcher) · [Study Lab](USER_GUIDE_en.md#study-lab) · [Calc, Matrix/List, Stats & 2D Plot](USER_GUIDE_en.md#calc) · [MicroPython](USER_GUIDE_en.md#python) · [Precision, Limits & Recovery](USER_GUIDE_en.md#limits)
+
+[File manager](USER_GUIDE_en.md#files-workflows) · [Copy and paste](USER_GUIDE_en.md#clipboard) · [USB backup and recovery](USER_GUIDE_en.md#usb-archive)
 
 ---
 

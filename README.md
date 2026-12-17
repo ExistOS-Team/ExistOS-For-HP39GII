@@ -51,7 +51,7 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 | **NAND 闪存** | 128 MB SLC NAND | Dhara FTL + 逐页写后回读校验 + 主/备引导元数据双写 + 单次 2 KB 直接 GPMI DMA 读入与同页预取 |
 | **显示屏** | 256 × 127 灰度 LCD | 4bpp 打包 16 级灰阶帧缓冲 (`16,256 B`) + ST7586S 单窗口双缓冲乒乓异步 DMA 刷新 |
 | **键盘** | 49 键物理矩阵 | 100 Hz (10 ms) 轮询 + 列线预充防鬼键 + 32 槽 FIFO + `260/55 ms` 桌面 / `260/45 ms` Calc 连发 |
-| **USB** | High-Speed OTG | TinyUSB CDC 遥测 + MSC 盘符（默认 `RO=1`，仅开机按住 `F3` 进入可写 `RO=0` EDB 模式） |
+| **USB** | High-Speed OTG | TinyUSB CDC；启动按 `F2` 是可写用户数据盘；EDB 默认只读，启动按 `F3` 才进可写维护模式（`RO=0`） |
 
 ---
 
@@ -260,6 +260,8 @@ ExistOS-For-HP39GII/
 
 完整按键表、示例与限制请见 **[`v3.6` 完整使用手册 (`USER_GUIDE.md`)](USER_GUIDE.md)**：
 [五分钟上手](USER_GUIDE.md#quick-start) · [v3.6 核心亮点](USER_GUIDE.md#v36-highlights) · [全局 49 键约定](USER_GUIDE.md#keys) · [主菜单、3D Plot 与 Files](USER_GUIDE.md#launcher) · [Study Lab](USER_GUIDE.md#study-lab) · [Calc / 数据互通 / t 检验 / 2D 绘图](USER_GUIDE.md#calc) · [MicroPython](USER_GUIDE.md#python) · [数学边界与存档恢复](USER_GUIDE.md#limits)
+
+[文件管理](USER_GUIDE.md#files-workflows) · [复制粘贴](USER_GUIDE.md#clipboard) · [USB 备份与恢复](USER_GUIDE.md#usb-archive)
 
 ---
 

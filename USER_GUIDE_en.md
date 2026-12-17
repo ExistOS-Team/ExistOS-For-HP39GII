@@ -2,9 +2,11 @@
 
 > **Release Status: `v3.6 EN Datum` (2026-12-17) — verified on physical HP 39gII hardware** (`hw-test-v36-r8/system-gcc10`, USB charging OFF by default). [Release Notes](RELEASE_NOTES.md) · [Hardware Validation](DEVICE_VALIDATION.md#r8-device) · [Release Ledger & Rollback](docs/RELEASE36_R8.md)
 
+> Evidence scope: the hardware record identifies R8 GCC10. GCC14, detailed key replays and simulated I/O failures have offline evidence, not separate hardware verification. The device still shows v3.6; identify R7/R8 from the source package and System image hash.
+
 [简体中文](USER_GUIDE.md) · [v3.6 Release Notes](RELEASE_NOTES.md) · [Installation & Build](README_en.md) · [MATH catalog](docs/MATH_RELEASE.md) · [Hardware Validation](DEVICE_VALIDATION.md)
 
-This guide covers all operations and keybindings in **ExistOS `v3.6 EN Datum`**. To maximize on-chip SRAM and Flash headroom, the UI remains **English-only** (legacy configs migrate automatically while preserving all other preferences). Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (a short underline marks the current tab or mode, not a one-shot command; dynamic `SHIFT` layers darken the top border).
+This guide covers all operations and keybindings in **ExistOS `v3.6 EN Datum`**. To maximize on-chip SRAM and Flash headroom, the UI remains **English-only** (readable legacy settings keep their preferences; menus remain in English). Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (a short underline marks the current tab or mode, not a one-shot command; dynamic `SHIFT` layers darken the top border).
 
 > **UI & Navigation Highlights**: The [Datum grayscale UI](tests/arm/PAPER_UI.md) uses an unboxed light header for persistent modes, a light gray row with a short left bar for focus, single-cell/two-digit outlines, and clean gray-shaded `Wrap` selections (corner ticks removed). In `Modes` and CAS/Func templates, **SHIFT + ↑/↓** jumps to the first/last row without changing columns. In `VARS`, **←/→** pages by five and **F4 / BS** displays the full name before confirming delete. In the Files text viewer, **→** advances a page and **←** exits.
 >
@@ -18,30 +20,31 @@ This guide covers all operations and keybindings in **ExistOS `v3.6 EN Datum`**.
 - [5. MicroPython & Code Lens](#python)
 - [6. Precision, Math Boundaries, Limits & Storage Recovery](#limits)
 
+- **Task links**: [Manage files](#files-workflows) · [Copy and paste](#clipboard) · [Wrap a selection](#wrap) · [History and rollback](#history-storage) · [Import and fit data](#workflow-data) · [USB backup](#usb-archive) · [Troubleshooting](#troubleshooting)
+
 ---
 
 <a id="quick-start"></a>
 
 ## Quick start
 
-Press `HOME` for the launcher or `APPS` for `Calc`. Inside `Calc`, use `VIEWS` to switch views without importing the editor draft into a plot slot.
+For your first calculation, press the physical `APPS` key to open Calc. For programs, files or settings, press `HOME` to reach the `Apps` launcher. If Calc opens as soon as you switch on, `Auto Start` is set to `Calc`. Hold `HOME` or `VIEWS` when starting up to skip it once, or set it to `Off` in [Set](#settings-recovery).
 
-1. **Live fraction/decimal preview**: Open `Calc`, evaluate `1/3` in `EXACT`, press `F3` (`F<>D`) to preview the decimal, and press again to restore the fraction. Even with the decimal shown, `3*ans` still evaluates to the exact integer `1`.
-2. **2D plot & signed integral**: Enter `x²` in `Calc`, press `PLOT` → `0` → `→` → `←` (Trace returns to exact `x=0`), then press `9` → `F3` → `ENTER` to estimate the signed integral on `0..1` (approx. `1/3`).
-3. **List statistics & linear fit**: Open `SHIFT + 7` to save `L1=[1,2,3]` and `L2=[5,7,9]` (press `F5` for each). In the list catalog highlight `L1` and press `NUM` → `2` → `F3` to see `y=2x+3`.
-4. **3D surface & MicroPython**: On the launcher press `3` for `3D Plot` (hold arrows for a live `13×13` preview; release for full `25×25`; `PLOT` opens cross-sections) or `2` for `Python` (`SYMB` opens the RAM-only scratchpad; `SHIFT + F4` loads 5 starter templates).
-5. **Study Lab & Data Pipeline**: On the launcher press `5`–`9` for Units / Base-N / Solver / Probability / Complex, or `0` for Keys; in 2D `NUM`, press `SHIFT + F5` to copy a function column (or `SHIFT + (` for `[x,y]`), switch to an empty List slot and press `SHIFT + F1` to import, then press `NUM → SHIFT + F5` for a one-sample t-test.
-6. **Launcher Shortcuts, Keycap Copy/Paste & Files Manager (`v3.6`)**: On `Apps`, press **`SHIFT + 7 / 4 / 1 / 0`** for List / Matrix / Python / Files; in Calc history press **`SHIFT + (`** to copy the selected result and **`SHIFT + )`** back in the editor to paste; in `Files`, press **`VARS → 1–6`** to rename, copy, cut, paste, or create folders/files.
+1. **Calculate something.** On the empty Calc line, type `1 ÷ 3` and press `ENTER`. In `EXACT`, the result is `1/3`; press `F3 F<>D` for a temporary decimal and again to switch back. Even with the decimal showing, `3 ×` → `SHIFT+ENTER` (inserts `ans`) → `ENTER` gives exactly 1. To change how future calculations evaluate, use `SHIFT+HOME` → `↓` → left/right for `EXACT`/ `DEC` → `F6`, not F3.
+2. **Recall a result.** From the empty Calc line, press `↑`, then use up/down to choose a history card. Press `SHIFT+(` to copy its successful result, `F6` to go back, and `SHIFT+)` to paste at the cursor. Check the line before pressing `ENTER`. In history **F5/BS deletes the card**; it does not close the view. See [history and rollback](#history-storage).
+3. **Graph it and read values.** Enter `x^2` on a blank Calc line with `x` unassigned (the physical `X,T,Φ,n` key then the square key). Press the physical `PLOT` key to send the draft to a curve, `0` to trace at `x=0`, and `NUM` for the table. To view an existing plot without sending the draft, use `VIEWS → 3`. [Graph, table and fit walkthrough](#workflow-data)
+4. **Try another app.** `HOME → 2` opens Python (`ENTER` previews, `F5` runs); `HOME → 3` opens 3D Plot; `HOME → F2` opens Files; `HOME → 4` opens Study Lab. Press `0` on Apps for in-device key help. Use the [F2 user drive at startup](#usb-archive), not the F3 maintenance volume, to copy scripts from a computer.
+5. **Leave normally.** For a matrix or list draft, press `F5` and wait for the save before leaving. Calc history and eligible variables save on normal exit. To power off, press `SHIFT+ON`, release ON, and wait. Removing batteries is not a substitute. The Python Scratchpad is not written to disk on exit.
 
 <a id="v36-highlights"></a>
 <a id="v35-highlights"></a>
 
 ### v3.6 Highlights & Boundaries
 
-- **`Datum` Grayscale UI, Launcher Shortcuts & Keycap Copy/Paste**: Light unboxed header with clean focus bars; `Apps` adds **`SHIFT + 7 / 4 / 1 / 0`** for List / Matrix / Python / Files; universal **`SHIFT + (` / `SHIFT + )`** works across Calc editor, Wrap selection, selected Calc history results, Study Lab (Units, Constants, Solver, Probability, Algebra), `NUM` tables (`[x,y]`), List stats/cells, and the `Files` path clipboard.
+- **`Datum` Grayscale UI, Launcher Shortcuts & Keycap Copy/Paste**: Light unboxed header with clean focus bars; `Apps` adds **`SHIFT + 7 / 4 / 1 / 0`** for List / Matrix / Python / Files; context-sensitive **`SHIFT + (` / `SHIFT + )`** works across Calc editor, Wrap selection, selected Calc history results, Study Lab (Units, Constants, Solver, Probability, Algebra), `NUM` tables (`[x,y]`), List stats/cells, and the `Files` path clipboard.
 - **64-Entry Expanded Calc History, In-App `Files` Manager & Dual-Slot Config Recovery**: Compact 8,960 B circular history pool stores up to **64 short entries** (automatically switching to dual-slot CRC `/history5.txt/.bak` past 20 entries); `Files` adds `VARS → 1–6` (Rename, Copy, Cut, Paste, New folder, New file) with safe collision protection, a 128 B bookmark text viewer, and Python subfolder return; dual-slot settings (`/existos_config.json`/`.bak`) protect newer unreadable slots on transient boot faults and merge edits safely on recovery.
 - **312-Entry Searchable `MATH` Catalog, Native Units & Math Fixes**: `MATH` opens with `fsolve`, `linsolve`, `inv`, `gcd`, `mean` and integrates 91 verified Giac unit tags (`Study Lab → Units` & `SHIFT + VARS → F2 Unit`); fixes `uniform_cdf`/`exponential_cdf` domains, negative binomial exact quantiles, Weibull right-limits, high-offset linear-fit intercepts, faster one-sample t-test 95% intervals, plus `tan` multiple-angle solves, 2–8×8 matrix acceleration, and symmetric pole rejection.
-- **Unified 49-Key Ergonomics & Data Pipeline**: Shared `UI_SoftBar` (`F5` confirm / `F6` back) across Desktop, Calc, 3D, Python, and Lab; end-to-end `NUM` → List/Matrix → Stats/t-Test → Study Lab transfers; fixed `UI_Resume` blank screens and one-shot desktop `SHIFT`.
+- **Unified 49-Key Ergonomics & Data Pipeline**: Shared `UI_SoftBar` (follow the current action labels) across Desktop, Calc, 3D, Python, and Lab; end-to-end `NUM` → List/Matrix → Stats/t-Test → Study Lab transfers; fixed `UI_Resume` blank screens and one-shot desktop `SHIFT`.
 
 <a id="candidate-checks"></a>
 
@@ -176,17 +179,17 @@ The interval `0,2` leaves the real domain. For a recognized input of this kind, 
 | **`HOME`** | Return to launcher (prompts to save or discard dirty Matrix/List edits); hold at boot to skip auto-start |
 | **`HOME` → `1`–`9` / `0`** | Direct launch from `Apps`: `1 Calc`, `2 Python`, `3 3D Plot`, `4 Lab`, `5 Units`, `6 Base-N`, `7 Solver`, `8 Probability`, `9 Complex`, `0 Keys` |
 | **`SHIFT + 7 / 4 / 1 / 0`** (`Apps` launcher) | Direct launcher shortcuts: **List (`SHIFT+7`)**, **Matrix (`SHIFT+4`)**, **Python (`SHIFT+1`)**, **Files (`SHIFT+0`)** |
-| **`SHIFT + (` / `SHIFT + )`** | Universal keycap Copy / Paste across Calc draft/Wrap/selected history, Study Lab (Units/Constants/Solver/Prob/Algebra), `NUM` table (`[x,y]`), List stats/cells, and `Files` path clipboard (independent of Calc's clipboard) |
+| **`SHIFT + (` / `SHIFT + )`** | Copy/paste where supported; see the [per-page clipboard table](#clipboard). Files paths and Calc text are separate. |
 | **`APPS`** | Open `Calc`, or return to its editor without restarting the active session |
-| **`ON` / `F6`** | `ON` interrupts active evaluation/plotting/scripts first, then backs out one level; `F6` matches `ON` when labeled `Back`/`Close` (in Base-N hex mode `F6` types `F`, use `ON`; in `Term` `ON` clears the line) |
-| **`ENTER` / `F5`** | Consistent confirm (`Open`/`Insert`/`Solve`/`Run`/`Done`) across Menu, Templates, Catalog, VARS, Clock, Study Lab, and Solver; in Python Source preview, `ENTER` opens a RAM edit copy and **never executes** |
+| **`ON` / `F6`** | `ON` interrupts active evaluation/plotting/scripts first, then backs out one level; `F6` matches `ON` when labeled `Back`/`Close` (on the Base-N `A-F` keypad `F6` types `F`, use `ON`; in `Term` `ON` clears the line) |
+| **`ENTER` / `F5`** | Interchangeable only where the current label offers the same confirmation. Calc ENTER evaluates; in Files, ENTER submits a name; in Python source, ENTER opens a RAM edit copy and F5 runs. |
 | **`SHIFT + ↑/↓`** | Unified paging/ends: Files 5 rows, File Finder 4 rows, Viewer 1 page, Set 5 rows, Calc Menu first/last, VARS 5 rows, NUM 6 rows, Python Library/Source/Result page, Lab Constants/Formulas 4 items (inside Calc/SYMB drafts, jumps between arguments) |
 | **One-shot Desktop `SHIFT`** | Outside `Term`, `SHIFT` applies to the next key only (including ignored keys) with a top-bar `SH` pill, preventing a stale Shift from turning the next `ON` into shutdown |
 | **`VIEWS`** | In `Calc` choose `1 Calc / 2 SYMB / 3 Plot / 4 NUM / 5 Matrix / 6 List` (or arrows + `ENTER`/`F5`); back in dialogs; parent/last tab on desktop; hold at boot to skip auto-start |
-| **`SHIFT + ON`** | Persist config, history & variables, sync flash, and power off safely (preserves dirty-draft confirmation) |
+| **`SHIFT + ON`** | Attempt to save settings, history and persistable variables, then sync flash and power off (preserves dirty-draft confirmation) |
 | **`ON + [+]` / `ON + [-]`** | Adjust LCD contrast in real time from any screen |
 | **`ON + F5`** | Open OSLoader Maintenance Menu (Erase All Flash / Reboot) |
-| **`ON + F6`** | Hardware forced reboot |
+| **`ON + F6`** | Restart after releasing both keys; not a substitute for saving normally |
 | **Boot + `F2`** | Enter `USB MSC Mode` data drive |
 | **Boot + `F3`** | Enter writable `USB EDB Maintenance` flashing mode (`RO=0`) |
 | **No batteries + hold `ON/C` + plug USB** | Enter STMP3770 ROM HID Recovery Mode (`066f:3770`) |
@@ -249,9 +252,9 @@ Open via `HOME` → `3` (or select `3D Plot` and press `ENTER`). Starts with `si
 <a id="desktop-scroll"></a>
 
 - **`F2: Files`**: File explorer, in-app file manager, live name finder, and fast text preview. `LEFT` / `ON` / `VIEWS` moves up; `BACKSPACE` requests deletion (with confirmation); `SHIFT + ↑/↓` pages 5 rows. Ordinary files preview up to 4 KiB ASCII (using a 128 B bookmark index, with truncation notice); `.py` files open in a dedicated 8 KiB source preview and execute only on `F5`. Non-ASCII filename bytes render as `\xHH`, while FatFs receives original paths without renaming.
-  - **File Actions (`VARS → 1–6` & `SHIFT + (` / `SHIFT + )`)**: Press **`VARS`** for `1 Rename` (files or folders), `2 Copy`, `3 Cut` (moves source only after paste succeeds), `4 Paste here` (never overwrites same/case-equivalent names), `5 New folder`, `6 New file`. You can also press **`SHIFT + (`** in the list to copy a file path and **`SHIFT + )`** in the destination folder to paste. The Files path clipboard is separate from Calc's text clipboard, clears when leaving Files, and resets any previous selection whenever a new Copy or Cut is requested.
-  - **File Finder (`MATH` / `PLOT`)**: Press **`MATH`** to start a case-insensitive lowercase search in the current cached list (up to 21 chars; **`PLOT`** starts filtered to `.py`); `F1`/`NUM`/`ALPHA` toggles `abc`/`123`, `F2` filters `.py`, `F3` filters folders, `F4` resets, `←/→` or `SHIFT + ↑/↓` pages 4 rows; `ENTER`/`F5` locates the matching item without opening it (press `ENTER` again to open); `ON`/`VIEWS`/`F6` cancels. Searches up to 256 cached names only.
-  - **Jump to ends & focus restore**: Press `0` for the first item or `9` for the last loaded item; `−` / `+` or `SHIFT + ↑/↓` pages; `ENTER` or `→` opens. Going up restores the subfolder you left; opening a `.py` script from a Files subfolder and pressing `F2` in Python returns to that exact subfolder and file.
+  - **File Actions (`VARS → 1–6` & `SHIFT + (` / `SHIFT + )`)**: Press **`VARS`** for `1 Rename` (files or folders), `2 Copy`, `3 Cut` (moves source only after paste succeeds), `4 Paste` (never overwrites same/case-equivalent names), `5 New folder`, `6 New file`. You can also press **`SHIFT + (`** in the list to copy a file path and **`SHIFT + )`** in the destination folder to paste. The Files path clipboard is separate from Calc's text clipboard, clears when leaving Files, and resets any previous selection whenever a new Copy or Cut is requested.
+  - **File Finder (`MATH` / `PLOT`)**: Press **`MATH`** to start a case-insensitive substring search in the current cached list (up to 21 chars; **`PLOT`** starts filtered to `.py`); `F1`/`NUM`/`ALPHA` toggles `abc`/`123`, `F2` filters `.py`, `F3` filters folders, `F4` resets, `←/→` or `SHIFT + ↑/↓` pages 4 rows; `ENTER`/`F5` locates the matching item without opening it (press `ENTER` again to open); `ON`/`VIEWS`/`F6` cancels. Searches up to 256 cached names only.
+  - **Jump to ends & focus restore**: Press `0` for the first item or `9` for the last loaded item; `−` / `+` or `SHIFT + ↑/↓` pages; `ENTER` or `→` opens. Going up restores the subfolder you left; opening a `.py` script from a Files subfolder opens Source directly; press `F6`/ `ON` in Source to return to that folder and file (from Result, go back to Source first).
   - **`256+ items` is not a total.** The list holds up to 256 entries and 4096 bytes of names, including terminators. A `+` means another entry was actually seen.
   - **Ordinary text preview:** `0` / `F1` jumps to start, `9` / **`F4 End`** jumps to the last preview screen; `↑`/`↓` lines, `→`/`F2`/`F3`/`−`/`+` or `SHIFT + ↑/↓` pages, `ON`/`VIEWS`/`F6`/`←` returns. Only the first 4 KiB are loaded.
 - **`F3: Term`**: Interactive shell with 4-command history (`UP`/`DOWN`), `ON` or `SHIFT + BACKSPACE` line clear, `LEFT` backspace, and shifted `?`/`%`/`\`. 13 built-in commands:
@@ -263,6 +266,33 @@ Open via `HOME` → `3` (or select `3D Plot` and press `ENTER`). Starts with `si
   **Shutdown and reboot:** Release ON after `SHIFT+ON`; the request is canceled if ON stays pressed or RTC synchronization times out. Release both `ON+F6` keys for a soft reset, keeping F3 held if you want EDB. F6 Info shows the current RTC source and an early snapshot, not the moment when power may have been lost.
 - **`F6: Info`**: Version stamp (`Gemini+GPT v3.6 EN`), UTC build timestamp, and quick shortcut reference.
 
+**Check status without entering maintenance.** Desktop `F4 Sys` shows system readings and `F6 Info` shows the version, build time and RTC diagnostics. In Term, `help` shows commands, `df` shows space and `ls` lists files. Use Files for text previews; `rm` deletes files and is not a viewing command.
+
+<a id="files-workflows"></a>
+
+### 2.3 Using Files: create, rename, copy and move
+
+From Apps, press `F2` or `SHIFT+0`. Use `ENTER`/ `→` to enter a directory and `←`/ `ON`/ `VIEWS` to go up; the list tries to select the folder you just left. When transferring an item, **navigate inside Files** rather than returning to HOME or opening another desktop page.
+
+| Task | Keys and confirmation |
+| :--- | :--- |
+| Create a folder or empty file | Open the destination, then `VARS → 5 New folder` or `VARS → 6 New file`. Enter a name and press **ENTER**. New files are empty; this does not open a file editor. Use a computer to write content. |
+| Rename in place | Highlight a file or folder, then `VARS → 1 Rename`. Edit the name and press **ENTER**. A clash, including a different entry whose name only differs in case, does not overwrite it. Correct the name or cancel with `F6`. |
+| Copy to another folder | Highlight a regular file, then `SHIFT+(` or `VARS → 2 Copy`. Open the destination and use `SHIFT+)` or `VARS → 4 Paste here`. The copy uses the original name and leaves the source in place. |
+| Move to another folder | Highlight a regular file and choose `VARS → 3 Cut`. Open the destination, then paste. The source does not move just by cutting; a successful move clears that Cut. For whole-folder or batch transfers, use a computer: there is no recursive copy or folder cut. |
+| Delete rather than move | Highlight the item and press `BS`, review the prompt, then confirm with `ENTER`. Deleting a folder also affects its contents. There is no trash or undo. |
+
+**Entering a name:** `ALPHA` cycles `abc → ABC → 123`; left/right positions the cursor and `BS` deletes to its left. The decimal point key inserts `.`; the negative sign key `(-)` inserts `_`; plus inserts a space; minus in the `123` layer inserts `-`. Use a supported ASCII name, not a path, `.`/ `..`, or a trailing space or dot. **ENTER** submits; `F6`/ `ON` cancels. Files can still display existing non-ASCII names using escapes when listing them.
+
+**If pasting does not do what you expect:**
+
+- If the target name exists, neither file is overwritten. You can use another folder and retry the same Paste. A **new Copy/Cut request clears the old source** even if the new item is a directory and is refused; it will not later move the old source.
+- A successful rename/delete that affects the source or its parent path, or an uncertain rename outcome, invalidates the pending source. After a definite rename clash, the previous clipboard still works. Merely canceling the action menu does not clear it.
+- `Nothing to paste`: copy or cut first in the ordinary list and stay in Files. The path is not text for Calc, and the viewer, finder and name editor do not trigger file shortcuts. Leaving Files discards the path clipboard.
+- If a copy fails, inspect both locations. `Operation failed; check target` may indicate an incomplete target. Large copies can take time; do not interrupt by removing power. Rolling back System does not undo file moves or renames.
+
+**Find an item without opening it.** Press `MATH`, type a name fragment (e.g. `notes` matches `lab_notes.txt`), then press `ENTER` to go back to the selected row. Press `ENTER` again to open. `PLOT` starts the finder with the `.py` filter. A script opened from a Files subfolder goes directly to Source. From Result, press `F6` for Source, then `F6`/ `ON` for the original directory and selected file. **`F2 Files` is on the Python Library page only**; in Source or Result, F2 jumps to the top. Using `HOME` and opening Files again normally starts at the root.
+
 ---
 
 <a id="study-lab"></a>
@@ -271,16 +301,37 @@ Open via `HOME` → `3` (or select `3D Plot` and press `ENTER`). Starts with `si
 
 Open via **`4`** on the launcher (or `5`–`9` directly, `0` for Keys), or **`SHIFT + F5`** / `F5 Menu → 0` inside `Calc`. Study Lab shares the active Calc session with zero extra storage writes; every "Insert" pastes at the Calc cursor without auto-evaluating.
 
-- **Clipboard & `Last` integration (v3.5 Phase 2)**: In numeric fields of Units, Probability, Solver, and Complex, press **`SHIFT + F3`** or **`SHIFT + )`** to paste the clipboard, or **`SHIFT + F4`** to pull the most recent visible Calc result card (`Last`, never pulling past an error). Converting fractions or wide numbers shows `Approx` without truncating exponents. In Units/Constants, **`SHIFT + F5`** copies the displayed number without units.
+- **Copy vs Insert:** Insert puts text on the Calc editing line; press ENTER there to evaluate it. Not every result page can accept paste; see the [per-page clipboard table](#clipboard).
 - **9 Tools**:
   1. **`1 Units` (Launcher `5`)**: 16 groups, 112 units (including temperature-delta, US/UK gallons, `lb` vs `lbf`, `kB` vs `KiB`). `F1`/`F2` group, `↑/↓` row, `←/→` unit, `(-)` sign, `x^y` exponent, `F3` swap, `F4` chain, `F5`/`ENTER` insert plain number (up to 14 sig digits). Press **`SHIFT + F1` (`Tag`)** to insert the focused row's Giac unit tag (e.g. `_km`, `_MPa`, `_(km/h)`, 91 verified tags) directly at the Calc cursor, or **`SHIFT + F2` (`Val+U`)** to insert the focused value with its Giac unit (e.g. `(5_km)` or `(36_(km/h))`).
   2. **`2 Constants`**: BIPM and CODATA 2022. `↑/↓` or `F1/F2` step; `←/→` or `SHIFT+↑/↓` page by four. `F3 Unit` defaults on. `F4` inserts a decimal and `F5/ENTER` inserts significant digits as an integer ratio, with a unit when supported. `SHIFT+F3` goes to the first constant, `SHIFT+F4` copies a plain decimal, `SHIFT+F5` copies according to Unit.
-  3. **`3 Base-N` (Launcher `6`)**: 8/16/32/64-bit signed/unsigned `DEC`/`HEX`/`OCT`/`BIN` + bitwise ops. In hex mode `F6` enters digit `F`; use `ON` to back out.
+  3. **`3 Base-N` (Launcher `6`)**: 8/16/32/64-bit signed/unsigned `DEC`/`HEX`/`OCT`/`BIN` + bitwise ops. On the `A-F` keypad `F6` enters digit `F`; use `ON` to back out.
   4. **`4 Matrices` / `5 Lists`**: Direct shortcuts to `M1–M9` / `L1–L9`.
   5. **`6 Formulas`**: Common math/physics reference formulas (`←/→` or `SHIFT + ↑/↓` pages 4).
-  6. **`7 Solver` (Launcher `7`, Lab `F3`)**: `F1` cycles **Poly** (deg 2–6 real roots + quadratic complex pair), **Linear** (2–4 unknowns), **Find x** (interval multi-root search, up to 6), and **Find xy** (local 2D root). `F2` changes degree/size or imports the Calc draft into an expression field (`SHIFT + F3` pastes clipboard expression); `F4` on input copies a `solve(...)` call; `F5` solves; `F4`/`F5` on results copy/insert.
+  6. **`7 Solver` (Launcher `7`, Lab `F3`)**: `F1` cycles **Poly** (deg 2–6 real roots + quadratic complex pair), **Linear** (2–4 unknowns), **Find x** (interval multi-root search, up to 6), and **Find xy** (local 2D root). `F2` changes degree/size or imports the Calc draft into an expression field (`SHIFT+F3` or `SHIFT+)` pastes a clipboard expression); `F4` on input copies a `solve(...)` call; `F5` solves; `F4`/`F5` on results copy/insert.
   7. **`8 Chance / Probability` (Launcher `8`)**: `F1` cycles **Normal / Student t / χ² / F / Binomial / Poisson**, `F2` or `←/→` cycles lower tail / upper tail / interval / quantile / density(mass). Results support `F2` tail flip, `F3` shaded 16-gray chart (with endpoint ticks, symmetric center `0` tick, and cut marks), `F4` copy, and `F5` insert.
   8. **`9 Complex` (Launcher `9`)**: `F3` toggles rectangular `a+bi` and polar `r∠θ` (follows Calc `DEG`/`RAD`), with 9 operations (convert, `+ − × ÷`, conjugate, reciprocal, square, principal sqrt); use `(-)` for sign and `−` for subtraction; `F4`/`F5` copy/insert whole value or individual components.
+
+**Try two more tools.** On Apps press `6 Base-N`, highlight `DEC` and type `42`. The hexadecimal row reads `2A` (possibly with leading zeros). `F1 Width` changes the word width, `F2` changes signed/unsigned display, and `F3 Logic` opens bitwise operations. `F4 A-F` opens a one-shot hex keypad: F6 now enters F. Press `ON` to cancel the keypad. For a formula to use in Calc, open `HOME → 4 → 6 Formulas`, compare the `Example` and `Insert` lines, then use `F5 Insert` and fill the arguments before evaluating.
+
+<a id="clipboard"></a>
+
+### 3.1 Moving numbers, results and expressions with the printed keys
+
+`SHIFT+(` and `SHIFT+)` are copy and paste **on pages that support them**, not a system-wide file or text clipboard. Press SHIFT before the bracket; unshifted brackets still enter text. Calc, SYMB, Study Lab, NUM and the catalogs share text within the same Calc session, **not across closing and reopening Calc**. Files has a separate path clipboard. The Python editor and `input()` do not share it.
+
+| Where | `SHIFT+(` copies | `SHIFT+)` pastes |
+| :--- | :--- | :--- |
+| Calc draft / history | Nonempty draft; latest visible successful result from an empty line; the **selected** successful result when browsing history. An error card does not erase the previous copy. | In the editable line, inserts without evaluating. If you need the exact value rather than a rounded display, use `ans` instead of copying. |
+| Wrap in Calc / SYMB | The marked text; `SHIFT+F3` is equivalent. Success exits Wrap. | In an editable line after leaving Wrap, not a replace command in the selection. |
+| Units | The decimal **conversion result**, without units, like `SHIFT+F5`. `Tag` / `Val+U` insert directly into Calc instead of changing the clipboard. | A valid number into the top input, like `SHIFT+F3`. `SHIFT+F4` pulls the most recent visible Calc result, not an older card behind an error. |
+| Constants | Decimal according to `F3 Unit`, including the unit if enabled and available, like `SHIFT+F5`. `SHIFT+F4` always copies a plain number. | Read-only. A hint directs you to Calc or a numeric field; it does not change selection or clipboard. |
+| Solver / Probability / Complex (Algebra) | The active input field, or the corresponding `F4 Copy` result action. | Valid numeric data in editable fields; Solver expression fields can also accept expressions, like `SHIFT+F3`. Read-only results cannot be edited. |
+| NUM / List statistics / Matrix & List | Leading table point `[x,y]` in NUM; mean for a stats/box report, slope for fit/residual view, selected point for scatter. One-sample mean test copies the null mean on input and `p` on results. Grid editing copies the current cell text. | Reports are read-only. Import into an **empty slot**, or paste a number/fraction into an **empty cell**. Press `F5` to persist the draft. |
+
+**Try Celsius to Fahrenheit and back through Calc.** Starting with an empty Calc line and unchanged Lab selections, press `SHIFT+F5 → 1 Units → F2` for temperature. Make sure the top unit is °C and the bottom unit is °F. Enter `0`, then `SHIFT+(` → `APPS` → `SHIFT+)` → `ENTER`; Calc gets **32**. To go the other way, copy `2` from the Calc draft, then paste into the Units input with those same units selected; the conversion displays **35.6**. If a prior visit changed the group or units, go by the displayed labels instead of counting F2 presses. Use `SHIFT+F2 Val+U` on the desired row to send a quantity **with** units to CAS.
+
+**Try a constant with and without units.** In Calc use `SHIFT+F5 → 2 Constants`; select standard gravity and turn `F3 Unit` on. Copy with `SHIFT+(`, then paste in Calc to see `(9.80665_(m/s^2))`. To put the speed of light into a plain numeric field, select it and use `SHIFT+F4` to copy **299792458** without unit text.
 
 ---
 
@@ -296,7 +347,7 @@ Open via **`4`** on the launcher (or `5`–`9` directly, `0` for Keys), or **`SH
 - **Jump to the previous/next argument end**: In a nonempty Calc draft or an active SYMB formula, use `SHIFT + ↑/↓` within the nearest comma-separated group. Commas in quotes are ignored, and a nested single-argument call does not trap navigation. In History, the shortcuts still select the oldest/newest entry.
 - **Literal editing**: Before a top-level operand, when no existing closer could be taken, a single opener still lets you wrap existing text manually. Quotes do not auto-pair; recalled, pasted, and confirmed closers are ordinary text, and moving the caret does not confirm a closer. Near 191 bytes, insertion of a new pair is atomic and cannot take space from an outer generated closer. Ordinary text can reclaim a generated suffix, but `ENTER` refuses to submit a shorter draft if the missing closers do not fit.
 - **System-wide dynamic `SHIFT` softkey bar**: Pressing `SHIFT` keeps the top status bar clean (`SH` or `SH Wrap`) and immediately flips the bottom `F1–F6` softkey labels with a dark top border cue (Calc editor: `Wrap / Pair / Find / 2D / Lab / Guide`; History `F3→Find`; Wrap `Exit / Pair / Copy / / / Cancel`; SYMB inline edit `Wrap / Pair`; 2D Plot `F4→Math`; Catalog `F4→<Page`; Result Rows `F1/F2→First/Last`; Study Lab / Curves / MicroPython synchronized).
-- **Partial selection (`SHIFT + F1`) & unrestricted copy (`SHIFT + (` / `SHIFT + F3`)**: In a nonempty Calc draft or SYMB inline editor, press `SHIFT + F1` to start `Wrap` selection, then move boundaries with arrows, `F5 All`, or `,` (argument field). Wrapping (`F1–F4` / function keys) keeps token/quote/balanced-group safety guards, whereas **`SHIFT + (`** and **`SHIFT + F3`** copy **any** selected substring without syntax restrictions (partial identifiers like `sin`/`in` in `sin(x)`, number fragments, quoted substrings, or unbalanced brackets) while leaving the draft untouched.
+- **Partial selection (`SHIFT+F1`)**: see the [Wrap walkthrough](#wrap) for copying arbitrary text versus wrapping a complete expression.
 - **Command Guide (`SHIFT + F6`), Unified Popups & Study Lab (`SHIFT + F5`)**:
   - **`SHIFT + F6` (`Guide`)**: Type a lowercase prefix (e.g. `so`) and press `SHIFT + F6` to filter 43 common commands; `1–4` / `ENTER` / `F5` inserts the template (preserves existing arguments if `(` already follows; immediate `BS` undoes an empty template); `SHIFT + F5` inserts an editable example without running it; `F1`/`F2` jumps argument slots, `MATH`/`SHIFT + F2` finds matching delimiters, `F3`/`VARS` switches to complete variable names, `F4` toggles inline hints, `F6`/`ON` closes.
   - **Unified popups**: `Menu`, `CAS/Func Templates`, `CAS Catalog`, `VARS`, and `VIEWS` all use **`F5` (`Open`/`Insert`)** as the primary action matching `ENTER`, with `F6`/`ON` to back out; from Templates, **`SHIFT + F5`** switches to Menu; `SHIFT + ↑/↓` jumps Menu ends or pages VARS by 5 rows.
@@ -312,6 +363,16 @@ Open via **`4`** on the launcher (or `5`–`9` directly, `0` for Keys), or **`SH
 | **`F4: Rad/Deg` / `2D`** | Toggle Radians / Degrees (persisted) / **`SHIFT + F4`** open full-screen 2D viewer on latest result |
 | **`F5: Menu` / `Lab`** | 10-item menu (incl. `0 Study Lab`) / **`SHIFT + F5`** open `Study Lab` directly |
 | **`F6: Plot` / `Guide`** | Same as physical **`PLOT`** key / **`SHIFT + F6`** open Command Guide |
+
+<a id="wrap"></a>
+
+#### Wrap: select text, wrap it, copy it or cancel
+
+On a nonempty Calc draft or an open SYMB formula line, put the cursor at one end of the intended range. Press `SHIFT+F1` to set the anchor, then move the other end with left/right (use SHIFT with left/right for start/end). `F5 All` selects the entire line. At an argument boundary with no range marked yet, a comma selects the field; up/down moves between arguments. **R8 keeps the shaded selection without the four short corner strokes.** The bracket match, insertion bar and other focus marks still appear.
+
+- **Copy only:** `SHIFT+(` or `SHIFT+F3` can copy part of a name, a signed number, or an unbalanced fragment. Success exits Wrap and leaves the cursor at the right edge without changing the draft. Paste later with `SHIFT+)` in an editable line. An empty selection does not erase the previous clipboard.
+- **Wrap the expression:** Select a complete expression and press `ENTER` for parentheses, or use a displayed function softkey. Wrapping checks token boundaries, quotes and brackets; if refused, select the whole term or copy only. Wrapping edits the draft without evaluating it; review and submit afterwards.
+- **Cancel:** Use `F6`, `ON` or `SHIFT+F1` again. Try typing `x+3` and leaving the cursor at the end: `SHIFT+F1 → ← → SHIFT+(` copies just `3`. Clear the draft and paste to check.
 
 #### Live `F3: F<>D` Preview Rules & Limits
 
@@ -393,14 +454,25 @@ Other inputs stay with the general CAS. These include poles, limits at infinity,
 | :--- | :--- | :--- |
 | **History** (`↑` from editor) | `←` / `→` (`SHIFT` larger step) | Pan input and result together (each stops at its own end) |
 | | `↑` / `↓`; `SHIFT + ↑/↓` | Select entry; jump to oldest / newest entry |
-| | `F1` / `F2` / `F3` | `CopyE` expression / `CopyR` result / live-only `F<>D` on latest entry (older cards unchanged) |
+| | `F1` / `F2` / `F3` | `CopyE` replaces the draft with the expression / `CopyR` inserts the visible result at the draft cursor without using the clipboard / live-only `F<>D` on latest entry (older cards unchanged) |
 | | `F4`; `F5` / `BACKSPACE`; `F6` / `ON` | Full-screen 2D viewer; delete entry; return to editor |
 | **Full-Screen 2D Viewer** (`F4` or `SHIFT+F4`) | Arrows (`SHIFT` jumps to edge) | Pan wide formulas or tall matrices |
 | | `F1` / `ENTER`; `F2` | Insert result (`CopyR`), or expression on Input/error pages (`CopyE`); cycle `Both / Res / In` (softkey labels next page) |
 | | `F3`; `F4` / `F5`; `F6` / `VIEWS` | `F<>D` on latest live result with alternate only (not on Input page); `<Prev` / `Next>`; return to viewed card (or draft if opened via `SHIFT+F4`) |
 
 - **Infinity and long formulas**: For positive infinity use `oo` (two lowercase letters o), for negative infinity use `-oo`. For example, `int(1/(1+x^2),x,-oo,oo)` returns π in EXACT. To see both bounds, press `↑ → F4` and use `F2` to switch from Both to Result to Input. In natural display, `oo`, `inf`, and `infinity` use the same seven-column ∞ glyph; a leading sign is separate. This is a display convention, not a rewrite of Giac values. A wide formula can still be partially outside the viewport: use `SHIFT + ←/→` to inspect either end.
-- **History recovery** — Calc saves up to 64 short entries on clean exit. The 8,960-byte pool holds 20 maximum-length entries. The first save above 20 switches from `calc_history.txt/.bak` to `history5.txt/.bak`. Back up both pairs, including before rollback. R4 and earlier only see the old pair. Changes do not merge on upgrade. A session-only warning means new history will be lost on exit. [Recovery details](docs/RELEASE36_R5.md)
+<a id="history-storage"></a>
+
+#### History capacity, rollback and recovery
+
+| Situation | What happens |
+| :--- | :--- |
+| Many short entries | Up to 64 records share an 8,960-byte text budget. When full, the oldest complete entries drop first. 64 is a maximum, not a guarantee; the pool fits 20 records at maximum length. The per-entry input and result limits still apply. |
+| First successful save with more than 20 entries | Switches from `/calc_history.txt` / `/calc_history.bak` to `/history5.txt` / `/history5.bak`, leaving the original pair unchanged. The firmware uses the expanded pair from then on. |
+| Roll back to R4 or earlier | Older firmware uses only the original files. Returning to R5 or later shows valid expanded history again. Entries made on the older firmware are **not merged automatically**. Back up both pairs first. |
+| `HIST!` or `Expanded history unavailable - session only` | You may see the previous valid snapshot or older history read-only. New entries in this session may not persist. Record anything important and back up the disk before exiting and trying again. Do not format as a troubleshooting step. |
+
+Use the clear-history command in Calc `F5 Menu` and review its confirmation. A valid empty expanded file does not re-import old history, but an older backup may still be recoverable; this is not secure erasure. Removing both `history5.*` files manually can trigger an import from the original files. For deliberate recovery, back up first, then see the [R5 storage notes](docs/RELEASE36_R5.md). A history card saves input and displayed output, **not a live `Ans` across sessions**. Recall and rerun the expression, or use a persistable named variable if you need it later.
 
 <a id="history-find"></a>
 #### Find an earlier calculation
@@ -511,6 +583,15 @@ Trace `x^2` at `x = −2` with `6 → −2 → ENTER`. Press `5` to see `f'=-4`.
   - Signed integral (`9`) supports screened explicit RPN programs (constants, `x`, arithmetic, literal integer powers 1–8, `abs`, `sqrt`, `sin`/`cos`, `ln`/`log10`, `exp`). Example: `x² → PLOT → 9 → F3 → ENTER` gives `~ 0.33333333` (negative when reversed). Not unsigned area, a principal value, or a proof; poles, narrow peaks, oscillation, cancellation, or unsupported operators may be refused—use `int(expr,x,a,b)` in `Calc` for general cases.
   - `NUM` markers: `~` marks interpolation or implicit estimate, `eq` marks an implicit curve, `--` marks out-of-range. When absolute coordinates do not fit, the header displays `Base` and column 1 shows `x - Base` (e.g. `10¹⁵` with step `0.5` shows `0, 0.5, 1...`).
 
+<a id="workflow-data"></a>
+
+#### Walkthrough: 2D plot → NUM → List → statistics; or List → SYMB
+
+1. **Graph and sample.** With `x` unassigned, type `x^2` from Calc and press the physical `PLOT → 0 → NUM`. In the table `SHIFT+(` copies the leading `[x,y]` pair; `SHIFT+F4` copies the visible X column and `SHIFT+F5` copies the current curve's Y column. Do not move the first row or change the step between copies if you want paired data. If a copy is refused, the previous clipboard may still be there; read the hint before importing.
+2. **Import to an empty slot.** Stay in the same Calc session, press `SHIFT+7` and highlight an empty slot with the arrows (a number opens the slot). Press `SHIFT+)` or `SHIFT+F1` to import a draft. Check it and press `F5` to save. For the second column, return to the table and use another empty slot. Use `SHIFT+4` for proper rectangular matrix data; a single pair `[x,y]` is not a two-column matrix. Existing slots are not overwritten.
+3. **Analyze or graph the fit.** Highlight the X list and press `NUM`; `F1` shows X statistics and `SHIFT+F5` opens the one-sample mean test from its report. For regression, select the Y list by number, then use `F3 Fit`; `SHIFT+F4` copies the fitted equation. In `SYMB`, open an empty formula row, paste with `SHIFT+)`, confirm with `ENTER`, then `PLOT`. Inspect the scatter plot to make sure the pairing is the one you meant.
+4. **Use known data to check the path.** Enter `[1,2,3]` and `[5,7,9]` in separate empty lists (type the first item, use `F1` to append rows, and save each with `F5`). Highlight the first list, choose `NUM` and the Y slot number, and press `F3`. Expect slope 2 and intercept 3. Read the labels when choosing sample vs population statistics or confidence intervals.
+
 ---
 
 <a id="python"></a>
@@ -519,7 +600,7 @@ Trace `x^2` at `x = −2` with `6 → −2 → ENTER`. Press `5` to see `f'=-4`.
 
 ### 5.1 Try Python without a computer (RAM-only Scratchpad)
 
-Press `HOME` → `2` → `SYMB` to open the **RAM-only scratchpad**. Press `F4` → `ENTER` to insert `print()`, type `2`, press the square key, and press `F5` to see `4`. From results, `F1` returns to the editor and jumps to the failing line when the VM supplies one. In any source preview, `F1 Edit` or `SYMB` copies the snapshot into RAM without modifying the file.
+Press `HOME` → `2` → `SYMB` to open the **RAM-only scratchpad**. Press `F4` → `ENTER` to insert `print()`, type `2`, press the square key, and press `F5` to see `4`. From results, `F1` returns to the editor and locates the line if the VM supplies one; an EOF error reported one line after the text points to the beginning of the last actual line. In any source preview, `F1 Edit` or `SYMB` copies the snapshot into RAM without modifying the file.
 
 - Use the arrows to move within the draft. `SHIFT + ←/→` goes to the start/end of the line; `SHIFT + ↑/↓` goes to the start/end of the draft. The separate `input()` field during execution never changes the draft.
 - Cap: **1,024 bytes** of printable ASCII and line breaks. When copying a file, UTF-8 BOM is excluded, but the cap applies to raw bytes before `CRLF`/`CR` → `LF` conversion. Scripts containing tabs or non-ASCII bytes can still be previewed and run, not edited.
@@ -608,3 +689,41 @@ A primary DEC list or matrix may still use Giac’s own formatting. With `Digits
 - **Closed form vs. prefix sum**: In `EXACT`, enter `rsolve(u(n+2)=u(n+1)+u(n),u(n),[u(0)=0,u(1)=1])` to obtain a list of closed forms, not a sum. Enter `sum(ans[0],n,0,10)` immediately afterward for `143` (terms 0 through 10, inclusive). To verify term 10 instead, enter `normal(subst(ans[0],n,10))` immediately after the original `rsolve` for `55`. A top-level `rsolve` in Calc keeps its exact closed form even in `DEC`, without changing the mode for later expressions. A new result replaces `ans`. For this Fibonacci recurrence, `normal(subst(ans[0],n,12)-1)` is another way to obtain `143`; that identity does not hold for arbitrary recurrences. If the display seems inconsistent with the initial values, use `CopyE` and `CopyR` on the history card to inspect the submitted expression and the result as text.
 - **Display digits & scientific notation**: `SHIFT + HOME → ↑` chooses significant digits (CAS default `12`, or force `6`/`9`/`12`/`13`), and another `↑` toggles `Auto`/`SCI` (`←/→` changes, `F6` closes). Saved preferences affect new scalar decimals and `F<>D` decimal previews only (including matrices; the original `DEC` matrix follows Giac formatting)—not `ans`, stored values, plots, or prior history. `1e-309` is visible (subnormals lose precision); use `EXACT` `10^(-400)` instead of out-of-range `1e-400`. Extra display digits do not enable arbitrary-precision floating-point arithmetic.
 - **Integer bases**: `integer_format(2)`, `integer_format(8)`, or `integer_format(16)` switches output base (`integer_format(10)` restores decimal); input accepts `0b`, `0o`, and `0x`. Prefixed 32-bit words use two's complement (`0xFFFFFFFF` = `-1`), so ambiguous magnitudes `2147483648…4294967295` stay decimal. M/L cells and snapshots prefer decimal (a shorter explicit `0x` literal may be used when needed). Legacy ambiguous leading-zero integers overflowing signed 64-bit octal trigger `VARS!` and protect the file in place; see [recovery notes](HANDOFF.md#integer-recovery).
+
+<a id="settings-recovery"></a>
+
+### 6.1 Settings, shutdown and recovery
+
+- **Changing preferences:** On Apps press `F5 Set`. Choose a row with up/down and adjust with left/right; leaving Set attempts to save. Calc's angle, evaluation mode, natural display and digits are under Calc's `SHIFT+HOME`. Contrast and power mode can change live; leave normally and reopen or reboot to check persistence.
+- **Settings look older than expected:** If a slot was unreadable at boot, R8 uses what it could read, or defaults if neither was readable. **It will not write while a slot is still unreadable.** When reads recover it merges only what you actually changed into the newest known settings and writes the other slot. Recovered settings you did not change take effect on the next successful boot. If the read failure persists, recent edits may not survive shutdown. Back up both slots before experimenting.
+- **Shutdown and clock:** Press `SHIFT+ON`, release ON and wait for the sync. The manual request can be canceled if ON stays held or RTC sync fails. Check power and retry normally; do not substitute battery removal. If the time is wrong, set it in `F5 Set → Clock`. If it happens again, note the time before and after shutdown, power source, power mode and RTC source shown in `F6 Info`. The start-up snapshot is not a timestamp of when the clock stopped.
+- **Keep storage separate:** History is not variables; L/M slots are part of the variable snapshot. The Python Scratchpad, an unsubmitted Calc draft, clipboard and live `Ans` are not recoverable disk files. Save important values to a persistable variable/slot or record them on a computer before relying on a backup.
+
+<a id="usb-archive"></a>
+
+### 6.2 Back up or transfer over USB; roll back System
+
+1. Leave Calc normally and turn off. Hold `F2` when starting up until **USB MSC Mode** appears, then connect to your computer. This is the normal writable user drive (writes stop on exit). **Holding F3 at startup opens USB EDB Maintenance for firmware, not the user drive.** Pressing desktop F2 after boot merely opens Files.
+2. Copy a dated backup to your computer. If the files exist, keep both versions of each pair:
+
+   | Data | Files in the user drive root |
+   | :--- | :--- |
+   | Named variables and M/L slots | `calc_vars.txt`, `calc_vars.bak` |
+   | Calc history | `calc_history.txt`, `calc_history.bak`; also `history5.txt`, `history5.bak` |
+   | System and Calc preferences | `existos_config.json`, `existos_config.bak`; old `existos_config.tmp` if present |
+   | User files | Your directories, programs and notes at their original paths |
+
+3. Copy scripts/text to the user drive if needed. **Eject or unmount it on the computer before pressing `VIEWS` on the calculator.** If the calculator displays `Sync err: [Views]`, release the key and press `VIEWS` again to retry. Do not unplug or remove power while the computer is still writing.
+4. For firmware rollback, back up first and check the toolchain and image hash in the [installation instructions](README_en.md#43-upgrading-an-existing-existos-install) and [R8 image and rollback ledger](docs/RELEASE36_R8.md). Keep a working matched Loader when only replacing System. If the toolchain is unknown, stop rather than trying the other toolchain. The R8 System verified on hardware is GCC 10.3.1; GCC 14.2.1 has offline replay evidence, not that same hardware verification. System rollback cannot undo file operations or merge old history. Do not format a drive just to recover settings or history.
+
+<a id="troubleshooting"></a>
+
+### 6.3 Troubleshoot by symptom
+
+| Symptom | First check |
+| :--- | :--- |
+| The softkey or shortcut does something else | Check the page and bottom label: a modal, history, Wrap or a read-only view may own that key. Press SHIFT first and look for `SH` before the target key. On the Base-N `A-F` keypad, F6 enters digit F. |
+| Paste is refused or gives the wrong content | Check whether you are using Files paths or Calc text, and that you stayed in the same session. A missing NUM value, refused number or overlong text can leave the previous copy intact. Empty-slot and empty-cell rules differ from a Calc draft. |
+| `VARS!`, `HIST!`, or unsaved preferences | Write down important inputs and values, back up the files above, then exit normally and reopen. Distinguish a read problem, a size/entry limit, and a failed write before changing anything. |
+| Script missing from Python Library, or rerun shows old code | Find it in Files; check the extension, size and Library scan limits. F5 reruns the current loaded snapshot; reopen the file to load the changed version. |
+| Missing curve, clipped formula or `undef` | Check the enabled SYMB row, window/table range, angle mode and mathematical domain. Undefined does not mean zero. Pan the full-screen view for a long result, or use `Ans` indexing rather than copying clipped text when `Ans kept` appears. |
