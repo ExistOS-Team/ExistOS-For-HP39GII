@@ -2883,7 +2883,7 @@ CalcEngine::evalImplicitPlotFast(double x_min, double x_max, double y_min, doubl
 
 bool __attribute__((target("arm"), optimize("O2")))
 CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
-                         CalcPlotData *out, int slot, float *sort_scratch) const {
+                         CalcPlotData *out, int slot, uint32_t *sort_scratch) const {
     if (slot < 0 || slot >= CALC_PLOT_SLOTS || !m_rpn_valid[slot] ||
         m_rpn_is_implicit[slot] || out == NULL) {
         return false;
@@ -2953,7 +2953,7 @@ CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
     } else {
         // Keep the worker's fallback buffer off the UI task stack.
         auto sortLocal = [](CalcPlotData &data) __attribute__((noinline)) {
-            float sorted[CALC_PLOT_MAX_SAMPLES];
+            uint32_t sorted[CALC_PLOT_MAX_SAMPLES];
             calcPlotAutoYRange(data, sorted);
         };
         sortLocal(*out);
@@ -3183,7 +3183,7 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
                 e.x1 = x_good;
                 e.y1 = y_good;
             }
-            float sorted[CALC_PLOT_MAX_SAMPLES];
+            uint32_t sorted[CALC_PLOT_MAX_SAMPLES];
             calcPlotAutoYRange(m_plot_res, sorted);
             m_plot_res.y_min = m_plot_res.y_min_auto;
             m_plot_res.y_max = m_plot_res.y_max_auto;

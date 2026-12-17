@@ -567,7 +567,8 @@ static void testAutoY() {
         oracle.count = data.count;
         oracle.samples = data.samples;
         scanAutoYRange(oracle, scratch);
-        calcPlotAutoYRange(data, scratch);
+        uint32_t ranks[CALC_PLOT_MAX_SAMPLES];
+        calcPlotAutoYRange(data, ranks);
         assert(!memcmp(data.samples.y, oracle.samples.y, sizeof(data.samples.y)));
         assert(!memcmp(&data.y_min_auto, &oracle.y_min_auto, sizeof(float)));
         assert(!memcmp(&data.y_max_auto, &oracle.y_max_auto, sizeof(float)));

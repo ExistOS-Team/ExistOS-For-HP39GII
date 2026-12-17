@@ -311,7 +311,7 @@ static int board_reset(bool user)
     board_safe_ftl_sync();
 
     /* Ensure pending RTC seconds/persistent shadow writes commit before chip reset */
-    if (!rtc_sync_before_poweroff() && user) return -2;
+    if (!rtc_sync_before_poweroff(user) && user) return -2;
     uint32_t saved = board_disable_irqs();
     /* Re-check RTC and ON with IRQs masked, immediately before CHIP_RESET. */
     if (user && !rtc_cut_ready()) {

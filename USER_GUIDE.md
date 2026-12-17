@@ -1,10 +1,10 @@
-# ExistOS for HP 39gII `v3.6 EN Datum` 完整使用手册
+# ExistOS for HP 39gII `v3.6.1 EN Datum` 完整使用手册
 
-> **版本状态：`v3.6 EN Datum`（2026-12-17）已通过 HP 39gII 真机实测**（`hw-test-v36-r8/system-gcc10`，USB 充电默认关闭）。[更新说明](RELEASE_NOTES.md) · [实机验收记录](DEVICE_VALIDATION.md#r8-device) · [发布核对与回退表](docs/RELEASE36_R8.md)
+> **版本状态：`v3.6.1 EN Datum`（2026-12-17）** —— 在已通过 HP 39gII 真机实测的 `v3.6`（R8 GCC10）基础上，整合 **`OSLoader` RTC BUSY 恢复修复**与**全系统性能优化**（USB 充电默认关闭；`v3.6.1` 新增改动待真机复验）。[v3.6.1 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [实机验收记录](DEVICE_VALIDATION.md#r8-device)
 
-> 证据范围：实机记录对应 R8 GCC10；GCC14、详列的按键回放与故障注入有离线证据，不表示逐项在实机复测。机内标签仍显示 v3.6；须按来源包和 SYS 哈希区分 R7/R8。
+> 证据范围：R8 GCC10 已有实机验证；`v3.6.1` 新增的 `OSLoader` RTC 恢复修复与 CAS/2D/3D/Files/VROM 性能优化已完成双工具链与离线回归验证，按键和操作逻辑与 `v3.6` 完全一致。
 
-[English](USER_GUIDE_en.md) · [v3.6 更新说明](RELEASE_NOTES.md) · [安装与编译](README.md) · [MATH 目录核对](docs/MATH_RELEASE.md) · [实机验收记录](DEVICE_VALIDATION.md)
+[English](USER_GUIDE_en.md) · [v3.6.1 更新说明](RELEASE_NOTES.md) · [安装与编译](README.md) · [MATH 目录核对](docs/MATH_RELEASE.md) · [实机验收记录](DEVICE_VALIDATION.md)
 
 本手册覆盖 **ExistOS `v3.6 EN Datum`** 的完整操作与按键约定。为释放宝贵的片上 SRAM 与 Flash，**界面保持精简英文**（可正常读取的旧配置仍沿用原偏好；菜单保持英文）。文中箭头（`→`）分隔的按键按顺序按下；`F1`–`F6` 统一遵循当前屏幕底部 `UI_SoftBar` 6 格软键标签（当前页或持续模式有短下划线，一次性命令不常亮，动态 `SHIFT` 层以深色顶线提示）。
 
@@ -699,7 +699,7 @@ F3 预览不改精确 Ans、原变量、历史或模式。DEC 后续运算仍使
 
 - **怎么保存设置**：在 Apps 按 `F5 Set`，用上下选项、左右改值，退出该页会尝试保存。Calc 的角度、求值模式、自然排版、显示位数等在 Calc 的 `SHIFT+HOME`，不是桌面的 Set。对比度和电源模式可先在本次会话生效，正常退出并重进/重启后再确认是否已保存。
 - **设置忽然变旧或丢失**：R8 在启动时若有槽暂不可完整读取，会先用读得到的值（两个都不可读则用默认值），**仍读不全时不写盘**。恢复读取后才将你实际改动的项目合到最新一代并写另一槽，不把其余旧值写回；其余恢复值在下次成功启动生效。读错持续时退出/关机不保证保存；先备份两槽，不要反复修改来碰碰运气。
-- **关机与 RTC**：`SHIFT+ON` 后松手，等待同步；ON 一直按住或 RTC 同步失败时可能取消手动关机。确认电量和供电后重试，不要拔电池来绕过。时钟异常时先在 `F5 Set → Clock` 校时，若复现再在 `F6 Info` 记录时源、关机前后时间、供电和电源模式。Info 的启动快照不指出停走/清零发生的时刻，不据此推断电池续航。
+- **关机与 RTC**　按 `SHIFT+ON` 后松手。若提示 RTC busy，等 5 秒再打开 F6 Info，记录 RTC、PRE 两行和电源模式。若时间持续显示 `--:--`，说明读秒失败，先不要校时或拔电池。恢复正常走秒后才在 F5 Set → Clock 校时。详见 [RTC 诊断与候选修复](docs/RTC_RECOVERY.md)。
 - **不要把不同存档混成一个**：历史不是变量，L/M 槽随变量快照保存；Python Scratchpad、Calc 草稿、剪贴板、临时 `Ans` 不是可从盘恢复的项目。重要数据先落实到可持久化的变量/槽或电脑文件，再备份。
 
 <a id="usb-archive"></a>

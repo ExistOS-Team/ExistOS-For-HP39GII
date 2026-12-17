@@ -186,10 +186,11 @@ void __attribute__((target("thumb"))) printTaskList(void)
            (unsigned int)portIsKeyDown(KEY_F3),
            (unsigned int)portIsKeyDown(KEY_ON),
            (unsigned long)HW_PINCTRL_DIN1_RD());
-    printf("RTC:%lu STAT:%08lx P0:%08lx PRE:%08lx\n",
+    printf("RTC:%lu STAT:%08lx P0:%08lx PRE:%08lx CTRL:%08lx EARLY:%08lx\n",
            (unsigned long)rtc_get_seconds(),
            (unsigned long)HW_RTC_STAT_RD(),
-           (unsigned long)rtc_get_persistent0(), (unsigned long)rtc_boot_diag);
+           (unsigned long)rtc_get_persistent0(), (unsigned long)rtc_boot_diag,
+           (unsigned long)HW_RTC_CTRL_RD(), (unsigned long)rtc_early_stat);
 
     uint32_t cr_pct = update_mem_comp_rate();
     printf("Memory Compression Rate:%lu.%02lu\n",
@@ -228,7 +229,7 @@ bool usb_maintenance_enabled(void)
     return usb_maintenance;
 }
 
-static void osloaderDrawBootSplash(uint32_t bar_fill_x1)
+static void __attribute__((target("thumb"))) osloaderDrawBootSplash(uint32_t bar_fill_x1)
 {
     DisplayPutStr(100, 38, "ExistOS", 17, 255, 16);
     DisplayFillBox(96, 54, 159, 55, 17);
@@ -734,7 +735,8 @@ void __attribute__((target("thumb"))) parseCDCCommand(char *cmd)
 
 volatile uint32_t g_CDC_TransTo = 100U;
 
-void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
+/* Match TinyUSB and its helpers to avoid ARM/Thumb veneers in scarce Loader SRAM. */
+void __attribute__((target("thumb"))) tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
 {
     (void)itf;
     cdc_line_coding_t c;
@@ -774,7 +776,7 @@ void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
 
 char cdc_path_loader_buffer[64] __attribute__((section(".usb_work_bss")));
 
-void tud_cdc_rx_cb(uint8_t itf)
+void __attribute__((target("thumb"))) tud_cdc_rx_cb(uint8_t itf)
 {
     (void)itf;
 

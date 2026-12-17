@@ -1,4 +1,5 @@
 #include <tommath.h>
+#include <stdint.h>
 #ifdef BN_MP_TORADIX_C
 /* LibTomMath, multiple-precision integer library -- Tom St Denis
  *
@@ -16,9 +17,28 @@
  */
 
 #ifdef MP_28BIT
-/* ARM926 has no hardware divide. A remainder < 100000 and one half
- * limb fit in 31 bits; dividing by the constant uses a multiply/shift.
- * Keep the magnitude in one private buffer, never mutate the operand. */
+/* 28-bit limb by 10^9, using two native long multiplies on ARM926.
+ * v = (remainder << 28) | limb is < 10^9 * 2^28 < 2^58.
+ * With K = floor(2^58 / 10^9), floor(v*K / 2^58) underestimates
+ * floor(v / 10^9) by at most one. Their provisional remainder is
+ * therefore < 2*10^9 and its low 32 bits are the whole remainder. */
+static uint32_t s_div_decimal28(uint32_t limb, uint32_t *remainder)
+{
+  const uint32_t base = UINT32_C(1000000000);
+  const uint32_t recip = UINT32_C(288230376);
+  const uint32_t lo = (*remainder << 28) | limb;
+  const uint32_t hi = *remainder >> 4;
+  const uint64_t top = (uint64_t)hi * recip + (((uint64_t)lo * recip) >> 32);
+  uint32_t q = (uint32_t)(top >> 26);
+  uint32_t r = lo - q * base;
+  if (r >= base) {
+    r -= base;
+    ++q;
+  }
+  *remainder = r;
+  return q;
+}
+
 static int s_decimal28(const mp_int *a, char *str)
 {
   const int count = a->used;
@@ -33,21 +53,20 @@ static int s_decimal28(const mp_int *a, char *str)
   if (a->sign == MP_NEG) *str++ = '-';
   first = str;
   while (n) {
-    mp_digit remainder = 0;
-    for (i = n - 1; i >= 0; --i) {
-      const mp_digit x = work[i];
-      const mp_digit high = (remainder << 14) | (x >> 14);
-      const mp_digit q = high / 100000UL;
-      const mp_digit low = ((high - q * 100000UL) << 14) | (x & 16383UL);
-      const mp_digit r = low / 100000UL;
-      remainder = low - r * 100000UL;
-      work[i] = (q << 14) | r;
+    uint32_t remainder = 0;
+    if (n == 1) {
+      /* A single 28-bit limb is strictly smaller than 10^9. */
+      remainder = (uint32_t)work[0];
+      n = 0;
+    } else {
+      for (i = n - 1; i >= 0; --i)
+        work[i] = s_div_decimal28((uint32_t)work[i], &remainder);
+      while (n && work[n - 1] == 0) --n;
     }
-    while (n && work[n - 1] == 0) --n;
     /* Least significant first. Only the top group drops leading zeroes. */
-    for (i = 0; i < 5; ++i) {
-      const mp_digit q = remainder / 10UL;
-      *str++ = (char)('0' + (remainder - q * 10UL));
+    for (i = 0; i < 9; ++i) {
+      const uint32_t q = remainder / UINT32_C(10);
+      *str++ = (char)('0' + (remainder - q * UINT32_C(10)));
       remainder = q;
       if (!n && !remainder) break;
     }

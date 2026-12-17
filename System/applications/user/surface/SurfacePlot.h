@@ -370,9 +370,30 @@ struct Projection {
     }
 };
 
+// Walk in unrounded screen numerators so signed division still truncates
+// exactly as Projection::point, including when an axis crosses zero.
+struct ProjectionScan {
+    int x, y;
+    const int dx, dy, zh;
+    ProjectionScan(const Projection &p,int i,int j,int step)
+        : x(((i-Half)*p.cs-(j-Half)*p.sn)*6*p.zoom),
+          y(((i-Half)*p.sn+(j-Half)*p.cs)*p.forward*2*p.zoom),
+          dx(step*p.cs*6*p.zoom), dy(step*p.sn*p.forward*2*p.zoom),
+          zh(p.up*6*p.zoom) {}
+    Point point(int h) const {
+        return {int16_t(128+x/1024),int16_t(57-(y+h*zh)/262144)};
+    }
+    void next() { x+=dx; y+=dy; }
+};
+
 // Parallel projection of a height field: visit cells far-to-near in
 // both axes. No depth buffer. Never close a face across a missing vertex.
 template<class Paint>
+#ifdef __arm__
+// Keep the complete hot painter under the existing VROM profile's
+// renderMesh symbol rather than outlining a clone into the cold tail.
+__attribute__((always_inline))
+#endif
 inline CALC_PLOT_OPT_O2 int paintMesh(const Mesh &m,const Camera &camera,Paint &paint) {
     if (!m.ready) return 0;
     Projection p(camera);
@@ -384,10 +405,11 @@ inline CALC_PLOT_OPT_O2 int paintMesh(const Mesh &m,const Camera &camera,Paint &
         const int faceY=p.dj==1 ? j-1 : j;
         const int heightBase=j*Side;
         Point *nearRow=rows[r&1], *farRow=rows[1-(r&1)];
-        for (int k=0;k<Side;++k) {
+        ProjectionScan scan(p,p.di==1 ? 0 : side,j,p.di);
+        for (int k=0;k<Side;++k,scan.next()) {
             const int i=p.di==1 ? k : side-k;
             const int z=m.heights[heightBase+i];
-            if (z!=Hole) nearRow[k]=p.point(i,j,z);
+            if (z!=Hole) nearRow[k]=scan.point(z);
             if (!k || !r) continue;
             const int faceX=p.di==1 ? i-1 : i;
             const int faceIdx=faceY*side+faceX;
@@ -437,9 +459,10 @@ inline CALC_PLOT_OPT_O2 void paintPreview(const Mesh &m,const Camera &c,Paint &p
         const int j=p.dj>0 ? r*2 : n-r*2;
         Point *near=rows[r&1], *far=rows[1-(r&1)];
         const int y=p.dj>0 ? j-2 : j;
-        for (int k=0; k<=Half; ++k) {
+        ProjectionScan scan(p,p.di>0 ? 0 : n,j,p.di*2);
+        for (int k=0; k<=Half; ++k,scan.next()) {
             const int i=p.di>0 ? k*2 : n-k*2;
-            near[k]=p.point(i,j,m.heights[j*Side+i]);
+            near[k]=scan.point(m.heights[j*Side+i]);
             if (!k || !r) continue;
             const int x=p.di>0 ? i-2 : i;
             const uint8_t *t=m.tones+y*n+x;

@@ -1,10 +1,17 @@
 # HP 39gII · 当前实机基线与发布记录 / Current Hardware Baseline & Releases
 
-> **当前实机基线：`v3.6 EN Datum`（`hw-test-v36-r8/system-gcc10`）已于 2026-12-17 通过 HP 39gII 真机实测。** USB 充电默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）。[v3.6 更新说明](RELEASE_NOTES.md) · [使用手册](USER_GUIDE.md) · [User Guide](USER_GUIDE_en.md) · [实机验收记录](DEVICE_VALIDATION.md#r8-device) · [R8 完整核对与回退表](docs/RELEASE36_R8.md)
+> **当前发布：`v3.6.1 EN Datum`（2026-12-17，离线全门禁通过，待真机复验）** —— 在已通过实机验证的 `v3.6`（`hw-test-v36-r8/system-gcc10`）之上，整合 **`OSLoader` RTC BUSY 恢复修复**（[docs/RTC_RECOVERY.md](docs/RTC_RECOVERY.md)）与 **全系统性能优化**（`hw-test-v37-perf` 合入，零静态 RAM 增长）。USB 充电默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）。[v3.6.1 更新说明](RELEASE_NOTES.md) · [使用手册](USER_GUIDE.md) · [User Guide](USER_GUIDE_en.md) · [实机验收记录](DEVICE_VALIDATION.md#r8-device)
 
 ---
 
-## 2026-12-17 · `v3.6 EN Datum`（R8，实机已验证）
+## 2026-12-17 · `v3.6.1 EN Datum`（性能优化 + OSLoader RTC 修复）
+
+- **OSLoader 变更**（对应独立参考包 `hw-test-v36-rtc-recovery`）：健康路径 `FORCE_UPDATE` 与外设初始化并行回读；启动超时且 `STALE` 持续/零待写时允许调度前单次受保护 RTC 数字侧复位（保模拟域秒数与原始 `PRE`）；运行时不复位，关机/重启允许一次额外回读重试；CDC `getstatus` 新增 `CTRL`/`EARLY`。参考 `OSLoader.sb`：GCC 10.3.1 `101,344 B`（`f861e291...`）、GCC 14.2.1 `99,392 B`（`d2e5f63c...`）。
+- **System 变更**（对应独立参考包 `hw-test-v37-perf`）：整数±最简分数快路、2–4 阶整数/分数/混合行列式优化（−12.85% / −24.83% / −28.90%）、大整数 `bn_mp_toradix` 分块加速（−11.39%）、四曲线 2D Auto-Y 排序键复用、3D 点按/长按旋转优化、Files 近有序排序快路、双工具链 VROM 重排（GCC10 主模型总指令 −3.25%、读页 −1.83%）、`-z noexecstack` 与默认关闭的 `HP39_TIMING_CARD`。静态 RAM 零增长（GCC 10 `.data = 1,832 B / .bss = 63,960 B / __HEAP_START = 0x02016fb0`；GCC 14 `.data = 1,552 B / .bss = 64,152 B / __HEAP_START = 0x02017050`）。
+
+---
+
+## 2026-12-17 · `v3.6 EN Datum`（R8，实机已验证基线）
 
 - **实机验证对象**：`hw-test-v36-r8/system-gcc10/ExistOS.sys`（搭配同工具链 GCC 10.3.1 配套 `OSLoader.sb`）
 - **核心变更**：修复 Files 剪贴板在目录复制被拒及改名冲突后的残留状态；双槽配置（`/existos_config.json` / `.bak`）单槽暂读失败不覆写较新有效槽，故障恢复后自动合并本次编辑字段写入另一槽；Calc/SYMB `Wrap` 选区去除四角短横线；完整保留 v3.6 Datum 灰阶界面、312 项 MATH 目录与 91 个原生 Giac 单位、64 条扩容历史、Files `VARS → 1–6` 管理、128 B 书签文本预览、Apps `SHIFT + 7/4/1/0` 直达及全系统 `SHIFT + (` / `SHIFT + )` 键帽复制粘贴。

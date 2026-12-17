@@ -596,7 +596,7 @@ static int power_off(bool user)
     board_safe_ftl_sync();
 
     /* Ensure pending RTC seconds/persistent shadow writes reach the analog domain */
-    if (!rtc_sync_before_poweroff() && user) return -2;
+    if (!rtc_sync_before_poweroff(user) && user) return -2;
 
     if (user) {
         /* Require a stable release *after* the flash/RTC barriers. A held

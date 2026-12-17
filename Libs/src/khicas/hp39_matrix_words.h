@@ -11,6 +11,81 @@ namespace hp39_matrix_words {
     while (b) { unsigned carry=a%b; a=b; b=carry; }
     return a;
   }
+  // Per-row denominator clearing avoids projecting the entire matrix onto
+  // one common scale. Bareiss updates are exact minors; all non-final cells
+  // must fit a signed word so each difference of two products fits Wide.
+  template<class Reader>
+  static __attribute__((noinline)) bool row_determinant(
+      unsigned n,const Reader &source,Entry &out) {
+    constexpr unsigned cap=4;
+    if (n<2 || n>cap) return false;
+    Entry staged[cap];
+    int a[cap][cap],rowScale[cap];
+    for (unsigned i=0;i<n;++i) {
+      if (source.stop()) return false;
+      int scale=1;
+      for (unsigned j=0;j<n;++j) {
+        Entry &e=staged[j];
+        if (!source.read(i,j,e) || !fits(e.num) || e.den<=0) return false;
+        if (e.den!=1) {
+          if (scale!=e.den) {
+            const Wide v=Wide(scale/int(gcd(unsigned(scale),unsigned(e.den))))*e.den;
+            if (!fits(v)) return false;
+            scale=int(v);
+          }
+        }
+      }
+      rowScale[i]=scale;
+      for (unsigned j=0;j<n;++j) {
+        const Entry &e=staged[j];
+        const Wide v=e.den==scale ? e.num : Wide(e.den==1 ? scale : scale/e.den)*e.num;
+        if (!fits(v)) return false;
+        a[i][j]=int(v);
+      }
+    }
+    int previous=1,sign=1;
+    Wide det=0;
+    for (unsigned k=0;k+1<n;++k) {
+      if (source.stop()) return false;
+      unsigned row=k;
+      while (row<n && !a[row][k]) ++row;
+      if (row==n) { out=Entry{0,1}; return !source.stop(); }
+      if (row!=k) {
+        for (unsigned j=k;j<n;++j) {
+          const int t=a[row][j]; a[row][j]=a[k][j]; a[k][j]=t;
+        }
+        sign=-sign;
+      }
+      const int pivot=a[k][k];
+      for (unsigned i=k+1;i<n;++i) {
+        for (unsigned j=k+1;j<n;++j) {
+          const Wide prod=Wide(a[i][j])*pivot-Wide(a[i][k])*a[k][j];
+          const Wide v=previous==1 ? prod : prod/previous;
+          if (k+2==n) det=v;
+          else {
+            if (!fits(v)) return false;
+            a[i][j]=int(v);
+          }
+        }
+        a[i][k]=0;
+      }
+      previous=pivot;
+    }
+    if (!det) { out=Entry{0,1}; return !source.stop(); }
+    Wide den=1;
+    for (unsigned i=0;i<n;++i) {
+      const unsigned scale=unsigned(rowScale[i]);
+      if (scale==1) continue;
+      const Wide rem=det%scale;
+      const int g=int(gcd(unsigned(rem<0 ? -rem : rem),scale));
+      if (g!=1) det/=g;
+      den*=int(scale)/g;
+      if (!fits(den)) return false;
+    }
+    if (!fits(det) || source.stop()) return false;
+    out=Entry{int(det)*sign,int(den)};
+    return true;
+  }
   struct Certificate {
     int B[order_limit][order_limit],c[order_limit+1],scale;
     unsigned n;

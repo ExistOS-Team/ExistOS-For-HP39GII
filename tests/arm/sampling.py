@@ -16,8 +16,9 @@ CASES = ('x', '-x', 'x^2', 'sin(x)', 'cos(x)', '1/x', 'tan(x)', 'sqrt(x)',
 def measure(path):
     c = Calc(path)
     u = c.u
-    kernel = c.sym['_ZNK10CalcEngine12evalPlotFastEddibP12CalcPlotDataiPf']
+    kernel = c.sym.get('_ZNK10CalcEngine12evalPlotFastEddibP12CalcPlotDataiPm') or c.sym['_ZNK10CalcEngine12evalPlotFastEddibP12CalcPlotDataiPf']
     fit = (c.sym.get('_ZN10CalcEngine17computeAutoYRangeER12CalcPlotDataPf')
+           or c.sym.get('_ZL18calcPlotAutoYRangeR12CalcPlotDataPm')
            or c.sym['_ZL18calcPlotAutoYRangeR12CalcPlotDataPf'])
     soft = {v & ~1 for k, v in c.sym.items() if k.startswith('__aeabi_fcmp')}
     blocks = comparisons = 0

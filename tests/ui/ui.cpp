@@ -65,7 +65,7 @@ bool CalcEngine::beginPlotCompile(const char *,bool,double,double,double,double,
     return accept;
 }
 bool CalcEngine::beginEval(const char *,bool,bool) { return accept; }
-bool CalcEngine::evalPlotFast(double,double,int,bool,CalcPlotData *,int,float *) const { return false; }
+bool CalcEngine::evalPlotFast(double,double,int,bool,CalcPlotData *,int,uint32_t *) const { return false; }
 bool CalcEngine::evalPlotPointFast(double,bool,double *,int) const { return false; }
 bool CalcEngine::evalImplicitPointFast(double,double,bool,double *,int) const { return false; }
 bool CalcEngine::beginPlotRootForSlots(bool,int,int,bool,double,double,double) { return false; }

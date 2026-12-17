@@ -23,6 +23,7 @@ CTRL, STATUS, MS, SEC, P0 = (BASE+i for i in (0, 0x10, 0x20, 0x30, 0x60))
 CHARGE, PWD, RESET = 0x80044034, 0x800440e0, 0x800400f0
 NEW, STALE, XTAL, ALT = 0x8000, 0x800000, 1 << 27, 1 << 28
 SRC, X24, X32, RATE, BIAS, LOCK, AUTO = 1, 16, 32, 64, 0xc000, 65536, 131072
+GATE, RESET_RTC = 1 << 30, 1 << 31
 FORCE, ERR, BUSY = 32, 1 << 29, 1 << 30
 GOOD, BAD = SRC | X32, LOCK | AUTO | RATE | BIAS
 U32, RETURN, FRAME = 0xffffffff, 0x78000, 0x79000
@@ -61,6 +62,9 @@ class Board:
         self.start, self.stall, self.delay = start, stall, delay
         self.copy_delay, self.ignore = copy_delay, ignore
         self.writes, self.samples = [], []
+        self.resets = 0
+        self.reset_ack = True
+        self.reset_copy_delay = None
         self.pending = self.release = self.cut = None
         self.analog, self.seconds = master or (p0, sec)
         for reg, val in ((CTRL, ctrl), (STATUS, stat), (SEC, sec), (P0, p0)):
@@ -88,7 +92,7 @@ class Board:
         if self.release and self.now >= self.release:
             self.put(P0, self.analog)
             self.put(SEC, self.seconds)
-            st &= ~STALE
+            st &= ~0xff0000
             self.release = None
         self.put(STATUS, st)
 
@@ -99,7 +103,7 @@ class Board:
             self.put(MS, 0xfffffffe + self.msec // 1000)
             self.samples.append((self.now, self.get(MS), self.get(P0)))
         elif addr in (SEC, P0):
-            assert not self.get(STATUS) & (STALE | NEW), ('busy read', hex(addr), self.now)
+            assert not self.get(STATUS) & 0xffff00, ('busy read', hex(addr), self.now)
 
     def write(self, u, access, addr, size, val, data):
         assert size == 4
@@ -112,11 +116,24 @@ class Board:
             self.cut = addr
             u.emu_stop()
             return
+        if addr == CTRL+4 and val == RESET_RTC:
+            assert not self.get(CTRL) & (GATE | RESET_RTC | 0x53)
+            assert not self.get(STATUS) & 0xff00 and self.pending is None
+            assert self.get(STATUS) & 0xff0000
+            self.resets += 1
+            self.put(CTRL, RESET_RTC | (GATE if self.reset_ack else 0))
+            self.release = None
+            self.msec = 0
+            return
         if addr == CTRL+8:
             assert val in (1 << 30, 1 << 31)
+            if val == GATE and self.resets and self.reset_ack:
+                self.put(STATUS, self.get(STATUS) | STALE)
+                if self.reset_copy_delay:
+                    self.release = self.now + self.reset_copy_delay
             self.put(CTRL, self.get(CTRL) & ~val)
             return
-        assert not self.get(STATUS) & NEW, ('write over NEW', hex(addr), self.now)
+        assert not self.get(STATUS) & 0xff00, ('write over NEW', hex(addr), self.now)
         self.writes.append((addr, val, self.now))
         if addr == CTRL+4:
             assert val == FORCE
@@ -124,7 +141,7 @@ class Board:
             if self.copy_delay:
                 self.release = self.now + self.copy_delay
             return
-        assert not self.get(STATUS) & STALE
+        assert not self.get(STATUS) & 0xff0000
         assert addr in (P0+4, P0+8, SEC), ('unexpected write', hex(addr))
         reg, value = SEC, val
         if addr != SEC:
@@ -163,6 +180,8 @@ class Board:
     def boot(self, *args, panel=260000, **kwargs):
         self.setup(*args, **kwargs)
         self.call('rtc_boot_sample')
+        if 'rtc_begin_refresh' in self.sym:
+            self.call('rtc_begin_refresh')
         self.call('portRTC_init')
         self.serial = self.now
         self.advance(panel)
@@ -329,12 +348,115 @@ def check(loader):
     print('PASS forced master recovery vs true zero; copy faults, set readback, pre-cut barrier and SWIs')
 
 
+def recovery(loader):
+    """Reproduce unreadable PRE, --:-- and rejected user shutdown together."""
+    b = Board(loader)
+    fixed = 'rtc_begin_refresh' in b.sym
+    for mask in (STALE, 0xff0000, 1 << 16):
+        b.setup(0, mask, sec=0, master=(GOOD, INITIAL), copy_delay=None)
+        b.reset_copy_delay = 3000
+        b.call('rtc_boot_sample')
+        assert b.swi(0xef32) == 0
+        if fixed:
+            assert b.get(b.sym['rtc_early_stat']) == mask
+            b.call('rtc_begin_refresh')
+        b.call('portRTC_init')
+        assert b.now < 50000
+        b.advance(260000)
+        b.call('rtc_after_panel')
+        b.advance(3000000)
+        b.call('rtc_check_seconds')
+        if not fixed:
+            assert b.swi(0xef30) == BUSY and b.call('rtc_get_seconds') == U32
+            assert b.call('portBoardPowerOffUser') == U32-1 and not b.cut
+            continue
+        assert b.resets == 1 and b.swi(0xef30) == GOOD
+        assert b.swi(0xef2e) == b.seconds == INITIAL+3
+        assert b.ops() == [(CTRL+4, FORCE)] and b.swi(0xef32) == 0
+        b.copy_delay = 3000
+        stub(b, 'portOnKeyPressed', lambda _: 0)
+        stub(b, 'vTaskDelay', lambda n: b.advance(n*1000))
+        b.call('portBoardPowerOffUser')
+        assert b.cut == PWD and b.analog == GOOD and not b.analog & X24
+    if not fixed:
+        print('BASE reproduced missing PRE, BUSY, failed seconds and cancelled off')
+        return
+    print('PASS stale boot reset only once, true master seconds preserved, off without standby 24M')
+
+    for status, ctrl, ack, resets in (
+            (STALE, 0, False, 1), (STALE, 0, True, 1),
+            (STALE, 16, True, 0), (STALE, 64, True, 0),
+            (STALE, 1, True, 0), (STALE, 2, True, 0),
+            (STALE | NEW, 0, True, 0), (STALE | 0x100, 0, True, 0)):
+        b = Board(loader)
+        b.setup(GOOD, status, ctrl=ctrl, copy_delay=None)
+        b.reset_ack = ack
+        b.call('rtc_boot_sample')
+        b.call('rtc_begin_refresh')
+        b.call('portRTC_init')
+        assert b.resets == resets and b.now < 350000 and b.get(CTRL) == ctrl
+        assert b.swi(0xef30) == BUSY
+        before = b.now
+        for _ in range(10):
+            assert b.call('rtc_get_seconds') == U32
+        assert b.now == before
+        assert b.call('portBoardPowerOffUser') == U32-1 and not b.cut
+        assert b.call('portBoardResetUser') == U32-1 and not b.cut
+        assert b.resets == resets and b.seconds == INITIAL and b.analog == GOOD
+        if status & 0xff00:
+            assert not b.ops()
+    print('PASS stuck reload, reset timeout, watchdog, IRQ, suppress and pending writes fail closed')
+
+    b = Board(loader)
+    b.boot(GOOD)
+    b.advance(3000000)
+    b.call('rtc_check_seconds')
+    b.put(STATUS, STALE)
+    before = len(b.ops())
+    assert b.call('rtc_sync_before_poweroff', 1) == 1
+    assert b.ops()[before:] == [(CTRL+4, FORCE)] * 2 and not b.resets
+    b.put(STATUS, STALE)
+    before = len(b.ops())
+    assert b.call('rtc_sync_before_poweroff', 0) == 0
+    assert len(b.ops()) == before
+    print('PASS manual stale recovery and independent readback, no emergency retry or live reset')
+
+
 def stub(b, name, action):
     a = b.sym[name]
     b.u.mem_write(a & ~1, bytes.fromhex('7047' if a & 1 else '1eff2fe1'))
     def f(u, pc, sz, arg):
         u.reg_write(UC_ARM_REG_R0, action(u.reg_read(UC_ARM_REG_R0)) or 0)
     b.u.hook_add(UC_HOOK_CODE, f, begin=a & ~1, end=a & ~1)
+
+
+def overlap(loader):
+    """Inject peripheral work, not a measurement of board or NAND timing."""
+    fixed = 'rtc_begin_refresh' in Board(loader).sym
+    for work in (0, 1000, 3000, 5000):
+        b = Board(loader)
+        b.setup(GOOD)
+        b.call('rtc_boot_sample')
+        for name in ('IRQInit', 'portLRADC_init', 'portPowerInit', 'CLKCtrlInit',
+                     'uartInit', 'MTD_InterfaceInit', 'Display_InterfaceInit',
+                     'portKeyboardGPIOInit', 'printf', 'iprintf', 'puts'):
+            if name in b.sym:
+                stub(b, name, lambda _: 0)
+
+        def peripheral(_):
+            assert bool(b.ops()) == fixed
+            b.advance(work)
+
+        stub(b, 'portBoardInit', peripheral)
+        b.call('boardInit')
+        assert b.ops() == [(CTRL+4, FORCE)] and not b.resets
+        assert b.swi(0xef2e) == INITIAL and not b.get(STATUS) & 0xffff00
+        print('boardInit', loader, 'synthetic work', work, 'us, elapsed', b.now, 'us')
+        b.advance(260000)
+        b.call('rtc_after_panel')
+        b.advance(3000000)
+        b.call('rtc_check_seconds')
+        assert b.swi(0xef30) == GOOD
 
 
 def snapshots(loader):
@@ -588,6 +710,8 @@ if __name__ == '__main__':
         negatives(args.baseline)
     for path in args.loader:
         check(path)
+        recovery(path)
+        overlap(path)
         snapshots(path)
         reboot_chord(path)
         reboot_chord(path,1)

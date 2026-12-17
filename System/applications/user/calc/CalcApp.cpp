@@ -55,6 +55,12 @@ extern "C" {
 #define CALC_DRAW_FAST
 #endif
 
+#ifdef HP39_TIMING_CARD
+// Written and observed by the UI, after receiving the existing worker mailbox.
+// No extra timestamps, I/O, persistence, Loader API or direct Worker reads.
+uint32_t hp39_last_calc_ms = UINT32_MAX;
+#endif
+
 namespace {
 
 /* ============================================================================
@@ -482,7 +488,7 @@ struct CalcState {
     // Both are transient UI-only scratch. The worker owns its own result.
     union {
         CalcEvalResult tmp_eval;
-        float plot_sort_scratch[CALC_PLOT_MAX_SAMPLES];
+        uint32_t plot_sort_scratch[CALC_PLOT_MAX_SAMPLES];
     };
 
     bool reset_pending;
@@ -9453,6 +9459,10 @@ static void pollEngineResults(CalcState *st) {
     if (gridPopup(st->popup) && st->grid.pending && st->engine.takeGrid(&st->grid.data))
         context_changed = finishGrid(st);
     if (st->engine.takeEvalResult(&st->tmp_eval)) {
+#ifdef HP39_TIMING_CARD
+        if (st->tmp_eval.status==CALC_OK)
+            hp39_last_calc_ms=st->tmp_eval.elapsed_ms;
+#endif
         // A result or cancellation can retire an in-flight editor job
         // without another key; never carry an auto-edit across that edge.
         st->editor.fresh.added=st->plot_edit.fresh.added=0;

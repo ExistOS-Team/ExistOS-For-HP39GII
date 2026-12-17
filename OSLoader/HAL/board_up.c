@@ -83,6 +83,9 @@ void boardInit(void)
     /* 4. Enable PLL and configure CPU/HCLK/USB clocks once power rails are stable */
     CLKCtrlInit();
 
+    /* Overlap the master read with peripheral setup, before any RTC writes. */
+    rtc_begin_refresh();
+
     /* 5. Initialize remaining SoC DMA, flash, display, USB PHY, and RTC blocks */
     portBoardInit();
 

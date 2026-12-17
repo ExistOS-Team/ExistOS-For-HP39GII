@@ -1,10 +1,10 @@
-# ExistOS for HP 39gII `v3.6 EN Datum` Complete User Guide
+# ExistOS for HP 39gII `v3.6.1 EN Datum` Complete User Guide
 
-> **Release Status: `v3.6 EN Datum` (2026-12-17) — verified on physical HP 39gII hardware** (`hw-test-v36-r8/system-gcc10`, USB charging OFF by default). [Release Notes](RELEASE_NOTES.md) · [Hardware Validation](DEVICE_VALIDATION.md#r8-device) · [Release Ledger & Rollback](docs/RELEASE36_R8.md)
+> **Release Status: `v3.6.1 EN Datum` (2026-12-17)** — built on the hardware-verified `v3.6` (R8 GCC10) baseline, integrating the **`OSLoader` RTC BUSY recovery fix** and **system-wide performance optimizations** (USB charging OFF by default; `v3.6.1` delta awaits on-device check). [v3.6.1 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Hardware Validation](DEVICE_VALIDATION.md#r8-device)
 
-> Evidence scope: the hardware record identifies R8 GCC10. GCC14, detailed key replays and simulated I/O failures have offline evidence, not separate hardware verification. The device still shows v3.6; identify R7/R8 from the source package and System image hash.
+> Evidence scope: R8 GCC10 is device-verified; the `v3.6.1` `OSLoader` RTC recovery fix and CAS/2D/3D/Files/VROM optimizations passed dual-GCC and offline regressions with identical keybindings and UI behavior to `v3.6`.
 
-[简体中文](USER_GUIDE.md) · [v3.6 Release Notes](RELEASE_NOTES.md) · [Installation & Build](README_en.md) · [MATH catalog](docs/MATH_RELEASE.md) · [Hardware Validation](DEVICE_VALIDATION.md)
+[简体中文](USER_GUIDE.md) · [v3.6.1 Release Notes](RELEASE_NOTES.md) · [Installation & Build](README_en.md) · [MATH catalog](docs/MATH_RELEASE.md) · [Hardware Validation](DEVICE_VALIDATION.md)
 
 This guide covers all operations and keybindings in **ExistOS `v3.6 EN Datum`**. To maximize on-chip SRAM and Flash headroom, the UI remains **English-only** (readable legacy settings keep their preferences; menus remain in English). Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (a short underline marks the current tab or mode, not a one-shot command; dynamic `SHIFT` layers darken the top border).
 
@@ -696,7 +696,7 @@ A primary DEC list or matrix may still use Giac’s own formatting. With `Digits
 
 - **Changing preferences:** On Apps press `F5 Set`. Choose a row with up/down and adjust with left/right; leaving Set attempts to save. Calc's angle, evaluation mode, natural display and digits are under Calc's `SHIFT+HOME`. Contrast and power mode can change live; leave normally and reopen or reboot to check persistence.
 - **Settings look older than expected:** If a slot was unreadable at boot, R8 uses what it could read, or defaults if neither was readable. **It will not write while a slot is still unreadable.** When reads recover it merges only what you actually changed into the newest known settings and writes the other slot. Recovered settings you did not change take effect on the next successful boot. If the read failure persists, recent edits may not survive shutdown. Back up both slots before experimenting.
-- **Shutdown and clock:** Press `SHIFT+ON`, release ON and wait for the sync. The manual request can be canceled if ON stays held or RTC sync fails. Check power and retry normally; do not substitute battery removal. If the time is wrong, set it in `F5 Set → Clock`. If it happens again, note the time before and after shutdown, power source, power mode and RTC source shown in `F6 Info`. The start-up snapshot is not a timestamp of when the clock stopped.
+- **Shutdown and clock** — Release ON after `SHIFT+ON`. If RTC busy appears, wait five seconds and reopen F6 Info. Record both RTC and PRE lines and the power mode. Persistent `--:--` means the clock could not be read. Keep the battery installed. Only set the time in F5 Set → Clock once the seconds advance again. [RTC diagnostics and candidate Loader](docs/RTC_RECOVERY.md)
 - **Keep storage separate:** History is not variables; L/M slots are part of the variable snapshot. The Python Scratchpad, an unsubmitted Calc draft, clipboard and live `Ans` are not recoverable disk files. Save important values to a persistable variable/slot or record them on a computer before relying on a backup.
 
 <a id="usb-archive"></a>

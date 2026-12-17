@@ -54,16 +54,18 @@ public:
     }
 };
 
-struct CalcPlotLess {
-    bool operator()(float a, float b) const {
-        return calcFloatKey(calcFloatBits(a)) < calcFloatKey(calcFloatBits(b));
-    }
-};
+// Decode only selected ranks; exact inverse including -0 and subnormals.
+static inline float calcPlotFromRank(uint32_t key) {
+    const uint32_t bits = key ^ ((key >> 31) ? 0x80000000U : 0xffffffffU);
+    float val;
+    std::memcpy(&val, &bits, sizeof(val));
+    return val;
+}
 
 #ifdef __arm__
 __attribute__((target("arm"), optimize("O2"), noinline))
 #endif
-static void calcPlotAutoYRange(CalcPlotData &data, float *vals) {
+static void calcPlotAutoYRange(CalcPlotData &data, uint32_t *vals) {
     const int max_n = std::min(data.count, CALC_PLOT_MAX_SAMPLES);
     bool ascending = true, descending = true;
     int n = 0;
@@ -82,7 +84,7 @@ static void calcPlotAutoYRange(CalcPlotData &data, float *vals) {
         if (key < least) { least = key; lo = sample; }
         if (key > greatest) { greatest = key; hi = sample; }
         prev = key;
-        vals[n++] = sample;
+        vals[n++] = key;
     }
     if (!n) {
         data.y_min_auto = -5.0f;
@@ -98,19 +100,19 @@ static void calcPlotAutoYRange(CalcPlotData &data, float *vals) {
         // Preserve the original exact ranks, not interpolated percentiles.
         // The Q1 partition bounds Q3; tail ranks are needed only for poles.
         if (!ordered) {
-            std::nth_element(vals, vals + first, vals + n, CalcPlotLess{});
-            std::nth_element(vals + first + 1, vals + third, vals + n, CalcPlotLess{});
+            std::nth_element(vals, vals + first, vals + n);
+            std::nth_element(vals + first + 1, vals + third, vals + n);
         }
-        const float q1 = vals[first], q3 = vals[third];
+        const float q1 = calcPlotFromRank(vals[first]), q3 = calcPlotFromRank(vals[third]);
         const float iqr = q3 - q1;
         if (iqr > 1e-5f && hi - lo > 4.0f * iqr) {
             const int l = n / 20, h = n - 1 - l;
             if (!ordered) {
-                std::nth_element(vals, vals + l, vals + first, CalcPlotLess{});
-                std::nth_element(vals + third + 1, vals + h, vals + n, CalcPlotLess{});
+                std::nth_element(vals, vals + l, vals + first);
+                std::nth_element(vals + third + 1, vals + h, vals + n);
             }
-            lo = std::max(vals[l], q1 - 2.5f * iqr);
-            hi = std::min(vals[h], q3 + 2.5f * iqr);
+            lo = std::max(calcPlotFromRank(vals[l]), q1 - 2.5f * iqr);
+            hi = std::min(calcPlotFromRank(vals[h]), q3 + 2.5f * iqr);
         }
     }
     float span = hi - lo;

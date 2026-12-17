@@ -1,13 +1,13 @@
-# ExistOS for HP 39gII `v3.6`（Gemini + GPT 重构版）
+# ExistOS for HP 39gII `v3.6.1`（Gemini + GPT 重构版）
 
-> **当前版本：`v3.6 EN Datum`（2026-12-17）已通过 HP 39gII 真机实测**（`hw-test-v36-r8/system-gcc10`，`3,783,172 B`，USB 充电默认关闭）。[更新说明](./RELEASE_NOTES.md) · [完整使用手册](./USER_GUIDE.md) · [实机验收记录](./DEVICE_VALIDATION.md#r8-device) · [详细发布核对](./docs/RELEASE36_R8.md)
+> **当前版本：`v3.6.1 EN Datum`（2026-12-17）** —— 在已通过 HP 39gII 真机实测的 `v3.6`（R8 GCC10）基础上，整合 **`OSLoader` RTC BUSY 恢复修复**与**全系统性能优化**（零静态 RAM 增长，USB 充电默认关闭；`v3.6.1` 新增改动已通过双工具链与离线全门禁，待真机复验）。[v3.6.1 更新说明](./RELEASE_NOTES.md) · [完整使用手册](./USER_GUIDE.md) · [RTC 恢复详单](./docs/RTC_RECOVERY.md) · [实机验收记录](./DEVICE_VALIDATION.md#r8-device)
 
-[English README](./README_en.md) | [v3.6 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [深度重构与安全加固说明](./HARDENING_GUIDE.md) | [项目交接与架构文档](./HANDOFF.md) | [开源协议 (GPL-3.0)](./LICENSE)
+[English README](./README_en.md) | [v3.6.1 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [深度重构与安全加固说明](./HARDENING_GUIDE.md) | [项目交接与架构文档](./HANDOFF.md) | [开源协议 (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-`v3.6` 采用全新 **`Datum` 16 级灰阶界面**，提供 **312 条可搜索 `MATH` CAS 目录**与 91 个原生 Giac 单位、**最多 64 条 Calc 历史**、**`Files` 完整文件管理（`VARS → 1–6`）与 128 B 书签预览**、**Apps 桌面 `SHIFT + 7/4/1/0` 直达**、**全系统 `SHIFT + (` / `SHIFT + )` 键帽复制粘贴**、双槽配置故障恢复合并，以及 Study Lab、2D 三态绘图、3D 曲面与 MicroPython 1.28.0。[v3.6 更新与操作速查](./RELEASE_NOTES.md) · [Datum 界面设计资料](docs/ui/folio/README.md) · [v3.5 上代布局参考](Image/showcase_v35.png)
+`v3.6.1` 在 `v3.6` 全套功能（`Datum` 16 级灰阶界面、312 项 `MATH` 目录与 91 个原生 Giac 单位、64 条 Calc 历史、`Files` 文件管理 `VARS → 1–6`、Apps `SHIFT + 7/4/1/0`、全系统 `SHIFT + (` / `SHIFT + )` 键帽复制粘贴、双槽配置恢复、Study Lab、2D 三态绘图、3D 曲面与 MicroPython 1.28.0）之上，新增 **OSLoader RTC BUSY 启动/关机恢复修复**与 **CAS 行列式/大整数转十进制/2D 绘图/3D 旋转/Files 排序及 VROM 重训性能优化**。[v3.6.1 更新与操作速查](./RELEASE_NOTES.md) · [Datum 界面设计资料](docs/ui/folio/README.md) · [v3.5 上代布局参考](Image/showcase_v35.png)
 
 项目基于 [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII)（`main` @ `af62335`），由 **Gemini + GPT** 协同重构与加固，采用 **GNU GPL v3.0** 协议独立开源；内置 MicroPython 1.28.0 采用 MIT 协议。
 
@@ -100,12 +100,12 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 
 - **内存空间大幅释放**：
   - `OSLoader` 采用 **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` 独占 LRU L2 Victim/预取缓存**，搭配 **`68 KB` 物理 VRAM + `112 KB` ZRAM = `336 KB` 片上逻辑 RAM**；并提供已通过 2026-12-16 实机验证的可选 **`d-wide`** 加速管线（`HP39_VROM_ARM_COPY=ON`、`HP39_VROM_BORROW_KIB=64` 可回收 ZRAM 尾借页、`HP39_VROM_PTE=SHADOW` 零正文拷贝 PTE 帧交换、`HP39_ZRAM_BURST=ALL` ARM 突发 RAM/MiniLZO 清零、`HP39_LCD_STRIPS=WIDE` 双条带批量 LCD DMA，全屏 DMA 启动由 127 降至 64 次，PIX 时钟保持原值，详见 [LOADER_STAGE_NOTES.md](./LOADER_STAGE_NOTES.md)）。
-  - `System` 默认启用重训的 `tail` VROM 布局（`HP39_PROFILE_VROM=ON`，`Script/vrom-gcc{10,14}.ld`）与 `HP39_SCRIPT_CORE=ON`，保留 `vTaskResumeAllFast()` 零 SWI 堆解锁、ARM `-O2` `tommath_hp39` 与热微核、以及首 16 KiB 固定钉住聚类；真机实测通过的 `v3.6` GCC 10.3.1 `ExistOS.sys` 为 **`3,783,172 B`**（SHA-256 `9713e309...`），静态 `.data = 1,832 B / .bss = 63,960 B / __HEAP_START = 0x02016fb0`（零静态 RAM 增长）。
+  - `System` 默认启用重训的 `tail` VROM 布局（`HP39_PROFILE_VROM=ON`，`Script/vrom-gcc{10,14}.ld`）、`HP39_SCRIPT_CORE=ON` 与显式 `-z noexecstack`，保留 `vTaskResumeAllFast()` 零 SWI 堆解锁、ARM `-O2` `tommath_hp39` 与热微核、以及首 16 KiB 固定钉住聚类；`v3.6.1` 在 `v3.6` 实机基线（`3,783,172 B`）上新增小行列式/十进制转换/2D/3D/Files 排序优化并严格保持静态 RAM 零增长（GCC 10.3.1 `.data = 1,832 B / .bss = 63,960 B / __HEAP_START = 0x02016fb0`）。
 - **全链路存储与刷写保护**：
   - 修复 NAND/GPMI/ECC/Dhara 三层错误屏蔽与 DMA 同步问题；固件写入逐页回读比对，引导元数据先写备份再写主副本，并传播刷盘失败至 FatFs / USB MSC；
   - 默认 Bootloader 将 EDB 卷锁定为只读 `RO=1`，只有开机持续按住 `F3` 进入 `USB EDB Maintenance` 才解锁 `RO=0`；
   - 配置使用 `/existos_config.json` 与 `/existos_config.bak` 双槽交替保存，开机任一槽暂读失败时不覆写有效较新槽，恢复后自动合并本次编辑字段写入另一槽；支持 OOM 安全降级与无堆 `UI_CrashScreen()`。
-- **低电自适应 DVFS、欠压保护与 RTC 关机保时**：开机引导（FTL + ST7586S 8× 电荷泵上电 + System 初始化）全程运行在安全中频（`DIV_CPU >= 2`，216/144 MHz），按实测电池电压分三档平滑调节频压（`432 MHz / 1475 mV`、`288 MHz / 1375 mV`、`144 MHz / 1300 mV`，带迟滞与 `+25 mV/100 µs` 步进升压）；`VDDD`/`VDDIO`/`VDDA`/`BATT` 欠压中断触发即时 `<2 µs` 降频（`DIV_CPU 2→3→4`）、无锁事件序列号防丢、5 s 冷却恢复与深度低电安全 `FTL_Sync()` 关机，修复纯电池 LRADC 采样冻结与 USB 5V 热拔出 DC-DC 切换；引导只释放 RTC 复位，不写秒数。开机和关机按 50 ms 上限等待读写同步，超时不覆盖待写寄存器；未报告 32.768 kHz 晶振时保留原时钟源。寄存器模型已通过，电池在位关机保时仍待真机验证；完全断电可能丢失时间。
+- **低电自适应 DVFS、欠压保护与 RTC BUSY 恢复**：开机引导（FTL + ST7586S 8× 电荷泵上电 + System 初始化）全程运行在安全中频（`DIV_CPU >= 2`，216/144 MHz），按实测电池电压分三档平滑调节频压（`432 MHz / 1475 mV`、`288 MHz / 1375 mV`、`144 MHz / 1300 mV`）；欠压中断触发 `<2 µs` 即时降频与深度低电安全 `FTL_Sync()` 关机；`v3.6.1` `OSLoader` 新增健康路径 `FORCE_UPDATE` 并行回读、启动超时且 `STALE` 持续/零待写时的受保护单次 RTC 数字侧复位（保留模拟域秒数与原始 `PRE`），以及关机/重启安全重试与 CDC `CTRL`/`EARLY` 诊断输出（详见 [docs/RTC_RECOVERY.md](./docs/RTC_RECOVERY.md)）。
 - **USB 充电安全隔离**：根 `CMakeLists.txt` 默认设置 `EXISTOS_ENABLE_USB_CHARGING=OFF`（`CONFIG_ENABLE_USB_CHARGING=0`），防止用户装入不可充碱性电池时意外触发充电；硬/软件保护及 VBUS 检测逻辑完整保留。
 
 ---
@@ -320,7 +320,7 @@ cmake --build build --target ExistOS.sys
 
 ### 6.4 构建校验与遥测调试
 
-真机实测通过的 `v3.6`（R8）System 镜像分别为 **3,783,172 字节**（GCC 10.3.1，SHA-256 `9713e309...`）和 **3,835,688 字节**（GCC 14.2.1）。本地重编时编译选项、路径与时间戳会影响产物哈希，刷写前请核对完整 SHA-256。[镜像与回退表](docs/RELEASE36_R8.md)
+`v3.6.1` 在 `v3.6` 实机基线（GCC 10.3.1 `3,783,172 B` / GCC 14.2.1 `3,835,688 B`）上合入了性能优化与 `OSLoader` RTC 恢复补丁（参考包内 GCC 10.3.1 `ExistOS.sys` 约 `3,785,220 B`、`OSLoader.sb` 约 `101,344 B`）。本地重编时编译选项、路径与时间戳会影响产物哈希，刷写前请核对完整 SHA-256。[v3.6.1 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh

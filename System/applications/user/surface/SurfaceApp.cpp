@@ -37,6 +37,9 @@ struct Painter {
     // Rounding the reciprocal UP gives an error of less than 255/32768,
     // smaller than the least nonzero gap 1/d to the next integer. The
     // largest product, 255 * 2^23, still fits a signed 32-bit word.
+#ifdef __arm__
+    __attribute__((always_inline))
+#endif
     static inline CALC_PLOT_OPT_O2 int pixelSlope(int dx,int d) {
         static constexpr Reciprocals r;
         return (dx*r.q23[d])/32768;
@@ -97,7 +100,10 @@ struct Painter {
     // a..c is the shared diagonal, sorted top to bottom; b and e are
     // the other two corners in ascending y. If BOTH outer vertices
     // overhang the same end, the two intervals can be disjoint.
-    CALC_PLOT_ARM_O2 bool sharedRows(const Point &a,const Point &b,const Point &c,
+#ifdef __arm__
+    __attribute__((noinline,target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
+#endif
+    bool sharedRows(const Point &a,const Point &b,const Point &c,
                                   const Point &e,int shade) {
         static_assert(DisplayRight==255 && GraphBottom-GraphTop<128,
                       "Q8 endpoint and reciprocal bounds");

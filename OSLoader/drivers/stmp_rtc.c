@@ -22,10 +22,12 @@
 #define RAM    __attribute__((section(".rtc_boot_bss")))
 
 uint32_t rtc_boot_diag RAM;
+uint32_t rtc_early_stat RAM;
 static volatile uint32_t probe_sec RAM;
 static volatile uint32_t probe_us RAM;
 enum { FAILED, SETTLING, TESTING, RUNNING };
 static volatile uint8_t state RAM;
+static bool refreshing RAM;
 
 static bool ready(uint32_t timeout)
 {
@@ -47,7 +49,7 @@ void rtc_boot_sample(void)
     if (HW_RTC_CTRL_RD() & OFF) return;
     uint32_t start = portBoardGetTime_us();
     unsigned polls = 32768U; /* DIGCTL may not be running this early */
-    while (HW_RTC_STAT_RD() & BUSY) {
+    while ((rtc_early_stat = HW_RTC_STAT_RD()) & BUSY) {
         if (--polls == 0U || portBoardGetTime_us() - start >= RTC_COPY_US) return;
     }
     rtc_boot_diag |= LL_RTC_PRE_VALID | (HW_RTC_PERSISTENT0_RD() & LL_RTC_P0);
@@ -66,6 +68,48 @@ static bool refresh(void)
     return ready(RTC_COPY_US);
 }
 
+/* Boot only, after power and clock setup. A failed PRE still needs the
+ * full slow path. Do not issue FORCE_UPDATE on top of another transfer. */
+void rtc_begin_refresh(void)
+{
+    refreshing = (rtc_boot_diag & LL_RTC_PRE_VALID) &&
+        !(HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) &&
+        !(HW_RTC_STAT_RD() & BUSY);
+    if (refreshing) HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
+}
+
+/* STMP3770 §§19.3-4, 34.4.10. A stale shadow that survived an explicit
+ * reload can leave both the clock and manual shutdown permanently blocked.
+ * Reset only the digital copy controller, once, before the scheduler starts.
+ * A reset also restarts MILLISECONDS, so never do this on a live system.
+ * Never discard a pending write or disrupt a watchdog/interrupt owner. */
+static bool boot_reload(void)
+{
+    bool overlap = refreshing;
+    refreshing = false;
+    if (overlap ? ready(RTC_COPY_US) : refresh()) return true;
+    if (HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_WATCHDOGEN |
+        BM_RTC_CTRL_SUPPRESS_COPY2ANALOG | BM_RTC_CTRL_ALARM_IRQ_EN |
+        BM_RTC_CTRL_ONEMSEC_IRQ_EN)) return false;
+    uint32_t stat = HW_RTC_STAT_RD();
+    if ((stat & BM_RTC_STAT_NEW_REGS) || !(stat & BM_RTC_STAT_STALE_REGS))
+        return false;
+
+    /* Both SFTRST and CLKGATE are already clear. Hardware gates the clock
+     * on acknowledgement. Release both even if the handshake times out. */
+    HW_RTC_CTRL_SET(BM_RTC_CTRL_SFTRST);
+    uint32_t start = portBoardGetTime_us();
+    while (!(HW_RTC_CTRL_RD() & BM_RTC_CTRL_CLKGATE)) {
+        if (portBoardGetTime_us() - start >= RTC_COPY_US) {
+            portBoardRTCInit();
+            return false;
+        }
+    }
+    portBoardRTCInit();
+    /* SFTRST requests a full analog -> digital reload automatically. */
+    return ready(RTC_COPY_US);
+}
+
 uint32_t rtc_get_persistent0(void)
 {
     return ready(RTC_COPY_US) ? HW_RTC_PERSISTENT0_RD() : UINT32_MAX;
@@ -78,7 +122,7 @@ uint32_t rtc_get_persistent0(void)
 void portRTC_init(void)
 {
     state = FAILED;
-    if (!refresh()) return;
+    if (!boot_reload()) return;
     uint32_t p = HW_RTC_PERSISTENT0_RD();
     if ((rtc_boot_diag & LL_RTC_PRE_VALID) &&
         (((rtc_boot_diag ^ p) & (SRC | X24 | X32 | RATE)) ||
@@ -153,11 +197,15 @@ bool rtc_cut_ready(void)
     return !(HW_RTC_CTRL_RD() & OFF) && !(HW_RTC_STAT_RD() & BUSY);
 }
 
-bool rtc_sync_before_poweroff(void)
+bool rtc_sync_before_poweroff(bool user)
 {
     /* Normally no persistent writes at shutdown. Re-read the master to
      * verify actual retained settings; don't rely on local P0 echoes. */
-    if (!ready(RTC_WRITE_US)) return false;
+    /* A stale read can be retried without resetting the live ms counter.
+     * refresh() still rejects NEW, reset/gate and suppressed transfers.
+     * Keep the second independent readback below before authorizing cut. */
+    if (!ready(RTC_WRITE_US) &&
+        (!user || (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS) || !refresh())) return false;
     uint32_t sec = HW_RTC_SECONDS_RD();
     if (!refresh() || (sec && HW_RTC_SECONDS_RD() - sec > 1U)) return false;
     if (state >= TESTING &&
@@ -171,6 +219,9 @@ bool rtc_sync_before_poweroff(void)
 
 uint32_t rtc_get_seconds(void)
 {
+    /* Do not spin for 10 ms on every desktop tick after a failed boot.
+     * A late completion remains visible as soon as the hardware is idle. */
+    if (state == FAILED && !rtc_cut_ready()) return UINT32_MAX;
     return ready(RTC_COPY_US) ? HW_RTC_SECONDS_RD() : UINT32_MAX;
 }
 

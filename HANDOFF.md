@@ -1,6 +1,6 @@
 # ExistOS for HP 39gII — 项目交接文档 (`refactor/hardening`)
 
-> **R8 是离线 System 候选，R7 仍是实机基线。** [Files 剪贴板、双槽配置与 Wrap、对照和原样回退](docs/RELEASE36_R8.md)。
+> [R8 GCC10 已有实机记录](DEVICE_VALIDATION.md#r8-device)。[RTC Loader 修复候选](docs/RTC_RECOVERY.md) 在独立目录 `../hw-test-v36-rtc-recovery/`，不改 System。复查持续 BUSY 时需区分 NEW 和 STALE。
 
 ## 2026-12-17 · v3.6 R7 EN Datum
 

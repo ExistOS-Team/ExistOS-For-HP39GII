@@ -39,7 +39,12 @@ struct Parser {
         // Decline negative divisors: Giac can preserve a signed denominator,
         // observable both in the result and in numer(ans) / denom(ans).
         long long n=a.n,d=a.d;
+        bool alreadyReduced=false;
         if (op=='+' || op=='-') {
+            // Both inputs are canonical, so adding or subtracting an
+            // integer changes a fraction's numerator by a multiple of its
+            // denominator. gcd(n + k*d, d) == gcd(n,d) == 1.
+            alreadyReduced=(a.d==1 || b.d==1);
             n=n*b.d+d*(op=='+' ? b.n : -b.n);
             d*=b.d;
         } else if (op=='*') {
@@ -52,7 +57,7 @@ struct Parser {
         if (d>INT_MAX || n>INT_MAX || n<-INT_MAX) return false;
         a={int(n),int(d)};
         if (!a.n) { a.d=1; return true; }
-        if (a.d!=1 && a.n!=1 && a.n!=-1) {
+        if (!alreadyReduced && a.d!=1 && a.n!=1 && a.n!=-1) {
             int x=a.n<0 ? -a.n : a.n;
             int y=a.d;
             while (y) { const int r=x%y; x=y; y=r; }

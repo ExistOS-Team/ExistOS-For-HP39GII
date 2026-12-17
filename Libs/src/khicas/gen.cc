@@ -1156,13 +1156,19 @@ namespace giac {
 #ifdef DOUBLEVAL
     _DOUBLE_val = e._DOUBLE_val;
 #else
+#if defined(HP39) && defined(__arm__) && !defined(SMARTPTR64)
+    hp39_copy_words(this,&e);
+#else
     * ((longlong *) this) = *((longlong * ) &e);
 #endif
+#endif
+#if !defined(HP39) || !defined(__arm__) || defined(DOUBLEVAL) || defined(SMARTPTR64)
 #ifndef SMARTPTR64
     __ZINTptr=e.__ZINTptr;
 #endif
     type=e.type;
     subtype=e.subtype;
+#endif
   }
 
   inline ref_complex * new_ref_complex(gen a,gen b){

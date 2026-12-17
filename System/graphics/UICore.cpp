@@ -825,10 +825,42 @@ static void sortDirEntries(void) {
     while (i < fm_count && !fmLess(fm_entries[i], fm_entries[i - 1U])) ++i;
     if (i >= fm_count) return;
     const bool longFirstRun=i>=8U;
+    // Many directories accumulate already sorted batches. Only attempt run
+    // discovery after a substantial prefix; cap space and failed scan work.
+    uint16_t ends[9];
+    unsigned runs=0;
+    if (i>=16U) {
+        ends[runs++]=0;
+        ends[runs++]=i;
+        for (uint32_t j=i+1; j<fm_count; ++j) {
+            if (fmLess(fm_entries[j],fm_entries[j-1U])) {
+                if (runs==8U) { runs=0; break; }
+                ends[runs++]=j;
+            }
+        }
+        if (runs) ends[runs]=fm_count;
+    }
 
     unsigned src = 0;
     for (i = 0; i < fm_count; ++i) fm_entries[i].order[src] = (uint8_t)i;
-    for (uint32_t width = 1; width < fm_count; width *= 2U) {
+    if (runs) {
+        while (runs>1U) {
+            for (unsigned k=0;k<runs;k+=2U) {
+                const uint32_t lo=ends[k], mid=ends[k+1U];
+                const uint32_t end=k+2U<=runs ? ends[k+2U] : mid;
+                uint32_t a=lo,b=mid;
+                for (uint32_t out=lo;out<end;++out) {
+                    const bool right=a==mid ||
+                        (b<end && fmLess(fm_entries[fm_entries[b].order[src]],
+                                         fm_entries[fm_entries[a].order[src]]));
+                    fm_entries[out].order[src ^ 1U]=fm_entries[right ? b++ : a++].order[src];
+                }
+                ends[k/2U+1U]=end;
+            }
+            runs=(runs+1U)/2U;
+            src^=1U;
+        }
+    } else for (uint32_t width = 1; width < fm_count; width *= 2U) {
         for (uint32_t lo = 0; lo < fm_count; lo += 2U * width) {
             uint32_t mid = lo + width, end = mid + width;
             if (mid > fm_count) mid = fm_count;
@@ -2286,7 +2318,15 @@ static void drawPageInfo(void) {
 
     uidisp->draw_text_raw(56, 14, 12, UI_COL_INK, -1, "ExistOS");
     uidisp->draw_text_clipped(104, 17, 146, 8, UI_COL_MUTED, -1, BUILD_STAMP);
+#ifdef HP39_TIMING_CARD
+    extern uint32_t hp39_last_calc_ms;
+    char timing[32] = "Last OK CAS: -- ms";
+    if (hp39_last_calc_ms!=UINT32_MAX)
+        snprintf(timing,sizeof(timing),"Last OK CAS: %lu ms",(unsigned long)hp39_last_calc_ms);
+    uidisp->draw_text_clipped(56, 27, 194, 8, UI_COL_MUTED, -1, timing);
+#else
     uidisp->draw_text_clipped(56, 27, 194, 8, UI_COL_MUTED, -1, _TIMEZ_);
+#endif
     uint32_t rtc = ll_rtc_diag();
     uint32_t pre = rtc == UINT32_MAX ? UINT32_MAX : ll_rtc_pre();
     if (pre == UINT32_MAX)

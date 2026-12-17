@@ -1,5 +1,7 @@
 # HP39gII 真机验收：计算、绘图与系统
 
+> 实机另报 `--:--`、`RTC:BUSY` 和 `PRE:?????`。照片未确定 Loader 哈希。已在旧版故障模型复现，[RTC Loader 候选及专项验收](docs/RTC_RECOVERY.md) 尚待实机检查。
+
 > **当前实机基线：`v3.6 EN Datum`（`hw-test-v36-r8/system-gcc10`）已于 2026-12-17 通过 HP 39gII 真机实测。** [发布核对与回退表](docs/RELEASE36_R8.md)
 
 <a id="r8-device"></a>

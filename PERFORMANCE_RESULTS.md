@@ -1,6 +1,6 @@
 # HP 39gII 性能复核台账
 
-> **R8 是离线 System 候选，R7 仍是实机基线。** [Files 剪贴板、双槽配置与 Wrap、对照和原样回退](docs/RELEASE36_R8.md)。
+> [R8 GCC10 实机记录](DEVICE_VALIDATION.md#r8-device) · [RTC Loader 局部等待模型](docs/RTC_RECOVERY.md)。本次只重叠 RTC 回读及外设初始化，低压面板等待不变，无整机计时和电流实测。
 
 ## 2026-12-17 · R7 与 R6 同工具链对照
 

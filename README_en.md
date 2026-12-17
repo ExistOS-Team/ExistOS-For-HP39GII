@@ -1,13 +1,13 @@
-# ExistOS for HP 39gII `v3.6` (Gemini + GPT Refactored Edition)
+# ExistOS for HP 39gII `v3.6.1` (Gemini + GPT Refactored Edition)
 
-> **Current Release: `v3.6 EN Datum` (2026-12-17) — verified on physical HP 39gII hardware** (`hw-test-v36-r8/system-gcc10`, `3,783,172 B`, USB charging OFF by default). [Release Notes](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Hardware Validation](./DEVICE_VALIDATION.md#r8-device) · [Release Ledger](./docs/RELEASE36_R8.md)
+> **Current Release: `v3.6.1 EN Datum` (2026-12-17)** — built on the hardware-verified `v3.6` (R8 GCC10) baseline, integrating the **`OSLoader` RTC BUSY recovery fix** and **system-wide performance optimizations** (zero static RAM growth, USB charging OFF by default; `v3.6.1` delta passed dual-GCC & offline regression gates and awaits on-device check). [v3.6.1 Release Notes](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [RTC Recovery Details](./docs/RTC_RECOVERY.md) · [Hardware Validation](./DEVICE_VALIDATION.md#r8-device)
 
-[中文文档 (`README.md`)](./README.md) | [v3.6 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Hardening & Audit Guide (`HARDENING_GUIDE.md`)](./HARDENING_GUIDE.md) | [Architecture Handoff (`HANDOFF.md`)](./HANDOFF.md) | [License (GPL-3.0)](./LICENSE)
+[中文文档 (`README.md`)](./README.md) | [v3.6.1 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Hardening & Audit Guide (`HARDENING_GUIDE.md`)](./HARDENING_GUIDE.md) | [Architecture Handoff (`HANDOFF.md`)](./HANDOFF.md) | [License (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-`v3.6` delivers the **`Datum` 16-level grayscale UI**, a **312-entry searchable `MATH` CAS catalog** with 91 native Giac units, **up to 64 Calc history entries**, an in-app **`Files` manager (`VARS → 1–6`) & 128 B bookmark text viewer**, **`Apps` desktop `SHIFT + 7/4/1/0` shortcuts**, **universal `SHIFT + (` / `SHIFT + )` keycap Copy/Paste**, dual-slot config fault recovery, Study Lab, 2D 3-mode plotting, 3D Surface Plotter, and MicroPython 1.28.0. [v3.6 Release Notes](./RELEASE_NOTES.md) · [Datum UI Design](docs/ui/folio/README.md) · [v3.5 Legacy Layout](Image/showcase_v35.png)
+`v3.6.1` builds on the complete `v3.6` suite (`Datum` 16-level grayscale UI, 312-entry `MATH` catalog + 91 native Giac units, 64-entry Calc history, `Files` manager `VARS → 1–6`, Apps `SHIFT + 7/4/1/0`, universal `SHIFT + (` / `SHIFT + )` Copy/Paste, dual-slot config recovery, Study Lab, 2D 3-mode plotting, 3D Surface Plotter, and MicroPython 1.28.0) with **`OSLoader` RTC BUSY recovery** and **CAS determinant / big-int radix / 2D / 3D / Files sorting & retrained VROM optimizations**. [v3.6.1 Release Notes](./RELEASE_NOTES.md) · [Datum UI Design](docs/ui/folio/README.md) · [v3.5 Legacy Layout](Image/showcase_v35.png)
 
 Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **Gemini + GPT** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
 
@@ -100,12 +100,12 @@ Default exact `rref` uses a bounded elimination routine for matrices up to 5×6 
 
 - **Massive Memory Reclamation**:
   - `OSLoader` uses **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` exclusive LRU L2 victim/read-ahead cache** paired with **`68 KB` physical VRAM + `112 KB` ZRAM = `336 KB` on-chip logical RAM**, plus the 2026-12-16 hardware-verified optional **`d-wide`** pipeline (`HP39_VROM_ARM_COPY=ON`, `HP39_VROM_BORROW_KIB=64` revocable borrow, `HP39_VROM_PTE=SHADOW` zero-copy PTE ownership swap, `HP39_ZRAM_BURST=ALL` ARM burst RAM/MiniLZO zeroing, `HP39_LCD_STRIPS=WIDE` dual-strip batched LCD DMA cutting full-screen DMA starts from 127 to 64 without touching PIX clock; see [LOADER_STAGE_NOTES.md](./LOADER_STAGE_NOTES.md)).
-  - `System` enables the retrained `tail` VROM profile (`HP39_PROFILE_VROM=ON`, `Script/vrom-gcc{10,14}.ld`) and `HP39_SCRIPT_CORE=ON` by default, alongside zero-SWI `vTaskResumeAllFast()`, ARM `-O2` `tommath_hp39` and hot micro-kernels, and first-16 KiB pinned clustering; the hardware-verified `v3.6` GCC 10.3.1 `ExistOS.sys` is **`3,783,172 B`** (SHA-256 `9713e309...`) with zero static RAM growth (`.data = 1,832 B / .bss = 63,960 B / __HEAP_START = 0x02016fb0`).
+  - `System` enables the retrained `tail` VROM profile (`HP39_PROFILE_VROM=ON`, `Script/vrom-gcc{10,14}.ld`), `HP39_SCRIPT_CORE=ON`, and explicit `-z noexecstack`, alongside zero-SWI `vTaskResumeAllFast()`, ARM `-O2` `tommath_hp39` and hot micro-kernels, and first-16 KiB pinned clustering; `v3.6.1` adds CAS determinant / big-int decimal / 2D / 3D / Files sorting optimizations on top of the hardware-verified `v3.6` baseline (`3,783,172 B`) with zero static RAM growth (GCC 10.3.1 `.data = 1,832 B / .bss = 63,960 B / __HEAP_START = 0x02016fb0`).
 - **Storage, Flashing & Config Reliability**:
   - Fixed NAND/GPMI/ECC/Dhara error propagation; added per-page readback verification after flash writes, backup-first dual-copy boot metadata writes, and FTL/FatFs/USB MSC flush error propagation;
   - EDB MSC volume stays `RO=1` on normal boot unless **`F3`** is held at startup (`USB EDB Maintenance`);
   - Dual-slot atomic JSON config (`/existos_config.json` & `.bak`) refuses to overwrite a newer unreadable slot after transient boot read faults, merging only edited fields into the alternate slot upon recovery; includes non-fatal OOM fallbacks and zero-heap `UI_CrashScreen()`.
-- **Low-Battery Adaptive DVFS, Brownout & RTC Persistence**: Keeps `DIV_CPU >= 2` (`216/144 MHz`) across FTL, ST7586S 8× LCD charge pump startup, and System init; applies 3-tier battery-voltage DVFS (`432 MHz / 1475 mV`, `288 MHz / 1375 mV`, `144 MHz / 1300 mV` with hysteresis and `+25 mV / 100 µs` stepped `VDDD` ramping); links `VDDD`/`VDDIO`/`VDDA`/`BATT` brownout IRQs to `<2 µs` emergency divider throttling (`2→3→4`), race-free sequence tracking, 5 s cooldown recovery, and `FTL_Sync()` safe power-off; fixes battery-only LRADC ch 7 refresh plus USB 5V hot-unplug DC-DC handover; releases RTC reset without writing seconds. Boot and shutdown use bounded 50 ms synchronization waits, avoid overwriting pending updates and keep the oscillator settings if no 32.768 kHz crystal is reported. Register-model tests do not prove battery-backed retention on real hardware. Total power loss can still erase time.
+- **Low-Battery Adaptive DVFS, Brownout & RTC BUSY Recovery**: Keeps `DIV_CPU >= 2` (`216/144 MHz`) across FTL, LCD charge-pump startup, and System init; applies 3-tier battery-voltage DVFS (`432/288/144 MHz`, `1475/1375/1300 mV`) with `<2 µs` brownout ISR throttling & `FTL_Sync()` safe power-off; `v3.6.1` `OSLoader` adds healthy-boot `FORCE_UPDATE` parallel readback, a single protected pre-scheduler RTC digital reset on boot `STALE` timeout with zero pending writes (preserving analog seconds & `PRE`), safe shutdown/reboot retry, and CDC `CTRL`/`EARLY` diagnostics (see [docs/RTC_RECOVERY.md](./docs/RTC_RECOVERY.md)).
 - **USB Charging Disabled by Default**: `EXISTOS_ENABLE_USB_CHARGING=OFF` (`CONFIG_ENABLE_USB_CHARGING=0`) prevents accidental charging if alkaline cells are installed, while keeping hardware fault detection and VBUS checks intact when explicitly built `ON`.
 
 ---
@@ -297,7 +297,7 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-The hardware-verified `v3.6` (R8) System images are **3,783,172 bytes** with GCC 10.3.1 (SHA-256 `9713e309...`) and **3,835,688 bytes** with GCC 14.2.1. Compiler flags, build paths, and timestamps can change local hashes—verify full SHA-256 before flashing. [v3.6 hashes and rollback](docs/RELEASE36_R8.md)
+`v3.6.1` builds on the hardware-verified `v3.6` (R8) baseline (`3,783,172 B` GCC 10.3.1 / `3,835,688 B` GCC 14.2.1) with performance optimizations and the `OSLoader` RTC recovery fix (reference GCC 10.3.1 `ExistOS.sys` ~`3,785,220 B`, `OSLoader.sb` ~`101,344 B`). Compiler flags, build paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v3.6.1 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh

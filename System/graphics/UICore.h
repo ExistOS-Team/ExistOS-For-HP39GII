@@ -746,7 +746,7 @@ public:
             }
             bool ready() const { return row!=nullptr; }
 #ifdef __arm__
-            __attribute__((target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
+            __attribute__((always_inline,target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
 #endif
             void span(int lo,int hi) {
                 uint8_t *a=row+(lo>>1), *z=row+(hi>>1);

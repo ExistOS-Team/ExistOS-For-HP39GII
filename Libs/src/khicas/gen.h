@@ -765,6 +765,22 @@ namespace giac {
     }
     
 #else // SMARTPTR64
+#if defined(HP39) && defined(__arm__) && !defined(DOUBLEVAL)
+    // Packed gen stores a complete tag and payload in two words, but is NOT
+    // 8-byte aligned. In particular a reference-count header can precede it.
+    // Use GNU may_alias words; volatile specifies *separate* word transfers
+    // even in A32. Snapshot both before writing to support self-assignment.
+    static inline __attribute__((always_inline)) void hp39_copy_words(gen *dst,const gen *src) {
+      static_assert(sizeof(gen)==8 && alignof(gen)>=4 && sizeof(unsigned)==4,"HP39 word ABI");
+      typedef unsigned Word __attribute__((__may_alias__));
+      const volatile Word *s=reinterpret_cast<const volatile Word *>(src);
+      volatile Word *d=reinterpret_cast<volatile Word *>(dst);
+      const Word h=s[0],v=s[1]; d[0]=h; d[1]=v;
+    }
+#endif
+#if defined(HP39) && defined(__arm__) && !defined(DOUBLEVAL)
+    __attribute__((target("arm"),optimize("O2")))
+#endif
     gen & operator = (const gen & a){
       register unsigned t=(type << _DECALAGE) | a.type;
       if (!t){
@@ -787,10 +803,18 @@ namespace giac {
       _DOUBLE_val = a._DOUBLE_val;
       subtype=a.subtype;
 #else
+#if defined(HP39) && defined(__arm__)
+      hp39_copy_words(this,&a);
+#else
       * ((ulonglong *) this) = *((ulonglong * ) &a);
 #endif
+#endif
+#if defined(HP39) && defined(__arm__) && !defined(DOUBLEVAL)
+      // hp39_copy_words already installed the tag and object payload.
+#else
       __ZINTptr=a.__ZINTptr;
       type=a.type;
+#endif
       // Now we delete the target 
       if ( type_save>_DOUBLE_ && type_save!=_FLOAT_
 	   && type_save!=_FUNC 

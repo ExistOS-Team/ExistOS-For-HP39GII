@@ -272,7 +272,15 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
 endif()
 add_subdirectory(third_party/micropython)
 add_executable(sys.elf ${SYS_SRCS} $<TARGET_OBJECTS:calc_engine>)
+if(_hp39_profile_known)
+    # Stamp intended metadata explicitly for these measured GNU ARM linkers.
+    target_link_options(sys.elf PRIVATE "LINKER:-z,noexecstack")
+endif()
 
+option(HP39_TIMING_CARD "Expose last successful Calc worker milliseconds in Apps Info (diagnostic build only)" OFF)
+if(HP39_TIMING_CARD)
+    target_compile_definitions(sys.elf PRIVATE HP39_TIMING_CARD=1)
+endif()
 option(HP39_TEXT6 "Stream packed 6px text rows in A32 on measured ARM926 builds" OFF)
 if(HP39_TEXT6)
     if(NOT _hp39_profile_known)

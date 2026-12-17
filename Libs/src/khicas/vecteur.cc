@@ -12171,10 +12171,13 @@ namespace giac {
     static __attribute__((noinline,noclone)) bool determinant(
         const matrice &m,gen &out,GIAC_CONTEXT) {
       Reader src={m};
-      Certificate proof;
       Entry e;
-      if (!src.accept(contextptr) || !proof.build(m.size(),src) ||
-          !proof.determinant(e) || src.stop()) return false;
+      if (!src.accept(contextptr)) return false;
+      if (!row_determinant(m.size(),src,e)) {
+        Certificate proof;
+        if (src.stop() || !proof.build(m.size(),src) || !proof.determinant(e)) return false;
+      }
+      if (src.stop()) return false;
       out=value(e);
       return true;
     }

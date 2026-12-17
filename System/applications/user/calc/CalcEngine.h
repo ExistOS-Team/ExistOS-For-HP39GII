@@ -320,7 +320,7 @@ public:
         }
     }
     bool evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
-                      CalcPlotData *out, int slot = 0, float *sort_scratch = NULL) const;
+                      CalcPlotData *out, int slot = 0, uint32_t *sort_scratch = NULL) const;
     bool evalPlotPointFast(double x, bool deg_mode, double *y_out, int slot = 0) const;
     bool evalImplicitPointFast(double x, double y, bool deg_mode,
                                double *f_out, int slot = 0) const;

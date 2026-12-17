@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 include(ExternalProject)
 
 set(CMAKE_TOOLCHAIN_FILE toolchain.cmake)
-project(ExistOS-for-HP39gii VERSION 3.6 LANGUAGES C CXX ASM)
+project(ExistOS-for-HP39gii VERSION 3.6.1 LANGUAGES C CXX ASM)
 
 option(EXISTOS_ENABLE_USB_CHARGING "Enable experimental USB NiMH battery charging (do NOT enable with alkaline cells)" OFF)
 if(EXISTOS_ENABLE_USB_CHARGING)

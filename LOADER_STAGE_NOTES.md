@@ -1,5 +1,7 @@
 # HP 39gII · 可选 Loader 加速与复验
 
+> [RTC BUSY 修复候选](docs/RTC_RECOVERY.md) 仅限 Loader，首次引入受保护的启动期 RTC 数字侧复位。仅离线验证，未替换机内版本。
+
 ## 2026-12-17 · R7 保留机内 Loader
 
 > **v3.6 R7 EN Datum 已通过 HP 39gII 实机验证。** 仅更新 System，保留机内配套 Loader。[实机记录](DEVICE_VALIDATION.md#r7-device) · [快捷键、镜像和回退](docs/RELEASE36_R7.md) · [已知问题与复现](docs/REVIEW36_R7.md)

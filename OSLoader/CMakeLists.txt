@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(ExistOS-OSLoader VERSION 3.6)
+project(ExistOS-OSLoader VERSION 3.6.1)
 
 
 set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/Script/ldr_ld.script")
