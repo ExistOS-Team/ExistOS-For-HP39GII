@@ -235,8 +235,7 @@ inline void draw(UI_Display *d,const CalcStats &s,StatsPage page,unsigned point,
     const bool second=page==STAT_Y || page==STAT_BOX_Y;
     t.valid=false;
     t.peak=255;
-    d->draw_round_rect(6,15,244,96,UI_COL_INK,UI_COL_WHITE);
-    d->draw_rect(7,16,242,13,-1,UI_COL_INK);
+    UI_Chrome::sheet(d,6,15,244,96);
     char title[48];
     const char *heading=page==STAT_RESIDUAL ? "Resid e=Y-fit" :
                         page==STAT_GRAPH ? "Plot < >" : "Y = aX + b (dec)";
@@ -252,7 +251,7 @@ inline void draw(UI_Display *d,const CalcStats &s,StatsPage page,unsigned point,
     else
         snprintf(title,sizeof(title),"%s   %c:L%d   n=%d",box ? "Box (dec)" : "Stats (dec)",
                  second ? 'Y' : 'X',second ? s.ySlot : slot,s.n);
-    d->draw_text_raw(14,19,8,UI_COL_WHITE,-1,title);
+    d->draw_text_raw(14,19,8,UI_COL_TEXT,-1,title);
     if (page==STAT_RESIDUAL) { residual(d,s,point,t,cache); return; }
     if (box) { distribution(d,s,second); return; }
     if (page==STAT_GRAPH) {

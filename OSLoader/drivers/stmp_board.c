@@ -5,6 +5,7 @@
 
 #include "FTL_up.h"
 #include "board_up.h"
+#include "keyboard_up.h"
 #include "regsapbh.h"
 #include "regsapbx.h"
 #include "regsgpmi.h"
@@ -30,20 +31,26 @@ static uint32_t __attribute__((target("arm"), noinline)) board_read_cpsr(void)
     return cpsr;
 }
 
-static void __attribute__((target("arm"), noinline)) board_disable_irqs(void)
+static uint32_t __attribute__((target("arm"), noinline)) board_disable_irqs(void)
 {
-    uint32_t cpsr;
+    uint32_t cpsr, masked;
     __asm volatile(
         "mrs %0, cpsr\n\t"
-        "orr %0, %0, #0xC0\n\t"
-        "msr cpsr_c, %0\n\t"
-        : "=&r"(cpsr)
+        "orr %1, %0, #0xC0\n\t"
+        "msr cpsr_c, %1\n\t"
+        : "=&r"(cpsr), "=&r"(masked)
         :
         : "memory"
     );
+    return cpsr;
 }
 
-static void board_safe_ftl_sync(void)
+static void __attribute__((target("arm"), noinline)) board_restore_irqs(uint32_t saved)
+{
+    __asm volatile("msr cpsr_c, %0" :: "r"(saved) : "memory");
+}
+
+void board_safe_ftl_sync(void)
 {
     uint32_t cpsr = board_read_cpsr();
     uint32_t mode = cpsr & 0x1FU;
@@ -81,12 +88,12 @@ uint32_t portBoardGetTime_us(void)
 
 uint32_t portBoardGetTime_ms(void)
 {
-    return HW_RTC_MILLISECONDS_RD();
+    return rtc_get_milliseconds();
 }
 
 uint32_t portBoardGetTime_s(void)
 {
-    return HW_RTC_SECONDS_RD();
+    return rtc_get_seconds();
 }
 
 uint32_t portBoardGetTick(void)
@@ -109,8 +116,8 @@ void portDelayus(uint32_t us)
 
 void portDelayms(uint32_t ms)
 {
-    uint32_t start = HW_RTC_MILLISECONDS_RD();
-    while ((uint32_t)(HW_RTC_MILLISECONDS_RD() - start) < ms) {
+    uint32_t start = portBoardGetTime_ms();
+    while ((uint32_t)(portBoardGetTime_ms() - start) < ms) {
         ;
     }
 }
@@ -276,7 +283,7 @@ static void LCDIF_Init(void)
     BF_CLR(LCDIF_CTRL, CLKGATE);
 }
 
-static void RTC_Init(void)
+void portBoardRTCInit(void)
 {
     uint32_t timeout = BOARD_SFTRST_TIMEOUT_ITERS;
 
@@ -294,7 +301,7 @@ static void RTC_Init(void)
     }
 }
 
-void portBoardReset(void)
+static int board_reset(bool user)
 {
     /* Always power down the battery charger before resetting the SoC */
     HW_POWER_CHARGE_SET(BM_POWER_CHARGE_PWD_BATTCHRG);
@@ -304,13 +311,32 @@ void portBoardReset(void)
     board_safe_ftl_sync();
 
     /* Ensure pending RTC seconds/persistent shadow writes commit before chip reset */
-    rtc_sync_before_poweroff();
-
-    board_disable_irqs();
+    if (!rtc_sync_before_poweroff() && user) return -2;
+    uint32_t saved = board_disable_irqs();
+    /* Re-check RTC and ON with IRQs masked, immediately before CHIP_RESET. */
+    if (user && !rtc_cut_ready()) {
+        board_restore_irqs(saved);
+        return -2;
+    }
+    if (user && portOnKeyPressed()) {
+        /* This path can only be called from a schedulable user command. */
+        board_restore_irqs(saved);
+        return -1;
+    }
     HW_CLKCTRL_RESET_WR(BM_CLKCTRL_RESET_CHIP);
     for (;;) {
         __asm volatile("nop");
     }
+}
+
+void portBoardReset(void)
+{
+    (void)board_reset(false);
+}
+
+int portBoardResetUser(void)
+{
+    return board_reset(true);
 }
 
 uint32_t portGetBatterVoltage_mv(void)
@@ -356,5 +382,4 @@ void portBoardInit(void)
     GPMI_Init();
     HardECC8_Init();
     LCDIF_Init();
-    RTC_Init();
 }

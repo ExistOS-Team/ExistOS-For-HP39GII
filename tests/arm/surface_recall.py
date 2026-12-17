@@ -35,14 +35,15 @@ def exercise(path):
     v.transfers = lcd = LCD(v)
     snapshots = [first]
 
-    def check(keys, rows=0, *, sample=False, max_pixels=0):
+    def check(keys, rows=0, *, sample=False, shift_damage=0):
         lcd.clear()
         r, c = v.rows, v.calls
         frame = v.tick(keys + (IDLES if sample else ''))
         assert v.rows-r == rows, (keys, v.rows-r, rows)
         assert frame == lcd.pixels, ('LCD', keys)
-        if max_pixels:
-            assert 0 < lcd.area() <= max_pixels, (keys, lcd.area())
+        if shift_damage:
+            # Badge, rule, optional F2 Recall and F5 action, not the mesh.
+            assert lcd.area() == shift_damage, (keys, lcd.area(), lcd)
         assert frame == v.force() == lcd.pixels, ('forced repaint', keys)
         assert v.rows-r == rows
         if not rows:
@@ -73,8 +74,8 @@ def exercise(path):
     assert demo == first
     # The Shift affordance changes only the status and key labels. A draft,
     # a bad sample, a cancelled resample, and slices must not erase the slot.
-    shifted = check('SH', max_pixels=1200)
-    assert shifted != demo and check('SH', max_pixels=1200) == demo
+    shifted = check('SH', shift_damage=16*10+256+36*12+32*12)
+    assert shifted != demo and check('SH', shift_damage=16*10+256+36*12+32*12) == demo
     check('MATH')
     assert check('ON') == demo
     assert check('F1 ENTER') == demo
@@ -97,8 +98,8 @@ def exercise(path):
     for _ in range(5):
         check('F2', 25, sample=True)
     last = snapshots[-1]
-    check('SH', max_pixels=850)
-    assert check('SH', max_pixels=850) == last
+    check('SH', shift_damage=16*10+256+32*12)
+    assert check('SH', shift_damage=16*10+256+32*12) == last
     assert check('F2', 25, sample=True) == ranged
 
     # Replace the old user surface explicitly, then visit several demos.

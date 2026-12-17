@@ -65,7 +65,7 @@ public:
                   char *scratch, unsigned room) const {
         if (!count || count > Capacity || focus < -1 || focus >= int(count) ||
             !text || !scratch || !length || length > room || length > 255 ||
-            length >= sizeof(items[0].expr)) return -1;
+            length >= CALC_EXPR_MAX) return -1;
         unsigned char *skip = reinterpret_cast<unsigned char *>(scratch);
         skip[0] = 0;
         unsigned n = 0;
@@ -77,9 +77,9 @@ public:
         unsigned index = focus < 0 ? count : unsigned(focus);
         for (unsigned left = count; left; --left) {
             if (!index) index = count;
-            const auto &input = (*this)[--index].expr;
+            const char *input = (*this)[--index].expr;
             n = 0;
-            for (unsigned i = 0; i < sizeof(input) && input[i]; ++i) {
+            for (unsigned i = 0; i < CALC_EXPR_MAX && input[i]; ++i) {
                 while (n && text[n] != input[i]) n = skip[n - 1];
                 if (text[n] == input[i] && ++n == length) return int(index);
             }
@@ -92,6 +92,97 @@ public:
         uint8_t slot = order[i];
         if (i + 1 < count) memmove(order + i, order + i + 1, count - i - 1);
         order[count - 1] = slot;
+    }
+};
+
+// A logical ring of Bytes text bytes. A short mirror area lets a single
+// record cross the ring end while its three strings remain contiguous.
+// Within a live interval of <=Bytes there are no aliased positions. Middle
+// deletion shifts only later live text (in order) and repairs the pointers.
+struct CalcPackedText {
+    const char *expr, *result, *alt;
+    uint16_t start, bytes;
+    using View=CalcHistoryText::View;
+    const char *alternate() const { return alt; }
+    const char *shown(View v) const { return v==View::Other ? alt : result; }
+    bool toggle(View &v) const {
+        if (v==View::Archived || !*alt) return false;
+        v=v==View::Original ? View::Other : View::Original;
+        return true;
+    }
+};
+template<class Entry, unsigned Capacity, unsigned Bytes>
+class CalcPackedHistory {
+    static constexpr unsigned Max=CALC_EXPR_MAX+CALC_OUT_MAX;
+    static_assert(Bytes>=Max && Bytes<65536, "bounded text ring");
+    CalcHistory<Entry,Capacity> cards;
+    char text[Bytes+Max-1];
+    uint16_t next=0, used=0;
+
+    static uint16_t advance(unsigned pos,unsigned size) {
+        const unsigned end=pos+size;
+        return uint16_t(end>=Bytes ? end-Bytes : end);
+    }
+
+public:
+    Entry &operator[](unsigned i) { return cards[i]; }
+    const Entry &operator[](unsigned i) const { return cards[i]; }
+    void clear() { next=used=0; }
+    unsigned occupied() const { return used; }
+
+    int findInput(unsigned count,int focus,const char *q,unsigned n,char *scratch,unsigned room) const {
+        return cards.findInput(count,focus,q,n,scratch,room);
+    }
+
+    // Keep the original limits on an expression and both scalar results.
+    // The caller still owns the status for an oversized main result.
+    struct Fields {
+        size_t expr, result, alt; // includes NUL; alt=0 if omitted
+        size_t size() const { return expr+result+alt; }
+    };
+    static Fields fields(const char *expr,const char *result,const char *alt) {
+        size_t n=strlen(expr)+1, m=strlen(result)+1;
+        if (n>CALC_EXPR_MAX) n=CALC_EXPR_MAX;
+        const size_t a=alt && m<=CALC_CONVERSION_MAX ? strlen(alt)+1 : 0;
+        return {n,m,a>1 && a<=CALC_CONVERSION_MAX ? a : 0};
+    }
+    bool fits(unsigned count,Fields f) const { return count<Capacity && f.size()<=Bytes-used; }
+
+    Entry &append(unsigned count,const char *expr,const char *result,const char *alt,Fields f) {
+        auto &e=cards[count];
+        char *p=text+next;
+        e.start=next; e.bytes=uint16_t(f.size());
+        e.expr=p;
+        memcpy(p,expr,f.expr-1); p[f.expr-1]=0; p+=f.expr;
+        e.result=p;
+        memcpy(p,result,f.result); p+=f.result;
+        e.alt=f.alt ? p : "";
+        if (f.alt) memcpy(p,alt,f.alt);
+        next=advance(next,e.bytes);
+        used+=e.bytes;
+        return e;
+    }
+
+    void erase(unsigned i,unsigned count) {
+        if(i>=count || count>Capacity)return;
+        const auto &removed=cards[i];
+        unsigned dest=removed.start;
+        used-=removed.bytes;
+        if (i) {
+            for(unsigned j=i+1;j<count;++j){
+                auto &e=cards[j];
+                char *p=text+dest;
+                const auto r=e.result-e.expr;
+                const auto a=*e.alt ? e.alt-e.expr : 0;
+                memmove(p,e.expr,e.bytes);
+                e.start=dest; e.expr=p; e.result=p+r;
+                if(a)e.alt=p+a;
+                dest=advance(dest,e.bytes);
+            }
+            next=dest;
+        }
+        if(count==1)clear();
+        cards.erase(i,count);
     }
 };
 

@@ -38,7 +38,7 @@ def check(elf, baseline):
 
     def bar(c):
         # Observe every dynamic label before clipping. Include blank slots.
-        a=c.sym['_ZN10UI_SoftBar5paintEP10UI_DisplayPKPKcibb'] & ~1
+        a=(c.sym.get('_ZN10UI_SoftBar5paintEP10UI_DisplayPKPKcibbi') or c.sym['_ZN10UI_SoftBar5paintEP10UI_DisplayPKPKcibb']) & ~1
         def observe(u,addr,size,data):
             p=u.reg_read(UC_ARM_REG_R1)
             for i in range(6):
@@ -119,7 +119,7 @@ def check(elf, baseline):
         assert not h and ticks[1].frame==ticks[-1].frame
         return [x.pixels for x in ticks[2:]]
     pixels=moves(elf)
-    assert max(pixels)==min(pixels)==7540
+    assert max(pixels)==min(pixels)==2*76*24+256*13
     print('24 Lab moves, LCD pixels:',sum(moves(baseline)) if baseline else '-',sum(pixels))
 
     pages=listing(31,'reverse')
@@ -182,7 +182,7 @@ def check(elf, baseline):
         w.finish()
         return lib_area,src_area
     now=python_shift(elf)
-    assert now==(96+256*15,96)
+    assert now==(160+256*15,160)
     print('PASS Python Shift library/source LCD pixels:',python_shift(baseline,True) if baseline else '-',now)
 
     v=Surface(elf)

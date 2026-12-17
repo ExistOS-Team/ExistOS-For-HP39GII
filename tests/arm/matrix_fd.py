@@ -91,7 +91,7 @@ def engine(path):
     assert calc(c, '7*ans[0,0]') == (0, '1', '')
 
 
-def keys(path):
+def keys(path, *, expanded=False):
     for natural in (False, True):
         t, h = replay(path, MAT+'F3 F3 UP F4 F3 F3', natural)
         assert h == snapshot(1, EM)
@@ -134,10 +134,12 @@ def keys(path):
             expected.append((x.replace(b'1/3', b'0.33333333'), 0))
         assert r == expected and not m, (n, r)
     # Force eviction, delete the latest, alternate short scalar/matrix cards.
-    v = FatFs({H: snapshot(1, E3*20)})
+    history,backup,n=('/history5.txt','/history5.bak',64) if expanded else (H,'/calc_history.bak',20)
+    initial=snapshot(1,E3*n)
+    v = FatFs({history:initial})
     r, m, _ = session(path, MAT+'F3 '+THIRD+'F3 '+MAT+'F3', v)
     assert r == [(X, 0), (b'1/3', 0), (X, 0)] and not m
-    assert v.files['/calc_history.bak'] == snapshot(2, E3*17 + EM + E3 + EM)
+    assert v.files[history]==initial and v.files[backup]==snapshot(2,E3*(n-3)+EM+E3+EM)
     for k, h in [(THIRD+MAT+'F3 UP F5 F3 F2 ENTER . .', E3+E3),
                  (MAT+'F3 '+THIRD+'F3 UP UP F3 F2 ENTER . .', EM+E3+EM)]:
         t, actual = replay(path, k, True)
@@ -178,11 +180,12 @@ def compare(path, old=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline')
+    parser.add_argument('--expanded',action='store_true')
     parser.add_argument('elf')
     a = parser.parse_args()
     with redirect_stdout(io.StringIO()) as log:
         engine(a.elf)
-        keys(a.elf)
+        keys(a.elf,expanded=a.expanded)
         current, cost = compare(a.elf)
         frame_count = len(frames)
         stacks = re.findall(r'stack bytes touched UI/worker (\d+) (\d+)', log.getvalue())

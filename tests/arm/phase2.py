@@ -137,7 +137,8 @@ def check(elf):
     route('t-constant','7 SH LP ON '+STATS+'SH F5'+BACK,'7',b'L1\t[2,2]\n')
 
     route('last-units','1 SLASH 2 ENTER . . SH F5 1 F2 SH F4 F5 ENTER . .','32.9')
-    route('constant-units','SH F5 2 DOWN SH F5 F6 1 SH F3 F5 ENTER . .','32.17404855643')
+    route('constant-units','SH F5 2 DOWN SH F4 F6 1 SH F3 F5 ENTER . .','32.17404855643')
+    route('constant-unit-copy','SH F5 2 DOWN SH F5 APPS SH RP ENTER . .','(9.80665_(m/s^2))')
     route('last-probability','1 SLASH 2 ENTER . . SH F5 8 SH F4 F5 F5 ENTER . .','0.6914624613')
     route('chance-complex','SH F5 8 0 F5 F4 F6 F6 9 SH RP F5 F5 ENTER . .','(0.5+4*i)')
     route('last-linear','2 ENTER . . SH F5 7 F1 SH F4 F5 F5 ENTER . .','1.3333333333333')
@@ -151,7 +152,7 @@ def check(elf):
     for seq in [
         SQUARE+'SH F4'+GRID+'F5 . F6 SH F5 VIEWS 6 . RIGHT SH RP F5 . LEFT NUM . 2 . SH F4 F6 F6'+PASTE,
         'SH 7 . ENTER 1 ENTER 2 ENTER 3 F5 . NUM . SH F5 1 ENTER F2 F2 F4 F6 F6 F6',
-        'SH F5 2 DOWN SH F5 F6 1 SH F3 F5 ENTER . .',
+        'SH F5 2 DOWN SH F4 F6 1 SH F3 F5 ENTER . .',
         'NUM . . SH SH NUM SH SH F6 APPS']:
         shots,_ = replay(elf,seq)
         panel += len(shots)

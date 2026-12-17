@@ -60,7 +60,57 @@ static void findInputCases() {
     assert(history.findInput(20,-1,"a",1,nullptr,1)==-1);
 }
 
+static void packedCases() {
+    struct Entry : CalcPackedText { unsigned id; };
+    constexpr unsigned count=64, bytes=20*(CALC_EXPR_MAX+CALC_OUT_MAX);
+    CalcPackedHistory<Entry,count,bytes> history;
+    struct Record {std::string a,b,c; unsigned id;};
+    std::deque<Record> model;
+    unsigned used=0, n=0, wrapped=0;
+    auto size=[](const Record &e){return unsigned(e.a.size()+e.b.size()+2+(e.c.empty()?0:e.c.size()+1));};
+    auto erase=[&](unsigned at) {
+        history.erase(at,model.size());used-=size(model[at]);model.erase(model.begin()+at);
+    };
+    auto append=[&](std::string a,std::string b,std::string c) {
+        const auto f=history.fields(a.c_str(),b.c_str(),c.c_str());
+        Record row{a,b,f.alt?c:"",++n};
+        assert(size(row)==f.size());
+        while(model.size()==count || used+size(row)>bytes) erase(0);
+        assert(history.fits(model.size(),f));
+        auto &e=history.append(model.size(),a.c_str(),b.c_str(),c.c_str(),f);
+        e.id=n;
+        if (e.start+e.bytes>bytes)++wrapped;
+        used+=size(row);model.push_back(row);
+    };
+    auto verify=[&]() {
+        assert(history.occupied()==used);
+        for(unsigned i=0;i<model.size();++i) {
+            const auto &e=history[i]; const auto &m=model[i];
+            assert(e.expr==m.a && e.result==m.b && e.alternate()==m.c && e.id==m.id);
+        }
+    };
+    for(unsigned i=0;i<280;++i) {
+        append(std::string(191,'0'+i%10),std::string(255,'0'+(i+1)%10),"");
+        assert(model.size()==(i<20 ? i+1 : 20));
+        verify();
+    }
+    std::mt19937 gen(612934);
+    for(unsigned i=0;i<32000;++i) {
+        if(i%307==0){model.clear();history.clear();used=0;}
+        else if(!model.empty() && gen()%4==0) erase(gen()%model.size());
+        else {
+            unsigned a=1+gen()%191,b=1+gen()%255,c=gen()%67;
+            if(i%12<6){a=2+gen()%53;b=1+gen()%29;}
+            append(std::string(a,char(33+gen()%91)),std::string(b,char(33+gen()%91)),
+                   std::string(c,char(35+gen()%89)));
+        }
+        verify();
+    }
+    assert(wrapped>20);
+}
+
 int main() {
+    packedCases();
     findInputCases();
     CalcHistoryText value;
     auto v=CalcHistoryText::View::Original;

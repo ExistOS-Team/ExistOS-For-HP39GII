@@ -124,23 +124,26 @@ def pickers(path):
         bars, frames = [], []
         def observe(c, key, fb):
             if key is not None:
-                frames.append(bytes(c.u.mem_read(fb,128*127)))
+                # Record the bar belonging to this frame. The desktop
+                # may paint Apps again during the final HOME teardown.
+                frames.append((bytes(c.u.mem_read(fb,128*127)),len(bars)))
                 return
             def bar(u, pc, size, tag):
                 p = u.reg_read(R1)
                 labels = [bytes(u.mem_read(c.read32(p+4*i),7)).split(b'\0')[0] for i in range(6)]
                 bars.append((labels,u.reg_read(R2)))
-            addr = c.sym['_ZN10UI_SoftBar5paintEP10UI_DisplayPKPKcibb'] & ~1
+            addr = (c.sym.get('_ZN10UI_SoftBar5paintEP10UI_DisplayPKPKcibbi') or c.sym['_ZN10UI_SoftBar5paintEP10UI_DisplayPKPKcibb']) & ~1
             c.u.hook_add(UC_HOOK_CODE,bar,begin=addr,end=addr)
         disk = FatFs({PRIMARY:snapshot(1,b'q\t19\n')})
         run(path,disk,seq+' HOME',observe=observe,desk=desk)
         assert not disk.writes and not disk.handles
-        return frames[-1], bars
+        raw,n=frames[-1]
+        return raw, bars[:n]
     catalog, bars = visit('MATH')
-    assert bars[-1][0][-2:] == [b'Insert',b'Back'] and bars[-1][1] == 4, bars[-1]
+    assert bars[-1][0][-2:] == [b'Insert',b'Back'] and bars[-1][1] == 0xffffffff, bars[-1]
     assert visit('MATH DOWN F5')[0] == visit('MATH DOWN ENTER')[0] != catalog
     v, bars = visit('VARS . .')
-    assert bars[-1][0][0] == b'Ins' and bars[-1][0][4] == b'Insert' and bars[-1][1] == 4
+    assert bars[-1][0][0] == b'Ins' and bars[-1][0][4] == b'Insert' and bars[-1][1] == 0xffffffff
     assert visit('VARS . . F1')[0] == visit('VARS . . F5')[0] == visit('VARS . . ENTER')[0] != v
     assert visit('1 PLUS MATH ON')[0] == visit('1 PLUS MATH F6')[0] == visit('1 PLUS MATH APPS')[0]
     # KEY_0 must reach the same Keys page as the Lab shortcut.
@@ -157,6 +160,17 @@ def pickers(path):
     d.u.ctl_flush_tb()
     d.tick('ALPHA SH')
     assert d.num('alpha') and d.num('shift')
+    if 'RunCalcSlots' in d.sym:
+        # R7 deliberately assigns printed Notes (Shift+0) to Files. It
+        # must never call Lab Keys, and both modifiers must still clear.
+        d.verify('0')
+        assert not seen and d.num('curPage')==1 and d.text('fm_path_buf')==b'/'
+        assert not d.num('alpha') and not d.num('shift')
+        d.verify('HOME')
+        d.tick('ALPHA')
+        assert d.num('alpha') and not d.num('shift')
+    # Keep the original exact Lab Keys/launcher and modifier regression on
+    # unshifted 0 in R7, or on the original legacy input when replaying R6.
     d.verify('0')
     assert seen == [(KEYS['0'],0,0)] and not d.num('alpha') and not d.num('shift')
     print('PASS Catalog F5, VARS F1/F5, ENTER, modal ON/F6/APPS and desktop 0')

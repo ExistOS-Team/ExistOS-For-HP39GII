@@ -192,7 +192,7 @@ CalcLoadStatus loadSnapshot(FIL *file, const CalcStoragePaths &paths, size_t max
                             char **data, size_t *size, const CalcStorageReader *reader = nullptr) {
     using Result = CalcLoadStatus;
     FIL other{};
-    Snapshots slots{inspect(file, paths.primary, max_payload, true),
+    Snapshots slots{inspect(file, paths.primary, max_payload, paths.allowLegacy()),
                     inspect(&other, paths.alternate, max_payload, false)};
     const bool missing = slots.primary.state == SlotState::Missing &&
                          slots.alternate.state == SlotState::Missing;
@@ -206,6 +206,7 @@ CalcLoadStatus loadSnapshot(FIL *file, const CalcStoragePaths &paths, size_t max
     }
     if (selected.state != SlotState::Complete && selected.state != SlotState::Legacy) {
         if (!selected.close() || slots.ioError()) return Result::Failed;
+        if (!paths.allowLegacy()) return missing ? Result::Missing : Result::Failed;
         selected = inspect(file, paths.legacy_temp, max_payload, true);
         if (selected.state != SlotState::Legacy) {
             if (!selected.close()) return Result::Failed;
@@ -260,7 +261,7 @@ bool calcStorageSave(FIL *file, const CalcStoragePaths &paths, const char *data,
                      size_t size, size_t max_payload, char *scratch, UINT capacity) {
     if (size > max_payload || (size && !data)) return false;
     FIL other{};
-    Snapshots slots{inspect(file, paths.primary, max_payload, true),
+    Snapshots slots{inspect(file, paths.primary, max_payload, paths.allowLegacy()),
                     inspect(&other, paths.alternate, max_payload, false)};
     const CalcStorageReader verifier{scratch, capacity, nullptr, nullptr};
     const Slot &selected = slots.latest(data, size, nullptr, scratch && capacity ? &verifier : nullptr);

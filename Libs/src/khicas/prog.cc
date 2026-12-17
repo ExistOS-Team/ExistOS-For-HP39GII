@@ -12137,11 +12137,13 @@ namespace giac {
   const mksa_unit __St_unit={0.0001,2,0,-1,0,0,0,0,0};
   const mksa_unit __Wh_unit={3600,2,1,-2,0,0,0,0,0};
   const mksa_unit __a_unit={100,2,0,0,0,0,0,0,0};
-  const mksa_unit __acre_unit={4046.87260987,2,0,0,0,0,0,0,0};
+  // Keep shared units consistent with Study Desk Measures.h: the
+  // international acre is 43560 ft^2, lbf = lb * standard gravity.
+  const mksa_unit __acre_unit={4046.8564224,2,0,0,0,0,0,0,0};
   const mksa_unit __arcmin_unit={2.90888208666e-4,0,0,0,0,0,0,0,0};
   const mksa_unit __arcs_unit={4.8481368111e-6,0,0,0,0,0,0,0,0};
   const mksa_unit __atm_unit={101325.0,-1,1,-2,0,0,0,0,0};
-  const mksa_unit __au_unit={1.495979e11,1,0,0,0,0,0,0,0};
+  const mksa_unit __au_unit={149597870700.0,1,0,0,0,0,0,0,0};
   const mksa_unit __b_unit={1e-28,2,0,0,0,0,0,0,0};
   const mksa_unit __bar_unit={1e5,-1,1,-2,0,0,0,0,0};
   const mksa_unit __bbl_unit={.158987294928,3,0,0,0,0,0,0,0};
@@ -12158,7 +12160,7 @@ namespace giac {
   const mksa_unit __deg_unit={1.74532925199e-2,0,0,0,0,0,0,0,0};
   // const mksa_unit __degreeF_unit={5./9,0,0,0,0,1,0,0,0};
   const mksa_unit __dyn_unit={1e-5,1,1,-2,0,0,0,0,0};
-  const mksa_unit __eV_unit={1.60217733e-19,2,1,-2,0,0,0,0,0};
+  const mksa_unit __eV_unit={1.602176634e-19,2,1,-2,0,0,0,0,0};
   const mksa_unit __erg_unit={1e-7,2,1,-2,0,0,0,0,0};
   const mksa_unit __fath_unit={1.82880365761,1,0,0,0,0,0,0,0};
   const mksa_unit __fbm_unit={0.002359737216,3,0,0,0,0,0,0,0};
@@ -12170,7 +12172,7 @@ namespace giac {
   const mksa_unit __ftUS_unit={0.304800609601,1,0,0,0,0,0,0,0};
   const mksa_unit __g_unit={1e-3,0,1,0,0,0,0,0,0};
   const mksa_unit __galC_unit={0.00454609,3,0,0,0,0,0,0,0};
-  const mksa_unit __galUK_unit={0.004546092,3,0,0,0,0,0,0,0};
+  const mksa_unit __galUK_unit={0.00454609,3,0,0,0,0,0,0,0};
   const mksa_unit __galUS_unit={0.003785411784,3,0,0,0,0,0,0,0};
   const mksa_unit __cu_unit={0.000236588236373,3,0,0,0,0,0,0,0};
   const mksa_unit __gf_unit={0.00980665,1,1,-2,0,0,0,0,0};
@@ -12191,7 +12193,7 @@ namespace giac {
   const mksa_unit __l_unit={0.001,3,0,0,0,0,0,0,0};
   const mksa_unit __lam_unit={3183.09886184,-2,0,0,0,0,0,1,0};
   const mksa_unit __lb_unit={0.45359237,0,1,0,0,0,0,0,0};
-  const mksa_unit __lbf_unit={4.44922161526,1,1,-2,0,0,0,0,0};
+  const mksa_unit __lbf_unit={4.4482216152605,1,1,-2,0,0,0,0,0};
   const mksa_unit __lbmol_unit={453.59237,0,0,0,0,0,1,0,0};
   const mksa_unit __lbt_unit={0.3732417216,0,1,0,0,0,0,0,0};
   const mksa_unit __lep_unit={0.857*41.76e6,2,1,-2,0,0,0,0,0};
@@ -12240,7 +12242,7 @@ namespace giac {
   const mksa_unit __Torr_unit={133.322368421,-1,1,-2,0,0,0,0,0};
   const mksa_unit __tr_unit={2*M_PI,0,0,0,0,0,0,0,0};
   const mksa_unit __tsp_unit={4.928921614571597e-6,3,0,0,0,0,0,0,0};
-  const mksa_unit __u_unit={1.6605402e-27,0,1,0,0,0,0,0,0};
+  const mksa_unit __u_unit={1.66053906892e-27,0,1,0,0,0,0,0,0};
   const mksa_unit __yd_unit={0.9144,1,0,0,0,0,0,0,0};
   const mksa_unit __yr_unit={31556925.9747,0,0,1,0,0,0,0,0};
   const mksa_unit __micron_unit={1e-6,1,0,0,0,0,0,0,0};
@@ -12262,25 +12264,26 @@ namespace giac {
   const mksa_unit __muB_unit={ 9.2740154e-24,2,0,0,1,0,0,0}; 
   const mksa_unit __a0_unit={.0529177249e-9,1,0,0,0,0,0,0}; 
   const mksa_unit __Rinfinity_unit={10973731.534,-1,0,0,0,0,0,0}; 
-  const mksa_unit __Faraday_unit={96485.309,0,0,1,1,0,-1,0}; 
+  // The constants also exposed by Study Desk use its SI/CODATA values.
+  const mksa_unit __Faraday_unit={96485.3321233100184,0,0,1,1,0,-1,0};
   const mksa_unit __phi_unit={2.06783461e-15,2,1,-2,-1,0,0,0};
-  const mksa_unit __alpha_unit={7.29735308e-3,0,0,0,0,0,0,0}; 
+  const mksa_unit __alpha_unit={7.2973525643e-3,0,0,0,0,0,0,0};
   const mksa_unit __mpme_unit={1836.152701,0,0,0,0,0,0,0}; 
-  const mksa_unit __mp_unit={1.6726231e-27,0,1,0,0,0,0,0}; 
+  const mksa_unit __mp_unit={1.67262192595e-27,0,1,0,0,0,0,0};
   const mksa_unit __qme_unit={1.75881962e11,0,-1,1,1,0,0,0};
-  const mksa_unit __me_unit={9.1093897e-31,0,1,0,0,0,0,0}; 
-  const mksa_unit __qe_unit={1.60217733e-19,0,0,1,1,0,0,0};
-  const mksa_unit __h__unit={6.6260755e-34,2,1,-1,0,0,0,0}; 
-  const mksa_unit __G_unit={6.67408e-11,3,-1,-2,0,0,0,0}; 
-  const mksa_unit __mu0_unit={1.25663706144e-6,1,1,-2,-2,0,0,0}; 
-  const mksa_unit __epsilon0_unit={8.85418781761e-12,-3,-1,4,2,0,0,0}; 
+  const mksa_unit __me_unit={9.1093837139e-31,0,1,0,0,0,0,0};
+  const mksa_unit __qe_unit={1.602176634e-19,0,0,1,1,0,0,0};
+  const mksa_unit __h__unit={6.62607015e-34,2,1,-1,0,0,0,0};
+  const mksa_unit __G_unit={6.67430e-11,3,-1,-2,0,0,0,0};
+  const mksa_unit __mu0_unit={1.25663706127e-6,1,1,-2,-2,0,0,0};
+  const mksa_unit __epsilon0_unit={8.8541878188e-12,-3,-1,4,2,0,0,0};
   const mksa_unit __sigma_unit={ 5.67051e-8,0,1,-3,0,-4,0,0}; 
   const mksa_unit __StdP_unit={101325.0,-1,1,-2,0,0,0,0}; 
   const mksa_unit __StdT_unit={273.15,0,0,0,0,1,0,0}; 
-  const mksa_unit __R__unit={8.31451,2,1,-2,0,-1,-1,0}; 
+  const mksa_unit __R__unit={8.31446261815324,2,1,-2,0,-1,-1,0};
   const mksa_unit __Vm_unit={22.4141e-3,3,0,0,0,0,-1,0}; 
-  const mksa_unit __k_unit={1.380658e-23,2,1,-2,0,-1,0,0}; 
-  const mksa_unit __NA_unit={6.0221367e23,0,0,0,0,0,-1,0}; 
+  const mksa_unit __k_unit={1.380649e-23,2,1,-2,0,-1,0,0};
+  const mksa_unit __NA_unit={6.02214076e23,0,0,0,0,0,-1,0};
   const mksa_unit __mSun_unit={1.989e30,0,1,0,0,0,0,0}; 
   const mksa_unit __RSun_unit={6.955e8,1,0,0,0,0,0,0}; 
   const mksa_unit __PSun_unit={3.846e26,2,1,-3,0,0,0,0}; 
@@ -12475,8 +12478,8 @@ namespace giac {
     &__tex,
     &__therm_unit,
     &__toe_unit,
-    &__tonUK_unit,
     &__ton_unit,
+    &__tonUK_unit,
     &__tr_unit,
     &__tsp_unit,
     &__u_unit,

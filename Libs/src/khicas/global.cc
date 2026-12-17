@@ -7457,6 +7457,12 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
 
 #include "input_parser.h" 
 
+#if defined(HP39) && defined(KHICAS) && defined(STATIC_BUILTIN_LEXER_FUNCTIONS) && !defined(USTL)
+    // Keep the stock fallback for the historic r-range and non-ASCII suffix,
+    // both of which contain out-of-order entries in the shipped lexicon.
+    static int hpBuiltinIndex(const char *s);
+#endif
+
     bool has_special_syntax(const char * s){
 #ifdef USTL
       ustl::pair<charptr_gen *,charptr_gen *> p=
@@ -7604,7 +7610,27 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
       std::map<std::string,std::vector<string> >::const_iterator j=lexer_translator().find(ts);
       if (j!=lexer_translator().end() && !j->second.empty())
 	ts=j->second.back();
+#if defined(HP39) && defined(KHICAS) && defined(STATIC_BUILTIN_LEXER_FUNCTIONS)
+      charptr_gen *lo=builtin_lexer_functions_end();
+      charptr_gen *hi=lo;
+      const unsigned first=(unsigned char)ts[0];
+      if (first < 128 && first != 'r') {
+        const int pos=hpBuiltinIndex(ts.c_str());
+        if (pos>=0) {
+          lo=builtin_lexer_functions_begin()+pos;
+          hi=lo+1;
+        }
+      } else {
+        const std::pair<charptr_gen *,charptr_gen *> full=
+          equal_range(builtin_lexer_functions_begin(),builtin_lexer_functions_end(),
+                      std::pair<const char *,gen>(ts.c_str(),0),tri);
+        lo=full.first;
+        hi=full.second;
+      }
+      std::pair<charptr_gen *,charptr_gen *> p(lo,hi);
+#else
       std::pair<charptr_gen *,charptr_gen *> p=equal_range(builtin_lexer_functions_begin(),builtin_lexer_functions_end(),std::pair<const char *,gen>(ts.c_str(),0),tri);
+#endif
 #endif
       if (p.first!=p.second && p.first!=builtin_lexer_functions_end()){
 	if (p.first->second.subtype==T_TO-256)
@@ -8752,7 +8778,11 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
 
 #ifdef STATIC_BUILTIN_LEXER_FUNCTIONS
     
+#if defined(HP39) && defined(KHICAS) && !defined(USTL)
+    constexpr charptr_gen_unary builtin_lexer_functions[] ={
+#else
     const charptr_gen_unary builtin_lexer_functions[] ={
+#endif
 #if defined(GIAC_HAS_STO_38) && defined(CAS38_DISABLED)
 #include "static_lexer_38.h"
 #else
@@ -8765,6 +8795,59 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
     };
 
     const unsigned builtin_lexer_functions_number=sizeof(builtin_lexer_functions)/sizeof(charptr_gen_unary);
+#if defined(HP39) && defined(KHICAS) && !defined(USTL)
+    // Build one 16-bit range boundary per ASCII first byte. The table keeps
+    // all published names and every lexer slot, including non-ASCII aliases.
+    // A balanced constexpr recursion avoids increasing compiler depth to the
+    // number of names while checking both the sort and the legacy exception.
+    static_assert(builtin_lexer_functions_number < 65536, "lexer index width");
+    static constexpr unsigned builtinFirst(unsigned i) {
+      return (unsigned char)builtin_lexer_functions[i].s[0];
+    }
+    static constexpr unsigned builtinRange(unsigned key,unsigned lo,unsigned hi) {
+      return lo==hi ? lo : builtinFirst((lo+hi)/2)<key
+        ? builtinRange(key,(lo+hi)/2+1,hi) : builtinRange(key,lo,(lo+hi)/2);
+    }
+    static constexpr int builtinCmp(const char *a,const char *b) {
+      return *a==*b ? (*a ? builtinCmp(a+1,b+1) : 0)
+                     : int((unsigned char)*a)-int((unsigned char)*b);
+    }
+    static constexpr bool builtinSort(unsigned lo,unsigned hi) {
+      return lo==hi ? true : lo+1==hi ?
+        (builtinFirst(lo)>=128 ? builtinFirst(hi)>=128 :
+         (builtinFirst(lo)=='r' ? builtinFirst(lo)<=builtinFirst(hi) :
+          builtinCmp(builtin_lexer_functions[lo].s,builtin_lexer_functions[hi].s)<=0))
+        : builtinSort(lo,(lo+hi)/2) && builtinSort((lo+hi)/2,hi);
+    }
+    static_assert(builtinSort(0,builtin_lexer_functions_number-1), "lexer range sort");
+    template<unsigned ...I> struct BuiltinKeys {
+      static constexpr unsigned short bounds[sizeof...(I)] = {
+        static_cast<unsigned short>(builtinRange(I,0,builtin_lexer_functions_number))...
+      };
+    };
+    template<unsigned N,unsigned ...I> struct BuiltinTable: BuiltinTable<N-1,N-1,I...> {};
+    template<unsigned ...I> struct BuiltinTable<0,I...>: BuiltinKeys<I...> {};
+    template<unsigned ...I>
+    constexpr unsigned short BuiltinKeys<I...>::bounds[sizeof...(I)];
+
+    // ARM builds use the same strcmp ordering and return the first match.
+    // Leaving the lookup out of line keeps its 258 B table and tight loop
+    // independent of the surrounding symbol allocation and keyword search.
+    static __attribute__((noinline,noclone)) int hpBuiltinIndex(const char *s) {
+      const unsigned c=(unsigned char)s[0];
+      if (c>=128 || c=='r') return -1;
+      const auto &bounds=BuiltinTable<129>::bounds;
+      unsigned lo=bounds[c],end=bounds[c+1];
+      if (lo==end) return -1;
+      unsigned hi=end;
+      while (lo<hi) {
+        const unsigned mid=(lo+hi)/2;
+        if (strcmp(s+1,builtin_lexer_functions[mid].s+1)>0) lo=mid+1;
+        else hi=mid;
+      }
+      return lo<end && !strcmp(s+1,builtin_lexer_functions[lo].s+1) ? int(lo) : -1;
+    }
+#endif
     // return true/false to tell if s is recognized. return the appropriate gen if true
 #ifdef NSPIRE
     vector<size_t> * builtin_lexer_functions_(){

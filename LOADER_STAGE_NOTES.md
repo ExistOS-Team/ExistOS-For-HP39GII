@@ -1,5 +1,17 @@
 # HP 39gII · 可选 Loader 加速与复验
 
+## 2026-12-17 · R7 保留机内 Loader
+
+> **v3.6 R7 EN Datum 已通过 HP 39gII 实机验证。** 仅更新 System，保留机内配套 Loader。[实机记录](DEVICE_VALIDATION.md#r7-device) · [快捷键、镜像和回退](docs/RELEASE36_R7.md) · [已知问题与复现](docs/REVIEW36_R7.md)
+
+R7 不含 SB。已核对 loader-reference.sha256 的两组 SB 和 ELF，参考文件仅供离线对照。
+
+## 2026-12-17 · R2 只更新 System
+
+`hw-test-v36-r2` 已经实机检验。包内只有 SYS 和历史 SYS 回退副本。保留机内实际使用的 Loader，并按原工具链选择 SYS。包内 `loader-reference.sha256` 记录 RTC-overlap 参考文件。设备实际安装版本仍以自己的刷写记录为准。[R2 发布记录](docs/RELEASE36_R2.md) · [启动与电源测试范围](docs/POWER_R2.md)
+
+## 历史 Loader 组合
+
 **2026-12-16 `v3.5` 实机已验收（`d-wide-1a`）：** 在已通过 2026-12-16 真机实测的 **`d-wide`** 之上，Phase 1A 新增两项默认 `OFF` 的 Loader 加速开关并经 Phase 4–5 双 GCC 离线全门禁通过，`gcc10` 版（`hw-test-20261216-final/loaders/d-wide-1a/gcc10/OSLoader.sb`，SHA-256 `ce807f80...`）已于 2026-12-16 在 HP 39gII 真机烧录验证通过（`gcc14` 离线全门禁通过）：
 - **`-DHP39_MMU_LINES=ON`**：对恰好 32 行的 1 KiB 缓存维护区间按 4 路原序展开 MCR，每次 1 KiB 维护指令 `168→95`（G10）/ `167→94`（G14），322 次 VROM L2 交换处理指令 `338,482→244,458`；保留首 16 KiB 固定区与全部 D/I/TLB 协议。
 - **`-DHP39_FTL_META=ON`**：MTD 任务私有的 7 项 132 B Dhara 只读 map 元数据 FIFO，占用原对齐空隙 `0x75bec`（956 B，距 `0x76000` 堆仍余 88 B），`WIDE` 第二条带 520 B 移至未缓存 `0x1cb00`（位于 USB DCD `0x1c800+768` 与 `0x1d000` 页池之间）；非读/复位/非零 ECC 自动失效；FatFs 直读+扫描读命令 `275→190`，205 连续扇区 `835→478`，32 轮连续保存+重挂（544 次读回）与 LCD/USB 交错回放全通过。

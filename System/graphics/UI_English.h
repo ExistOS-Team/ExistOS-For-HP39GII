@@ -51,7 +51,7 @@
 #define UI_SYS_HEAP              "Heap"
 
 /* Settings */
-#define UI_SET_PWR               "Power Save"
+#define UI_SET_PWR               "Power"
 #define UI_SET_PWR_OFF           "Off"
 #define UI_SET_PWR_SAVE          "Save (S)"
 #define UI_SET_PWR_LOW           "Low (L)"

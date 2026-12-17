@@ -1,4 +1,5 @@
 #pragma once
+#include "../calc/CalcFloatOrder.h"
 #include "../calc/CalcPlotRpn.h"
 #include <float.h>
 
@@ -161,11 +162,8 @@ struct Mesh {
         return axis==1 ? x : axis==2 ? y : 0;
     }
 
-    bool drawable(int i,uint32_t badX,uint32_t badY) const {
-        const int x=i%Side,y=i/Side;
-        return x && y && !((badX>>(x-1))&1) && !((badY>>(y-1))&1) &&
-               std::isfinite(work[i]) && std::isfinite(work[i-1]) &&
-               std::isfinite(work[i-Side]) && std::isfinite(work[i-Side-1]);
+    static inline bool finiteHeight(float h) {
+        return (calcFloatBits(h) & 0x7f800000U) != 0x7f800000U;
     }
 
     // A small ripple on a large offset may round to a *constant* float
@@ -186,7 +184,7 @@ struct Mesh {
                 return raw;
             }
             // Every preceding finite sample was exactly origin.
-            for (int k=0;k<at;++k) if (std::isfinite(work[k])) work[k]=0;
+            for (int k=0;k<at;++k) if (finiteHeight(work[k])) work[k]=0;
             localLow=localHigh=origin;
             // Accepted nonzero magnitudes are >= 2^-150. For a tiny
             // origin, scaling by 2^96 keeps even a one-ulp difference
@@ -200,7 +198,7 @@ struct Mesh {
             // All earlier offsets were already scaled by 2^96. Switch
             // once to scaled absolute values so a real zero stays zero.
             const double base=origin*0x1p96;
-            for (int k=0;k<at;++k) if (std::isfinite(work[k])) work[k]=float(base+work[k]);
+            for (int k=0;k<at;++k) if (finiteHeight(work[k])) work[k]=float(base+work[k]);
             origin=0; tolerance=tiny;
             return float(z*0x1p96);
         }
@@ -209,7 +207,7 @@ struct Mesh {
         // the tight prefix back once; never cast a giant difference.
         const double undo=scaled ? 0x1p-96 : 1;
         nextLow=FLT_MAX; nextHigh=-FLT_MAX;
-        for (int k=0;k<at;++k) if (std::isfinite(work[k])) {
+        for (int k=0;k<at;++k) if (finiteHeight(work[k])) {
             const double v=origin+double(work[k])*undo;
             float a=work[k]=v>FLT_MAX ? FLT_MAX : v<-FLT_MAX ? -FLT_MAX : float(v);
             if (a<nextLow) nextLow=a;
@@ -281,9 +279,15 @@ struct Mesh {
         }
         // Do not replace the displayed mesh with isolated vertices or edges.
         bool face=false;
-        for (int j=1;j<Side && !face;++j)
-            for (int k=1;k<Side && !face;++k)
-                face=drawable(j*Side+k,badX,badY);
+        for (int j=1;j<Side && !face;++j) {
+            if (badY & (1U<<(j-1))) continue;
+            for (int k=1;k<Side && !face;++k) {
+                const int i=j*Side+k;
+                face=!(badX & (1U<<(k-1))) && finiteHeight(work[i]) &&
+                    finiteHeight(work[i-1]) && finiteHeight(work[i-Side]) &&
+                    finiteHeight(work[i-Side-1]);
+            }
+        }
         if (!face) return NoSurface;
         span=nextSpan;
         localZ=staging==Local;
@@ -300,7 +304,7 @@ struct Mesh {
         for (int j=0;j<rows;++j) {
             const int start=j*Side;
             for (int i=start;i<start+cols;++i) {
-                if (!std::isfinite(work[i])) heights[i]=Hole;
+                if (!finiteHeight(work[i])) heights[i]=Hole;
                 else heights[i]=scale ? int((double(work[i])-nextLow)*scale+0.5)-1024 : 0;
             }
             if (cols==1)
@@ -308,12 +312,19 @@ struct Mesh {
         }
         if (rows==1)
             for (int j=1;j<Side;++j) memcpy(heights+j*Side,heights,Side*sizeof(*heights));
-        for (int j=1;j<Side;++j)
+        // Quantization preserves the finite/hole classification. Use the
+        // committed integer grid to bake tones rather than revisiting floats.
+        for (int j=1;j<Side;++j) {
+            const bool solidRow=!(badY & (1U<<(j-1)));
+            const int hbase=j*Side, tbase=(j-1)*(Side-1);
             for (int k=1;k<Side;++k) {
-                const int i=j*Side+k;
-                tones[(j-1)*(Side-1)+k-1]=drawable(i,badX,badY) ?
-                    6+(heights[i]+heights[i-1]+heights[i-Side]+heights[i-Side-1]+4096)/1024 : 0;
+                const int i=hbase+k;
+                const int a=heights[i], b=heights[i-1], c=heights[i-Side], d=heights[i-Side-1];
+                tones[tbase+k-1]=solidRow && !(badX & (1U<<(k-1))) &&
+                    a!=Hole && b!=Hole && c!=Hole && d!=Hole ?
+                    6+(a+b+c+d+4096)/1024 : 0;
             }
+        }
         shown=next;
         ready=true;
         return Complete;

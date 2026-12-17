@@ -40,6 +40,7 @@ struct Desk {
     Page page;
     Error error;
     uint8_t sel, constant, formula;
+    bool const_units;
     Quantity q;
     Word reg;
     char result[192];
@@ -48,6 +49,7 @@ struct Desk {
     uint8_t back;
     void init(bool deg=false) {
         sheet.init(deg);stats.init();
+        const_units=true;
         q.dst=1; q.raw[0]='1'; q.fresh=true;
         reg.width=16; reg.fresh=true;
     }
@@ -427,10 +429,23 @@ inline Act handle(Desk &s,uint32_t key,bool repeat) {
         else if (key==KEY_DOWN || key==KEY_F2) step=1;
         else if (key==KEY_LEFT) step=-4;
         else if (key==KEY_RIGHT) step=4;
-        else if (key==KEY_F3) i=0;
-        else if (key==KEY_F4 && c) return copy(s,constants[i].display);
-        else if (key==KEY_ENTER || key==KEY_F5) {
-            if (c) return copy(s,constants[i].expression);
+        else if (key==KEY_F3) {
+            if (c) s.const_units=!s.const_units;
+            else i=0;
+        } else if (key==KEY_F4 && c) {
+            char buf[64];
+            if (!formatConstant(constants[i],false,s.const_units,buf,sizeof(buf))) {
+                s.error=Error::Full; return Wait;
+            }
+            return copy(s,buf);
+        } else if (key==KEY_ENTER || key==KEY_F5) {
+            if (c) {
+                char buf[64];
+                if (!formatConstant(constants[i],true,s.const_units,buf,sizeof(buf))) {
+                    s.error=Error::Full; return Wait;
+                }
+                return copy(s,buf);
+            }
             return copy(s,forms[i].body,forms[i].back);
         }
         if (step) i=cycle(i,step,total);

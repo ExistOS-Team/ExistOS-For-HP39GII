@@ -44,10 +44,15 @@ inline int exponent(const CalcStatsColumn &out) {
 
 // Shared by summary and on-demand residuals. Original pair data is read-only.
 inline void coordinates(double *a,int n,const CalcStatsColumn &out,Center &z) {
-    z.mean = std::ldexp(out.mean, -z.power);
+    // Only finite inputs and bounded shifts reach this path. The linked
+    // newlib ldexp delegates the arithmetic to scalbn, but also checks
+    // endpoints and sets errno when a tiny term disappears. Stats neither
+    // reads errno nor treats numeric underflow here as a job error.
+    const auto normalized = [&z](double v) { return std::scalbn(v, -z.power); };
+    z.mean = normalized(out.mean);
     Sum offset;
     for (int i=0; i<n; ++i) {
-        a[i] = std::ldexp(a[i], -z.power) - z.mean;
+        a[i] = normalized(a[i]) - z.mean;
         offset.add(a[i]);
     }
     z.residual = offset.get()/n;
@@ -56,8 +61,8 @@ inline void coordinates(double *a,int n,const CalcStatsColumn &out,Center &z) {
         a[i] -= z.residual;
         squares.add(a[i]*a[i]);
     }
-    z.low = (std::ldexp(out.low, -z.power) - z.mean) - z.residual;
-    z.high = (std::ldexp(out.high, -z.power) - z.mean) - z.residual;
+    z.low = (normalized(out.low) - z.mean) - z.residual;
+    z.high = (normalized(out.high) - z.mean) - z.residual;
     z.sum2 = squares.get();
 }
 
@@ -108,21 +113,26 @@ struct SmallFit {
     int64_t offset;
 };
 
-inline bool integerMoments(const CalcStats &s,SmallFit &out) {
+template<bool scaled=false>
+inline bool integerMoments(const CalcStats &s,SmallFit &out,double sx2=1,double sy2=1) {
     const int n=s.n;
-    const double x0=s.x.low, y0=s.y.low, exact=9007199254740992.0;
+    const double x0=scaled ? s.x.low*sx2 : s.x.low, y0=scaled ? s.y.low*sy2 : s.y.low;
+    const double x1=scaled ? s.x.high*sx2 : s.x.high, y1=scaled ? s.y.high*sy2 : s.y.high;
+    const double exact=9007199254740992.0;
     if (n<2 || n>24 || x0 < -exact || y0 < -exact ||
-        s.x.high>exact || s.y.high>exact) return false;
+        x1>exact || y1>exact) return false;
     const int span=16384/n;
-    if (s.x.high-x0>span || s.y.high-y0>span) return false;
+    if (x1-x0>span || y1-y0>span) return false;
     const int64_t ix=int64_t(x0), iy=int64_t(y0);
     if (double(ix)!=x0 || double(iy)!=y0) return false;
     int sx=0,sy=0,xx=0,xy=0,yy=0;
     for (int i=0; i<n; ++i) {
         const double *v=s.pair[i];
-        const int x=int(v[0]-x0), y=int(v[1]-y0);
+        const double a=scaled ? v[0]*sx2 : v[0], b=scaled ? v[1]*sy2 : v[1];
+        if (scaled && ((!a && v[0]) || (!b && v[1]))) return false;
+        const int x=int(a-x0), y=int(b-y0);
         // Check the original values, not just the rounded differences.
-        if (x0+x!=v[0] || y0+y!=v[1]) return false;
+        if (x0+x!=a || y0+y!=b) return false;
         sx+=x; sy+=y; xx+=x*x; xy+=x*y; yy+=y*y;
     }
     // n*span <= 2^14; uncentered products <= 2^28. The centered
@@ -133,11 +143,15 @@ inline bool integerMoments(const CalcStats &s,SmallFit &out) {
     return true;
 }
 
-inline bool integerFit(CalcStats &s) {
+template<bool scaled=false>
+inline bool integerFit(CalcStats &s,int kx=0,int ky=0) {
+    const double sx2=scaled ? std::scalbn(1.0,kx) : 1.0;
+    const double sy2=scaled ? std::scalbn(1.0,ky) : 1.0;
     SmallFit fit;
-    if (!integerMoments(s,fit)) return false;
+    if (!integerMoments<scaled>(s,fit,sx2,sy2)) return false;
     const int d=fit.d,p=fit.p,e=fit.e;
-    const int64_t ix=int64_t(s.x.low),iy=int64_t(s.y.low);
+    const int64_t ix=int64_t(scaled ? s.x.low*sx2 : s.x.low);
+    const int64_t iy=int64_t(scaled ? s.y.low*sy2 : s.y.low);
     const double exact=9007199254740992.0;
     s.slope=double(p)/d;
     s.r=double(p)/std::sqrt(double(d)*e);
@@ -160,7 +174,39 @@ inline bool integerFit(CalcStats &s) {
         const double whole=upper+lower;
         s.intercept=std::fabs(whole)<exact ? whole+fraction : upper+(lower+fraction);
     }
+    if (scaled) {
+        s.slope=std::scalbn(s.slope,kx-ky);
+        s.intercept=std::scalbn(s.intercept,-ky);
+    }
     return true;
+}
+
+// Each centered, normalized column has an endpoint magnitude at least 1/2
+// before shifting by its mean. Restrict its span so all original samples
+// are near that endpoint, hence normal and exactly scaled by this bounded
+// power of two. Use the existing guarded product/determinant budget.
+inline bool dyadicFit(CalcStats &out,const Center &a,const Center &b) {
+    const double dx=a.high-a.low, dy=b.high-b.low;
+    if (!(dx<(1.0/65536.0) && dy<(1.0/65536.0))) return false;
+    int px,py,ps;
+    std::frexp(dx,&px); std::frexp(dy,&py);
+    std::frexp(double(16384/out.n),&ps);
+    const int bitsx=ps-1-px, bitsy=ps-1-py;
+    const int kx=(bitsx<53 ? bitsx : 53)-a.power;
+    const int ky=(bitsy<53 ? bitsy : 53)-b.power;
+    return kx>=-64 && kx<=64 && ky>=-64 && ky<=64 && integerFit<true>(out,kx,ky);
+}
+
+// Error-free product splitting for bounded normal operands, in binary64
+// round-to-nearest. The normalized means have magnitude <= 1 and a
+// scaled regression slope is bounded by the spread of binary64 inputs.
+// The caller keeps far from underflow and restricts this to cancellation.
+inline double productRoundoff(double a, double b, double p) {
+    const double split = 134217729.0; // 2^27 + 1
+    const double ap = split*a, bp = split*b;
+    const double ah = ap-(ap-a), bh = bp-(bp-b);
+    const double al = a-ah, bl = b-bh;
+    return al*bl - (((p-ah*bh)-al*bh)-ah*bl);
 }
 
 // x and y are private worker scratch and are consumed in place.
@@ -203,9 +249,20 @@ inline bool summarize(double *x, double *y, unsigned count, unsigned ySlot, Calc
             if (out.r > 1) out.r = 1;
             out.slope = std::ldexp(m, b.power-a.power);
             if (!out.slope && m) out.slope = std::copysign(HUGE_VAL, m);
-            const double c = (b.mean - m*a.mean) + (b.residual - m*a.residual);
-            out.intercept = std::ldexp(c, b.power);
-            if (!out.intercept && c) out.intercept = std::copysign(HUGE_VAL, c);
+            const double product = m*a.mean;
+            double center = b.mean-product;
+            // The library's ARM fma is an unfused multiply followed by an
+            // add. Recover the rounded product's low word ourselves when
+            // cancellation would amplify its error. This does not recover
+            // information lost in rounding a genuinely non-binary slope.
+            const bool cancel=std::fabs(product)>=1e-200 &&
+                              std::fabs(center)<=std::fabs(product)*1e-6;
+            if (!(cancel && dyadicFit(out,a,b))) {
+                if (cancel) center -= productRoundoff(m,a.mean,product);
+                const double c = center + (b.residual - m*a.residual);
+                out.intercept = std::ldexp(c, b.power);
+                if (!out.intercept && c) out.intercept = std::copysign(HUGE_VAL, c);
+            }
         }
         y0 = (m*a.low-b.low)*unitY;
         y1 = (m*a.high-b.low)*unitY;

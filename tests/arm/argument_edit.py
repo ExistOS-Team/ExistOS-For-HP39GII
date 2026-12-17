@@ -57,7 +57,7 @@ def check(path):
 
 def ink(path):
     for rich in (False, True):
-        for prefix, x, y in [('', 7, 96), ('SYMB DOWN ENTER ', 18, 52)]:
+        for prefix, x, y in [('', 7, 96), ('SYMB DOWN ENTER ', 60, 39)]:
             t, h = replay(path, prefix+'LP 1 RIGHT LEFT RP LEFT', rich)
             assert not h
             frames.extend(i.frame for i in t)
@@ -69,8 +69,8 @@ def ink(path):
                     old, new = a >> shift & 15, b >> shift & 15
                     if old != new:
                         xx, yy = (j%128)*2+(not shift), j//128
-                        assert x+14 <= xx < x+18 and y <= yy < y+11
-                        assert (old, new) == (6, 1), (xx, yy, old, new)
+                        assert x+14 <= xx < x+20 and y <= yy < y+11
+                        assert (old, new) == (4, 1), (xx, yy, old, new)
                         diffs.append((xx, yy))
             assert diffs  # cursor and underline unchanged; only preview ink darkens
     for n in (188, 189):  # 190/191 bytes incl. an existing generated outer pair

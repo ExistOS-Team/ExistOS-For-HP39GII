@@ -124,9 +124,12 @@ def verify(path, old):
     assert v.files == OLD and not v.writes
     v = commit(path, verify_fail=True)
     assert v.files == OLD and not v.writes
-    same = {HP: snapshot(12, b'E\t7\t7\n'*20)}
-    v = commit(path, same)
-    assert v.files == same and not v.writes and v.borrow
+    # A repeated evaluation is a no-op on disk when the bounded archive
+    # already contains 64 identical cards, just like the legacy 20-card cap.
+    for name,n in [('/history5.txt',64)]:
+        same = {name: snapshot(12, b'E\t7\t7\n'*n)}
+        v = commit(path, same)
+        assert v.files == same and not v.writes and v.borrow
     for cut in (0, 24, 25, 1049, 25+len(CHANGED)-1):
         torn = commit(path, cap=cut)
         assert torn.files[HP] == OLD[HP] and len(torn.files[HA]) == cut

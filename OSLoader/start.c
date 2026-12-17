@@ -87,15 +87,16 @@ volatile int32_t g_core_temp = 0;
 volatile uint32_t g_batt_volt = 0U;
 volatile uint32_t g_core_cur_freq_mhz = 1U;
 
-static void update_cpu_freq(void)
+static void __attribute__((target("thumb"))) update_cpu_freq(void)
 {
-    uint32_t cpu_frac = HW_CLKCTRL_FRAC.B.CPUFRAC;
-    uint32_t div_cpu = HW_CLKCTRL_CPU.B.DIV_CPU;
-    uint32_t hbus_div = HW_CLKCTRL_HBUS.B.DIV;
-    if ((cpu_frac >= 18U) && (div_cpu >= 1U) && (hbus_div >= 1U)) {
-        uint32_t cpu_mhz = (480U * 18U) / (cpu_frac * div_cpu);
-        g_core_cur_freq_mhz = cpu_mhz;
-        HCLK_Freq = (cpu_mhz / hbus_div) * 1000000U;
+    bool xtal = (HW_CLKCTRL_CLKSEQ_RD() & BM_CLKCTRL_CLKSEQ_BYPASS_CPU) != 0U;
+    uint32_t div = xtal ? HW_CLKCTRL_CPU.B.DIV_XTAL :
+                   HW_CLKCTRL_FRAC.B.CPUFRAC * HW_CLKCTRL_CPU.B.DIV_CPU;
+    uint32_t hbus = HW_CLKCTRL_HBUS.B.DIV;
+    if (div && hbus) {
+        uint32_t mhz = (xtal ? 24U : 480U * 18U) / div;
+        g_core_cur_freq_mhz = mhz;
+        HCLK_Freq = (mhz / hbus) * 1000000U;
     }
 }
 
@@ -185,10 +186,10 @@ void __attribute__((target("thumb"))) printTaskList(void)
            (unsigned int)portIsKeyDown(KEY_F3),
            (unsigned int)portIsKeyDown(KEY_ON),
            (unsigned long)HW_PINCTRL_DIN1_RD());
-    printf("RTC:%lu STAT:%08lx P0:%08lx\n",
+    printf("RTC:%lu STAT:%08lx P0:%08lx PRE:%08lx\n",
            (unsigned long)rtc_get_seconds(),
            (unsigned long)HW_RTC_STAT_RD(),
-           (unsigned long)HW_RTC_PERSISTENT0_RD());
+           (unsigned long)rtc_get_persistent0(), (unsigned long)rtc_boot_diag);
 
     uint32_t cr_pct = update_mem_comp_rate();
     printf("Memory Compression Rate:%lu.%02lu\n",
@@ -237,10 +238,43 @@ static void osloaderDrawBootSplash(uint32_t bar_fill_x1)
     }
 }
 
-void System(void *par)
+/* Keep the privilege/stack handoff A32, but compact the cold boot UI. */
+static void __attribute__((target("arm"), noinline, noreturn))
+enterSystem(uint32_t *entry, uint32_t *atags)
+{
+    register uint32_t r2_atags __asm("r2") = (uint32_t)atags;
+    register uint32_t r4_boot __asm("r4") = (uint32_t)entry;
+
+    /* Switch to unprivileged User mode (0x10), set VM stack (8-byte aligned), and jump to System */
+    __asm volatile(
+        "mrs    r1, cpsr                \n\t"
+        "bic    r1, r1, #0x1f           \n\t"
+        "orr    r1, r1, #0x10           \n\t"
+        "msr    cpsr_c, r1              \n\t"
+        "mov    sp, #0x02000000         \n\t"
+        "add    sp, sp, #0x00040000     \n\t"
+        "sub    sp, sp, #0x00000040     \n\t"
+        "mov    r0, #0                  \n\t"
+        "mov    r1, #0x02300000         \n\t"
+        "add    r1, r1, #0x00023000     \n\t"
+        "bx     %1                      \n\t"
+        :
+        : "r"(r2_atags), "r"(r4_boot)
+        : "r0", "r1", "memory"
+    );
+
+    while (1) {
+    }
+}
+
+void __attribute__((target("thumb"))) System(void *par)
 {
     (void)par;
 
+    /* The higher-priority key scanner runs throughout panel/FTL init.
+     * Give it the full 100 ticks, then join the other boot prerequisites.
+     * Check F2 (held, or latest press) only after all three are ready. */
+    vTaskDelay(pdMS_TO_TICKS(100));
     if (g_boot_events != NULL) {
         (void)xEventGroupWaitBits(g_boot_events,
                                   EVT_LLAPI_READY | EVT_DISP_READY,
@@ -251,11 +285,8 @@ void System(void *par)
 
     bootAddr = (uint32_t *)VM_ROM_BASE;
 
-    INFO("Booting...\n");
-
     osloaderDrawBootSplash(102U);
 
-    vTaskDelay(pdMS_TO_TICKS(100));
     uint32_t k = 0U, kp = 0U;
     getKey(&k, &kp);
     if (!usb_maintenance && (portIsKeyDown(KEY_F2) || ((k == KEY_F2) && (kp != 0U)))) {
@@ -354,34 +385,12 @@ void System(void *par)
         vTaskPrioritySet(pDispTask, configMAX_PRIORITIES - 4);
     }
 
-    register uint32_t r2_atags __asm("r2") = (uint32_t)atagsAddr;
-    register uint32_t r4_boot __asm("r4") = (uint32_t)bootAddr;
-
-    /* Switch to unprivileged User mode (0x10), set VM stack (8-byte aligned), and jump to System */
-    __asm volatile(
-        "mrs    r1, cpsr                \n\t"
-        "bic    r1, r1, #0x1f           \n\t"
-        "orr    r1, r1, #0x10           \n\t"
-        "msr    cpsr_c, r1              \n\t"
-        "mov    sp, #0x02000000         \n\t"
-        "add    sp, sp, #0x00040000     \n\t"
-        "sub    sp, sp, #0x00000040     \n\t"
-        "mov    r0, #0                  \n\t"
-        "mov    r1, #0x02300000         \n\t"
-        "add    r1, r1, #0x00023000     \n\t"
-        "bx     %1                      \n\t"
-        :
-        : "r"(r2_atags), "r"(r4_boot)
-        : "r0", "r1", "memory"
-    );
-
-    while (1) {
-    }
+    enterSystem(bootAddr, atagsAddr);
 }
 
 bool VMsavedIrq = false;
 
-void VMSuspend(void)
+void __attribute__((target("thumb"))) VMSuspend(void)
 {
     if (g_vm_status == VM_STATUS_SUSPEND) {
         return;
@@ -397,7 +406,7 @@ void VMSuspend(void)
     }
 }
 
-void VMResume(void)
+void __attribute__((target("thumb"))) VMResume(void)
 {
     if (g_vm_status == VM_STATUS_RUNNING) {
         return;
@@ -763,7 +772,7 @@ void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
     }
 }
 
-char cdc_path_loader_buffer[64];
+char cdc_path_loader_buffer[64] __attribute__((section(".usb_work_bss")));
 
 void tud_cdc_rx_cb(uint8_t itf)
 {
@@ -974,6 +983,7 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
             flush_usb_log_once();
         }
         if ((tick100 % 10U) == 0U) {
+            rtc_check_seconds();
             update_cpu_freq();
             battery_mon_step(false);
         }
@@ -1117,10 +1127,6 @@ void __attribute__((target("arm"))) vMainThread(void *pvParameters)
 
 int __attribute__((target("thumb"))) capt_ON_Key(int ck, int cp)
 {
-    if ((ck == KEY_F3) && (cp != 0)) {
-        portBoardPowerOff();
-    }
-
     if (ck == KEY_PLUS) {
         contrast_adj = (cp != 0) ? 1 : 0;
         return 1;
@@ -1128,11 +1134,6 @@ int __attribute__((target("thumb"))) capt_ON_Key(int ck, int cp)
 
     if (ck == KEY_SUBTRACTION) {
         contrast_adj = (cp != 0) ? -1 : 0;
-        return 1;
-    }
-
-    if ((ck == KEY_F6) && (cp != 0)) { /* [ON] + [F6] */
-        portBoardReset();
         return 1;
     }
 
@@ -1187,12 +1188,13 @@ static void create_task_or_panic(TaskFunction_t fn,
     }
 }
 
-void _startup(void)
+void __attribute__((target("thumb"))) _startup(void)
 {
+    rtc_boot_sample();
     /* Avoid allocating a 1 KB newlib stdout buffer on the first printf() */
     setvbuf(stdout, NULL, _IONBF, 0);
 
-    printf("OSLoader starting...\nreboot count: %d\n", bootTimes);
+    printf("OSLoader #%d\n", bootTimes);
 
     boardInit();
     /* Sample the physical key before USB and the keyboard task start. */
@@ -1202,7 +1204,6 @@ void _startup(void)
         portKeyScan();
         usb_maintenance = portIsKeyDown(KEY_F3);
     }
-    printf("booting .....\n");
 
     g_boot_events = xEventGroupCreate();
     if (g_boot_events == NULL) {

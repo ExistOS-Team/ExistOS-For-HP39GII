@@ -11869,6 +11869,33 @@ namespace giac {
   }
 
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  // Pack consecutive positive factors into individual limbs before scanning
+  // the growing result. Keep all powers of two in one final bit shift.
+  static bool hp39_range_product(mp_int &z,unsigned hi,unsigned count){
+    mp_set(&z,1);
+    mp_digit pack=1;
+    unsigned twos=0;
+    for (unsigned left=count;left;--left,--hi){
+      if (!(left&31) && (ctrl_c || interrupted))
+        return false;
+      const unsigned shift=__builtin_ctz(hi); // caller ensures hi>0
+      const mp_digit odd=hi>>shift;
+      twos+=shift;
+      const mp_word merged=mp_word(pack)*odd;
+      if (merged>MP_MASK){
+        if (mp_mul_d(&z,pack,&z)!=MP_OKAY)
+          return false;
+        pack=odd;
+      }
+      else pack=mp_digit(merged);
+    }
+    return !(ctrl_c || interrupted) &&
+      (pack==1 || mp_mul_d(&z,pack,&z)==MP_OKAY) &&
+      (!twos || mp_mul_2d(&z,int(twos),&z)==MP_OKAY);
+  }
+#endif
+
   gen factorial(unsigned long int i){
     if (i>(unsigned long int)FACTORIAL_SIZE_LIMIT){
 #ifndef NO_STDEXCEPT
@@ -11877,6 +11904,14 @@ namespace giac {
       return plus_inf;
     }
     ref_mpz_t * e = new ref_mpz_t;
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (i>=64 && i<=MP_MASK){
+      if (hp39_range_product(e->z,unsigned(i),unsigned(i)-1))
+        return e;
+      delete e;
+      return undef;
+    }
+#endif
     mpz_fac_ui(e->z,i);
     return e;
   }
@@ -12005,6 +12040,14 @@ namespace giac {
     ref_mpz_t * e = new ref_mpz_t;
     if (i<j)
       return e;
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+    if (j>=64 && i<=MP_MASK){
+      if (hp39_range_product(e->z,unsigned(i),unsigned(j)))
+        return e;
+      delete e;
+      return undef;
+    }
+#endif
     mpz_set_ui(e->z,1);
     for (unsigned long int k=i;k>i-j;--k)
       mpz_mul_ui(e->z,e->z,k);

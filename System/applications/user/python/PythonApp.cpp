@@ -256,11 +256,23 @@ struct Job {
 // Each byte is consumed once; CRLF is one line break. Source preview
 // renders all pages of the actual immutable snapshot used for F5.
 static int sourceLine(const char *src,int pos,int len,char *line) {
+    // Empty physical lines bypass the scan; a source made entirely of
+    // line breaks must not pay setup overhead once per byte.
+    if (pos>=len || src[pos]=='\n' || src[pos]=='\r') {
+        if (line) line[0]=0;
+        if (pos>=len) return pos;
+        if (src[pos++]=='\r' && pos<len && src[pos]=='\n') ++pos;
+        return pos;
+    }
     int n=0;
-    while (pos<len && n<Cols && src[pos]!='\r' && src[pos]!='\n') {
-        unsigned char ch=src[pos++];
-        if (line) line[n]=ch=='\t' ? ' ' : (ch>=32 && ch<127 ? char(ch) : '.');
-        ++n;
+    const int end = len-pos<Cols ? len : pos+Cols;
+    if (line) {
+        while (pos<end && src[pos]!='\r' && src[pos]!='\n') {
+            unsigned char ch=src[pos++];
+            line[n++]=ch=='\t' ? ' ' : (ch>=32 && ch<127 ? char(ch) : '.');
+        }
+    } else {
+        while (pos<end && src[pos]!='\r' && src[pos]!='\n') ++pos;
     }
     if (pos<len && src[pos]=='\r') {
         if (++pos<len && src[pos]=='\n') ++pos;
@@ -291,14 +303,21 @@ struct SourceIndex {
     // Convert the VM's 1-based physical line to the first visual row.
     // Only run on an uncaught exception. Do not mistake soft wraps for LF.
     static int findError(const char *src,int bytes,unsigned line) {
-        if (!line || line>unsigned(bytes)) return -1;
+        if (!line || bytes<=0 || line>unsigned(bytes)+1U) return -1;
         unsigned physical=1;
+        int first=0, last=0;
         for (int pos=0,row=0; pos<bytes; ++row) {
             if (physical==line) return row;
+            last=first;
             pos=sourceLine(src,pos,bytes,nullptr);
-            if (src[pos-1]=='\n' || src[pos-1]=='\r') ++physical;
+            if (src[pos-1]=='\n' || src[pos-1]=='\r') { ++physical; first=row+1; }
         }
-        return -1; // e.g. parser points past the last source line
+        // The lexer synthesizes a terminal newline if the file has none.
+        // An incomplete suite or expression may be diagnosed on that
+        // following line. Preview has no such row: use the start of the
+        // last physical line (not its final wrapped segment).
+        if (src[bytes-1]!='\n' && src[bytes-1]!='\r') ++physical;
+        return physical==line ? last : -1;
     }
     int seek(const char *src,int bytes,int row) const {
         if (!used || row<=0) return 0;
@@ -375,6 +394,9 @@ struct App {
     Job job;
     SourceIndex index;
     char names[Names][NameBytes];
+    uint8_t order[Names];
+    const char *libraryNotice;
+    const char *nameAt(int i) const { return names[order[i]]; }
     char title[NameBytes];
     char wanted[NameBytes]; // survives a transient directory error and F3 retry
     int count, selected, first, top, lineCount, sourceTop, oldTop, errorRow;
@@ -384,7 +406,7 @@ struct App {
     Page page, previous;
     int leave;
     bool direct, shift, redraw;
-    enum { RowsDirty=1, NavDirty=2 };
+    enum { RowsDirty=1, NavDirty=2, FocusDirty=4, WindowDirty=8, PaletteDirty=16 };
     uint8_t navDamage;
     bool asking, shown, inputOnly, traceOnly, timerOnly;
     unsigned char draftPaint;
@@ -402,10 +424,15 @@ struct App {
     uint32_t shownSec;
 
     void scan() {
+        scanDisk();
+        libraryNotice=notice;
+    }
+
+    void scanDisk() {
         // The root catalog is intentionally bounded; Files also handles
         // subfolders and longer names, with no on-disk renaming.
         const int oldRow=selected-first;
-        if (selected) strcpy(wanted,names[selected-1]);
+        if (selected) strcpy(wanted,nameAt(selected-1));
         count=selected=first=0;
         notice=nullptr;
         if (!SystemFSIsMounted()) { notice="Disk offline. Demo still works."; return; }
@@ -419,7 +446,6 @@ struct App {
                 if (r!=FR_OK || !info.fname[0]) break;
                 if (info.fattrib & (AM_DIR|AM_HID|AM_SYS)) continue;
                 if (!IsPythonFile(info.fname)) continue;
-                if (count>=Names) { notice="More? Use F2 Files."; break; }
                 if (strlen(info.fname)>=NameBytes || strpbrk(info.fname,"/\\:")) {
                     notice="Long name? Use F2 Files."; continue;
                 }
@@ -427,12 +453,23 @@ struct App {
                 for (const unsigned char *p=(const unsigned char *)info.fname; *p; ++p)
                     if (*p<32 || *p>126) ascii=false;
                 if (!ascii) { notice="Use ASCII names or F2 Files."; continue; }
-                int at=count++;
-                while (at>0 && strcmp(names[at-1],info.fname)>0) {
-                    strcpy(names[at],names[at-1]);
-                    --at;
+                if (count>=Names) { notice="More? Use F2 Files."; break; }
+                // Keep each string in its original slot. Only ranks move.
+                // Sorted directories take the fast append path; binary
+                // insertion bounds long shared-prefix comparisons on FAT.
+                int at=count;
+                if (count && strcmp(nameAt(count-1),info.fname)>0) {
+                    int lo=0, hi=count-1;
+                    while (lo<hi) {
+                        const int mid=lo+(hi-lo)/2;
+                        if (strcmp(nameAt(mid),info.fname)>0) hi=mid;
+                        else lo=mid+1;
+                    }
+                    at=lo;
+                    memmove(order+at+1,order+at,count-at);
                 }
-                strcpy(names[at],info.fname);
+                strcpy(names[count],info.fname);
+                order[at]=count++;
             }
             if (f_closedir(&dir)!=FR_OK) r=FR_DISK_ERR;
         }
@@ -440,7 +477,7 @@ struct App {
         if (!wanted[0]) return;
         // Never apply the old row number to a changed directory.
         for (int i=0; i<count; ++i) {
-            if (strcmp(names[i],wanted)) continue;
+            if (strcmp(nameAt(i),wanted)) continue;
             selected=i+1;
             first=selected-oldRow;
             if (first>count+1-MenuRows) first=count+1-MenuRows;
@@ -652,6 +689,36 @@ struct App {
             scroll(k,diff);
             return;
         }
+        if (page==Library && diff) {
+            wanted[0]=0;
+            int next=selected+diff;
+            if (next<0) next=0;
+            if (next>count) next=count;
+            if (next==selected) return;
+            // Keep the first painted selection over an entire FIFO drain.
+            // The library never needs Source/Result's oldTop at the same time.
+            if (!redraw || navDamage) {
+                if (!(navDamage&FocusDirty)) oldTop=selected;
+                navDamage|=FocusDirty;
+                if (next<first || next>=first+MenuRows) navDamage|=WindowDirty;
+            }
+            selected=next;
+            if (selected<first) first=selected;
+            if (selected>=first+MenuRows) first=selected-MenuRows+1;
+            redraw=true;
+            return;
+        }
+        if (!sh && page==Editor && draft && (draft->palette==1 || draft->palette==2)
+            && (k==KEY_UP || k==KEY_DOWN || k==KEY_LEFT || k==KEY_RIGHT)
+            && (!redraw || navDamage==PaletteDirty)) {
+            // oldTop is vacant in the editor. Keep the originally painted
+            // choice over the whole FIFO drain, not just its last arrow.
+            if (!redraw) oldTop=draft->choice;
+            draft->edit(k,false,0);
+            navDamage=PaletteDirty;
+            redraw=true;
+            return;
+        }
         const bool single=!redraw;
         refresh();
         if (k==KEY_SHIFT) {
@@ -701,17 +768,10 @@ struct App {
             if (k==KEY_ON || k==KEY_F6) quit(PY_HOME);
             else if (k==KEY_F2) quit(PY_FILES);
             else if (k==KEY_F3) scan();
-            else if (diff) {
-                wanted[0]=0;
-                selected+=diff;
-                if (selected<0) selected=0;
-                if (selected>count) selected=count;
-                if (selected<first) first=selected;
-                if (selected>=first+MenuRows) first=selected-MenuRows+1;
-            } else if (k==KEY_F1 || k==KEY_ENTER || k==KEY_F5) {
+            else if (k==KEY_F1 || k==KEY_ENTER || k==KEY_F5) {
                 wanted[0]=0;
                 char path[NameBytes+1]="/";
-                if (selected) strcpy(path+1,names[selected-1]);
+                if (selected) strcpy(path+1,nameAt(selected-1));
                 preview(selected ? path : nullptr);
                 if (k==KEY_F5) run();
             }
@@ -726,7 +786,7 @@ struct App {
         } else if (k==KEY_F6 || k==KEY_ON) {
             if (page==Result) { job.clearData(); page=Source; top=sourceTop; notice=nullptr; }
             else if (direct) quit(PY_BACK);
-            else { page=Library; free(owned); owned=nullptr; src=nullptr; notice=nullptr; }
+            else { page=Library; free(owned); owned=nullptr; src=nullptr; notice=libraryNotice; }
         } else if (k==KEY_F5) run();
         else if (page==Result && (k==KEY_F1 || k==KEY_ENTER)) {
             job.clearData(); page=Source; top=sourceTop; notice=nullptr;
@@ -800,7 +860,7 @@ struct App {
     // even Shift+F1 locates the error first; only Source can edit it.
     void navKeys(UI_Display *d) const {
         if (page==Library) {
-            keys(d,shift ? "New" : "View","Files","Reload","Help","Run","Back",0,shift);
+            keys(d,shift ? "New" : "View","Files","Reload","Help","Run","Back",-1,shift);
         } else {
             const bool more=(page==Result ? job.out.used() : lineCount)>Rows;
             const bool data=page==Result && job.data;
@@ -813,8 +873,37 @@ struct App {
         }
     }
     void navShift(UI_Display *d) const {
-        d->draw_rect(77,3,12,8,-1,UI_COL_INK);
-        if (shift) d->draw_text_raw(77,3,8,UI_COL_WHITE,-1,"SH");
+        UI_Chrome::modifier(d,75,shift);
+    }
+
+    void library(UI_Display *d,bool partial) const {
+        const bool window=!partial || (navDamage&WindowDirty);
+        if (!window && oldTop==selected) return;
+        for (int i=0; i<MenuRows && first+i<=count; ++i) {
+            const int id=first+i, y=16+UI_Chrome::row*i;
+            const bool on=id==selected;
+            if (!window && !on && id!=oldTop) continue;
+            if (partial || on) UI_Chrome::rowFocus(d,4,y,244,15,on);
+            d->draw_text_clipped(10,y+3,232,8,UI_COL_TEXT,-1,
+                                 id ? nameAt(id-1) : "Math demo  /  built in");
+            if (!window) { d->endFrame(); d->beginFrame(); }
+        }
+        if (window && count+1>MenuRows) {
+            if (partial) d->draw_rect(250,16,3,80,-1,UI_COL_WHITE);
+            d->draw_scrollbar(250,16,80,count+1,MenuRows,first);
+        }
+        // Common selections share the same ribbon. Never transfer it when
+        // neither the former nor current name could have supplied a tail.
+        const auto hasTail=[&](int i) { return i>0 && strlen(nameAt(i-1))>38; };
+        if (partial && (notice || (!hasTail(oldTop) && !hasTail(selected)))) return;
+        if (partial) { d->endFrame(); d->beginFrame(); }
+        const char *hint=notice ? notice : "SYMB: new   ENTER: preview   F5: run";
+        char tail[Cols+1];
+        if (!notice && hasTail(selected)) {
+            snprintf(tail,sizeof(tail),"...%.28s",nameAt(selected-1)+35);
+            hint=tail;
+        }
+        UI_Chrome::ribbon(d,hint,notice!=nullptr);
     }
 
     // Reuse only rows of the same immutable source/output. Help, VM state,
@@ -840,8 +929,8 @@ struct App {
             if (page==Source) pos=sourceLine(src,pos,bytes,buf);
             else row=job.out.line(top+i);
             const bool error=page==Source && top+i==errorRow;
-            if (error) d->draw_rect(4,29+8*i,242,8,-1,UI_COL_INK);
-            d->draw_text_raw(5,29+8*i,8,error ? UI_COL_WHITE : UI_COL_TEXT,-1,row);
+            if (error) UI_Chrome::rowFocus(d,1,29+8*i,245,8,true);
+            d->draw_text_raw(5,29+8*i,8,UI_COL_TEXT,-1,row);
         }
         if (total>Rows) d->draw_scrollbar(250,27,83,total,Rows,top);
     }
@@ -906,8 +995,8 @@ struct App {
 
     static void numberCell(UI_Display *d,int y,int line,bool active) {
         Caption value;value.count(unsigned(line));
-        const int fg=active ? UI_COL_WHITE : UI_COL_TEXT;
-        d->draw_rect(0,y,28,8,-1,active ? UI_COL_INK : UI_COL_ALT_ROW);
+        const int fg=active ? UI_COL_TEXT : UI_COL_MUTED;
+        d->draw_rect(0,y,28,8,-1,active ? UI_COL_FOCUS_BG : UI_COL_ALT_ROW);
         d->draw_text_raw(26-6*value.len,y,8,fg,-1,value.text);
     }
     void drawLineMap(UI_Display *d) const {
@@ -929,14 +1018,14 @@ struct App {
             const int count=stop-p<36?stop-p:36;
             char row[37];memcpy(row,a.text+p,count);row[count]=0;
             numberCell(d,y,top+k,selected);
-            if (selected) d->draw_rect(29,y-1,227,10,-1,UI_COL_INK);
-            d->draw_text_raw(33,y,8,selected ? UI_COL_WHITE : UI_COL_INK,-1,row);
-            if (count<stop-p) d->draw_text_raw(249,y,8,selected ? UI_COL_WHITE : UI_COL_MUTED,-1,">");
+            if (selected) UI_Chrome::rowFocus(d,29,y-1,227,10,true);
+            d->draw_text_raw(33,y,8,UI_COL_INK,-1,row);
+            if (count<stop-p) d->draw_text_raw(249,y,8,UI_COL_MUTED,-1,">");
             p=stop+1;
         }
         d->draw_text_raw(5,101,8,UI_COL_TEXT,-1,a.warn ? a.warn :
                 want<1 || want>n ? "Outside draft. BS to edit." : "Digits: line   Enter: go   ON: cancel");
-        keys(d,"Top","End","","","Go","Back",4);
+        keys(d,"Top","End","","","Go","Back");
     }
     void drawStarters(UI_Display *d) const {
         const Scratch &a=*draft;
@@ -946,9 +1035,9 @@ struct App {
             const int y=28+i*14;
             const bool selected=i==a.choice;
             char digit[2]={char('1'+i),0};
-            d->draw_rect(4,y,248,13,-1,selected ? UI_COL_INK : UI_COL_ALT_ROW);
-            d->draw_text_raw(10,y+2,8,selected ? UI_COL_WHITE : UI_COL_MUTED,-1,digit);
-            d->draw_text_raw(30,y+2,8,selected ? UI_COL_WHITE : UI_COL_INK,-1,lens::sample(i).title);
+            UI_Chrome::rowFocus(d,4,y,248,13,selected);
+            d->draw_text_raw(10,y+2,8,UI_COL_MUTED,-1,digit);
+            d->draw_text_raw(30,y+2,8,UI_COL_INK,-1,lens::sample(i).title);
         }
         d->draw_text_raw(6,101,8,UI_COL_TEXT,-1,a.warn?a.warn:a.len ?
                          "Requires an empty RAM draft" : lens::sample(a.choice).aim);
@@ -1015,6 +1104,40 @@ struct App {
         }
     }
 
+    static void paletteCell(UI_Display *d,const Scratch &a,int i) {
+        const int cols=a.palette==1 ? 6 : 3, w=252/cols;
+        const int x=3+(i%cols)*w,y=16+(i/cols)*16;
+        UI_Chrome::tile(d,x,y,w-3,15,i==a.choice,UI_COL_CARD);
+        const char c[]={a.palette==1 ? Scratch::symbol(i) : char(0),0};
+        const char *label=a.palette!=1 ? Scratch::snippet(i).label : c[0]==' ' ? "space" : c;
+        d->draw_text_centered(x,y+3,w-3,8,UI_COL_INK,-1,label);
+    }
+
+    static void drawPalette(UI_Display *d,const Scratch &a,int previous=-1) {
+        const int cols=a.palette==1 ? 6 : 3, w=252/cols;
+        if (previous>=0) {
+            if (previous==a.choice) return;
+            // Cell rectangles never touch the shared bed or column rules.
+            d->beginFrame(); paletteCell(d,a,previous); d->endFrame();
+            d->beginFrame(); paletteCell(d,a,a.choice); d->endFrame();
+            if (a.palette==1) return;  // Same hint, same soft bar.
+        } else {
+            for (int r=0;r<5;++r) {
+                const int y=16+r*16;
+                d->draw_rect(2,y,250,15,-1,UI_COL_CARD);
+                for (int c=1;c<cols;++c)
+                    d->draw_vline(1+c*w,y+3,y+11,UI_COL_GROUP);
+            }
+            for (int i=0;i<cols*5;++i) paletteCell(d,a,i);
+            keys(d,"","","Sym","Code","Insert","Back",a.palette==1 ? 2 : 3);
+        }
+        d->beginFrame();
+        if (previous>=0) d->draw_rect(6,100,244,8,-1,UI_COL_WHITE);
+        d->draw_text_raw(6,100,8,UI_COL_SECONDARY,-1,
+                         a.palette==1 ? "ENTER: insert symbol" : Scratch::snippet(a.choice).code);
+        d->endFrame();
+    }
+
     void drawDraft(UI_Display *d) {
         Scratch &a=*draft;
         const bool confirm=a.pending!=Scratch::None;
@@ -1023,17 +1146,19 @@ struct App {
         draftPaint=Scratch::Repaint;
         if (!partial) {
             d->clear();
-            d->draw_rect(0,0,256,14,-1,UI_COL_INK);
-            d->draw_text_raw(5,3,8,UI_COL_WHITE,-1,a.numbered?"Py  /  RAM only":"Python  /  RAM only");
-            if (a.numbered) d->draw_text_raw(113,3,8,UI_COL_WHITE,-1,"SH NUM: go   PLOT: pair");
-            else d->draw_text_raw(177,3,8,UI_COL_WHITE,-1,"VIEWS: help");
+            UI_Chrome::topBar(d);
+            d->draw_text_raw(5,0,12,UI_COL_INK,-1,a.numbered?"Py":"Python");
+            const int mode=a.numbered ? 22 : 46;
+            UI_Chrome::identitySplit(d,mode-3);
+            d->draw_text_raw(mode,3,8,UI_COL_SECONDARY,-1,"RAM only");
+            if (a.numbered) d->draw_text_raw(113,3,8,UI_COL_INK,-1,"SH NUM: go   PLOT: pair");
+            else d->draw_text_raw(177,3,8,UI_COL_INK,-1,"VIEWS: help");
         }
         if (confirm) {
             const bool wipe=a.pending==Scratch::Clear;
-            d->draw_text_centered(0,39,256,12,UI_COL_INK,-1,
-                                  wipe ? "Clear the editor?" : "Discard your RAM edits?");
-            d->draw_text_centered(0,60,256,8,UI_COL_TEXT,-1,"This never writes to disk.");
-            keys(d,"","","","",wipe ? "Clear" : "Drop","Keep",5);
+            UI_Modal::drawCard(d,"Confirm",wipe ? "Clear the editor?" : "Discard your RAM edits?",
+                               "This never writes to disk.");
+            keys(d,"","","","",wipe ? "Clear" : "Drop","Keep");
             return;
         }
         if (a.palette==4) {drawLineMap(d);return;}
@@ -1053,22 +1178,7 @@ struct App {
             keys(d,"","","","","","Back");
             return;
         }
-        if (a.palette) {
-            const int cols=a.palette==1 ? 6 : 3;
-            const int width=252/cols;
-            for (int i=0;i<cols*5;++i) {
-                const int x=2+i%cols*width, y=16+i/cols*16;
-                const bool focus=i==a.choice;
-                if (focus) d->draw_round_rect(x,y,width-2,15,UI_COL_INK,UI_COL_INK);
-                char c[]={a.palette==1 ? Scratch::symbol(i) : char(0),0};
-                const char *label=a.palette==1 ? (c[0]==' ' ? "space" : c) : Scratch::snippet(i).label;
-                d->draw_text_centered(x,y+3,width-2,8,focus ? UI_COL_WHITE : UI_COL_INK,-1,label);
-            }
-            d->draw_text_raw(6,100,8,UI_COL_MUTED,-1,
-                a.palette==1 ? "ENTER: insert symbol" : Scratch::snippet(a.choice).code);
-            keys(d,"","","Sym","Code","Insert","Back",4);
-            return;
-        }
+        if (a.palette) { drawPalette(d,a); return; }
         // Only a single event after a clean paint takes this path. Merged
         // FIFO edits, prompts, help, newlines and force-refresh repaint.
         const bool erased=partial && (a.firstTint || a.lastTint);
@@ -1134,8 +1244,13 @@ struct App {
 
     void draw(UI_Display *d) {
         redraw=false;
-        d->beginFrame();
         d->resetClip();
+        if (navDamage==PaletteDirty) {
+            navDamage=0;
+            drawPalette(d,*draft,oldTop);
+            return;
+        }
+        d->beginFrame();
         if (draft && (page==Editor || (!job.task && draft->pending!=Scratch::None))) {
             drawDraft(d);
             d->endFrame();
@@ -1155,6 +1270,7 @@ struct App {
             return;
         }
         if (navDamage) {
+            if (navDamage&FocusDirty) library(d,true);
             if ((navDamage&RowsDirty) && oldTop!=top) drawRows(d,top-oldTop);
             d->endFrame();
             if (navDamage&NavDirty) {
@@ -1177,8 +1293,8 @@ struct App {
             return;
         }
         d->clear();
-        d->draw_rect(0,0,256,14,-1,UI_COL_INK);
-        d->draw_text_raw(5,3,8,UI_COL_WHITE,-1,"MicroPython");
+        UI_Chrome::topBar(d);
+        d->draw_text_raw(5,0,12,UI_COL_INK,-1,"MicroPython");
         char buf[Cols+1];
         if (page==Library) snprintf(buf,sizeof(buf),"v1.28  /  %d file%s",count,count==1?"":"s");
         else if (page==Data) strcpy(buf,"Script data");
@@ -1192,7 +1308,7 @@ struct App {
                                job.stop ? "Stopped" : "Error";
             snprintf(buf,sizeof(buf),"%s   %lums",status,(unsigned long)job.elapsed);
         }
-        d->draw_text_raw(250-d->measure_text_px(buf,8),3,8,UI_COL_WHITE,-1,buf);
+        d->draw_text_raw(UI_Chrome::right-d->measure_text_px(buf,8),3,8,UI_COL_SECONDARY,-1,buf);
         if (page==Library || page==Source || page==Result) navShift(d);
         if (page==Data) {
             auto &v=*job.data;
@@ -1210,24 +1326,9 @@ struct App {
             d->draw_rect(0,64,256,13,-1,UI_COL_ALT_ROW);
             d->draw_text_raw(5,67,8,UI_COL_INK,-1,*prompt ? prompt : "Enter text:");
             drawInput(d);
-            keys(d,"Alpha","Space","e","EOF","Send","Stop",4);
+            keys(d,"Alpha","Space","e","EOF","Send","Stop");
         } else if (page==Library) {
-            for (int i=0; i<MenuRows && first+i<=count; ++i) {
-                int id=first+i, y=16+16*i;
-                bool on=id==selected;
-                if (on) d->draw_round_rect(3,y,244,15,UI_COL_INK,UI_COL_INK);
-                d->draw_text_clipped(8,y+3,234,8,on ? UI_COL_WHITE : UI_COL_TEXT,-1,
-                                     id ? names[id-1] : "  Math demo  /  built in");
-            }
-            if (count+1>MenuRows) d->draw_scrollbar(250,16,80,count+1,MenuRows,first);
-            const char *hint=notice ? notice : "SYMB: new   ENTER: preview   F5: run";
-            if (!notice && selected && strlen(names[selected-1])>39) {
-                // The list shows 36 characters and "...". Distinguish
-                // same-prefix files before library F5 could execute one.
-                snprintf(buf,sizeof(buf),"...%.27s",names[selected-1]+36);
-                hint=buf;
-            }
-            d->draw_text_raw(5,100,8,UI_COL_MUTED,-1,hint);
+            library(d,false);
             navKeys(d);
         } else if (page==Help) {
             const char *help[]={"1. Save hello.py as UTF-8, up to 8 KiB.",
@@ -1242,7 +1343,9 @@ struct App {
                 d->draw_text_raw(5,19+11*i,8,UI_COL_TEXT,-1,help[i]);
             keys(d,"","","","","","Back");
         } else {
-            d->draw_text_clipped(5,17,244,8,UI_COL_MUTED,-1,
+            d->draw_rect(0,14,256,12,-1,UI_COL_CARD);
+            d->draw_hline(0,255,26,UI_COL_RULE);
+            d->draw_text_clipped(5,16,244,8,UI_COL_SECONDARY,-1,
                                  notice ? notice : (page==Result && job.out.dropped ?
                                  "Earlier output omitted (last 64 rows)" : draft ? "Scratch / RAM only" : title));
             if (page==Running) {

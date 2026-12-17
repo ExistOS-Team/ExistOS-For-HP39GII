@@ -625,16 +625,11 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 }
                 uint32_t cur_hdiv = 2U;
                 portGetCoreFreqDIV(NULL, NULL, &cur_hdiv);
-                if (HCLK_DIV > cur_hdiv) {
-                    setHCLKDivider(HCLK_DIV);
-                    setCPUDivider(CPU_DIV);
-                    setCPUFracDivider(CPU_FRAC);
-                } else {
-                    setCPUDivider(CPU_DIV);
-                    setCPUFracDivider(CPU_FRAC);
-                    setHCLKDivider(HCLK_DIV);
-                }
-                *currentCall.pRet = 0U;
+                if (HCLK_DIV > cur_hdiv) setHCLKDivider(HCLK_DIV);
+                setCPUDivider(CPU_DIV);
+                bool ok = setCPUFracDivider(CPU_FRAC);
+                if (ok && HCLK_DIV < cur_hdiv) setHCLKDivider(HCLK_DIV);
+                *currentCall.pRet = ok ? 0U : UINT32_MAX;
                 break;
             }
 
@@ -761,8 +756,12 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
             }
 
             case LL_SWI_SLOW_DOWN_ENABLE:
-                slowDownEnable((int)currentCall.para0);
-                *currentCall.pRet = 0U;
+                if (currentCall.para0 > 2U) {
+                    *currentCall.pRet = UINT32_MAX;
+                } else {
+                    slowDownEnable((int)currentCall.para0);
+                    *currentCall.pRet = 0U;
+                }
                 break;
 
             case LL_SWI_PWR_SPEED:
@@ -775,11 +774,11 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 break;
 
             case LL_SWI_PWR_POWEROFF:
-                portBoardPowerOff();
+                *currentCall.pRet = (uint32_t)portBoardPowerOffUser();
                 break;
 
             case LL_SWI_PWR_RESET:
-                portBoardReset();
+                *currentCall.pRet = (uint32_t)portBoardResetUser();
                 break;
 
             case LL_SWI_MEM_PHY_INFO: {
@@ -812,6 +811,10 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 *currentCall.pRet = 0U;
                 break;
             }
+
+            case LL_FAST_SWI_GET_TIME_MS:
+                *currentCall.pRet = portBoardGetTime_ms();
+                break;
 
             case LL_FAST_SWI_RTC_GET_SEC:
                 *currentCall.pRet = rtc_get_seconds();

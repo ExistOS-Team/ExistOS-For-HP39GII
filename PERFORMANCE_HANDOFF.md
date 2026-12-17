@@ -1,5 +1,29 @@
 # HP 39gII 性能优化交接
 
+## 2026-12-17 · R7 与 R6 同工具链对照
+
+主模型总读页 GCC10 从 21,222 增至 21,703（+2.27%），GCC14 从 19,931 增至 20,595（+3.33%）。两套 SYS 各增加 1,216 字节，静态 data/BSS 不变。原始对照见 `../hw-test-v36-r7/validation/ship-scores`。用户确认 R7 实机验证，未提供硬件计时。[分组结果与布局](docs/RELEASE36_R7.md)
+
+## 2026-12-17 · [R3 候选与 R2 对照](docs/RELEASE36_R3.md#performance)
+
+`build/release36r3/log/ship-scores` 汇总 93 题、6 UI、20 留出和 10 边界轨迹。两条编辑器路径因改色而更换帧摘要，逐像素检查记录在 `log/delta{10,14}`；新旧同路文件内容相同。键盘搜索、长序列和 Python 各有独立入口，不用单项倍数推算整机。
+
+## 2026-12-17 · v3.6 R2 性能复核入口
+
+本轮比较同一工具链的 R1 和 R2 发布 ELF。两套布局均选择 `tail`。用户已确认 R2 上机，以下数字来自 ARM926 回放和 VROM 模型。原始设备计时另见[实机记录](DEVICE_VALIDATION.md#r2-device)。
+
+在仓库根目录运行以下命令可检查两版结果一致性并汇总六组读页、缺页及指令计数。第一条命令读取本机打包时保存的基准数据，后两条复核两套最终布局。
+
+```bash
+python3 -B build/release36r2/score.py old ship
+export PYTHONPATH=build/arm-sim:tests/arm:tools
+for g in 10 14; do
+    python3 -B tools/check_vrom_profile.py "build/release36r2/plain$g.elf" "build/release36r2/ship$g.elf"
+done
+```
+
+[性能总表](PERFORMANCE_RESULTS.md#r2-performance) · [各任务与 74 槽对照](docs/RELEASE36_R2.md#vrom) · [多项式测试](docs/CAS_R2.md) · [启动测试](docs/POWER_R2.md)
+
 2026-12-14 · `refactor/hardening` · ARM926EJ-S · 512 KiB 片上 SRAM
 
 **下一步先做纯函数重排。** 在当前 `cas-surface-candidate` 上，沿用 opt55 的热点顺序，仅改变 `.text` 布局，两套编译器各 93 项 Calc 回放输出一致，模型估算的 2 KiB 读页请求分别减少 **27.67% 和 27.50%**。独立练习组也有改善。静态 RAM 不变。此结果来自临时重链接，尚未合入主树或刷机，不能换算为整机提速倍数。

@@ -21,10 +21,36 @@
 #define UI_COL_PILL_BG      204
 #define UI_COL_BORDER       170
 #define UI_COL_MUTED        102
-#define UI_COL_FOCUS_BG      34
+#define UI_COL_FOCUS_BG     221
+#define UI_COL_FOCUS_FG      17
+/* Datum: small 6x12 spans lack the focus rail of a full row. Keep the
+ * transient closer three steps lighter than regular ink, not the paper. */
+#define UI_COL_EDIT_MARK    187
+#define UI_COL_EDIT_GHOST    68
+#define UI_COL_DATA_INK      34
+#define UI_COL_KEYBAR       238
+#define UI_COL_SEGMENT       17
 #define UI_COL_TEXT          17
 #define UI_COL_INK           17
 #define UI_COL_BLACK          0
+
+/* English edition: roles, not application-specific grayscale recipes.
+ * Focus is a light wash plus an ink stroke. Only a pressed key inverts.
+ * A selected field remains light while the user edits its value. */
+#define UI_COL_CARD         UI_COL_ALT_ROW
+#define UI_COL_ACTION       UI_COL_INK
+#define UI_COL_SECONDARY     68
+#define UI_COL_HELP          68
+#define UI_COL_KEYCAP       UI_COL_PILL_BG
+#define UI_COL_DISABLED     UI_COL_MUTED
+#define UI_COL_SHADOW       UI_COL_BORDER
+#define UI_COL_RULE         UI_COL_PILL_BG
+#define UI_COL_FIELD        UI_COL_SURFACE
+#define UI_COL_REVERSE      UI_COL_WHITE
+/* Datum: quiet borders, independent of the NUM packed-palette contract. */
+#define UI_COL_GROUP        187
+#define UI_COL_INDEX        204
+#define UI_COL_TOP_RULE     187
 
 /* Screen Layout Geometry (256x127 LCD) */
 #define UI_TOPBAR_Y           0
@@ -45,5 +71,5 @@
 #define FUNCKEY_BAR_Y                   UI_SOFTKEY_Y
 #define FUNCKEY_BAR_X                   (0)
 #define FUNCKEY_BAR_WITDH               (LCD_PIX_W)
-#define FUNCKEY_BAR_BG_COLOR            UI_COL_SURFACE
+#define FUNCKEY_BAR_BG_COLOR            UI_COL_KEYBAR
 #define FUNCKEY_ITEM_MAX_CHAR           (6)

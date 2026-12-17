@@ -97,6 +97,7 @@ typedef enum Keys_t {
 void portKeyboardGPIOInit(void);
 void portKeyScan(void);
 bool portIsKeyDown(Keys_t key);
+bool portOnKeyPressed(void);
 Keys_t portGetChangedKey(void);
 
 /*

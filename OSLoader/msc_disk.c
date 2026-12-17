@@ -175,7 +175,7 @@ const uint8_t msc_rec_disk_fat[] =
     {
         0xF8, 0xFF, 0xFF, /*Resv*/ 0xFF, 0xFF, 0xFF, 0x0F};
 
-uint8_t MscCmdBuf[32];
+uint8_t MscCmdBuf[32] __attribute__((section(".usb_work_bss")));
 
 static void msc_copy_slice(uint8_t *dst, uint32_t dst_off, uint32_t dst_len,
                            const uint8_t *src, uint32_t src_start, uint32_t src_len) {

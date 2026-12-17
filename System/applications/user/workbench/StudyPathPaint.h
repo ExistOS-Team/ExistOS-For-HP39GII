@@ -8,38 +8,34 @@ struct PathPaint:Paint {
     static constexpr int X=PathPanel::xbase,Y=PathPanel::ybase;
     static constexpr int W=PathPanel::width,H=PathPanel::height;
 
-    int topPill(int x,int max_x,const char *text,uint8_t bg_col,uint8_t fg_col) const {
+    int topPill(int x,int max_x,const char *text) const {
         const int w=d->measure_text_px(text,8)+4;
         if (x+w>max_x) return x;
-        d->draw_round_rect(x,2,w,10,-1,bg_col);
-        d->draw_text_raw(x+2,3,8,fg_col,-1,text);
+        d->draw_text_raw(x+2,3,8,UI_COL_SECONDARY,-1,text);
         return x+w+3;
     }
     void plotTopBar(const PathPanel &s,bool sh) const {
         const auto &w=s.nav.plot;
         const bool is_slope=s.show && w.page==T::Trace && w.drawTangent;
         const char *head=!s.show ? "Symb" : is_slope ? "d/dx" : "Plot";
-        bg(0,0,256,UI_TOPBAR_H,UI_COL_INK);
-        d->draw_text_raw(5,0,12,UI_COL_WHITE,-1,head);
+        UI_Chrome::topBar(d);
+        d->draw_text_raw(5,0,12,UI_COL_INK,-1,head);
 
         int rx=LCD_PIX_W-4;
         const char *ang=s.degrees?"DEG":"RAD";
         const int ang_w=d->measure_text_px(ang,8)+4;
         rx-=ang_w;
-        d->draw_round_rect(rx,2,ang_w,10,-1,UI_COL_PILL_BG);
-        d->draw_text_raw(rx+2,3,8,UI_COL_INK,-1,ang);
+        d->draw_text_raw(rx+2,3,8,UI_COL_SECONDARY,-1,ang);
 
         if (sh) {
             const int sw=d->measure_text_px("SH",8)+4;
             rx-=(sw+2);
-            d->draw_round_rect(rx,2,sw,10,-1,UI_COL_WHITE);
-            d->draw_text_raw(rx+2,3,8,UI_COL_BLACK,-1,"SH");
+            UI_Chrome::topBadge(d,rx,sw,"SH");
         }
         if (!s.show && s.alpha && !sh) {
             const int aw=d->measure_text_px("a-z",8)+4;
             rx-=(aw+2);
-            d->draw_round_rect(rx,2,aw,10,-1,UI_COL_WHITE);
-            d->draw_text_raw(rx+2,3,8,UI_COL_BLACK,-1,"a-z");
+            UI_Chrome::topBadge(d,rx,aw,"a-z");
         }
 
         const int info_x=5+d->measure_text_px(head,12)+4;
@@ -47,20 +43,20 @@ struct PathPaint:Paint {
         if (max_x-info_x<16) return;
 
         if (!s.show) {
-            const int nx=topPill(info_x,max_x,s.polar?"Polar":"Param",UI_COL_PILL_BG,UI_COL_INK);
+            const int nx=topPill(info_x,max_x,s.polar?"Polar":"Param");
             const char *name=s.help ? "Help" : s.dirty[s.polar] ? "Custom" : s.model().name;
-            if (max_x-nx>12) d->draw_text_clipped(nx,3,max_x-nx,8,UI_COL_PILL_BG,-1,name);
+            if (max_x-nx>12) d->draw_text_clipped(nx,3,max_x-nx,8,UI_COL_SECONDARY,-1,name);
             return;
         }
         if (w.page==T::Info) {
-            const int nx=topPill(info_x,max_x,s.polar?"Polar":"Param",UI_COL_PILL_BG,UI_COL_INK);
-            if (max_x-nx>12) d->draw_text_clipped(nx,3,max_x-nx,8,UI_COL_PILL_BG,-1,"Stats");
+            const int nx=topPill(info_x,max_x,s.polar?"Polar":"Param");
+            if (max_x-nx>12) d->draw_text_clipped(nx,3,max_x-nx,8,UI_COL_SECONDARY,-1,"Stats");
             return;
         }
         if (w.picking()) {
-            const int nx=topPill(info_x,max_x,"BOX",UI_COL_WHITE,UI_COL_INK);
+            const int nx=topPill(info_x,max_x,"BOX");
             const char *msg=w.page==T::First?"1/2 Enter:pt":"2/2 Enter:zoom";
-            if (max_x-nx>12) d->draw_text_clipped(nx,3,max_x-nx,8,UI_COL_PILL_BG,-1,msg);
+            if (max_x-nx>12) d->draw_text_clipped(nx,3,max_x-nx,8,UI_COL_SECONDARY,-1,msg);
             return;
         }
         if (w.page==T::Trace) {
@@ -79,34 +75,32 @@ struct PathPaint:Paint {
                 calc_decimal::format(b,w.point.y==0.?0.:w.point.y,4);
                 snprintf(line,sizeof(line),"t=%s x=%s y=%s",t,a,b);
             }
-            d->draw_text_clipped(info_x,3,max_x-info_x,8,UI_COL_WHITE,-1,line);
+            d->draw_text_clipped(info_x,3,max_x-info_x,8,UI_COL_INK,-1,line);
             return;
         }
-        const int nx=topPill(info_x,max_x,"PAN",UI_COL_WHITE,UI_COL_INK);
+        const int nx=topPill(info_x,max_x,"PAN");
         if (max_x-nx>12) {
             char unit[32],line[64];
             calc_decimal::format(unit,w.view.marks(false,16).step,3);
             const char *dens=w.quality==track::Detail::Fine?" Fine":
                              w.quality==track::Detail::Fast?" Fast":"";
             snprintf(line,sizeof(line),"%s g=%s%s",s.polar?"Polar":"Param",unit,dens);
-            d->draw_text_clipped(nx,3,max_x-nx,8,UI_COL_PILL_BG,-1,line);
+            d->draw_text_clipped(nx,3,max_x-nx,8,UI_COL_SECONDARY,-1,line);
         }
     }
     void field(const PathPanel &s,unsigned index,const char *tag,const char *value,
                bool is_expr,const char *badge_txt=nullptr) const {
         const bool on=s.field==index;
         const int ry=UI_CONTENT_Y+3+int(index)*19;
-        if (on) {
-            d->draw_round_rect(3,ry,LCD_PIX_W-6,17,UI_COL_INK,UI_COL_SURFACE);
-            d->draw_rect(4,ry+2,2,13,-1,UI_COL_INK);
-        } else {
-            d->draw_hline(6,LCD_PIX_W-7,ry+18,UI_COL_PILL_BG);
-        }
+        const bool editing=on && is_expr && !s.fresh;
+        if (editing) d->draw_rect(54,ry,198,17,UI_COL_INK,UI_COL_WHITE);
+        else if (on) UI_Chrome::rowFocus(d,4,ry,248,17,true);
+        d->draw_hline(6,LCD_PIX_W-7,ry+18,UI_COL_RULE);
         if (is_expr) {
             d->draw_rect(10,ry+6,6,6,UI_COL_INK,UI_COL_BLACK);
             d->draw_text_raw(20,ry+3,12,UI_COL_INK,-1,tag);
         } else {
-            d->draw_text_raw(10,ry+3,12,on?UI_COL_INK:UI_COL_MUTED,-1,tag);
+            d->draw_text_raw(10,ry+3,12,UI_COL_INK,-1,tag);
         }
         const int bw=badge_txt ? (d->measure_text_px(badge_txt,8)+6) : 0;
         if (bw) d->draw_text_raw(LCD_PIX_W-6-bw,ry+5,8,UI_COL_MUTED,-1,badge_txt);
@@ -129,9 +123,7 @@ struct PathPaint:Paint {
         }
     }
     void formNotice(const char *text,bool dark=true) const {
-        bg(0,UI_CONTENT_Y+81,256,17,dark?UI_COL_INK:UI_COL_WHITE);
-        if (!dark) d->draw_hline(4,LCD_PIX_W-5,UI_CONTENT_Y+80,UI_COL_BORDER);
-        center(4,UI_CONTENT_Y+85,248,text,dark?UI_COL_WHITE:UI_COL_MUTED);
+        hint(text,dark);
     }
     void form(const PathPanel &s,bool sh) const {
         if (s.help) {
@@ -152,51 +144,49 @@ struct PathPaint:Paint {
         field(s,s.formulaCount()+1,"t max",s.range[1],false,s.polar?(s.degrees?"deg":"rad"):nullptr);
         if (s.replace) {
             formNotice("Replace formulas? Bounds unchanged",true);
-            softbar("","","","","Load","Keep",6);return;
+            softbar("","","","","Load","Keep");return;
         }
         if (s.notice) formNotice(s.notice,true);
         else formNotice(s.formula()?"X:t  MATH:pi  SH+F3:Draft  SYMB:Mode":
                         (s.custom?"Shared bounds across Param & Polar":"Enter decimal bounds  F5/PLOT:Draw"),false);
-        softbar(s.polar?"Func":"Polar",sh?"Prev":"Preset",sh&&s.formula()?"Draft":"Clear","Help","Plot","Back",5,sh);
+        softbar(s.polar?"Func":"Polar",sh?"Prev":"Preset",sh&&s.formula()?"Draft":"Clear","Help","Plot","Back",sh);
     }
     void axes(UI_Display::RasterBatch &ink,const track::View &v) const {
         const auto origin=v.project({0,0});
         const bool xx=origin.x>=0 && origin.x<=W-1,yy=origin.y>=0 && origin.y<=H-1;
         const auto a=track::pixel(origin.x,W-1),b=track::pixel(origin.y,H-1);
         const auto h=v.marks(false,16),k=v.marks(true,16);
-        // Subtle dotted grid + muted axes matching native drawPlotCanvas palette.
-        for (unsigned i=0;i<17;++i) {
-            const double x=v.project({h.next(i),0}).x;
+        // Each tick is projected once per frame. The map is separable:
+        // the same projected y values serve every grid column and the axis.
+        int16_t xs[17], ys[8];
+        unsigned xn=0, yn=0;
+        for (;xn<17;++xn) {
+            const double x=v.project({h.next(xn),0}).x;
             if (x>W-.5) break;
-            const int u=X+track::pixel(x,W-1);
-            for (unsigned j=0;j<8;++j) {
-                const double y=v.project({0,k.next(j)}).y;
-                if (y<-.5) break;
-                const int q=Y+track::pixel(y,H-1);
-                if ((!xx || X+a!=u) && (!yy || Y+b!=q)) ink.point(u,q,UI_COL_SURFACE);
-            }
+            xs[xn]=X+track::pixel(x,W-1);
+        }
+        for (;yn<8;++yn) {
+            const double y=v.project({0,k.next(yn)}).y;
+            if (y<-.5) break;
+            ys[yn]=Y+track::pixel(y,H-1);
+        }
+        for (unsigned i=0;i<xn;++i) {
+            const int u=xs[i];
+            if (xx && X+a==u) continue;
+            for (unsigned j=0;j<yn;++j)
+                if (!yy || Y+b!=ys[j]) ink.point(u,ys[j],UI_COL_RULE);
         }
         if (xx) {
-            ink.edge(X+a,Y,X+a,Y+H-1,UI_COL_PILL_BG);
-            if (a>=1 && a<W-1) {
-                for (unsigned j=0;j<8;++j) {
-                    const double y=v.project({0,k.next(j)}).y;
-                    if (y<-.5) break;
-                    const int q=Y+track::pixel(y,H-1);
-                    ink.span(X+a-1,X+a+1,q,UI_COL_BORDER);
-                }
-            }
+            ink.edge(X+a,Y,X+a,Y+H-1,UI_COL_BORDER);
+            if (a>=1 && a<W-1)
+                for (unsigned j=0;j<yn;++j)
+                    ink.span(X+a-1,X+a+1,ys[j],UI_COL_BORDER);
         }
         if (yy) {
-            ink.edge(X,Y+b,X+W-1,Y+b,UI_COL_PILL_BG);
-            if (b>=1 && b<H-1) {
-                for (unsigned i=0;i<17;++i) {
-                    const double x=v.project({h.next(i),0}).x;
-                    if (x>W-.5) break;
-                    const int u=X+track::pixel(x,W-1);
-                    ink.edge(u,Y+b-1,u,Y+b+1,UI_COL_BORDER);
-                }
-            }
+            ink.edge(X,Y+b,X+W-1,Y+b,UI_COL_BORDER);
+            if (b>=1 && b<H-1)
+                for (unsigned i=0;i<xn;++i)
+                    ink.edge(xs[i],Y+b-1,xs[i],Y+b+1,UI_COL_BORDER);
         }
     }
     void chartToast(const char *text) const {
@@ -236,10 +226,8 @@ struct PathPaint:Paint {
         for (int i=0;i<2;++i) {
             const int ry=UI_CONTENT_Y+6+i*34;
             const bool selected=n.area==i;
-            d->draw_round_rect(4,ry,248,30,selected?UI_COL_INK:UI_COL_BORDER,
-                               selected?UI_COL_SURFACE:UI_COL_WHITE);
-            if (selected) d->draw_rect(5,ry+2,2,26,-1,UI_COL_INK);
-            label(12,ry+3,140,i?"Signed area":"Path length",selected?UI_COL_INK:UI_COL_MUTED);
+            if (selected) UI_Chrome::rowFocus(d,4,ry,248,30,true);
+            label(12,ry+3,140,i?"Signed area":"Path length",UI_COL_SECONDARY);
             const bool ok=!i || z.closed;
             if (ok) calc_decimal::format(amount,i?z.area:z.length,9);
             label(12,ry+14,232,ok?amount:"Open curve",UI_COL_INK,12);
@@ -277,7 +265,8 @@ struct PathPaint:Paint {
                 if (!m.segments) chartToast("Off view  (F5: Fit)");
                 else if (m.omitted || m.bad) chartToast("Gaps possible");
             }
-            softbar("Edit","Trace","Box","Stats",sh?"Mesh":"Fit","Back",2,sh);
+            const char *keys[]={"Edit","Trace","Box","Stats",sh?"Mesh":"Fit","Back"};
+            UI_SoftBar::paint(d,keys,-1,sh);
         }
         if (s.notice) chartToast(s.notice);
     }

@@ -1,12 +1,18 @@
-# ExistOS for HP 39gII `v3.5` Complete User Guide
+# ExistOS for HP 39gII `v3.6 EN Datum` Complete User Guide
 
-[简体中文](USER_GUIDE.md) · [v3.5 Release Notes](RELEASE_NOTES.md) · [Installation & Build](README_en.md) · [v3.5 Phase 5 Report](tests/arm/PHASE5.md) · [Hardware Validation](DEVICE_VALIDATION.md)
+> **Release Status: `v3.6 EN Datum` (2026-12-17) — verified on physical HP 39gII hardware** (`hw-test-v36-r8/system-gcc10`, USB charging OFF by default). [Release Notes](RELEASE_NOTES.md) · [Hardware Validation](DEVICE_VALIDATION.md#r8-device) · [Release Ledger & Rollback](docs/RELEASE36_R8.md)
 
-This guide covers all operations and keybindings in **ExistOS `v3.5`**. To maximize on-chip SRAM and Flash headroom, the UI remains **English-only** (legacy configs migrate automatically while preserving all other preferences). Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (inverted fill marks the primary action or active tab; dynamic `SHIFT` layers darken the top border).
+[简体中文](USER_GUIDE.md) · [v3.6 Release Notes](RELEASE_NOTES.md) · [Installation & Build](README_en.md) · [MATH catalog](docs/MATH_RELEASE.md) · [Hardware Validation](DEVICE_VALIDATION.md)
 
-- [Quick start](#quick-start) · [v3.5 Highlights](#v35-highlights) · [Feature Walkthrough Checks](#candidate-checks)
+This guide covers all operations and keybindings in **ExistOS `v3.6 EN Datum`**. To maximize on-chip SRAM and Flash headroom, the UI remains **English-only** (legacy configs migrate automatically while preserving all other preferences). Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (a short underline marks the current tab or mode, not a one-shot command; dynamic `SHIFT` layers darken the top border).
+
+> **UI & Navigation Highlights**: The [Datum grayscale UI](tests/arm/PAPER_UI.md) uses an unboxed light header for persistent modes, a light gray row with a short left bar for focus, single-cell/two-digit outlines, and clean gray-shaded `Wrap` selections (corner ticks removed). In `Modes` and CAS/Func templates, **SHIFT + ↑/↓** jumps to the first/last row without changing columns. In `VARS`, **←/→** pages by five and **F4 / BS** displays the full name before confirming delete. In the Files text viewer, **→** advances a page and **←** exits.
+>
+> **[v3.6 MATH (312 entries)](docs/MATH_RELEASE.md)**: `taylor(exp(x),x=0,5)` explicitly selects the center. `_ton` means 2,000 lb and `_tonUK` means 2,240 lb (re-evaluate older unit calculations). Use the Frequency tool for rad/s ↔ Hz since MKSA treats radians as dimensionless.
+
+- [Quick start](#quick-start) · [v3.6 Highlights](#v36-highlights) · [Feature Walkthrough Checks](#candidate-checks)
 - [1. Global 49-Key Conventions & Boot Shortcuts](#keys)
-- [2. Launcher, 3D Plot & Desktop Pages](#launcher)
+- [2. Launcher, 3D Plot & Desktop Pages (incl. Files Manager)](#launcher)
 - [3. Study Lab (`Apps 4–9` / `SHIFT + F5`)](#study-lab)
 - [4. Native `Calc`, Command Guide, Data Pipeline, t-Test & 2D Plotting](#calc)
 - [5. MicroPython & Code Lens](#python)
@@ -24,15 +30,18 @@ Press `HOME` for the launcher or `APPS` for `Calc`. Inside `Calc`, use `VIEWS` t
 2. **2D plot & signed integral**: Enter `x²` in `Calc`, press `PLOT` → `0` → `→` → `←` (Trace returns to exact `x=0`), then press `9` → `F3` → `ENTER` to estimate the signed integral on `0..1` (approx. `1/3`).
 3. **List statistics & linear fit**: Open `SHIFT + 7` to save `L1=[1,2,3]` and `L2=[5,7,9]` (press `F5` for each). In the list catalog highlight `L1` and press `NUM` → `2` → `F3` to see `y=2x+3`.
 4. **3D surface & MicroPython**: On the launcher press `3` for `3D Plot` (hold arrows for a live `13×13` preview; release for full `25×25`; `PLOT` opens cross-sections) or `2` for `Python` (`SYMB` opens the RAM-only scratchpad; `SHIFT + F4` loads 5 starter templates).
-5. **Study Lab & Data Pipeline (`v3.5`)**: On the launcher press `5`–`9` for Units / Base-N / Solver / Probability / Complex, or `0` for the Keys reference; in 2D `NUM`, press `SHIFT + F5` to copy a function column, switch to an empty List slot and press `SHIFT + F1` to import, then press `NUM → SHIFT + F5` for a one-sample t-test.
+5. **Study Lab & Data Pipeline**: On the launcher press `5`–`9` for Units / Base-N / Solver / Probability / Complex, or `0` for Keys; in 2D `NUM`, press `SHIFT + F5` to copy a function column (or `SHIFT + (` for `[x,y]`), switch to an empty List slot and press `SHIFT + F1` to import, then press `NUM → SHIFT + F5` for a one-sample t-test.
+6. **Launcher Shortcuts, Keycap Copy/Paste & Files Manager (`v3.6`)**: On `Apps`, press **`SHIFT + 7 / 4 / 1 / 0`** for List / Matrix / Python / Files; in Calc history press **`SHIFT + (`** to copy the selected result and **`SHIFT + )`** back in the editor to paste; in `Files`, press **`VARS → 1–6`** to rename, copy, cut, paste, or create folders/files.
 
+<a id="v36-highlights"></a>
 <a id="v35-highlights"></a>
 
-### v3.5 Highlights & Boundaries
+### v3.6 Highlights & Boundaries
 
-- **CAS acceleration & pole fixes**: Exact binomial `texpand(tan(n*x))` and pole-filtered `solve(tan(m*x)*tan(n*x)=±1, x)`; 2–8×8 integer/rational matrix `det`/`inv`/`charpoly`; univariate & `Q(i)` factoring, exact Laplace, partial fractions, oscillatory integration, reversed numerical integration fix, and tiny-scale `fsolve` (`1e-180*(x^2-2)`). Symmetric definite integrals with non-integrable poles (`1/x`, `x/(1+x^2)` on `(-oo,oo)`, `sin(x)/(x^2-1/4)` on `[-1,1]`) now reject as `undef`, while removable/regular odd integrands (`sin(x)^2/x`, `sin(x)/(1+x^4)`) return exact `0`.
-- **End-to-end data transfer & one-sample t-test**: Copy `NUM` rows/columns (`SHIFT + F1..F5`) → paste into empty List/Matrix slots (`SHIFT + F1` / `SHIFT + )`, or `SHIFT + F2` for `Last`) → export stats & regression line/points (`SHIFT + F1..F5`) → one-sample t-test (`SHIFT + F5`, two-/one-sided `p` & 95% CI) → Study Lab `SHIFT + F3/F4/F5` paste/`Last`/copy.
-- **Unified 49-key ergonomics & 16-gray polish**: Shared `UI_SoftBar` (6×12 centered, max 6 chars, `F5` confirm / `F6` back) across Desktop, Calc, 3D, Python, and Lab; redesigned enlarged right-hand launcher icons (`20×14` / `15×15` dual-grayscale Python emblem) with unified `font=8` labels (`2 Python`); fixed 17/17 blank-screen `UI_Resume` states in Calc; one-shot desktop `SHIFT` prevents accidental shutdown after paging.
+- **`Datum` Grayscale UI, Launcher Shortcuts & Keycap Copy/Paste**: Light unboxed header with clean focus bars; `Apps` adds **`SHIFT + 7 / 4 / 1 / 0`** for List / Matrix / Python / Files; universal **`SHIFT + (` / `SHIFT + )`** works across Calc editor, Wrap selection, selected Calc history results, Study Lab (Units, Constants, Solver, Probability, Algebra), `NUM` tables (`[x,y]`), List stats/cells, and the `Files` path clipboard.
+- **64-Entry Expanded Calc History, In-App `Files` Manager & Dual-Slot Config Recovery**: Compact 8,960 B circular history pool stores up to **64 short entries** (automatically switching to dual-slot CRC `/history5.txt/.bak` past 20 entries); `Files` adds `VARS → 1–6` (Rename, Copy, Cut, Paste, New folder, New file) with safe collision protection, a 128 B bookmark text viewer, and Python subfolder return; dual-slot settings (`/existos_config.json`/`.bak`) protect newer unreadable slots on transient boot faults and merge edits safely on recovery.
+- **312-Entry Searchable `MATH` Catalog, Native Units & Math Fixes**: `MATH` opens with `fsolve`, `linsolve`, `inv`, `gcd`, `mean` and integrates 91 verified Giac unit tags (`Study Lab → Units` & `SHIFT + VARS → F2 Unit`); fixes `uniform_cdf`/`exponential_cdf` domains, negative binomial exact quantiles, Weibull right-limits, high-offset linear-fit intercepts, faster one-sample t-test 95% intervals, plus `tan` multiple-angle solves, 2–8×8 matrix acceleration, and symmetric pole rejection.
+- **Unified 49-Key Ergonomics & Data Pipeline**: Shared `UI_SoftBar` (`F5` confirm / `F6` back) across Desktop, Calc, 3D, Python, and Lab; end-to-end `NUM` → List/Matrix → Stats/t-Test → Study Lab transfers; fixed `UI_Resume` blank screens and one-shot desktop `SHIFT`.
 
 <a id="candidate-checks"></a>
 
@@ -166,6 +175,8 @@ The interval `0,2` leaves the real domain. For a recognized input of this kind, 
 | **`F1`–`F6`** (Desktop) | Jump directly to `Apps` / `Files` / `Term` / `Sys` / `Set` / `Info` |
 | **`HOME`** | Return to launcher (prompts to save or discard dirty Matrix/List edits); hold at boot to skip auto-start |
 | **`HOME` → `1`–`9` / `0`** | Direct launch from `Apps`: `1 Calc`, `2 Python`, `3 3D Plot`, `4 Lab`, `5 Units`, `6 Base-N`, `7 Solver`, `8 Probability`, `9 Complex`, `0 Keys` |
+| **`SHIFT + 7 / 4 / 1 / 0`** (`Apps` launcher) | Direct launcher shortcuts: **List (`SHIFT+7`)**, **Matrix (`SHIFT+4`)**, **Python (`SHIFT+1`)**, **Files (`SHIFT+0`)** |
+| **`SHIFT + (` / `SHIFT + )`** | Universal keycap Copy / Paste across Calc draft/Wrap/selected history, Study Lab (Units/Constants/Solver/Prob/Algebra), `NUM` table (`[x,y]`), List stats/cells, and `Files` path clipboard (independent of Calc's clipboard) |
 | **`APPS`** | Open `Calc`, or return to its editor without restarting the active session |
 | **`ON` / `F6`** | `ON` interrupts active evaluation/plotting/scripts first, then backs out one level; `F6` matches `ON` when labeled `Back`/`Close` (in Base-N hex mode `F6` types `F`, use `ON`; in `Term` `ON` clears the line) |
 | **`ENTER` / `F5`** | Consistent confirm (`Open`/`Insert`/`Solve`/`Run`/`Done`) across Menu, Templates, Catalog, VARS, Clock, Study Lab, and Solver; in Python Source preview, `ENTER` opens a RAM edit copy and **never executes** |
@@ -191,7 +202,7 @@ The interval `0,2` leaves the real domain. For a recognized input of this kind, 
 | Left Primary Tiles | Middle Column | Right Column |
 | :--- | :--- | :--- |
 | **Calc** (`1` or `APPS` anywhere) | **Files** (`F2`) | **Term** (`F3`) |
-| **3D Plot** (`3`) | **2 Python** (`2`, `15×15` dual-gray Python emblem) | **Set** (`F5`) |
+| **3D Plot** (`3`) | **Python** (`2`) | **Set** (`F5`) |
 
 - **Top bar & 6-pill Study Rail**: The top bar shows `0 Keys` when space permits (`0` opens the Keys reference directly, same as `4 Lab → F4`); the bottom 6 light-gray pills launch `4 Lab`, `5 Unit`, `6 Base`, `7 Solv`, `8 Prob`, and `9 Cpx` (see [Section 3: Study Lab](#study-lab)).
 - **2D 3-Mode Ring (`Func ↔ Param ↔ Polar`, no longer occupying desktop `0`)**:
@@ -237,17 +248,20 @@ Open via `HOME` → `3` (or select `3D Plot` and press `ENTER`). Starts with `si
 
 <a id="desktop-scroll"></a>
 
-- **`F2: Files`**: File explorer, live name finder, and text preview. `LEFT` / `ON` / `VIEWS` moves up; `BACKSPACE` requests deletion (with confirmation); `SHIFT + ↑/↓` pages 5 rows. Ordinary files preview up to 4 KiB ASCII with truncation notice; `.py` files open in a dedicated 8 KiB source preview and execute only on `F5`. Non-ASCII filename bytes render as `\xHH`, while FatFs receives original paths without renaming.
+- **`F2: Files`**: File explorer, in-app file manager, live name finder, and fast text preview. `LEFT` / `ON` / `VIEWS` moves up; `BACKSPACE` requests deletion (with confirmation); `SHIFT + ↑/↓` pages 5 rows. Ordinary files preview up to 4 KiB ASCII (using a 128 B bookmark index, with truncation notice); `.py` files open in a dedicated 8 KiB source preview and execute only on `F5`. Non-ASCII filename bytes render as `\xHH`, while FatFs receives original paths without renaming.
+  - **File Actions (`VARS → 1–6` & `SHIFT + (` / `SHIFT + )`)**: Press **`VARS`** for `1 Rename` (files or folders), `2 Copy`, `3 Cut` (moves source only after paste succeeds), `4 Paste here` (never overwrites same/case-equivalent names), `5 New folder`, `6 New file`. You can also press **`SHIFT + (`** in the list to copy a file path and **`SHIFT + )`** in the destination folder to paste. The Files path clipboard is separate from Calc's text clipboard, clears when leaving Files, and resets any previous selection whenever a new Copy or Cut is requested.
   - **File Finder (`MATH` / `PLOT`)**: Press **`MATH`** to start a case-insensitive lowercase search in the current cached list (up to 21 chars; **`PLOT`** starts filtered to `.py`); `F1`/`NUM`/`ALPHA` toggles `abc`/`123`, `F2` filters `.py`, `F3` filters folders, `F4` resets, `←/→` or `SHIFT + ↑/↓` pages 4 rows; `ENTER`/`F5` locates the matching item without opening it (press `ENTER` again to open); `ON`/`VIEWS`/`F6` cancels. Searches up to 256 cached names only.
-  - **Jump to ends & focus restore**: Press `0` for the first item or `9` for the last loaded item; `−` / `+` or `SHIFT + ↑/↓` pages; `ENTER` or `→` opens. Going up restores the subfolder you left; returning from Python restores the file by name.
+  - **Jump to ends & focus restore**: Press `0` for the first item or `9` for the last loaded item; `−` / `+` or `SHIFT + ↑/↓` pages; `ENTER` or `→` opens. Going up restores the subfolder you left; opening a `.py` script from a Files subfolder and pressing `F2` in Python returns to that exact subfolder and file.
   - **`256+ items` is not a total.** The list holds up to 256 entries and 4096 bytes of names, including terminators. A `+` means another entry was actually seen.
-  - **Ordinary text preview:** `0` / `F1` jumps to start, `9` / **`F4 End`** jumps to the last preview screen; `↑`/`↓` lines, `F2`/`F3`/`−`/`+` or `SHIFT + ↑/↓` pages, `ON`/`VIEWS`/`F6`/`←` returns. Only the first 4 KiB are loaded.
+  - **Ordinary text preview:** `0` / `F1` jumps to start, `9` / **`F4 End`** jumps to the last preview screen; `↑`/`↓` lines, `→`/`F2`/`F3`/`−`/`+` or `SHIFT + ↑/↓` pages, `ON`/`VIEWS`/`F6`/`←` returns. Only the first 4 KiB are loaded.
 - **`F3: Term`**: Interactive shell with 4-command history (`UP`/`DOWN`), `ON` or `SHIFT + BACKSPACE` line clear, `LEFT` backspace, and shifted `?`/`%`/`\`. 13 built-in commands:
   `help` · `clear` · `ver` · `free` (RAM/ZRAM/heap/Swap) · `sys` (CPU/temp/battery/time) · `ps` (FreeRTOS tasks) · `df` (disk) · `ls [dir]` · `cat <file>` · `rm <path>` · `sync` · `reboot` · `off`
 - **`F4: Sys`**: Live gauges for dynamic `RAM`, physical `ZRAM` (+ compression ratio), `Disk`, CPU MHz, SoC temperature, and battery voltage.
 - **`F5: Set`**: Scrollable settings (`SHIFT + ↑/↓` pages 5 rows; dirty-tracked and persisted atomically to dual slots):
-  `Power Save` (`Save` / `Low` / `Off`) · `LCD Contrast` (`20`–`110`, live) · `Auto Off` (`Off` / `5m` / `10m` / `15m`) · `Memory Swap` (Flash swap, 1 MiB virtual RAM cap, effective after reboot) · `Auto Start` (`Calc` / `Off`) · `Clock` (`ENTER` for inline `HH:MM:SS` edit via `F1`/`F2` or arrows; **`ENTER`/`F5` Done**, **`ON`/`VIEWS`/`F6` exit**; edits take effect immediately) · `USB Charge` (compile-locked off by default).
-- **`F6: Info`**: Version stamp (`Gemini+GPT v3.5`), UTC build timestamp, and quick shortcut reference.
+  `Power` (`Normal` adapts to power conditions; `Save` divides the CPU clock by at least two, `Low` by at least three. Both leave voltage to the battery governor and retain brownout protection) · `LCD Contrast` (`20`–`110`, live) · `Auto Off` (`Off` / `5m` / `10m` / `15m`) · `Memory Swap` (Flash swap, 1 MiB virtual RAM cap, effective after reboot) · `Auto Start` (`Calc` / `Off`) · `Clock` (`ENTER` for inline `HH:MM:SS` edit via `F1`/`F2` or arrows; **`ENTER`/`F5` Done**, **`ON`/`VIEWS`/`F6` exit**; edits take effect immediately) · `USB Charge` (compile-locked off by default).
+
+  **Shutdown and reboot:** Release ON after `SHIFT+ON`; the request is canceled if ON stays pressed or RTC synchronization times out. Release both `ON+F6` keys for a soft reset, keeping F3 held if you want EDB. F6 Info shows the current RTC source and an early snapshot, not the moment when power may have been lost.
+- **`F6: Info`**: Version stamp (`Gemini+GPT v3.6 EN`), UTC build timestamp, and quick shortcut reference.
 
 ---
 
@@ -259,8 +273,8 @@ Open via **`4`** on the launcher (or `5`–`9` directly, `0` for Keys), or **`SH
 
 - **Clipboard & `Last` integration (v3.5 Phase 2)**: In numeric fields of Units, Probability, Solver, and Complex, press **`SHIFT + F3`** or **`SHIFT + )`** to paste the clipboard, or **`SHIFT + F4`** to pull the most recent visible Calc result card (`Last`, never pulling past an error). Converting fractions or wide numbers shows `Approx` without truncating exponents. In Units/Constants, **`SHIFT + F5`** copies the displayed number without units.
 - **9 Tools**:
-  1. **`1 Units` (Launcher `5`)**: 16 groups, 112 units (including temperature-delta, US/UK gallons, `lb` vs `lbf`, `kB` vs `KiB`). `F1`/`F2` group, `↑/↓` row, `←/→` unit, `(-)` sign, `x^y` exponent, `F3` swap, `F4` chain, `F5`/`ENTER` insert (up to 14 sig digits).
-  2. **`2 Constants`**: BIPM defining & NIST CODATA 2022 constants. `↑/↓` or `F1`/`F2` step, `←/→` or `SHIFT + ↑/↓` page 4, `F3` first, `F4` decimal, `F5`/`ENTER` exact integer-ratio spelling.
+  1. **`1 Units` (Launcher `5`)**: 16 groups, 112 units (including temperature-delta, US/UK gallons, `lb` vs `lbf`, `kB` vs `KiB`). `F1`/`F2` group, `↑/↓` row, `←/→` unit, `(-)` sign, `x^y` exponent, `F3` swap, `F4` chain, `F5`/`ENTER` insert plain number (up to 14 sig digits). Press **`SHIFT + F1` (`Tag`)** to insert the focused row's Giac unit tag (e.g. `_km`, `_MPa`, `_(km/h)`, 91 verified tags) directly at the Calc cursor, or **`SHIFT + F2` (`Val+U`)** to insert the focused value with its Giac unit (e.g. `(5_km)` or `(36_(km/h))`).
+  2. **`2 Constants`**: BIPM and CODATA 2022. `↑/↓` or `F1/F2` step; `←/→` or `SHIFT+↑/↓` page by four. `F3 Unit` defaults on. `F4` inserts a decimal and `F5/ENTER` inserts significant digits as an integer ratio, with a unit when supported. `SHIFT+F3` goes to the first constant, `SHIFT+F4` copies a plain decimal, `SHIFT+F5` copies according to Unit.
   3. **`3 Base-N` (Launcher `6`)**: 8/16/32/64-bit signed/unsigned `DEC`/`HEX`/`OCT`/`BIN` + bitwise ops. In hex mode `F6` enters digit `F`; use `ON` to back out.
   4. **`4 Matrices` / `5 Lists`**: Direct shortcuts to `M1–M9` / `L1–L9`.
   5. **`6 Formulas`**: Common math/physics reference formulas (`←/→` or `SHIFT + ↑/↓` pages 4).
@@ -285,7 +299,7 @@ Open via **`4`** on the launcher (or `5`–`9` directly, `0` for Keys), or **`SH
 - **Partial selection (`SHIFT + F1`) & unrestricted copy (`SHIFT + (` / `SHIFT + F3`)**: In a nonempty Calc draft or SYMB inline editor, press `SHIFT + F1` to start `Wrap` selection, then move boundaries with arrows, `F5 All`, or `,` (argument field). Wrapping (`F1–F4` / function keys) keeps token/quote/balanced-group safety guards, whereas **`SHIFT + (`** and **`SHIFT + F3`** copy **any** selected substring without syntax restrictions (partial identifiers like `sin`/`in` in `sin(x)`, number fragments, quoted substrings, or unbalanced brackets) while leaving the draft untouched.
 - **Command Guide (`SHIFT + F6`), Unified Popups & Study Lab (`SHIFT + F5`)**:
   - **`SHIFT + F6` (`Guide`)**: Type a lowercase prefix (e.g. `so`) and press `SHIFT + F6` to filter 43 common commands; `1–4` / `ENTER` / `F5` inserts the template (preserves existing arguments if `(` already follows; immediate `BS` undoes an empty template); `SHIFT + F5` inserts an editable example without running it; `F1`/`F2` jumps argument slots, `MATH`/`SHIFT + F2` finds matching delimiters, `F3`/`VARS` switches to complete variable names, `F4` toggles inline hints, `F6`/`ON` closes.
-  - **Unified popups**: `Menu`, `CAS/Func Templates`, `CAS Catalog`, `VARS`, and `VIEWS` all highlight **`F5` (`Open`/`Insert`)** as the primary action matching `ENTER`, with `F6`/`ON` to back out; from Templates, **`SHIFT + F5`** switches to Menu; `SHIFT + ↑/↓` jumps Menu ends or pages VARS by 5 rows.
+  - **Unified popups**: `Menu`, `CAS/Func Templates`, `CAS Catalog`, `VARS`, and `VIEWS` all use **`F5` (`Open`/`Insert`)** as the primary action matching `ENTER`, with `F6`/`ON` to back out; from Templates, **`SHIFT + F5`** switches to Menu; `SHIFT + ↑/↓` jumps Menu ends or pages VARS by 5 rows.
   - **`SHIFT + F5`**: Opens `Study Lab` directly (or `F5 Menu → 0`).
 - **Pretty-print scroll rails**: Clipped long inputs and wide scalar results in the 2D viewer now show outer-gutter scroll thumbs just like matrices.
 - **Destructive confirmations**: Clear History and Restart CAS (which clears session variables) require confirmation with `ENTER` or `F5`; press `F6` to cancel.
@@ -320,13 +334,31 @@ Open via **`4`** on the launcher (or `5`–`9` directly, `0` for Keys), or **`SH
 | :--- | :--- |
 | **`SYMB`** / **`PLOT`** / **`NUM`** | Switch `f1..f4` Symbolic Setup / Graph / Value Table (`VIEWS → Plot` does not import the draft; direct `PLOT` does) |
 | **`SHIFT + SYMB`** / **`PLOT`** / **`NUM`** | Modes / Plot Window Setup / Table Setup |
-| **`MATH`** / **`SHIFT + MATH`** | Searchable 125-command CAS Catalog (`F4`/`SHIFT+F4` page by 5, `SHIFT+↑/↓` first/last, `←/→` category, `F3` clear) / 10 CAS templates |
-| **`VARS`** / **`SHIFT + VARS`** | Variable Manager / 24-item Special Chars grid (`:=`, `->`, `!=`, `<=`, `>=`, Greek letters) |
+| **`MATH`** / **`SHIFT + MATH`** | Audited 312-command CAS Catalog (`All` sorted by estimated frequency without duplicating `F1 CAS`/`F2 Func` on front pages; live typing ranks prefix+substring by frequency; `F4`/`SHIFT+F4` page by 5, `SHIFT+↑/↓` first/last, `←/→` category, `F3` clear) / 10 quick CAS templates |
+| **`VARS`** / **`SHIFT + VARS`** | Variable Manager / 2-page quick grid: `F1 Sym` (24 special chars & Greek letters) / `F2 Unit` (24 high-frequency Giac units `_m.._mol` + `F3 SI` `mksa()` + `F4 Conv` `convert(,_)` ) |
 | **`SHIFT + 4`** / **`SHIFT + 7`** | 5×5 **Matrix Catalog/Editor** (`M1..M9`) / 24-item **List & Stats Catalog/Editor** (`L1..L9`) |
 | **`SHIFT + (`** / **`SHIFT + )`** | Clipboard Copy / Paste (`SHIFT+(` on empty editor copies latest result) |
 | **`SHIFT + 1`** / **`SHIFT + (-)`** / **`SHIFT + +`** / **`SHIFT + -`** | `:=` / `abs()` / `sum(,x,1,10)` / `\|_` |
 | **`SHIFT + a b/c`** / **`SHIFT + ,`** | `*pi/180` / Free RAM toast |
 | **`SHIFT + HOME`** / **`SHIFT + VIEWS`** (`SHIFT + 0`) | Modes & live LCD contrast / 2-page Keymap Help |
+
+- **3-Tier Non-Duplicated Command Layout**: The top 10 everyday symbolic templates (`diff`, `int`, `solve`, `factor`, `expand`, `simplify`, `limit`, `series`, `subst`, `partfrac` + `F3 rsolve`) stay 2 taps away in **`F1 CAS`** (`1–0`), and core functions/constants (`sqrt`, `abs`, `pi`, `e`, `i`, `infinity`, `sum`, `det`, `rref`, `approx`) live in **`F2 Func`**. In R3, **`MATH` → `[All]`** opens with `fsolve`, `linsolve`, `inv`, `gcd` and `mean`. These cover numeric roots, linear systems, inverses, divisibility and averages. The order is fixed, not learned from user history. Press `→` for categories or type letters directly. `diff` finds both `diff` and `implicit_diff`. From the third letter, a prefix can bridge digits and underscores: type `listmat` for `list2mat` or `normalcdf` for `normal_cdf`.
+
+<a id="r2-math"></a>
+#### v3.6 Examples & Probability Distribution Bounds
+
+Press `MATH` in Calc, type a name, press `F5` to insert the template, then enter the arguments. Use descending coefficient order for polynomials. Matrix row and column indices start at zero and include both ends.
+
+| Expression | Expected result |
+| --- | --- |
+| `polyEval([1,2,3],2)` | `11` |
+| `submatrix([[1,2,3],[4,5,6],[7,8,9]],0,1,1,2)` | `[[2,3],[5,6]]` |
+| `map([1,2,3],x->x^2)` | `[1,4,9]` |
+| `int(3*x^2+2*x-4,x,1,3)` | `26` |
+| `seq(t^2,t,7,-5,3)` | `[49,16,1,4,25]` |
+
+- **Negative binomial & Weibull**: In `EXACT`, `negbinomial_icdf(1,1/10,19/100)` gives `1` (use fractions at jumps; decimals compare approximate values). Negative or non-integer failure counts have zero PMF mass; invalid probabilities are rejected; CDF floors thresholds and intervals mean `(low, high]`; exact quantiles past the 512-step or bit budget return `undef`. Weibull uses the right-hand limit (`weibull(1,1,0)` → `1`). See [probability bounds](docs/MATH_RELEASE.md#r3-math).
+- **Uniform & exponential CDF (`uniform_cdf` / `exponential_cdf`)**: Explicit numeric arguments intersect the interval with the distribution support (empty or reversed intervals return `0`), e.g. `uniform_cdf(2,6,-3,3)` → `1/4`, `uniform_cdf(-1e308,1e308,0.0)` → `0.5`, `exponential_cdf(2,-3)` → `0`, and `exponential_cdf(1.0,1e-18)` ≈ `1e-18`.
 
 <a id="scalar-solve"></a>
 #### One-variable equations, inequalities and exclusions
@@ -368,12 +400,12 @@ Other inputs stay with the general CAS. These include poles, limits at infinity,
 | | `F3`; `F4` / `F5`; `F6` / `VIEWS` | `F<>D` on latest live result with alternate only (not on Input page); `<Prev` / `Next>`; return to viewed card (or draft if opened via `SHIFT+F4`) |
 
 - **Infinity and long formulas**: For positive infinity use `oo` (two lowercase letters o), for negative infinity use `-oo`. For example, `int(1/(1+x^2),x,-oo,oo)` returns π in EXACT. To see both bounds, press `↑ → F4` and use `F2` to switch from Both to Result to Input. In natural display, `oo`, `inf`, and `infinity` use the same seven-column ∞ glyph; a leading sign is separate. This is a display convention, not a rewrite of Giac values. A wide formula can still be partially outside the viewport: use `SHIFT + ←/→` to inspect either end.
-- **History persistence & recovery**: Up to 20 entries are written on clean exit from `Calc` (`/calc_history.txt` and `.bak`). If `History read failed - session only` (`HIST!`) appears, new entries live only for the current session and existing files stay untouched; back up both files before attempting recovery.
+- **History recovery** — Calc saves up to 64 short entries on clean exit. The 8,960-byte pool holds 20 maximum-length entries. The first save above 20 switches from `calc_history.txt/.bak` to `history5.txt/.bak`. Back up both pairs, including before rollback. R4 and earlier only see the old pair. Changes do not merge on upgrade. A session-only warning means new history will be lost on exit. [Recovery details](docs/RELEASE36_R5.md)
 
 <a id="history-find"></a>
 #### Find an earlier calculation
 
-Type part of an expression, then **Shift+F3**, or **F5 → F3 Find**. Search uses the characters **from the beginning of the draft to the cursor**. For example, typing `SIN` gives `sin()` with the cursor before `)`. The query is `sin(` and can find `2*sin(7)`. Matching is literal and case-sensitive in the last 20 input expressions, not in answers.
+Type part of an expression, then **Shift+F3**, or **F5 → F3 Find**. Search uses the characters **from the beginning of the draft to the cursor**. For example, typing `SIN` gives `sin()` with the cursor before `)`. The query is `sin(` and can find `2*sin(7)`. Matching is literal and case-sensitive in all retained input expressions, not in answers.
 
 - Find focuses the newest hit. Repeat **Shift+F3** for the previous one, wrapping around. Up/Down still browse all cards, not just hits. **F6** or **ON** returns to the unchanged draft. A directly preceding one-key template correction still works after a read-only Find round trip.
 - **F1** replaces the draft with the highlighted expression, **F2** inserts the displayed result. Find never evaluates it. In the history view, **F5/Backspace deletes the card**. Use F6 to leave.
@@ -442,7 +474,7 @@ The initial `sin(x)` is a placeholder. Sending `x^2` directly from Calc uses f1;
 
 | View | Key / Combo | Action |
 | :--- | :--- | :--- |
-| **`SYMB`** | `↑/↓`; `ENTER` / `F1` or direct typing | Select `f1..f4`; inline edit (`F3` inserts `y`, `F4` inserts `=`) |
+| **`SYMB`** | `↑/↓`; `ENTER` / `F1` or direct typing | Select `f1..f4`. A check indicates an enabled slot; the swatch matches the curve. Edit in-place with a scrolling 30-character window and the same input limit (`F3` inserts `y`, `F4` inserts `=`) |
 | | `F2`; `F3` / `BACKSPACE`; `F4`; `F5` / `PLOT`; `SYMB` | Enable/disable slot; clear slot; Window Setup; draw plot; **`SYMB`** cycles **`Func → Param → Polar → Func`** |
 | **`PLOT`** | `F1`; `←/→` (`SHIFT` 10 cols); `↑/↓` | Toggle `Trace` / `Pan`; trace or pan (hold-to-preview); in `Trace`, `↑/↓` cycles enabled curves & visible implicit branches top-to-bottom (reversible; still pans if only one point), `1`–`4` jumps to `f1..f4` |
 | | `F2` / `+`; `F3` / `-`; `F4` / `SH+F4`; `BACKSPACE` | Zoom In; Zoom Out; merged explicit `Auto Y` ↔ `1:1` (`SHIFT+F4` flips to `Math` for Plot Analysis); reset default `1:1` window |
@@ -456,6 +488,8 @@ The initial `sin(x)` is a placeholder. Sending `x^2` directly from Calc uses f1;
 | | **`SHIFT + F1..F5`** (Table export) | Copy top-row `x` (`F1`), `f(x)` (`F2`), `[x,y]` (`F3`), or the 6 visible `X` (`F4`) / `f(x)` (`F5`) values to the clipboard (detail view supports `F1..F3`; paste directly into an empty List slot via `SHIFT + F1`; refuses implicit, undefined, or double-spacing-collapsed columns without touching the prior clipboard) |
 | | **`NUM`** (press again in table) | **Single-row full readout**: shows current `x`, step, and all enabled curves (up to 17 significant digits, not extra precision); `↑/↓` steps rows, `NUM`/`ON`/`F6` returns to grid |
 | | `ENTER` / `PLOT`; `ON` / `F6` | Trace first row in `PLOT` (pans only if outside window); back one level (detail → table → plot) without moving Trace |
+
+In Plot Analysis (`MATH`), Up/Down wraps through nine items. The menu scrolls only when the focus leaves its six visible rows. Digits still open an item, `ENTER`/`F5` confirms, and `F6`/`ON` closes it.
 
 - **2D Region Tools (`PLOT 7` / `PLOT 8`) & Unambiguous Axis Labels**:
   - **`PLOT 7` (Box Zoom)**: Arrows move solid corner, `F1` switches corner, `F2` moves whole box, `F3` toggles 4px/1px step, `F4` resets centered box, `F5`/`ENTER` zooms (works on implicit plots too).
@@ -547,7 +581,7 @@ for i in range(1, 6):
 | **Variable payload** | `12 KiB` total (`/calc_vars.txt` and `.bak` alternating) |
 | **Ordinary variables** | Up to `24` bindings sharing `4 KiB`; values still exceeding `96` bytes after available encoding fallbacks, or too complex to serialize, are skipped; `VARS` truncates names `>23` bytes with ellipsis and blocks insert/delete on shortened rows |
 | **Matrix / List slots** | `18` dedicated slots (`M1..M9`, `L1..L9`), up to `25` bytes/cell and `431` printed bytes/slot |
-| **History / Editor** | Up to `20` history entries (`255` bytes/result); Calc editor holds `191` bytes (oversized copy leaves input unchanged; use `ans`) |
+| **History / Editor** | Up to `64` short history entries (`255` bytes/result); Calc editor holds `191` bytes (oversized copy leaves input unchanged; use `ans`) |
 
 <a id="ratio-round"></a>
 ### Why does `23/20` display as `1.2`?

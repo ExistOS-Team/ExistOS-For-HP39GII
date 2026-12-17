@@ -20,8 +20,18 @@
 static SystemConfig g_config = {0};
 static SemaphoreHandle_t g_config_mutex = NULL;
 static StaticSemaphore_t g_config_mutex_buf;
-static bool g_config_needs_sync;
-static bool g_config_slot_known = false;
+/* Only explicit edits override the newest durable config when a boot
+ * read was incomplete. The other bits retain the existing slot and
+ * flash-sync state without a second resident SystemConfig. */
+enum {
+    CFG_POWER = 1U << 0, CFG_CHARGE = 1U << 1, CFG_SWAP = 1U << 2,
+    CFG_START = 1U << 3, CFG_CONTRAST = 1U << 4, CFG_OFF = 1U << 5,
+    CFG_DEG = 1U << 6, CFG_APPROX = 1U << 7, CFG_PRETTY = 1U << 8,
+    CFG_DIGITS = 1U << 9, CFG_SCI = 1U << 10, CFG_ALPHA = 1U << 11,
+    CFG_EDITS = (1U << 12) - 1U,
+    CFG_KNOWN = 1U << 12, CFG_SYNC = 1U << 13
+};
+static uint16_t g_config_flags;
 static uint32_t g_last_generation = 0U;
 static int g_last_slot = -1;
 /* Tiny FIL (~44 B with FF_FS_TINY=1) and compact 384 B JSON buffer */
@@ -52,13 +62,8 @@ static int find_json_value(const char *json, const char *key, char *value, int m
         return -1;
     }
 
-    char search_key[64];
-    int key_len = snprintf(search_key, sizeof(search_key), "\"%s\"", key);
-    if (key_len <= 0 || (size_t)key_len >= sizeof(search_key)) {
-        return -1;
-    }
-
-    const char *key_pos = strstr(json, search_key);
+    const size_t key_len = strlen(key);
+    const char *key_pos = strstr(json, key);
     if (key_pos == NULL) {
         return -1;
     }
@@ -109,23 +114,25 @@ static int find_json_value(const char *json, const char *key, char *value, int m
     }
 }
 
+static SystemConfig default_config(void) {
+    return (SystemConfig){
+        .power_save = DEFAULT_POWER_SAVE,
+        .enable_charge = DEFAULT_ENABLE_CHARGE,
+        .enable_mem_swap = DEFAULT_ENABLE_MEM_SWAP,
+        .auto_start = DEFAULT_AUTO_START,
+        .contrast = DEFAULT_CONTRAST,
+        .auto_off_min = DEFAULT_AUTO_OFF_MIN,
+        .calc_deg = DEFAULT_CALC_DEG,
+        .calc_approx = DEFAULT_CALC_APPROX,
+        .calc_pretty = DEFAULT_CALC_PRETTY,
+        .calc_alpha_once = DEFAULT_CALC_ALPHA_ONCE
+    };
+}
+
 void config_reset_to_default(void) {
     config_lock();
-    g_config.power_save = DEFAULT_POWER_SAVE;
-    g_config.enable_charge = DEFAULT_ENABLE_CHARGE;
-    g_config.charging = false;
-    g_config.enable_mem_swap = DEFAULT_ENABLE_MEM_SWAP;
-    g_config.mem_swap = false;
-    g_config.auto_start = DEFAULT_AUTO_START;
-    g_config.contrast = DEFAULT_CONTRAST;
-    g_config.auto_off_min = DEFAULT_AUTO_OFF_MIN;
-    g_config.calc_deg = DEFAULT_CALC_DEG;
-    g_config.calc_approx = DEFAULT_CALC_APPROX;
-    g_config.calc_pretty = DEFAULT_CALC_PRETTY;
-    g_config.calc_digits = 0;
-    g_config.calc_scientific = false;
-    g_config.calc_alpha_once = DEFAULT_CALC_ALPHA_ONCE;
-    g_config.dirty = false;
+    g_config = default_config();
+    g_config_flags &= CFG_SYNC;
     config_unlock();
 }
 
@@ -156,24 +163,26 @@ static bool read_alpha_once(const char *json) {
     return *p == ',' || *p == '}';
 }
 
-static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t *generation) {
+/* A malformed or absent file may be replaced, but an unreadable one
+ * may still be the newest valid generation. Keep those states separate. */
+typedef enum { SLOT_VALID, SLOT_EMPTY, SLOT_UNREADABLE } SlotState;
+
+static SlotState read_config_file(const char *path, SystemConfig *config, uint32_t *generation) {
     FRESULT res = f_open(&g_config_file, path, FA_READ);
     if (res != FR_OK) {
-        return res;
+        return res == FR_NO_FILE || res == FR_NO_PATH ? SLOT_EMPTY : SLOT_UNREADABLE;
     }
 
-    FSIZE_t size = f_size(&g_config_file);
+    const FSIZE_t size = f_size(&g_config_file);
+    const bool plausible = size > 0 && size < sizeof(g_config_io_buf);
     UINT bytes_read = 0;
-    if (size > 0 && size < sizeof(g_config_io_buf)) {
-        res = f_read(&g_config_file, g_config_io_buf, (UINT)size, &bytes_read);
+    if (plausible) res = f_read(&g_config_file, g_config_io_buf, (UINT)size, &bytes_read);
+    const FRESULT close_res = f_close(&g_config_file);
+    if (res != FR_OK || close_res != FR_OK || (plausible && bytes_read != size)) {
+        return SLOT_UNREADABLE;
     }
-    FRESULT close_res = f_close(&g_config_file);
-    if (res != FR_OK || close_res != FR_OK) {
-        return res != FR_OK ? res : close_res;
-    }
-    if (bytes_read == 0 || bytes_read != size ||
-        memchr(g_config_io_buf, '\0', bytes_read) != NULL) {
-        return FR_INVALID_OBJECT;
+    if (!plausible || memchr(g_config_io_buf, '\0', bytes_read) != NULL) {
+        return SLOT_EMPTY;
     }
     g_config_io_buf[bytes_read] = '\0';
 
@@ -185,14 +194,14 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
         --bytes_read;
     }
     if (bytes_read < 2 || *json != '{' || g_config_io_buf[bytes_read - 1] != '}') {
-        return FR_INVALID_OBJECT;
+        return SLOT_EMPTY;
     }
 
     char value[32];
     *generation = 0;
-    bool versioned = find_json_value(json, "generation", value, sizeof(value)) == 0;
+    bool versioned = find_json_value(json, "\"generation\"", value, sizeof(value)) == 0;
     if (!versioned && strstr(json, "\"generation\"") != NULL) {
-        return FR_INVALID_OBJECT;
+        return SLOT_EMPTY;
     }
     if (versioned) {
         char *end = NULL;
@@ -200,7 +209,7 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
         unsigned long number = strtoul(value, &end, 10);
         if (!isdigit((unsigned char)value[0]) || *end != '\0' ||
             errno == ERANGE || number > UINT32_MAX) {
-            return FR_INVALID_OBJECT;
+            return SLOT_EMPTY;
         }
         *generation = (uint32_t)number;
     }
@@ -208,151 +217,171 @@ static FRESULT read_config_file(const char *path, SystemConfig *config, uint32_t
     unsigned fields = 0;
     unsigned core_fields = 0;
     /* Read the legacy field for config-format validation only. The UI is English. */
-    if (find_json_value(json, "language", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"language\"", value, sizeof(value)) == 0) {
         char *end = NULL;
         (void)strtol(value, &end, 10);
         if (end == value || *end != '\0') {
-            return FR_INVALID_OBJECT;
+            return SLOT_EMPTY;
         }
         ++fields;
         ++core_fields;
     }
-    if (find_json_value(json, "power_save", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"power_save\"", value, sizeof(value)) == 0) {
         if (value[0] == '\0' || value[1] != '\0') {
-            return FR_INVALID_OBJECT;
+            return SLOT_EMPTY;
         }
         char mode = value[0];
         config->power_save = (mode == ' ' || mode == 'S' || mode == 'L') ? mode : DEFAULT_POWER_SAVE;
         ++fields;
         ++core_fields;
     }
-    if (find_json_value(json, "enable_charge", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"enable_charge\"", value, sizeof(value)) == 0) {
         if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
-            return FR_INVALID_OBJECT;
+            return SLOT_EMPTY;
         }
         config->enable_charge = CONFIG_ENABLE_USB_CHARGING && strcmp(value, "true") == 0;
         ++fields;
         ++core_fields;
     }
-    if (find_json_value(json, "enable_mem_swap", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"enable_mem_swap\"", value, sizeof(value)) == 0) {
         if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
-            return FR_INVALID_OBJECT;
+            return SLOT_EMPTY;
         }
         config->enable_mem_swap = strcmp(value, "true") == 0;
         ++fields;
         ++core_fields;
     }
-    if (find_json_value(json, "auto_khicas", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"auto_khicas\"", value, sizeof(value)) == 0) {
         if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
-            return FR_INVALID_OBJECT;
+            return SLOT_EMPTY;
         }
         /* Legacy flag mapped gracefully to Calc auto-start */
         config->auto_start = (strcmp(value, "true") == 0) ? AUTO_START_CALC : AUTO_START_OFF;
         ++fields;
     } else if (strstr(json, "\"auto_khicas\"") != NULL) {
-        return FR_INVALID_OBJECT;
+        return SLOT_EMPTY;
     }
-    if (find_json_value(json, "auto_start", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"auto_start\"", value, sizeof(value)) == 0) {
         char *end = NULL;
         long mode = strtol(value, &end, 10);
         if (end == value || *end != '\0' || mode < 0 || mode > 2) {
-            return FR_INVALID_OBJECT;
+            return SLOT_EMPTY;
         }
         config->auto_start = (mode == AUTO_START_OFF) ? AUTO_START_OFF : AUTO_START_CALC;
         ++fields;
     } else if (strstr(json, "\"auto_start\"") != NULL) {
-        return FR_INVALID_OBJECT;
+        return SLOT_EMPTY;
     }
-    if (find_json_value(json, "contrast", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"contrast\"", value, sizeof(value)) == 0) {
         char *end = NULL;
         long c = strtol(value, &end, 10);
         if (end != value && *end == '\0' && c >= 20 && c <= 110) {
             config->contrast = (int)c;
         }
     }
-    if (find_json_value(json, "auto_off_min", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"auto_off_min\"", value, sizeof(value)) == 0) {
         char *end = NULL;
         long m = strtol(value, &end, 10);
         if (end != value && *end == '\0' && (m == 0 || m == 5 || m == 10 || m == 15)) {
             config->auto_off_min = (int)m;
         }
     }
-    if (find_json_value(json, "calc_deg", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"calc_deg\"", value, sizeof(value)) == 0) {
         config->calc_deg = (strcmp(value, "true") == 0);
     }
-    if (find_json_value(json, "calc_approx", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"calc_approx\"", value, sizeof(value)) == 0) {
         config->calc_approx = (strcmp(value, "true") == 0);
     }
-    if (find_json_value(json, "calc_pretty", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"calc_pretty\"", value, sizeof(value)) == 0) {
         config->calc_pretty = (strcmp(value, "true") == 0);
     }
 
     // Older configurations have neither field. A malformed optional
     // display preference must not invalidate the other system settings.
-    if (find_json_value(json, "calc_digits", value, sizeof(value)) == 0) {
+    if (find_json_value(json, "\"calc_digits\"", value, sizeof(value)) == 0) {
         char *end = NULL;
         long n = strtol(value, &end, 10);
         if (end != value && *end == '\0' && valid_display_digits(n))
             config->calc_digits = (uint8_t)n;
     }
-    if (find_json_value(json, "calc_scientific", value, sizeof(value)) == 0)
+    if (find_json_value(json, "\"calc_scientific\"", value, sizeof(value)) == 0)
         config->calc_scientific = strcmp(value, "true") == 0;
     config->calc_alpha_once = read_alpha_once(json);
 
     /* Legacy files may omit settings. Versioned files must contain the 4 core fields
      * (auto_khicas / auto_start are optional for full backward compatibility). */
-    return fields != 0 && (!versioned || (core_fields == 4 && fields >= 4)) ? FR_OK : FR_INVALID_OBJECT;
+    return fields != 0 && (!versioned || (core_fields == 4 && fields >= 4)) ? SLOT_VALID : SLOT_EMPTY;
 }
 
 static const char *const config_slots[] = {CONFIG_FILE_PATH, CONFIG_BACKUP_FILE_PATH};
 
-static FRESULT read_config_slots(SystemConfig *config, uint32_t *generation, int *latest_slot) {
+static bool read_config_slots(SystemConfig *config, uint32_t *generation, int *latest_slot) {
     int slot = -1;
     uint32_t latest = 0;
-    FRESULT error = FR_OK;
-
+    bool complete = true;
     for (int i = 0; i < 2; ++i) {
-        SystemConfig candidate = g_config;
+        SystemConfig candidate = default_config();
         uint32_t number;
-        FRESULT res = read_config_file(config_slots[i], &candidate, &number);
-        if (res == FR_OK) {
+        const SlotState state = read_config_file(config_slots[i], &candidate, &number);
+        if (state == SLOT_VALID) {
             /* Adjacent generations differ by one, including after wraparound. */
             uint32_t distance = number - latest;
             if (slot < 0 || (distance != 0 && distance < UINT32_C(0x80000000))) {
                 latest = number;
                 slot = i;
-                if (config != NULL) {
-                    *config = candidate;
-                }
+                *config = candidate;
             }
-        } else if (res != FR_NO_FILE && res != FR_INVALID_OBJECT) {
-            error = res;
+        } else if (state == SLOT_UNREADABLE) {
+            complete = false;
+        }
+    }
+    if (complete && slot < 0) {
+        /* Recover the old rename protocol only if neither normal slot is valid.
+         * A read failure on the only possible snapshot still blocks writes. */
+        SystemConfig candidate = default_config();
+        uint32_t number;
+        const SlotState state = read_config_file(CONFIG_TMP_FILE_PATH, &candidate, &number);
+        if (state == SLOT_VALID) {
+            latest = number;
+            *config = candidate;
+        } else if (state == SLOT_UNREADABLE) {
+            complete = false;
         }
     }
     *latest_slot = slot;
     *generation = latest;
-    return error;
+    return complete;
 }
 
 void config_load(void) {
-    if (!SystemFSIsMounted()) {
-        return;
-    }
+    if (!SystemFSIsMounted()) return;
 
     config_lock();
-    SystemConfig config = g_config;
+    SystemConfig config = default_config();
     uint32_t generation;
     int slot;
-    FRESULT res = read_config_slots(&config, &generation, &slot);
-    /* Recover a file staged by firmware that used the old rename protocol. */
-    if (slot >= 0 || (res == FR_OK && read_config_file(CONFIG_TMP_FILE_PATH, &config, &generation) == FR_OK)) {
-        config.dirty = false;
-        g_config = config;
-        g_last_generation = generation;
-        g_last_slot = slot;
-        g_config_slot_known = true;
-    }
+    const bool complete = read_config_slots(&config, &generation, &slot);
+    g_config = config;
+    g_last_generation = generation;
+    g_last_slot = slot;
+    g_config_flags &= CFG_SYNC;
+    if (complete) g_config_flags |= CFG_KNOWN;
     config_unlock();
+}
+
+static void merge_config_edits(SystemConfig *cfg, uint16_t flags) {
+    if (flags & CFG_POWER) cfg->power_save = g_config.power_save;
+    if (flags & CFG_CHARGE) cfg->enable_charge = g_config.enable_charge;
+    if (flags & CFG_SWAP) cfg->enable_mem_swap = g_config.enable_mem_swap;
+    if (flags & CFG_START) cfg->auto_start = g_config.auto_start;
+    if (flags & CFG_CONTRAST) cfg->contrast = g_config.contrast;
+    if (flags & CFG_OFF) cfg->auto_off_min = g_config.auto_off_min;
+    if (flags & CFG_DEG) cfg->calc_deg = g_config.calc_deg;
+    if (flags & CFG_APPROX) cfg->calc_approx = g_config.calc_approx;
+    if (flags & CFG_PRETTY) cfg->calc_pretty = g_config.calc_pretty;
+    if (flags & CFG_DIGITS) cfg->calc_digits = g_config.calc_digits;
+    if (flags & CFG_SCI) cfg->calc_scientific = g_config.calc_scientific;
+    if (flags & CFG_ALPHA) cfg->calc_alpha_once = g_config.calc_alpha_once;
 }
 
 void config_save(void) {
@@ -367,25 +396,29 @@ void config_save(void) {
     }
 
     /* A failed save may be visible in FTL before its journal is durable. */
-    if (g_config_needs_sync && ll_flash_sync() != 0) {
+    if ((g_config_flags & CFG_SYNC) && ll_flash_sync() != 0) {
         config_unlock();
         return;
     }
     uint32_t generation = g_last_generation;
     int slot = g_last_slot;
-    if (!g_config_slot_known) {
-        if (read_config_slots(NULL, &generation, &slot) != FR_OK) {
+    SystemConfig merged;
+    const SystemConfig *out = &g_config;
+    if (!(g_config_flags & CFG_KNOWN)) {
+        merged = default_config();
+        if (!read_config_slots(&merged, &generation, &slot)) {
             config_unlock();
             return;
         }
-        g_last_generation = generation;
-        g_last_slot = slot;
-        g_config_slot_known = true;
+        merge_config_edits(&merged, g_config_flags);
+        // Keep the session settings shown at boot (and their hardware effects)
+        // stable. Until a clean boot, re-merge only fresh edits on every save.
+        out = &merged;
     }
 
     bool persist_charge = false;
 #if CONFIG_ENABLE_USB_CHARGING
-    persist_charge = g_config.enable_charge;
+    persist_charge = out->enable_charge;
 #endif
 
     int json_len = snprintf(
@@ -407,18 +440,18 @@ void config_save(void) {
         "  \"calc_scientific\": %s%s\n"
         "}\n",
         generation + 1U,
-        g_config.power_save,
+        out->power_save,
         persist_charge ? "true" : "false",
-        g_config.enable_mem_swap ? "true" : "false",
-        g_config.auto_start,
-        g_config.contrast,
-        g_config.auto_off_min,
-        g_config.calc_deg ? "true" : "false",
-        g_config.calc_approx ? "true" : "false",
-        g_config.calc_pretty ? "true" : "false",
-        (unsigned)g_config.calc_digits,
-        g_config.calc_scientific ? "true" : "false",
-        g_config.calc_alpha_once ? ",\n  \"calc_alpha_once\": true" : ""
+        out->enable_mem_swap ? "true" : "false",
+        out->auto_start,
+        out->contrast,
+        out->auto_off_min,
+        out->calc_deg ? "true" : "false",
+        out->calc_approx ? "true" : "false",
+        out->calc_pretty ? "true" : "false",
+        (unsigned)out->calc_digits,
+        out->calc_scientific ? "true" : "false",
+        out->calc_alpha_once ? ",\n  \"calc_alpha_once\": true" : ""
     );
 
     if (json_len <= 0 || (size_t)json_len >= sizeof(g_config_io_buf)) {
@@ -429,7 +462,7 @@ void config_save(void) {
     /* Rewrite the inactive slot while leaving the latest valid file intact. */
     int next_slot = (slot == 0) ? 1 : 0;
     const char *path = config_slots[next_slot];
-    g_config_needs_sync = true;
+    g_config_flags |= CFG_SYNC;
     FRESULT res = f_open(&g_config_file, path, FA_CREATE_ALWAYS | FA_WRITE);
     if (res != FR_OK) {
         config_unlock();
@@ -444,7 +477,7 @@ void config_save(void) {
     FRESULT close_res = f_close(&g_config_file);
 
     if (res == FR_OK && close_res == FR_OK && bytes_written == (UINT)json_len) {
-        g_config_needs_sync = false;
+        g_config_flags &= ~(CFG_SYNC | CFG_EDITS);
         g_config.dirty = false;
         g_last_generation = generation + 1U;
         g_last_slot = next_slot;
@@ -474,6 +507,7 @@ void config_set_power_save(char mode) {
     config_lock();
     if (g_config.power_save != mode) {
         g_config.power_save = mode;
+        g_config_flags |= CFG_POWER;
         g_config.dirty = true;
     }
     config_unlock();
@@ -495,6 +529,7 @@ void config_set_enable_charge(bool enable) {
     config_lock();
     if (g_config.enable_charge != enable) {
         g_config.enable_charge = enable;
+        g_config_flags |= CFG_CHARGE;
         g_config.dirty = true;
     }
     config_unlock();
@@ -541,6 +576,7 @@ void config_set_enable_mem_swap(bool enable) {
     config_lock();
     if (g_config.enable_mem_swap != enable) {
         g_config.enable_mem_swap = enable;
+        g_config_flags |= CFG_SWAP;
         g_config.dirty = true;
     }
     config_unlock();
@@ -558,6 +594,7 @@ void config_set_auto_start(int mode) {
     config_lock();
     if (g_config.auto_start != normalized) {
         g_config.auto_start = normalized;
+        g_config_flags |= CFG_START;
         g_config.dirty = true;
     }
     config_unlock();
@@ -576,6 +613,7 @@ void config_set_contrast(int contrast) {
     config_lock();
     if (g_config.contrast != contrast) {
         g_config.contrast = contrast;
+        g_config_flags |= CFG_CONTRAST;
         g_config.dirty = true;
     }
     config_unlock();
@@ -595,6 +633,7 @@ void config_set_auto_off_min(int minutes) {
     config_lock();
     if (g_config.auto_off_min != minutes) {
         g_config.auto_off_min = minutes;
+        g_config_flags |= CFG_OFF;
         g_config.dirty = true;
     }
     config_unlock();
@@ -611,6 +650,7 @@ void config_set_calc_deg(bool deg) {
     config_lock();
     if (g_config.calc_deg != deg) {
         g_config.calc_deg = deg;
+        g_config_flags |= CFG_DEG;
         g_config.dirty = true;
     }
     config_unlock();
@@ -627,6 +667,7 @@ void config_set_calc_approx(bool approx) {
     config_lock();
     if (g_config.calc_approx != approx) {
         g_config.calc_approx = approx;
+        g_config_flags |= CFG_APPROX;
         g_config.dirty = true;
     }
     config_unlock();
@@ -650,6 +691,8 @@ void config_set_calc_display(uint8_t digits, bool scientific) {
     if (!valid_display_digits(digits)) return;
     config_lock();
     if (g_config.calc_digits != digits || g_config.calc_scientific != scientific) {
+        if (g_config.calc_digits != digits) g_config_flags |= CFG_DIGITS;
+        if (g_config.calc_scientific != scientific) g_config_flags |= CFG_SCI;
         g_config.calc_digits = digits;
         g_config.calc_scientific = scientific;
         g_config.dirty = true;
@@ -668,6 +711,7 @@ void config_set_calc_alpha_once(bool once) {
     config_lock();
     if (g_config.calc_alpha_once != once) {
         g_config.calc_alpha_once = once;
+        g_config_flags |= CFG_ALPHA;
         g_config.dirty = true;
     }
     config_unlock();
@@ -684,6 +728,7 @@ void config_set_calc_pretty(bool pretty) {
     config_lock();
     if (g_config.calc_pretty != pretty) {
         g_config.calc_pretty = pretty;
+        g_config_flags |= CFG_PRETTY;
         g_config.dirty = true;
     }
     config_unlock();

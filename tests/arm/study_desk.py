@@ -12,8 +12,11 @@ def check(elf,screen=None):
         ('draft','2 PLUS SH F5 1 F2 0 ENTER',False,'2+32','34'),
         ('feet','F5 0 1 F3 1 2 ENTER',False,'3.6576',None),
         ('speed','SH F5 1 F2 F2 F2 1 0 F5',False,'36','36'),
-        ('gravity','2 DOWN F5',True,'(980665/100000)','196133/20000'),
-        ('charge','SH F5 2 RIGHT F5',False,'(1602176634*10^(-28))',None),
+        ('gravity','2 DOWN F5',True,'((980665/100000)_(m/s^2))','(196133/20000)_(m/s^2)'),
+        ('gravity_plain','2 DOWN F3 F5',True,'(980665/100000)','196133/20000'),
+        ('charge','SH F5 2 RIGHT F5',False,'((1602176634*10^(-28))_C)',None),
+        ('speed_unit','2 F4',True,'(299792458_(m/s))','299792458_(m/s)'),
+        ('alpha_dimless','2 UP UP UP UP UP F4',True,'7.2973525643e-3',None),
         ('xor','SH F5 3 F4 F6 F4 F6 F3 F3 1 ENTER F5',False,'254','254'),
         ('minus','3 DOWN F F F F F2 RIGHT F5',True,'(-1)','-1'),
         ('signed','3 F2 NEG 3 2 7 6 8 SLASH 2 ENTER ENTER',True,'(-16384)','-16384'),
@@ -44,8 +47,39 @@ def check(elf,screen=None):
         rows[tag]={'frames':screens,'history':h.hex()}
         print('PASS',tag,len(screens),result.decode(errors='replace'))
     return rows
+def focus_check(elf, baseline=None, image=None):
+    from editor import replay
+    seq='SH F5 RIGHT RIGHT DOWN LEFT LEFT UP'
+    ticks,h=replay(elf,seq,insns=True)
+    assert not h and ticks[1].frame==ticks[-1].frame
+    def shade(raw,x,y):
+        return (raw[y*128+x//2]>>(0 if x%2 else 4)) & 15
+    for current,tick in zip((0,1,2,5,4,3,0),ticks[1:]):
+        for j in range(9):
+            x,y=6+84*(j%3),17+27*(j//3)
+            assert shade(tick.frame,x+3,y+3)==(13 if current==j else 15),(j,current)
+    pixels=[t.pixels for t in ticks[2:]]
+    assert all(0<p<256*127 for p in pixels),pixels
+    print('PASS Lab focus, scroll cycle frame identity and partial transfer:',pixels)
+    if baseline:
+        before,bh=replay(baseline,seq,insns=True)
+        assert bh==h
+        def totals(ts):
+            return ts[1].work, sum(t.work for t in ts[2:]), sum(t.pixels for t in ts[2:])
+        print('Lab entry instructions, move instructions and move pixels:',totals(before),'->',totals(ticks))
+        route='SYMB SYMB F5 UP SH LEFT'
+        a,b=[replay(e,route,insns=True)[0] for e in (baseline,elf)]
+        print('Paths plot/pan instruction callbacks:',[t.work for t in a[2:]],'->',[t.work for t in b[2:]])
+        if image:
+            from edition import png
+            png(image,[t.frame for i in (1,4) for t in (before[i],ticks[i])],2,2)
+
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('elf',type=Path)
+    p.add_argument('--focus',action='store_true')
+    p.add_argument('--baseline',type=Path)
+    p.add_argument('--image',type=Path)
     a=p.parse_args()
     check(a.elf)
+    if a.focus: focus_check(a.elf,a.baseline,a.image)

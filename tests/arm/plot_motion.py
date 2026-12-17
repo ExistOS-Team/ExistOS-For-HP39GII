@@ -7,7 +7,32 @@ from keypad import KEYS, run
 from fatfs import FatFs
 from unicorn import UC_HOOK_CODE
 
-def script(elf, sequence, factory, taps=False):
+# When comparing R3 with R2 only, translate the two documented ink
+# changes in the old editor cells. No pixels are masked. Check both the
+# expected number of nibbles and the complete new framebuffer digest.
+EDIT_R3 = {
+    'two': {1:(78,95,19,0), 4:(78,91,39,9), 5:(78,97,39,9)},
+    'zoom': {0:(25,38,96,9), 1:(25,44,96,9), 2:(25,50,96,9),
+             3:(61,74,96,9), 4:(61,80,96,9)},
+}
+
+
+def editor_ink(frame, spec):
+    lo, hi, top, ghosts = spec
+    data = bytearray(frame)
+    changed = {13:0, 6:0}
+    for y in range(top, top+11):
+        for x in range(lo, hi+1):
+            pos, shift = y*128+x//2, 0 if x&1 else 4
+            color = data[pos] >> shift & 15
+            if color in changed:
+                data[pos] -= 2 << shift
+                changed[color] += 1
+    assert changed == {13:114, 6:ghosts}, (spec, changed)
+    return bytes(data)
+
+
+def script(elf, sequence, factory, taps=False, theme=False, ink=None):
     held = None
     ms = 0xfffffe70
     def schedule(key):
@@ -45,6 +70,17 @@ def script(elf, sequence, factory, taps=False):
             c.u.hook_add(UC_HOOK_CODE,hit,begin=addresses[0],end=addresses[0])
             return
         frame=bytes(c.u.mem_read(fb,128*127))
+        if ink and len(rows) in ink:
+            frame=editor_ink(frame,ink[len(rows)])
+        if theme:
+            f=bytearray(frame)
+            # The renderer changes only header separator/split and the first
+            # key's mode marker on these paths. Every numeric glyph is retained.
+            f[13*128:14*128]=b'\x00'*128
+            for y in range(3,10):f[128*y+15]&=0xf0
+            for y in (112,113,125,126):
+                f[128*y+5:128*y+16]=b'\x00'*11
+            frame=bytes(f)
         now=timer.read() if timer else 0
         dig=lambda b:hashlib.sha256(b).hexdigest()
         rows.append((key,dig(frame),dig(frame[:14*128]+frame[112*128:]),now-t,calls))
@@ -55,7 +91,8 @@ def script(elf, sequence, factory, taps=False):
     assert not v.writes and [r[0]for r in rows]==sequence.split()
     return rows
 
-def compare(elf,baseline,factory=None,taps=False):
+def compare(elf,baseline,factory=None,taps=False,theme=False,r3_ink=False):
+    assert not (theme and r3_ink)
     sweeps=[
         ('sin','PLOT . . F1', 'RIGHT', 16, '~', '. F1 RIGHT NUM DOWN UP'),
         ('two','SYMB ENTER ENTER DOWN COS X ENTER . . PLOT . . F1', 'LEFT', 15, '-', '. F1 DOWN 5 RIGHT 5'),
@@ -69,7 +106,8 @@ def compare(elf,baseline,factory=None,taps=False):
     report={}
     for name,setup,key,n,end,tail in sweeps:
         seq=setup+' !'+key+' + @'+' *'*(n-1)+' '+end+' '+tail
-        a=script(baseline,seq,factory,taps);b=script(elf,seq,factory)
+        a=script(baseline,seq,factory,taps,theme,EDIT_R3.get(name) if r3_ink else None)
+        b=script(elf,seq,factory,theme=theme)
         preview=name not in ('trace','vertical','cross')
         changes=0; costs=[];snapshots=[];release=0
         for i,(x,y) in enumerate(zip(a,b)):
@@ -96,5 +134,7 @@ if __name__=='__main__':
     p.add_argument('elf',type=Path)
     p.add_argument('--baseline',type=Path,required=True)
     p.add_argument('--taps',action='store_true',help='baseline also supports previews; compare independent presses')
+    p.add_argument('--theme',action='store_true',help='compare data and labels while omitting the known Datum bar pixels')
+    p.add_argument('--r3-ink',action='store_true',help='project R2 editor wash and ghost onto R3 before entering Plot')
     args=p.parse_args()
-    compare(args.elf,args.baseline,taps=args.taps)
+    compare(args.elf,args.baseline,taps=args.taps,theme=args.theme,r3_ink=args.r3_ink)

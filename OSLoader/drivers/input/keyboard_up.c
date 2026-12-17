@@ -1,4 +1,5 @@
 #include "keyboard_up.h"
+#include "board_up.h"
 
 typedef struct CheckKey_t {
     Keys_t key;
@@ -54,6 +55,9 @@ bool key_vm_is_down(uint32_t key) {
 
 int capt_ON_Key(int ck, int cp);
 
+static uint8_t power_chord;
+static uint8_t chord_released;
+
 static void key_process_event(uint32_t kval) {
     static int state = 0;
     static int capt_ck = 0;
@@ -81,7 +85,12 @@ static void key_process_event(uint32_t kval) {
             g_on_combo_active = true;
             state = 2;
             capt_ck = (int)ck;
-            capt_ON_Key(capt_ck, 1);
+            if (ck == KEY_F6 || ck == KEY_F3) {
+                power_chord = (uint8_t)ck;
+                chord_released = 0;
+            } else {
+                capt_ON_Key(capt_ck, 1);
+            }
         }
         break;
 
@@ -113,6 +122,18 @@ void key_task(void) {
             uint8_t press = portIsKeyDown(k) ? 1U : 0U;
             uint32_t kval = ((uint32_t)press << 16) | ((uint32_t)k & 0xFFFFU);
             key_process_event(kval);
+        }
+        /* ON+F3 is also a manual power-off; don't cut with ON still high.
+         * Reboot (ON+F6) must still allow a separate F3 hold for EDB. */
+        if (power_chord) {
+            if (portOnKeyPressed() || portIsKeyDown((Keys_t)power_chord)) {
+                chord_released = 0;
+            } else if (++chord_released >= 2U) {
+                bool reboot = power_chord == KEY_F6;
+                power_chord = 0;
+                if (reboot) (void)portBoardResetUser();
+                else (void)portBoardPowerOffUser();
+            }
         }
     }
 }

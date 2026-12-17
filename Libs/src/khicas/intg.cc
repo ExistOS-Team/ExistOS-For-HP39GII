@@ -4597,6 +4597,10 @@ namespace giac {
   }
 #endif
 
+#ifdef HP39
+  static bool hpPolynomialArea(const vecteur &v,const gen &x,gen &result,GIAC_CONTEXT);
+  static bool hpPolynomialSequence(const vecteur &v,const gen &step,gen &result,GIAC_CONTEXT);
+#endif
   static gen _integrate_(const gen &args,GIAC_CONTEXT,bool real_interval){
 #ifdef LOGINT
     *logptr(contextptr) << gettext("integrate begin") << '\n';
@@ -4686,6 +4690,15 @@ namespace giac {
       if (v[i].is_symb_of_sommet(at_pnt))
 	return gensizeerr(contextptr);
     }
+#ifdef HP39
+    if (s==4 && args.subtype==_SEQ__VECT){
+      gen area;
+      if (hpPolynomialArea(v,x,area,contextptr)){
+        if (x._IDNTptr->quoted) *x._IDNTptr->quoted=quoted;
+        return area;
+      }
+    }
+#endif
 #if 0 // ndef USE_GMP_REPLACEMENTS
     if (calc_mode(contextptr)==1){
       if (s>2) 
@@ -6528,6 +6541,12 @@ namespace giac {
 #endif
       return gendimerr(contextptr);
     }
+#ifdef HP39
+    if (type==0 && g.subtype==_SEQ__VECT && (v.size()==4 || v.size()==5)){
+      gen result;
+      if (hpPolynomialSequence(v,step,result,contextptr)) return result;
+    }
+#endif
     vecteur res;
     if (is_strictly_greater(debut,fin,contextptr)){
       if (is_positive(step,contextptr))
@@ -6954,6 +6973,91 @@ namespace giac {
     if (x.type!=_IDNT || x.subtype) return false;
     const char *id=x._IDNTptr->id_name;
     return id && *id>='a' && *id<='z' && !id[1] && *id!='e' && *id!='i';
+  }
+
+  // One read-only, finite integer polynomial certificate serves both
+  // finite intervals and sequences. Never evaluate locals or user calls.
+  static bool hpWordPolynomial(const vecteur &v,const gen &x,hpSumPoly &poly,
+                               const context *contextptr){
+    if (!hpSumLetter(x) || approx_mode(contextptr)
+        || step_infolevel(contextptr) || complex_variables(contextptr)
+        || auto_assume(contextptr) ||
+        !hpSumLiteralInt(v[2]) || !hpSumLiteralInt(v[3]) ||
+        v[2].val < -64 || v[2].val > 64 || v[3].val < -64 || v[3].val > 64)
+      return false;
+    unsigned budget=40;
+    if (!poly.read(v[0],x,7,budget)) return false;
+    const int bound = absint(v[2].val)<=32 && absint(v[3].val)<=32 ? 32767 : 1024;
+    for (int d=0;d<=poly.limit;++d)
+      if (poly.c[d] < -bound || poly.c[d] > bound) return false;
+    return true;
+  }
+
+  static __attribute__((noinline)) bool hpPolynomialArea(
+      const vecteur &v,const gen &x,gen &result,GIAC_CONTEXT){
+    hpSumPoly poly;
+    if (!hpWordPolynomial(v,x,poly,contextptr)) return false;
+    // lcm(1, ..., 7)=420. Evaluate 420*F(x) by Horner before a single
+    // exact division. Both ranges satisfy
+    // 420*max_coefficient*2*max_abs_endpoint^7 < 2^62,
+    // so even the difference of the endpoints fits in int64.
+    longlong a=0,b=0;
+    for (int d=poly.limit;d>=0;--d){
+      const int c=poly.c[d]*(420/(d+1));
+      a=a*v[2].val+c;
+      b=b*v[3].val+c;
+    }
+    const longlong n=b*v[3].val-a*v[2].val;
+    result=(ctrl_c || interrupted || kbd_interrupted) ? undef : rdiv(gen(n),420,contextptr);
+    return true;
+  }
+
+  static __attribute__((noinline)) bool hpPolynomialSequence(
+      const vecteur &v,const gen &step,gen &result,GIAC_CONTEXT){
+    if (!hpSumLiteralInt(step) || !step.val || step.val < -64 || step.val > 64)
+      return false;
+    hpSumPoly poly;
+    if (!hpSumLiteralInt(v[2]) || !hpSumLiteralInt(v[3])) return false;
+    const int a=v[2].val,b=v[3].val;
+    const int n=a>b ? -absint(step.val) : absint(step.val);
+    int degree=poly.limit;
+    if (!hpWordPolynomial(v,v[1],poly,contextptr)){
+      // Keep the old fast path unchanged. The additional range retains
+      // the same syntax whitelist, output cap, and ordinary exact context.
+      if ((a>=-64 && a<=64 && b>=-64 && b<=64)
+          || !hpSumLetter(v[1]) || approx_mode(contextptr)
+          || step_infolevel(contextptr) || complex_variables(contextptr)
+          || auto_assume(contextptr))
+        return false;
+      poly=hpSumPoly();
+      unsigned budget=40;
+      if (!poly.read(v[0],v[1],7,budget)) return false;
+      while (degree>0 && !poly.c[degree]) --degree;
+      // For |c|<=32767 and |k|<=max_endpoint, every Horner
+      // intermediate has magnitude bounded by 32767 * sum(|k|^j).
+      // The largest such bound below is at 128^6 (<2^58 total).
+      const int max_endpoint=degree<=1 ? (1<<30) :
+                             degree==2 ? (1<<16) :
+                             degree==3 ? (1<<10) : 128;
+      if (absint(a)>max_endpoint || absint(b)>max_endpoint) return false;
+      for (int d=0;d<=poly.limit;++d)
+        if (poly.c[d]<-32767 || poly.c[d]>32767) return false;
+    }
+    // Keep the original 129-element allocation cap; only divide
+    // after the span is certified to fit in a machine word.
+    const longlong span=a>b ? longlong(a)-b : longlong(b)-a;
+    if (span>=129*absint(n)) return false;
+    const int count=int(span)/absint(n)+1;
+    vecteur r;
+    r.reserve(count);
+    for (int i=0,k=a;i<count;++i,k+=n){
+      if (ctrl_c || interrupted || kbd_interrupted) { result=undef; return true; }
+      longlong value=0;
+      for (int d=degree;d>=0;--d) value=value*k+poly.c[d];
+      r.push_back(gen(value));
+    }
+    result=r;
+    return true;
   }
 
   // Called only on a sum/product. Match one ordinary integer and the

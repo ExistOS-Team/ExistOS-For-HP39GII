@@ -78,6 +78,8 @@ DECDEF_LLSWI(uint32_t,     ll_charge_enable,            (bool enable)           
 DECDEF_LLSWI(uint32_t,     ll_cpu_slowdown_enable,      (int mode)                               ,LL_SWI_SLOW_DOWN_ENABLE             );
 DECDEF_LLSWI(uint32_t,     ll_cpu_slowdown_min_frac,    (uint32_t val)                          ,LL_SWI_SLOW_DOWN_MINFRAC               );
 DECDEF_LLSWI(uint32_t,     ll_rtc_get_sec,              (void)                                  ,LL_FAST_SWI_RTC_GET_SEC                );
+DECDEF_LLSWI(uint32_t,     ll_rtc_diag,                 (void)                                  ,LL_FAST_SWI_RTC_DIAG                   );
+DECDEF_LLSWI(uint32_t,     ll_rtc_pre ,                 (void)                                  ,LL_FAST_SWI_RTC_PRE                    );
 DECDEF_LLSWI(void,         ll_rtc_set_sec,              (uint32_t val)                          ,LL_FAST_SWI_RTC_SET_SEC                );
 
 

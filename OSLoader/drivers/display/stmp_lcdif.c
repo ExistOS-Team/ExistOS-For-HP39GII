@@ -1,4 +1,6 @@
 #include "board_up.h"
+#include "rtc_up.h"
+#include "llapi_code.h"
 #include "display_up.h"
 
 #include "regsapbh.h"
@@ -6,6 +8,7 @@
 #include "regsdigctl.h"
 #include "regslcdif.h"
 #include "regspinctrl.h"
+#include "regspower.h"
 
 #include "../debug.h"
 
@@ -769,6 +772,19 @@ void portDispSetContrast(uint8_t contrast) {
     LCDIF_DAT8(contrast & 0x7F);
 }
 
+/* Rate may only fall during startup. Re-sample with pump running:
+ * a recovered status bit alone must not erase an earlier brownout. */
+static bool panel_fast_ok(void) {
+    const uint32_t bo_mask = BM_POWER_STS_BATT_BO | BM_POWER_STS_VDDD_BO |
+                             BM_POWER_STS_VDDA_BO | BM_POWER_STS_VDDIO_BO;
+    if (!portPowerFastBootOK() || (HW_POWER_STS_RD() & bo_mask) ||
+        (rtc_boot_diag & (15U << LL_RTC_PRE_BO_SHIFT)) ||
+        portGetBatterVoltage_mv() < 1300U || !portLRADCConvCh(7, 1)) return false;
+    portDelayus(50); /* match the regulator's BATTMONITOR update margin */
+    return portPowerFastBootOK() && !(HW_POWER_STS_RD() & bo_mask) &&
+           portGetBatterVoltage_mv() >= 1300U;
+}
+
 void portDispDeviceInit(void) {
     LCDIF_DMAChainsInit();
     LCDIF_EnableDMAChannel(true);
@@ -789,9 +805,15 @@ void portDispDeviceInit(void) {
     BF_CS1(LCDIF_CTRL1, READ_MODE_NUM_PACKED_SUBWORDS, 4);
     BF_CS1(LCDIF_CTRL1, FIRST_READ_DUMMY, 1);
 
+    /* ST7586S power-on flow: reset pulse >10us, then wait >120ms
+     * after the rising edge. Keep wide OTP and pump margins on weak
+     * batteries/USB recovery, or if any rail reports a brownout. */
+    bool fast = panel_fast_ok();
     BF_CLR(LCDIF_CTRL1, RESET);
-    vTaskDelay(pdMS_TO_TICKS(120));
+    vTaskDelay(pdMS_TO_TICKS(2));
     BF_SET(LCDIF_CTRL1, RESET);
+    /* Leave margin for tick phase and a 32.768 kHz timer reference. */
+    vTaskDelay(pdMS_TO_TICKS(130));
 
     opaFinish = true;
 
@@ -800,17 +822,26 @@ void portDispDeviceInit(void) {
     LCDIF_CMD8(0xE0); // EE Read/write mode
     LCDIF_DAT8(0x00); // Set read mode
 
-    vTaskDelay(pdMS_TO_TICKS(100));
+    /* ST7586S v1.6 reference init: 10 / 20 / 50 ms. Even the
+     * fastest profile keeps margin for tick phase and pump settling. */
+    vTaskDelay(pdMS_TO_TICKS(fast ? 17U : 100U));
 
     LCDIF_CMD8(0xE3); // Read active
 
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(fast ? 27U : 100U));
 
     LCDIF_CMD8(0xE1); // Cancel control
 
     LCDIF_CMD8(0x11); // sleep out
 
-    vTaskDelay(pdMS_TO_TICKS(500));
+    if (fast) {
+        /* Sample under load, not at the leading edge of SLP OUT.
+         * Any sag gets at least the full original 500-tick pump wait. */
+        vTaskDelay(pdMS_TO_TICKS(40));
+        vTaskDelay(pdMS_TO_TICKS(panel_fast_ok() ? 44U : 461U));
+    } else {
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
 
     LCDIF_CMD8(0x28); // Display off
 

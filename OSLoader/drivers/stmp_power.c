@@ -1,11 +1,10 @@
-#include <string.h>
-
 #include "FreeRTOS.h"
 #include "task.h"
 
-#include "FTL_up.h"
 #include "board_up.h"
+#include "keyboard_up.h"
 #include "clkctrl_up.h"
+#include "regsclkctrl.h"
 #include "regspower.h"
 #include "regslradc.h"
 #include "interrupt_up.h"
@@ -92,13 +91,6 @@ static uint8_t g_pwr_bo_recent_events = 0U;
 static uint8_t g_pwr_bo_locked_on_batt = 0U;
 static uint8_t g_pwr_crit_bo_streak = 0U;
 
-static uint32_t __attribute__((target("arm"), noinline)) power_read_cpsr(void)
-{
-    uint32_t cpsr;
-    __asm volatile("mrs %0, cpsr" : "=r"(cpsr));
-    return cpsr;
-}
-
 static uint32_t __attribute__((target("arm"), noinline)) power_irq_save(void)
 {
     uint32_t cpsr;
@@ -119,8 +111,8 @@ static void __attribute__((target("arm"), noinline)) power_irq_restore(uint32_t 
     uint32_t cur;
     __asm volatile(
         "mrs %0, cpsr\n\t"
-        "bic %0, %0, #0x80\n\t"
-        "and %1, %1, #0x80\n\t"
+        "bic %0, %0, #0xC0\n\t"
+        "and %1, %1, #0xC0\n\t"
         "orr %0, %0, %1\n\t"
         "msr cpsr_c, %0\n\t"
         : "=&r"(cur), "+r"(saved_cpsr)
@@ -129,37 +121,18 @@ static void __attribute__((target("arm"), noinline)) power_irq_restore(uint32_t 
     );
 }
 
-static void __attribute__((target("arm"), noinline)) power_disable_irqs(void)
+static uint32_t __attribute__((target("arm"), noinline)) power_disable_irqs(void)
 {
-    uint32_t cpsr;
+    uint32_t cpsr, masked;
     __asm volatile(
         "mrs %0, cpsr\n\t"
-        "orr %0, %0, #0xC0\n\t"
-        "msr cpsr_c, %0\n\t"
-        : "=&r"(cpsr)
+        "orr %1, %0, #0xC0\n\t"
+        "msr cpsr_c, %1\n\t"
+        : "=&r"(cpsr), "=&r"(masked)
         :
         : "memory"
     );
-}
-
-static void power_safe_ftl_sync(void)
-{
-    uint32_t cpsr = power_read_cpsr();
-    uint32_t mode = cpsr & 0x1FU;
-    bool irq_enabled = ((cpsr & 0x80U) == 0U);
-
-    if ((mode == 0x1FU || mode == 0x10U) &&
-        irq_enabled &&
-        (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) &&
-        (xTaskGetCurrentTaskHandle() != NULL) &&
-        FTL_inited()) {
-        const char *name = pcTaskGetName(NULL);
-        if (name != NULL &&
-            strcmp(name, "FTL Svc") != 0 &&
-            strcmp(name, "MTD Svc") != 0) {
-            (void)FTL_Sync();
-        }
-    }
+    return cpsr;
 }
 
 static uint32_t power_calc_dcfuncv(uint32_t v_num1_mv, uint32_t v_num2_mv,
@@ -190,6 +163,14 @@ static bool power_has_valid_5v(void)
 {
     return (HW_POWER_STS.B.VDD5V_GT_VDDIO != 0U) &&
            (HW_POWER_STS.B.VDD5V_FAULT == 0U);
+}
+
+/* A transient brownout still disqualifies fast panel timing after
+ * the live bit clears. The first IRQ can leave DIV_CPU at 2. */
+bool portPowerFastBootOK(void)
+{
+    return g_pwr_profile == PWR_PERF_HIGH && !g_pwr_bo_seq &&
+           !g_pwr_5v_change_pending && !power_has_valid_5v();
 }
 
 bool portPowerHas5V(void)
@@ -330,16 +311,15 @@ static bool power_apply_profile(PowerPerfLevel_t next, bool update_clock)
         return true;
     }
 
-    if (next == g_pwr_profile) {
-        clkctrl_set_power_floor(power_profile_div_floor(next));
-        return false;
-    }
-
-    if (next < g_pwr_profile) {
-        /* Downgrade: reduce clock frequency first, then lower VDDD */
-        clkctrl_set_power_floor(power_profile_div_floor(next));
-        setCPUFracDivider(power_profile_cpufrac(next));
-        power_set_vddd_and_dcfuncv(power_profile_vddd_mv(next));
+    if (next <= g_pwr_profile) {
+        if (!clkctrl_set_power_floor(power_profile_div_floor(next))) return false;
+        uint32_t target = power_profile_vddd_mv(next);
+        if (next == g_pwr_profile && target == g_pwr_vddd_target_mv &&
+            !(HW_CLKCTRL_CLKSEQ_RD() & BM_CLKCTRL_CLKSEQ_BYPASS_CPU)) return false;
+        /* Verify the slower clock before lowering VDDD. Also recover a
+         * previous incomplete transition even when the tier did not change. */
+        if (!setCPUFracDivider(power_profile_cpufrac(next))) return false;
+        if (target != g_pwr_vddd_target_mv) power_set_vddd_and_dcfuncv(target);
         g_pwr_profile = next;
         return true;
     }
@@ -353,8 +333,9 @@ static bool power_apply_profile(PowerPerfLevel_t next, bool update_clock)
         return false;
     }
 
-    setCPUFracDivider(power_profile_cpufrac(next));
-    clkctrl_set_power_floor(power_profile_div_floor(next));
+    /* A clock handshake failure is not permission to drop the voltage. */
+    if (!setCPUFracDivider(power_profile_cpufrac(next)) ||
+        !clkctrl_set_power_floor(power_profile_div_floor(next))) return false;
     g_pwr_profile = next;
     return true;
 }
@@ -605,29 +586,59 @@ void portPowerIRQ(uint32_t nirq)
     }
 }
 
-void portBoardPowerOff(void)
+static int power_off(bool user)
 {
     /* Always power down the battery charger before cutting power */
     HW_POWER_CHARGE_SET(BM_POWER_CHARGE_PWD_BATTCHRG);
     g_chargeEnable = false;
 
     /* Flush FTL journal only when safely in task context with IRQs enabled */
-    power_safe_ftl_sync();
+    board_safe_ftl_sync();
 
     /* Ensure pending RTC seconds/persistent shadow writes reach the analog domain */
-    rtc_sync_before_poweroff();
+    if (!rtc_sync_before_poweroff() && user) return -2;
 
-    power_disable_irqs();
+    if (user) {
+        /* Require a stable release *after* the flash/RTC barriers. A held
+         * ON key times out without cutting power; low-battery paths bypass it. */
+        unsigned up = 0U;
+        for (unsigned i = 0U; i < 100U; ++i) {
+            up = portOnKeyPressed() ? 0U : up + 1U;
+            if (up == 3U) break;       /* at least 10 ms physically released */
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        if (up != 3U) return -1;
+    }
+    uint32_t saved = power_disable_irqs();
+    /* Other tasks can run between sync and the key-release barrier. */
+    if (user && !rtc_cut_ready()) {
+        power_irq_restore(saved);
+        return -2;
+    }
+    if (user && portOnKeyPressed()) {
+        power_irq_restore(saved);
+        return -1;
+    }
 
     /*
      * Single atomic 32-bit write with UNLOCK=0x3E77 and PWD=1.
-     * PWD_OFF MUST remain 0 (setting PWD_OFF=1 disables power-down!).
+     * Preserve the established software PWD command; don't change PWD_OFF policy.
      */
     HW_POWER_RESET_WR(BF_POWER_RESET_UNLOCK(BV_POWER_RESET_UNLOCK__KEY) | BM_POWER_RESET_PWD);
 
     for (;;) {
         __asm volatile("nop");
     }
+}
+
+void portBoardPowerOff(void)
+{
+    (void)power_off(false);
+}
+
+int portBoardPowerOffUser(void)
+{
+    return power_off(true);
 }
 
 void portPowerInit(void)

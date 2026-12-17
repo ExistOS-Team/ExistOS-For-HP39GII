@@ -42,7 +42,7 @@ class FatFs:
         if op == 'f_open':
             assert file not in self.handles
             name = bytes(u.mem_read(ptr, 32)).split(b'\0')[0].decode()
-            assert name in (PRIMARY, ALTERNATE, TEMP, '/calc_history.txt',
+            assert name in (PRIMARY, ALTERNATE, TEMP, '/history5.txt', '/history5.bak', '/history5.tmp', '/calc_history.txt',
                             '/calc_history.bak', '/calc_history.tmp',
                             '/existos_config.json', '/existos_config.tmp', '/existos_config.bak')
             assert count in (1, 10)  # FA_READ or FA_WRITE | FA_CREATE_ALWAYS

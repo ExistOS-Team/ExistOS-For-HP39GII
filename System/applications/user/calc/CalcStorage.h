@@ -8,6 +8,9 @@ struct CalcStoragePaths {
     const char *primary;
     const char *alternate;
     const char *legacy_temp;
+    // Null legacy_temp selects checksummed snapshots only. A zero-byte or
+    // torn first-generation file must not masquerade as a legacy empty file.
+    constexpr bool allowLegacy() const { return legacy_temp!=nullptr; }
 };
 
 enum class CalcLoadStatus : unsigned char { Failed, Loaded, Missing };

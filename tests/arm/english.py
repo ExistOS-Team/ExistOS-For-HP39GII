@@ -127,17 +127,21 @@ def run(path, language, preview):
     assert call('config_get_power_save') == ord('L')
     key('DOWN')
     key('RIGHT')
-    assert call('config_get_contrast') == 80
+    assert call('config_get_contrast') == 76
+    c.call(menu, KEYS['RIGHT'], 1)  # KEY_LONG_PRESS repeats contrast by +1
+    assert call('config_get_contrast') == 77
+    c.call(menu, KEYS['LEFT'], 1)   # KEY_LONG_PRESS repeats contrast by -1
+    assert call('config_get_contrast') == 76
     call('config_flush_if_dirty')
     saved = json.loads(volume.files[ALTERNATE])
     assert saved['generation'] == 6 and saved['language'] == 0
-    assert saved['contrast'] == 80 and saved['calc_deg'] is True
+    assert saved['contrast'] == 76 and saved['calc_deg'] is True
 
     # Also check the exact presentation encoding, including GBK trail 0x5c.
     raw = ENGINE + 0x6000
     escaped = raw + 256
     u.mem_write(raw, b'/\x81\\' + FILENAME + b'\0')
-    assert call('displayFilePath', raw, escaped) == escaped
+    assert call('displayFilePath', raw, escaped, 44) == escaped
     assert bytes(u.mem_read(escaped, 48)).split(b'\0')[0] == (
         br'/\x81\x5Cname-\xD6\xD0\xCE\xC4.txt')
 

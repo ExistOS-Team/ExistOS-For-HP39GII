@@ -192,6 +192,11 @@ bool portIsKeyDown(Keys_t key) {
     return key_matrix[col][row] != 0U;
 }
 
+bool portOnKeyPressed(void)
+{
+    return (HW_PINCTRL_DIN0_RD() & (1U << 14)) != 0U;
+}
+
 void portKeyScan(void) {
     /* Fast-idle check: drive all 10 row lines LOW simultaneously (zero push-pull conflict)
      * and test if any column pulls LOW. Skips 9/10 row scans when idle (~27 us vs ~270 us). */
@@ -224,6 +229,5 @@ void portKeyScan(void) {
     release_all_row_lines();
     precharge_col_lines();
 
-    uint8_t on_pressed = (uint8_t)((BF_RD(PINCTRL_DIN0, DIN) >> 14) & 1U);
-    key_matrix[0][10] = on_pressed;
+    key_matrix[0][10] = (uint8_t)portOnKeyPressed();
 }

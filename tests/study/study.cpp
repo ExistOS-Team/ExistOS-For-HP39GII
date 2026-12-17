@@ -83,6 +83,14 @@ static void quantities() {
     const double v[]={0,1,-1,1e-90,1e90,-20.5,1000,12345678.90123};
     for (unsigned k=0;k<countOf(families);++k) {
         auto &f=families[k];units+=f.n;
+        for (unsigned i=0;i<f.n;++i) {
+            if (f.units[i].giacUnit) {
+                char qbuf[48];
+                assert(f.units[i].giacUnit[0]=='_');
+                assert(formatQuantity("5",f.units[i],true,qbuf,sizeof(qbuf)) && strstr(qbuf,f.units[i].giacUnit));
+                assert(formatQuantity("5",f.units[i],false,qbuf,sizeof(qbuf)) && !strcmp(qbuf,"5"));
+            }
+        }
         for (unsigned i=0;i<f.n;++i) for (unsigned j=0;j<f.n;++j) {
             assert(f.units[i].factor>0 && strlen(f.units[j].id)<=11);
             for (double x:v) {
@@ -113,7 +121,21 @@ static void quantities() {
     assert(convert(0,0,9,DBL_MAX,y)==Error::Range && y==32.);
     assert(convert(0,10,11,DBL_MIN,y)==Error::Range && y==32.);
     assert(convert(16,0,0,1,y)==Error::Input);
-    for (auto &c:constants) assert(parseDecimal(c.display,y) && y>0);
+    for (auto &c:constants) {
+        assert(parseDecimal(c.display,y) && y>0);
+        char decPlain[64], decUnit[64], exPlain[64], exUnit[64];
+        assert(formatConstant(c,false,false,decPlain,sizeof(decPlain)) && !strcmp(decPlain,c.display));
+        assert(formatConstant(c,true,false,exPlain,sizeof(exPlain)) && !strcmp(exPlain,c.expression));
+        assert(formatConstant(c,false,true,decUnit,sizeof(decUnit)));
+        assert(formatConstant(c,true,true,exUnit,sizeof(exUnit)));
+        if (c.giacUnit) {
+            assert(c.giacUnit[0]=='_' && strstr(decUnit,c.giacUnit) && strstr(exUnit,c.giacUnit));
+        } else {
+            assert(!strcmp(decUnit,c.display) && !strcmp(exUnit,c.expression));
+        }
+    }
+    char tight[4];
+    assert(!formatConstant(constants[0],false,true,tight,sizeof(tight)));
     for (const char *s:{"-.",".","--2","2.3.4"," 3","0x12","NaN","inf","1e","1e-","1e9999","-3e-900","1 2"})
         assert(!parseDecimal(s,y));
     printf("Pass: %u families, %zu units, %zu conversions, %u constants\n",

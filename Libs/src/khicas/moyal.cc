@@ -19,6 +19,7 @@
 using namespace std;
 #include <stdexcept>
 #include <cmath>
+#include <climits>
 #include <math.h>
 #include <cstdlib>
 #include "sym2poly.h"
@@ -834,6 +835,8 @@ namespace giac {
     return gen(v,e3.subtype);
   }
 
+  static gen negbinomial_mass(const gen & r,const gen & p,const gen & k,GIAC_CONTEXT);
+
   gen binomial(const gen & N,const gen & K,const gen & P,GIAC_CONTEXT){
     gen n(N),k(K),p(P);
     is_integral(n); is_integral(k); is_integral(p);
@@ -842,7 +845,8 @@ namespace giac {
     if ( (is_zero(p) && is_zero(k)) || (is_one(p) && n==k))
       return 1;
     if (is_strictly_positive(-n,contextptr))
-      return _negbinomial(makesequence(-n,k,p),contextptr);
+      return (is_integral(p) ? negbinomial_mass(-n,k,p,contextptr)
+                             : negbinomial_mass(-n,p,k,contextptr));
     if (is_strictly_positive(k,contextptr) && is_strictly_greater(1,k,contextptr)){
       if (is_strictly_positive(p,contextptr) && is_strictly_greater(1,p,contextptr))
 	return gensizeerr(contextptr);
@@ -970,83 +974,195 @@ namespace giac {
   static define_unary_function_eval (__randmultinomial,&_randmultinomial,_randmultinomial_s);
   define_unary_function_ptr5( at_randmultinomial ,alias_at_randmultinomial,&__randmultinomial,0,true);
 
-  gen _negbinomial(const gen & g,GIAC_CONTEXT){
-    if ( g.type==_STRNG && g.subtype==-1) return  g;
-    if (g.type!=_VECT)
-      return gensizeerr(contextptr);
-    vecteur & v=*g._VECTptr;
-    int s=int(v.size());
-    if (s==2) return symbolic(at_negbinomial,g); // for random
-    if (s==3){
-      gen r=v[0],p=v[1],k=v[2];
-      gen tmp=evalf_double(k,1,contextptr);
-      if (tmp.type==_DOUBLE_ && tmp._DOUBLE_val<1 && tmp._DOUBLE_val>0)
-	swapgen(k,p);
-      if (is_integral(p))
-	swapgen(k,p);
-      if (is_zero(k))
-	return pow(p,r,contextptr);
-      return binomial(r+k-1,r,p,contextptr)*(1-p)*r/k;
+  static bool negbinomial_integer_sign(const gen & value,int & sign){
+    if (value.type==_INT_ && !value.subtype){
+      sign=(value.val>0)-(value.val<0);
+      return true;
     }
-    return gensizeerr(contextptr);
+    if (value.type==_ZINT){
+      sign=mpz_sgn(*value._ZINTptr);
+      return true;
+    }
+    if (value.type==_DOUBLE_ && std::isfinite(value._DOUBLE_val)
+        && std::floor(value._DOUBLE_val)==value._DOUBLE_val){
+      sign=(value._DOUBLE_val>0)-(value._DOUBLE_val<0);
+      return true;
+    }
+    return false;
+  }
+
+  static bool distribution_rational(const gen & g){
+    return (g.type==_INT_ && !g.subtype) || g.type==_ZINT ||
+      (g.type==_FRAC && is_integer(g._FRACptr->num) && is_integer(g._FRACptr->den));
+  }
+
+  static bool negbinomial_exact_probability(const gen & g,bool zero_ok,GIAC_CONTEXT){
+    return !is_strictly_positive(g-1,contextptr) && !is_strictly_positive(-g,contextptr)
+      && (zero_ok || !is_exactly_zero(g));
+  }
+
+  static unsigned negbinomial_den_bits(const gen & den){
+    return den.type==_ZINT ? mpz_sizeinbase(*den._ZINTptr,2) :
+      32-__builtin_clz(static_cast<unsigned>(den.val));
+  }
+
+  static bool negbinomial_probability(const gen & g, double & d, bool zero_ok,GIAC_CONTEXT){
+    if (distribution_rational(g) && !negbinomial_exact_probability(g,zero_ok,contextptr))
+      return false;
+    const gen f=evalf_double(g,1,contextptr);
+    if (f.type!=_DOUBLE_ || !std::isfinite(f._DOUBLE_val))
+      return false;
+    d=f._DOUBLE_val;
+    return d<=1 && (d>0 || (d==0 && (zero_ok || distribution_rational(g))));
+  }
+
+  // Keep the formal Gamma/Beta expressions of the calculator for free
+  // parameters (including x/2 etc.). A numeric constant such as pi is
+  // still a number, not a way to bypass the probability-domain check.
+  static bool negbinomial_symbol(const gen & x,GIAC_CONTEXT){
+    if (x.type!=_IDNT && x.type!=_SYMB && (x.type!=_FRAC || distribution_rational(x)))
+      return false;
+    if (is_inf(x) || is_undef(x)) return false;
+    const gen f=evalf_double(x,1,contextptr);
+    return f.type==_IDNT || f.type==_SYMB || (f.type==_FRAC && !distribution_rational(f));
+  }
+
+  static bool negbinomial_parameters(const gen & r,const gen & p,GIAC_CONTEXT){
+    int sign;
+    double pd;
+    return ((negbinomial_integer_sign(r,sign) && sign>0) || negbinomial_symbol(r,contextptr))
+        && (negbinomial_probability(p,pd,false,contextptr) || negbinomial_symbol(p,contextptr));
+  }
+
+  static gen negbinomial_mass(const gen & r,const gen & p,const gen & k,GIAC_CONTEXT){
+    if (!negbinomial_parameters(r,p,contextptr)) return gensizeerr(contextptr);
+    int sign;
+    if (negbinomial_integer_sign(k,sign)){
+      if (sign<0) return 0;
+      if (is_exactly_zero(p-1)) return int(sign==0);
+      if (sign==0) return pow(p,r,contextptr);
+    }
+    else if (!negbinomial_symbol(k,contextptr)){
+      const gen kd=evalf_double(k,1,contextptr);
+      return kd.type==_DOUBLE_ && std::isfinite(kd._DOUBLE_val) ? gen(0) : gensizeerr(contextptr);
+    }
+    // Use the same binomial-based formula for the usual numeric path, but
+    // the public negbinomial signature never swaps probability and count.
+    return binomial(r+k-1,r,p,contextptr)*(1-p)*r/k;
+  }
+
+  gen _negbinomial(const gen & g,GIAC_CONTEXT){
+    if (g.type==_STRNG && g.subtype==-1) return g;
+    if (g.type!=_VECT) return gensizeerr(contextptr);
+    const vecteur & v=*g._VECTptr;
+    if (v.size()==2) return symbolic(at_negbinomial,g); // for random
+    if (v.size()!=3) return gensizeerr(contextptr);
+    return negbinomial_mass(v[0],v[1],v[2],contextptr);
   }
   static const char _negbinomial_s []="negbinomial";
   static define_unary_function_eval (__negbinomial,&_negbinomial,_negbinomial_s);
   define_unary_function_ptr5( at_negbinomial ,alias_at_negbinomial,&__negbinomial,0,true);
 
+  static gen negbinomial_cdf_at(const gen & n,const gen & p,const gen & k,GIAC_CONTEXT){
+    if (is_strictly_positive(-k,contextptr)) return 0;
+    if (is_exactly_zero(p-1) || k==plus_inf) return 1;
+    if (is_exactly_zero(k)) return pow(p,n,contextptr);
+    return _Beta(makesequence(n,k+1,p,1),contextptr);
+  }
+
   gen _negbinomial_cdf(const gen & g,GIAC_CONTEXT){
-    if ( g.type==_STRNG && g.subtype==-1) return  g;
-    if (g.type!=_VECT)
-      return gensizeerr(contextptr);
-    vecteur & v=*g._VECTptr;
-    int s=int(v.size());
-    if (s==3){
-      gen n=v[0],p=v[1],k=v[2];
-      return _Beta(makesequence(n,k+1,p,1),contextptr);
+    if (g.type==_STRNG && g.subtype==-1) return g;
+    if (g.type!=_VECT) return gensizeerr(contextptr);
+    const vecteur & v=*g._VECTptr;
+    if (v.size()!=3 && v.size()!=4) return gensizeerr(contextptr);
+    const gen & n=v[0], &p=v[1];
+    if (!negbinomial_parameters(n,p,contextptr)) return gensizeerr(contextptr);
+    if (negbinomial_symbol(v[2],contextptr) ||
+        (v.size()==4 && negbinomial_symbol(v[3],contextptr))){
+      const gen a=_Beta(makesequence(n,v[2]+1,p,1),contextptr);
+      if (v.size()==3) return a;
+      return _Beta(makesequence(n,v[3]+1,p,1),contextptr)-a;
     }
-    if (s==4){
-      gen n=v[0],p=v[1],k1=v[2],k2=v[3];
-      return _Beta(makesequence(n,k2+1,p,1),contextptr)-_Beta(makesequence(n,k1+1,p,1),contextptr);
-    }
-    return gensizeerr(contextptr);
+    int sign;
+    gen low=_floor(v[2],contextptr);
+    if (!is_inf(low) && !negbinomial_integer_sign(low,sign)) return gensizeerr(contextptr);
+    if (v.size()==3) return negbinomial_cdf_at(n,p,low,contextptr);
+    gen high=_floor(v[3],contextptr);
+    if (!is_inf(high) && !negbinomial_integer_sign(high,sign)) return gensizeerr(contextptr);
+    if (low==high || is_strictly_positive(low-high,contextptr)) return 0;
+    return negbinomial_cdf_at(n,p,high,contextptr)-negbinomial_cdf_at(n,p,low,contextptr);
   }
   static const char _negbinomial_cdf_s []="negbinomial_cdf";
   static define_unary_function_eval (__negbinomial_cdf,&_negbinomial_cdf,_negbinomial_cdf_s);
   define_unary_function_ptr5( at_negbinomial_cdf ,alias_at_negbinomial_cdf,&__negbinomial_cdf,0,true);
 
   gen _negbinomial_icdf(const gen & g,GIAC_CONTEXT){
-    if ( g.type==_STRNG && g.subtype==-1) return  g;
-    if (g.type!=_VECT)
-      return gensizeerr(contextptr);
-    vecteur & v=*g._VECTptr;
-    int s=int(v.size());
-    if (s==3){
-      gen R=v[0],P=evalf_double(v[1],1,contextptr),T=v[2];
-      if (!is_integral(R) || R.val<=0 || P._DOUBLE_val<=0 || P._DOUBLE_val>=1)
-	return gensizeerr(contextptr);
-      int r=R.val;
-      long_double p=P._DOUBLE_val,t=T._DOUBLE_val;
-      if (t<=0)
-	return 0;
-      if (t>=1)
-	return 1;
-      long_double cumul=std::pow(p,r),current=cumul;
-      if (cumul==0){
-	*logptr(contextptr) << gettext("Underflow") <<"\n";
-	return undef;
+    if (g.type==_STRNG && g.subtype==-1) return g;
+    if (g.type!=_VECT) return gensizeerr(contextptr);
+    const vecteur & v=*g._VECTptr;
+    if (v.size()!=3) return gensizeerr(contextptr);
+    const gen & R=v[0], &P=v[1], &Q=v[2];
+    int r=0;
+    if (R.type==_INT_ && !R.subtype)
+      r=R.val;
+    else if (R.type==_DOUBLE_ && R._DOUBLE_val>=1 && R._DOUBLE_val<=INT_MAX
+             && std::floor(R._DOUBLE_val)==R._DOUBLE_val)
+      r=int(R._DOUBLE_val);
+    if (r<=0) return gensizeerr(contextptr);
+    if (distribution_rational(P) && distribution_rational(Q)){
+      if (!negbinomial_exact_probability(P,false,contextptr) ||
+          !negbinomial_exact_probability(Q,true,contextptr))
+        return gensizeerr(contextptr);
+      if (is_exactly_zero(P-1) || is_exactly_zero(Q)) return 0;
+      if (is_exactly_zero(Q-1)) return plus_inf;
+      // The interior rational probabilities are necessarily fractions.
+      const gen & a=P._FRACptr->num, &b=P._FRACptr->den;
+      const gen & c=Q._FRACptr->num, &d=Q._FRACptr->den;
+      const unsigned bbits=negbinomial_den_bits(b), dbits=negbinomial_den_bits(d);
+      // Bound scaled numerator/denominator sizes, with a few extra bits
+      // transiently for the recurrence's multiply by r+k (at most 1024).
+      const int limit=dbits>=8192 ? 0 : int((8192-dbits)/bbits);
+      if (r>limit || r>512 || ctrl_c || interrupted) return undef;
+      const gen miss=b-a;
+      gen term=d*pow(a,r,contextptr);
+      gen remaining=c*pow(b,r,contextptr)-term;
+      for (int k=0;k<=512 && k<=limit-r;++k){
+        if (ctrl_c || interrupted) return undef;
+        int sign;
+        if (!negbinomial_integer_sign(remaining,sign)) return undef;
+        if (sign<=0) return k;
+        if (k==512 || k==limit-r) break;
+        // term = d*a^r*C(r+k-1,k)*(b-a)^k. Multiplication followed
+        // by division is exact by the binomial coefficient recurrence.
+        const gen numer=(term*miss)*(r+k);
+        term=iquo(numer,k+1);
+        if (!negbinomial_integer_sign(term,sign) || sign<=0 || term*(k+1)!=numer)
+          return undef;
+        remaining=remaining*b-term;
       }
-      // negbinomial(r,p,k+1)/negbinomial(r,p,k)))=(1-p)*(k+r)/(k+1)
-      for (int k=0;;){
-	if (cumul>=t)
-	  return k;
-	current=current*(k+r)*(1-p)/(k+1);
-	if (cumul==cumul+current)
-	  return k;
-	++k;
-	cumul += current;
-      }
+      return undef; // do not silently round an unverified exact quantile
     }
-    return gensizeerr(contextptr);
+
+    double pd,qd;
+    if (!negbinomial_probability(P,pd,false,contextptr) ||
+        !negbinomial_probability(Q,qd,true,contextptr))
+      return gensizeerr(contextptr);
+    if (is_exactly_zero(P-1) || is_exactly_zero(Q)) return 0;
+    if (is_exactly_zero(Q-1)) return plus_inf;
+    if (pd<=0 || pd>=1 || qd<=0 || qd>=1) return undef;
+    const long_double p=pd,t=qd;
+    long_double current=std::pow(p,r),cumul=current;
+    if (current==0) return undef;
+    for (int k=0;;){
+      if (ctrl_c || interrupted) return undef;
+      if (cumul>=t) return k;
+      if (k==INT_MAX) return undef;
+      current=current*(1-p)*(static_cast<long_double>(k)+r)/(k+1);
+      const long_double next=cumul+current;
+      if (!(next>cumul)) return undef;
+      cumul=next;
+      ++k;
+    }
   }
   static const char _negbinomial_icdf_s []="negbinomial_icdf";
   static define_unary_function_eval (__negbinomial_icdf,&_negbinomial_icdf,_negbinomial_icdf_s);
@@ -2226,7 +2342,41 @@ namespace giac {
   static define_unary_function_eval (__cauchyd_icdf,&_cauchy_icdf,_cauchyd_icdf_s);
   define_unary_function_ptr5( at_cauchyd_icdf ,alias_at_cauchyd_icdf,&__cauchyd_icdf,0,true);
 
+  // For explicit real numbers only. Retain Giac's symbolic density and
+  // transform when a parameter is unknown. A location shifts the support;
+  // do not evaluate a fractional power on the negative half-line.
+  static bool weibull_number(const gen & x){
+    return distribution_rational(x) || (x.type==_DOUBLE_ && std::isfinite(x._DOUBLE_val));
+  }
+
+  static bool weibull_invalid(const gen & x,GIAC_CONTEXT){
+    if (x.type==_CPLX || is_inf(x)) return true;
+    if (x.type==_DOUBLE_) return !std::isfinite(x._DOUBLE_val) || x._DOUBLE_val<=0;
+    return distribution_rational(x) && !is_strictly_positive(x,contextptr);
+  }
+
+  static bool weibull_edge(const gen & k,const gen & scale,const gen & location,
+                           const gen & x,bool cdf,gen & edge,GIAC_CONTEXT){
+    if (!weibull_number(k) || !weibull_number(scale) || !weibull_number(location))
+      return false;
+    if (x==plus_inf || x==minus_inf){
+      edge=int(cdf && x==plus_inf);
+      return true;
+    }
+    if (!weibull_number(x)) return false;
+    const gen delta=x-location;
+    if (is_strictly_positive(delta,contextptr)) return false;
+    if (cdf || is_strictly_positive(-delta,contextptr)) edge=0;
+    else if (is_exactly_zero(k-1)) edge=plus_one/scale;
+    else edge=is_strictly_positive(k-1,contextptr) ? zero : plus_inf;
+    return true;
+  }
+
   gen weibull(const gen & k,const gen & lambda,const gen & theta,const gen & x,GIAC_CONTEXT){
+    if (weibull_invalid(k,contextptr) || weibull_invalid(lambda,contextptr) || x.type==_CPLX)
+      return gensizeerr(contextptr);
+    gen edge;
+    if (weibull_edge(k,lambda,theta,x,false,edge,contextptr)) return edge;
     gen tmp=(x-theta)/lambda;
     return k/lambda*pow(tmp,k-1,contextptr)*exp(-pow(tmp,k,contextptr),contextptr);
   }
@@ -2253,6 +2403,10 @@ namespace giac {
   define_unary_function_ptr5( at_weibulld ,alias_at_weibulld,&__weibulld,0,true);
 
   gen weibull_cdf(const gen & k,const gen & lambda,const gen & theta,const gen & x,GIAC_CONTEXT){
+    if (weibull_invalid(k,contextptr) || weibull_invalid(lambda,contextptr) || x.type==_CPLX)
+      return gensizeerr(contextptr);
+    gen edge;
+    if (weibull_edge(k,lambda,theta,x,true,edge,contextptr)) return edge;
     gen tmp=(x-theta)/lambda;
     return 1-exp(-pow(tmp,k,contextptr),contextptr);
   }
@@ -2279,6 +2433,15 @@ namespace giac {
   define_unary_function_ptr5( at_weibulld_cdf ,alias_at_weibulld_cdf,&__weibulld_cdf,0,true);
 
   gen weibull_icdf(const gen & k,const gen & lambda,const gen & theta,const gen & y,GIAC_CONTEXT){
+    if (weibull_invalid(k,contextptr) || weibull_invalid(lambda,contextptr) ||
+        y.type==_CPLX || is_inf(y) ||
+        (weibull_number(y) && (is_strictly_positive(-y,contextptr) ||
+                               is_strictly_positive(y-1,contextptr))))
+      return gensizeerr(contextptr);
+    if (weibull_number(k) && weibull_number(lambda) && weibull_number(theta)){
+      if (is_exactly_zero(y)) return theta;
+      if (is_exactly_zero(y-1)) return plus_inf;
+    }
     // solve(1-exp(-((x-theta)/lambda)^k)=y,x)
     // x=lambda*(-ln(-(y-1)))^(1/k)+theta
     return lambda*pow(-ln(1-y,contextptr),plus_one/k,contextptr)+theta;
@@ -2787,12 +2950,60 @@ namespace giac {
   static define_unary_function_eval (__uniformd,&_uniformd,_uniformd_s);
   define_unary_function_ptr5( at_uniformd ,alias_at_uniformd,&__uniformd,0,true);
 
+  static bool cdf_real_threshold(const gen & x){
+    return weibull_number(x) || x==plus_inf || x==minus_inf;
+  }
+
+  // Only use binary64 formulas with explicitly approximate inputs and
+  // exactly convertible companions (the machine integers fit binary64).
+  static bool cdf_binary64(const gen & x,double & d){
+    if (x.type==_DOUBLE_){
+      d=x._DOUBLE_val;
+      return std::isfinite(d);
+    }
+    if (x.type==_INT_){
+      d=x.val;
+      return true;
+    }
+    return false;
+  }
+
+  static const gen & uniform_clip(const gen & x,const gen & a,const gen & b,GIAC_CONTEXT){
+    if (x==minus_inf || is_greater(a,x,contextptr)) return a;
+    if (x==plus_inf || is_greater(x,b,contextptr)) return b;
+    return x;
+  }
+
   gen _uniform_cdf(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
     if (g.type!=_VECT)
       return g;
-    vecteur & v=*g._VECTptr;
+    const vecteur & v=*g._VECTptr;
     int s=int(v.size());
+    if ((s==3 || s==4) && weibull_number(v[0]) && weibull_number(v[1]) &&
+        cdf_real_threshold(v[2]) && (s==3 || cdf_real_threshold(v[3]))){
+      const gen & a=v[0], & b=v[1];
+      if (!is_strictly_greater(b,a,contextptr)) return gensizeerr(contextptr);
+      const gen & x=uniform_clip(v[2],a,b,contextptr);
+      const gen & y=s==3 ? x : uniform_clip(v[3],a,b,contextptr);
+      const gen & low=s==3 ? a : x;
+      if (!is_strictly_greater(y,low,contextptr)) return zero;
+      if (&low==&a && &y==&b) return plus_one;
+      double da, db, dl, dy;
+      if ((a.type==_DOUBLE_ || b.type==_DOUBLE_ ||
+           low.type==_DOUBLE_ || y.type==_DOUBLE_) &&
+          cdf_binary64(a,da) && cdf_binary64(b,db) &&
+          cdf_binary64(low,dl) && cdf_binary64(y,dy) &&
+          !std::isfinite(db-da)){
+        const double width=db*0.5-da*0.5;
+        const double interval=dy-dl;
+        // Preserve a narrow numerator without halving its endpoints first.
+        return std::isfinite(interval) ? (interval/width)*0.5 :
+                                         (dy*0.5-dl*0.5)/width;
+      }
+      return (y-low)/(b-a);
+    }
+    // Keep the formal formulas for unknown (symbolic) bounds and arguments.
     if (s==3)
       return (v[2]-v[0])/(v[1]-v[0]);
     if (s==4)
@@ -2848,6 +3059,28 @@ namespace giac {
       return gensizeerr(contextptr);
     vecteur & v=*g._VECTptr;
     int s=int(v.size());
+    if ((s==2 || s==3) && weibull_number(v[0]) &&
+        cdf_real_threshold(v[1]) && (s==2 || cdf_real_threshold(v[2]))){
+      if (!is_strictly_positive(v[0],contextptr)) return gensizeerr(contextptr);
+      const gen & hi=v[s-1];
+      if (hi==minus_inf || (hi!=plus_inf && !is_strictly_positive(hi,contextptr)))
+        return zero;
+      const gen & lo=s==2 ? zero : v[1];
+      if (lo==plus_inf || (hi!=plus_inf && lo!=minus_inf && !is_strictly_greater(hi,lo,contextptr)))
+        return zero;
+      double rate, low=0, high;
+      if ((v[0].type==_DOUBLE_ || lo.type==_DOUBLE_ || hi.type==_DOUBLE_) &&
+          cdf_binary64(v[0],rate) && cdf_binary64(hi,high) &&
+          (lo==minus_inf || cdf_binary64(lo,low))){
+        if (low<0) low=0;
+        const double z=rate*(high-low);
+        if (z<1e-4)
+          return std::exp(-rate*low)*(-std::expm1(-z));
+      }
+      const gen survive_lo=(lo==minus_inf || !is_strictly_positive(lo,contextptr)) ?
+        plus_one : exp(-v[0]*lo,contextptr);
+      return hi==plus_inf ? survive_lo : survive_lo-exp(-v[0]*hi,contextptr);
+    }
     if (s==2)
       return 1-exp(-v[0]*v[1],contextptr);
     if (s==3)

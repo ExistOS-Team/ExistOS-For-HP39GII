@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>ExistOS / Datum 准线 • HP 39gII</title>
+<style>
+:root{--ink:#1d292b;--muted:#566262;--rule:#d2d6d2;--paper:#f6f6f1;--teal:#005e5c;--red:#b74326;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}body{margin:0;font:15px/1.6 system-ui,"PingFang SC","Microsoft Yahei",sans-serif;color:var(--ink);background:var(--paper)}
+main{max-width:1232px;margin:0 auto;padding:0 28px}
+header,.line,.brand,.tools,.row,.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding:17px 0;border-bottom:1px solid var(--ink)}
+.brand{font-weight:650;font-size:21px;letter-spacing:-.04em;gap:9px}
+.logo{display:inline-block;position:relative;width:29px;height:21px;border:2px solid var(--teal);border-radius:2px}
+.logo:before{content:"";position:absolute;left:0;top:3px;height:11px;width:4px;background:var(--teal)}
+.logo:after{content:"";position:absolute;right:3px;top:7px;height:3px;width:11px;background:var(--teal)}
+.kicker,small,footer,.unit{font:12px/1.5 var(--mono);letter-spacing:.035em;color:var(--muted)}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,3vw,36px);line-height:1.18;font-weight:620;letter-spacing:-.02em}
+h2{font-size:22px;font-weight:570;line-height:1.35}h3{font-size:17px;font-weight:580}p{color:var(--muted);line-height:1.7}
+.top{padding:26px 0 21px;gap:15px}.top em{color:var(--teal);font:500 .87em var(--mono);letter-spacing:-.065em}
+button,select{font:inherit;font-size:14px;color:inherit;background:none;cursor:pointer;border:none;touch-action:manipulation;border-radius:3px;min-height:36px;padding:4px 10px}
+button:hover,select:hover{background:#e4eae6}button:focus-visible,select:focus-visible,canvas:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+button[aria-pressed=true]{background:var(--teal);color:#fff}button:active{background:#d4e3db}
+.group{display:flex;border:1px solid var(--rule);padding:3px;gap:3px;border-radius:5px}
+#direction button{padding:5px 16px;font-weight:550}
+nav{display:flex;gap:3px;flex-wrap:wrap;padding:5px 0;border-block:1px solid var(--rule)}
+nav button{font:14px var(--mono);padding:0 8px;min-height:33px}
+nav button[aria-pressed=true]{background:none;color:var(--teal);font-weight:bold;box-shadow:inset 0 -2px var(--teal);border-radius:0}
+section#work{display:grid;grid-template-columns:minmax(0,810px) minmax(255px,1fr);gap:clamp(22px,3vw,46px);padding:24px 0 20px}
+#bezel{display:grid;place-items:center;container-type:inline-size;background:#e0e4df;padding:20px 0;border:1px solid #d6dcd6;border-radius:5px;min-width:0}
+canvas{display:block;background:white;width:100%;height:auto;image-rendering:pixelated}
+#lcd{width:var(--zoom,768px);max-width:96%;outline:1px solid #aeb7b3}
+#panel{min-width:0}
+#side{display:flex;flex-direction:column;gap:12px;justify-content:flex-start}
+#side .kicker,#active{color:var(--teal);font-weight:bold}
+#desc{font-size:14px;min-height:50px}
+#active{border-left:3px solid var(--teal);padding:4px 9px;background:#e8eeea;font-size:14px;min-height:33px}
+#directions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#directions button,#fkeys button,#extras button{border:1px solid #cbd1cd;border-bottom-width:2px;background:#fff;min-height:41px;font:600 14px var(--mono);border-radius:4px;user-select:none}
+#directions button:active,#fkeys button:active,#extras button:active{background:#dcebe6}
+#directions button:nth-child(5){background:var(--ink);color:#fff}
+#extras{display:flex;gap:6px;flex-wrap:wrap}#extras button{flex-grow:1;min-width:42px;min-height:35px;font-size:13px}
+#fkeys{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin:9px 2%}
+#fkeys button{padding:2px 0}#fkeys button span{font-weight:400;color:var(--muted);margin-right:7px}
+.tools{margin-top:10px;font-size:13px}.tools>div{display:flex;gap:5px;align-items:center}select{border:1px solid var(--rule);max-width:100%;padding-inline:6px}#reset{color:var(--teal);font-size:13px;text-decoration:underline;text-underline-offset:4px}
+.strip{border-top:1px solid #8b9995;padding:22px 0 25px}.strip>.line{margin-bottom:16px}.strip p{font-size:14px;max-width:760px}
+.grid{display:grid;gap:20px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.grid button{padding:0;text-align:left;display:flex;flex-direction:column;align-items:stretch;gap:9px;background:none!important;color:var(--ink)}
+.grid canvas{outline:1px solid #cad0cc}.grid button[aria-pressed=true] canvas{outline:2px solid var(--teal)}
+.grid button strong{font:600 15px/1.4 var(--mono);color:var(--ink)}
+.grid button[aria-pressed=true] strong{color:var(--teal)}
+.grid p{font-size:13px}.grid .tag{font:12px var(--mono);color:var(--muted)}
+#oldGrid>*{display:block}#oldGrid canvas{margin-bottom:8px}.line .kicker{display:block;margin-bottom:4px}
+footer{border-top:1px solid var(--rule);padding:18px 0 32px;line-height:1.8}
+@media(max-width:1020px){.grid{grid-template-columns:1fr 1fr}.tools{gap:5px}#fkeys button span{display:block;margin:0;font-size:12px}#direction button{padding:3px 11px}}
+@media(max-width:850px){main{padding:0 17px}section#work{grid-template-columns:1fr;gap:18px}#side{display:grid;grid-template-columns:1fr 1fr;gap:9px 16px}#side>.kicker,#side .line,#active,#desc{grid-column:1/-1}#desc{min-height:0}#bezel{padding:14px 0}nav{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}nav button{flex-shrink:0}.grid{gap:18px}.top{padding:18px 0 14px}header{padding:10px 0}}
+@media(max-width:560px){main{padding:0 12px}body{font-size:14px}header .kicker{font-size:10px}.brand{font-size:18px}.group{width:100%}#direction button{flex:1;font-size:13px;padding:0 1px}#fkeys{gap:3px}#fkeys button{font-size:12px}#bezel{padding:8px 0}.tools select,.tools button{font-size:12px;padding:2px 4px}.tools .unit{display:none}#side{display:flex;gap:8px}#side>.kicker{display:none}#side h2{font-size:18px}#directions button{padding:2px;min-height:38px}#extras button{min-width:33px;padding:3px 6px}#extras.many{display:grid;grid-template-columns:repeat(5,1fr)}#extras.many.nine{grid-template-columns:repeat(3,1fr)}.grid{grid-template-columns:1fr;gap:20px}.grid p{font-size:14px}#work{padding-top:12px!important}#oldGrid canvas{width:100%}#desc{font-size:13px}.strip h2{font-size:19px}.tools>div{gap:3px}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><i class="logo"></i> ExistOS</div><div class="kicker">HP 39gII &nbsp;/&nbsp; DESIGN STUDY 03</div></header>
+<div class="top"><h1>准线 <em>/ Datum</em></h1><div class="group" id="direction" role="group" aria-label="设计方向"></div></div>
+<nav id="nav" aria-label="切换页面"></nav>
+<section id="work">
+<div id="panel">
+<div id="bezel"><canvas id="lcd" tabindex="0" width="256" height="127" role="img" aria-label="点阵样张"></canvas></div>
+<div id="fkeys"></div>
+<div class="tools"><div><label class="unit">256 × 127</label><select id="view" aria-label="灰阶"><option>16 级原灰</option><option>黑白检查</option><option>4 级检查</option></select><select id="zoom" aria-label="缩放"><option>1×</option><option>2×</option><option selected>3×</option></select><span id="ratio" class="unit"></span></div>
+<div><button id="reset">复位本页</button><button id="save">导出原帧 PNG</button></div></div>
+</div>
+<aside id="side">
+<div class="kicker" id="sceneNo"></div><div class="line"><h2 id="title"></h2></div>
+<p id="desc"></p><div role="status" id="active"></div>
+<div id="directions"></div><div id="extras"></div>
+</aside>
+</section>
+<section class="strip"><div class="line"><div><small class="kicker">01 &nbsp; / &nbsp; LIVE COMPARISON</small><h2>同一按键，四种处理</h2></div><p>切换方向保留数据和焦点。按 A / B / C / D 对比，或点下方任意原帧。</p></div><div class="grid" id="compare"></div></section>
+<section class="strip"><div class="line"><div><small class="kicker">02 &nbsp; / &nbsp; ARM REFERENCE</small><h2>沿革与取舍</h2></div><select id="history" aria-label="历史原帧"></select></div>
+<div id="oldGrid" class="grid"></div><p id="oldNote" style="margin-top:17px"></p></section>
+<footer>本地离线设计样张 · 英文点阵取自项目 ROM · 所有演示数据均为示例<br>
+主屏展示可交互的像素模型，不是固件或计算器模拟器。不同页采用独立算例；不运行 CAS、脚本，不写入文件或时钟。旧版对照为 ARM 仿真帧，几何与灰阶检查不能代替实体 LCD 验收。</footer>
+</main>
+<script>
+'use strict';
+/*RASTER*/
+/*STUDIO*/
+</script>
+</body>
+</html>

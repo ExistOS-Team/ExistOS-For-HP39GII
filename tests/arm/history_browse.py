@@ -66,7 +66,10 @@ def history(path, old):
                 if label == 'integer':
                     assert b[0]*2 < a[0]
         # Jump without rewriting the saved history or changing a draft.
-        data = ''.join('E\t%d\t%d\n' % (i, i) for i in range(20)).encode()
+        # Stay beneath the format-migration threshold when adding one
+        # result; history_r5.py separately asserts the 21st write and
+        # actual search/delete at the full expanded capacity.
+        data = ''.join('E\t%d\t%d\n' % (i, i) for i in range(19)).encode()
         seq = '7 UP SH UP SH DOWN SH UP F6'
         ts = play(path, data, natural, seq)
         assert ts[1].frame == ts[5].frame and ts[3].frame == ts[7].frame

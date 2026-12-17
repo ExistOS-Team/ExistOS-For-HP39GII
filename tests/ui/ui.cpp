@@ -166,7 +166,8 @@ static void templatesAndModes(UI_Display &d) {
         const char *slot = strchr(start,'(') + 1;
         if (slot[0]=='[' && slot[1]==']') ++slot;
         if (!strncmp(item.name,"rand",4)) slot = start + strlen(start);
-        if (!strncmp(item.name,"normald",7) || !strcmp(item.name,"normal_cdf"))
+        if (!strncmp(item.name,"normald",7) || !strcmp(item.name,"normal_cdf") ||
+            !strcmp(item.name,"normal_icdf"))
             slot = strchr(start,')');
         assert(s.editor.cursor == slot-start);
         if (!strcmp(item.name,"sum") || !strcmp(item.name,"product") || !strcmp(item.name,"seq")) {
@@ -1995,13 +1996,15 @@ static void packedPixels(UI_Display &d) {
     // Independent scalar reference for the preview-ink palette. The
     // insertion bar and matched underline must not fade with the glyph.
     for (int x:{0,7,18,249,250}) for (bool preview:{false,true})
-      for (bool caret:{false,true}) for (int mark:{0,1,2}) for (int ch:{')',']','}'}) {
+      for (bool caret:{false,true}) for (int mark:{0,1,2,4,5,6,7}) for (int ch:{')',']','}'}) {
         assert(d.drawEditorCell(x,52,char(ch),caret,mark,preview));
         for (int i=0;i<12;++i) for (int j=0;j<6;++j) {
-            const bool strong=(caret && j<2) || (mark==1 && i==11);
+            const bool tip=mark>=4 && (i==0 || i==11) && ((mark&1 && j<3) || (mark&2 && j>=3));
+            const bool strong=(caret && j<2) || (mark==1 && i==11) || tip;
             const bool glyph=orp_Ascii_6x12[(ch-32)*12+i] & (128>>j);
-            int value=strong ? UI_COL_INK : glyph ? (preview ? UI_COL_MUTED : UI_COL_INK) :
-                      mark==1 ? 187 : UI_COL_WHITE;
+            const int faint=mark ? 68 : UI_COL_MUTED;
+            int value=strong ? UI_COL_INK : glyph ? (preview ? faint : UI_COL_INK) :
+                      mark ? 187 : UI_COL_WHITE;
             if (mark==2) value=strong || glyph ? UI_COL_WHITE : UI_COL_INK;
             put(x+j,52+i,value);
         }
@@ -2027,9 +2030,27 @@ static void packedPixels(UI_Display &d) {
     assert(!d.moveScanlines(0,10,118) && !d.moveScanlines(20,0,108));
     d.setClip(10,0,100,126);
     assert(!d.moveScanlines(0,1,3));
+    assert(!d.moveNumRow(29,42,true,true));
     d.resetClip();
+    assert(!d.moveNumRow(29,41,true,true) && !d.moveNumRow(115,42,false,true));
     assert(!memcmp(ref,framebuffer,sizeof(ref)));
-    printf("4bpp: %d font/blend/clip cases, 512 spans, overlapping moves OK\n", glyphs);
+    // The NUM contract: all nine possible paper/ink/rule pairs, both
+    // directions, odd and even base. No stores outside the destination.
+    for (bool odd:{false,true}) for (bool select:{false,true}) {
+        int old=select ? odd ? 14 : 15 : 13;
+        int now=select ? 13 : odd ? 14 : 15;
+        int source[]={1,10,old}, dest[]={1,10,now};
+        for (int i=0;i<13*128;++i) {
+            int x=i%128,y=i/128;
+            int a=x ? i%3 : 2,b=x ? (i/3)%3 : 2;
+            bool stripe=x==0 && y>=2 && y<11;
+            ref[29*128+i]=framebuffer[29*128+i]=stripe && !select ? 17 : 16*source[a]+source[b];
+            ref[42*128+i]=stripe && select ? 17 : 16*dest[a]+dest[b];
+        }
+        assert(d.moveNumRow(29,42,odd,select));
+        assert(!memcmp(ref,framebuffer,sizeof ref));
+    }
+    printf("4bpp: %d font/blend/clip cases, 512 spans, overlapping moves, 4 NUM transfers OK\n", glyphs);
 }
 
 // Compare each differential frame with an independent full repaint. Keep
@@ -2198,7 +2219,7 @@ static void pairEditing() {
     assert(editorJumpPair(&e,40)); expect("sin((7))",6,2);
     type(")"); type(")"); expect("sin((7))",8,0);
     reset("",0); type("("); assert(editorJumpPair(&e,40)); expect("()",2,1);
-    for (int width:{36,40}) for (int n=1;n<=189;++n) {
+    for (int width:{30,36,40}) for (int n=1;n<=189;++n) {
         const std::string input="["+std::string(n,'7')+"]";
         reset(input.c_str(),0);
         assert(editorJumpPair(&e,width));
@@ -2227,7 +2248,7 @@ static void pairEditing() {
 static void localPairsAndArguments(UI_Display &d) {
     CalcEditor e{};
     int pairs=0, rejected=0, jumps=0;
-    for (int width:{36,40}) for (char outer:{'(','[','{'}) for (char inner:{'(','[','{'})
+    for (int width:{30,36,40}) for (char outer:{'(','[','{'}) for (char inner:{'(','[','{'})
       for (bool accepted:{false,true}) for (int n=1;n<=189;++n) {
         const char a[]={outer,0}, b[]={inner,0};
         const char ca[]={editorClose(outer),0}, cb[]={editorClose(inner),0};
@@ -2276,7 +2297,7 @@ static void localPairsAndArguments(UI_Display &d) {
     // Anchor expected positions in independently constructed arguments,
     // not in the implementation's own matcher. Exercise every offset at
     // both ends of the view and the 191-byte capacity boundary.
-    for (int width:{36,40}) for (int n=1;n<=172;++n) {
+    for (int width:{30,36,40}) for (int n=1;n<=172;++n) {
         const std::string a="g(7)", b="["+std::string(n,'5')+",9]", c="\"\\\",)\"";
         const std::string line="f("+a+","+b+","+c+")";
         const int p=2+a.size(), q=p+1+b.size(), r=q+1+c.size();
@@ -2556,6 +2577,8 @@ static void stableCard(UI_Display &d) {
             flip(); check({KEY_UP}); flip();
             check({KEY_UP,KEY_F5}); flip(); // erase an older card
         }
+        while (s.hist_count<CALC_HIST_MAX-1)
+            histAppend(&s,"2","2","",false,false,true);
         add("sqrt(2)",wide,across,true);
         add(rref,exact,dec,true);
         assert(s.hist_count==CALC_HIST_MAX);
@@ -3095,7 +3118,34 @@ static void studyEntry(UI_Display &d) {
     keys(c,{KEY_1,KEY_F2,KEY_0,KEY_ENTER});
     assert(!strcmp(c.editor.buf,"2+32") && !c.popup);
     keys(c,{KEY_F5,KEY_0,KEY_2,KEY_DOWN,KEY_F5});
-    assert(!strcmp(c.editor.buf,"2+32*(980665/100000)") && !c.popup);
+    assert(!strcmp(c.editor.buf,"2+32*((980665/100000)_(m/s^2))") && !c.popup);
+    // Verify F3 toggles Giac unit mode off/on, Shift+F4 copies plain, Shift+F5 copies with unit, Shift+F3 resets to First.
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_2,KEY_DOWN});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Constants && c.desk.constant==1 && c.desk.const_units);
+    keys(c,{KEY_SHIFT,KEY_F5});
+    assert(!strcmp(c.clipboard,"(9.80665_(m/s^2))"));
+    keys(c,{KEY_SHIFT,KEY_F4});
+    assert(!strcmp(c.clipboard,"9.80665"));
+    keys(c,{KEY_F3,KEY_F4});
+    assert(!c.popup && !strcmp(c.editor.buf,"9.80665"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_2,KEY_DOWN,KEY_SHIFT,KEY_F3});
+    assert(c.popup==POPUP_DESK && c.desk.constant==0);
+    keys(c,{KEY_F6,KEY_F6});
+    // Verify Study Lab Units SH+F1 (Tag) and SH+F2 (Val+U) + SHIFT+VARS Page 2 (Giac Units).
+    keys(c,{KEY_ON,KEY_5,KEY_SHIFT,KEY_F5,KEY_1,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_SHIFT,KEY_F1});
+    assert(!c.popup && !strcmp(c.editor.buf,"5_km"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_1,KEY_5,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_SHIFT,KEY_F2});
+    assert(!c.popup && !strcmp(c.editor.buf,"(5_km)"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_1,KEY_F2,KEY_F2,KEY_F2,KEY_1,KEY_0,KEY_DOWN,KEY_SHIFT,KEY_F2});
+    assert(!c.popup && !strcmp(c.editor.buf,"(36_(km/h))"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_1,KEY_F2,KEY_SHIFT,KEY_F1});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Units && !c.editor.len);
+    keys(c,{KEY_F6,KEY_F6,KEY_ON,KEY_1,KEY_2,KEY_SHIFT,KEY_VARS,KEY_F2,KEY_DOWN,KEY_DOWN,KEY_DOWN,KEY_ENTER});
+    assert(!c.popup && !strcmp(c.editor.buf,"12_V"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_VARS,KEY_F2,KEY_F3,KEY_1});
+    assert(!c.popup && !strcmp(c.editor.buf,"mksa(1)"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_VARS,KEY_F2,KEY_F4,KEY_1});
+    assert(!c.popup && !strcmp(c.editor.buf,"convert(1,_)"));
     keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_3,KEY_F4,KEY_F6,KEY_F4,KEY_F6,KEY_F3,KEY_F3,
             KEY_1,KEY_ENTER});
     assert(c.popup==POPUP_DESK && c.desk.reg.value==254 && c.desk.reg.pending==study::Op::None);
@@ -3129,11 +3179,17 @@ static void studyEntry(UI_Display &d) {
             r=1664525u*r+1013904223u;
             const auto k=actions[r%study::countOf(actions)];
             const unsigned item=c.desk.constant;
+            const bool wantUnit=c.desk.const_units;
             dispatchKey(&c,k,false);
             if (app==2 && k==KEY_F4) {
-                assert(!c.popup && !strcmp(c.editor.buf,study::constants[item].display));
+                char raw[64], expected[68];
+                assert(study::formatConstant(study::constants[item],false,wantUnit,raw,sizeof(raw)));
+                if (strchr(raw,'_')) snprintf(expected,sizeof(expected),"(%s)",raw);
+                else strcpy(expected,raw);
+                assert(!c.popup && !strcmp(c.editor.buf,expected));
                 keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_2});
                 c.desk.constant=item;
+                c.desk.const_units=wantUnit;
             }
             assert(c.popup==POPUP_DESK && !c.editor.len && !c.shift && c.alpha==0);
             assert(c.desk.q.group<study::countOf(study::families));
@@ -3665,12 +3721,13 @@ static void regionEntry(UI_Display &d) {
 static void chrome(UI_Display &d) {
     const char *const keys6[]={"A","Beta","Open","<Group","Insert","Cancel"};
     const char *const empty[]={"","","","","",""};
+    const char *const gaps[]={"A",nullptr,"Open","","Insert","Cancel"};
     int n=0;
     for (int active=-1;active<6;++active) for (bool shift:{false,true})
-        for (bool first:{false,true}) for (auto labels:{keys6,empty}) {
+        for (bool first:{false,true}) for (auto labels:{keys6,empty,gaps}) for (int press=-1;press<6;++press) {
             memset(framebuffer,0x77,sizeof(framebuffer));
             area=frames=0;
-            UI_SoftBar::paint(&d,labels,active,shift,first);
+            UI_SoftBar::paint(&d,labels,active,shift,first,press);
             const int width=first ? 42 : 256;
             assert(frames==1 && area==15*width);
             for (int y=0;y<127;++y) for (int x=0;x<256;++x) {
@@ -3678,11 +3735,15 @@ static void chrome(UI_Display &d) {
                 if (y>=112 && x<width) {
                     int i=0;
                     while (x>=(i+1)*256/6) ++i;
-                    const bool on=i==active;
+                    const bool has=labels[i] && *labels[i];
+                    const bool on=i==press && has;
                     const int l=i*256/6,r=(i+1)*256/6-1;
-                    expected=on ? 1 : y==112 ? (shift ? 1 : 10) : 13;
-                    if (!on && i!=5 && i+1!=active && x==r && y>=114 && y<=125) expected=10;
-                    int w=int(strlen(labels[i]))*6;
+                    expected=on ? 1 : y==112 ? (shift ? 1 : 10) : 14;
+                    if (!on && has && i!=5 && labels[i+1] && *labels[i+1] &&
+                        x==r && y>=115 && y<=124) expected=12;
+                    const int start=(l+r+1-20)/2;
+                    if (i==active && has && y<=113 && x>=start && x<start+20) expected=on ? 15 : 1;
+                    int w=has ? int(strlen(labels[i]))*6 : 0;
                     int dx=x-(l+r+1-w)/2;
                     if (dx>=0 && dx<w && y>=113 && y<125 &&
                          (orp_Ascii_6x12[12*(labels[i][dx/6]-32)+y-113]&(128>>(dx%6))))
@@ -3710,12 +3771,33 @@ static void chrome(UI_Display &d) {
             assert(strlen(line)<=41 && !strstr(line,"..."));
         }
     }
+    // The sheet has no paint outside the inside stroke or below its title.
+    for (int y : {15,16,17,26,39}) for (int bottom : {95,109,110,111}) {
+        constexpr int x=10, w=236;
+        const int h=bottom-y;
+        memset(framebuffer,0x77,sizeof framebuffer);
+        UI_Chrome::sheet(&d,x,y,w,h);
+        uint8_t actual[sizeof framebuffer];
+        memcpy(actual,framebuffer,sizeof actual);
+        memset(framebuffer,0x77,sizeof framebuffer);
+        d.draw_rect(x,y,w,h,17,255);
+        d.draw_hline(x+1,x+w-2,y+13,204);
+        assert(!memcmp(actual,framebuffer,sizeof actual));
+    }
     printf("Chrome: %d scalar pixels, 369 paired X/Y labels\n",n);
 }
 
 static void phase3Navigation(UI_Display &d) {
     CalcState s;
-    keys(s,{KEY_F5,KEY_SHIFT,KEY_DOWN});
+    keys(s,{KEY_SHIFT,KEY_HOME,KEY_SHIFT,KEY_DOWN});
+    assert(s.popup==POPUP_MODES && s.popup_sel==MODE_ROWS-1 && !s.shift);
+    keys(s,{KEY_SHIFT,KEY_UP});
+    assert(s.popup_sel==0 && !s.shift);
+    keys(s,{KEY_F6,KEY_F1,KEY_RIGHT,KEY_SHIFT,KEY_DOWN});
+    assert(s.popup==POPUP_CAS && s.popup_sel==CAS_TEMPLATE_COUNT-1 && !s.shift);
+    keys(s,{KEY_SHIFT,KEY_UP});
+    assert(s.popup_sel==1 && !s.shift);
+    keys(s,{KEY_F6,KEY_F5,KEY_SHIFT,KEY_DOWN});
     assert(s.popup==POPUP_MENU && s.popup_sel==MENU_ITEM_COUNT-1);
     keys(s,{KEY_F5});
     assert(s.popup==POPUP_CONFIRM && !s.reset_pending);
@@ -3726,8 +3808,19 @@ static void phase3Navigation(UI_Display &d) {
     keys(s,{KEY_F6});
     s.popup=POPUP_VARS;s.vars_list.count=7;s.popup_sel=s.vars_scroll=0;
     strcpy(s.vars_list.items[5].name,"alpha");
+    keys(s,{KEY_RIGHT});
+    assert(s.popup_sel==5 && s.vars_scroll==1);
+    keys(s,{KEY_LEFT});
+    assert(!s.popup_sel && !s.vars_scroll);
     keys(s,{KEY_SHIFT,KEY_DOWN});
     assert(s.popup_sel==5 && s.vars_scroll==1 && !s.shift);
+    keys(s,{KEY_F4,KEY_ENTER,KEY_F5});
+    assert(s.popup==POPUP_PURGE && !s.purge_pending && !s.var_gate);
+    renderScreen(&d,&s);
+    assert(s.var_gate==GRID_ARMED);
+    keys(s,{KEY_ON,KEY_ENTER});
+    assert(s.popup==POPUP_VARS && s.popup_sel==5 && !s.purge_pending);
+    renderScreen(&d,&s);
     keys(s,{KEY_F5});
     assert(!s.popup && !strcmp(s.editor.buf,"alpha"));
     s.popup=POPUP_VARS;s.popup_sel=5;s.vars_list.items[5].truncated_name=1;
@@ -3741,8 +3834,8 @@ static void phase3Navigation(UI_Display &d) {
         keys(s,{KEY_DOWN,KEY_UP,k});
         area=frames=0;
         renderScreen(&d,&s);
-        // ST7586 aligns the 80px cards' left edge one column to the left.
-        assert(s.desk.sel!=from && frames==3 && area==2*81*26+256*13);
+        // Datum cells start on a controller column boundary, with no horizontal padding.
+        assert(s.desk.sel!=from && frames==3 && area==2*76*24+256*13);
         uint8_t expected[sizeof(framebuffer)];
         memcpy(expected,framebuffer,sizeof(expected));
         s.dirty_mask=CALC_DIRTY_FULL;
@@ -3750,12 +3843,27 @@ static void phase3Navigation(UI_Display &d) {
         assert(!memcmp(framebuffer,expected,sizeof(expected)));
         ++visits;
     }
-    printf("Phase 3: %d Lab FIFO batches; 7540 pixels each, exactly match full repaint\n",visits);
+    printf("Phase 3: %d Lab FIFO batches; 6976 pixels each, exactly match full repaint\n",visits);
 }
 
 int main() {
     UI_Display d(256,127,flush);
     chrome(d);
+    // An independent scalar readback of the opaque two-bit art format,
+    // all four codes, rightmost 4 pixels and bottom 2 scanlines.
+    memset(framebuffer,0x77,sizeof framebuffer);
+    const uint8_t stamp[]={0x1b,0xe4};
+    frames=area=0;
+    d.stamp2(252,125,4,2,stamp,238,17,85);
+    const uint8_t shades[]={238,17,85,238};
+    for(int r=0;r<2;++r) for(int c=0;c<4;++c)
+        assert(d.pixelAt(252+c,125+r)==shades[(stamp[r]>>(6-2*c))&3]);
+    assert(d.pixelAt(251,126)==119 && d.pixelAt(255,124)==119);
+    assert(frames==1 && area==8);
+    d.setClip(253,125,255,126);
+    d.stamp2(252,125,4,2,stamp,255,0,0);
+    assert(frames==1 && d.pixelAt(253,125)==17);
+    d.resetClip();
     phase3Navigation(d);
     (void)refineRpnPlotEdges;
     templatesAndModes(d);

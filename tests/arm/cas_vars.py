@@ -180,8 +180,12 @@ def cards(p,baseline):
             r,a,d,c,b,_=ui(baseline,expr,**args)
             assert r.files==w.files and aa==a
             if not flag:assert b==f and d==dd and c==cc
-    _,a,d,c,_,_=ui(p,'q:=2^3800',keys='UP F1 ENTER . . VARS . . DOWN BS . . . F6 HOME')
-    assert B in d and d[-1]==b'a = 1' and not c
+    _,a,d,c,_,_=ui(p,'q:=2^3800',keys='UP F1 ENTER . . VARS . . DOWN BS ENTER . . . F6 HOME')
+    assert B in d and d[-1]==b'a = 1' and c==[(b'Delete variable?',b'q',b'ENTER / F5: Delete    F6: Cancel')]
+    for invoke,cancel in (('BS','F6'),('F4','ON')):
+        v,a,d,c,frames,_=ui(p,'1',keys=f'VARS . . {invoke} {cancel} . F6 HOME')
+        assert frames[2]==frames[4]==frames[5] and frames[2]!=frames[3]
+        assert c[0][:2]==(b'Delete variable?',b'a') and not v.writes and v.files[PRIMARY]==OLD
     db=snapshot(5,b''.join(b'v%02d\t%d\n'%(i,i)for i in range(24)))
     _,_,d,c,_,_=ui(p,'zz:=3',initial=db)
     assert c==[C] and b'VARS: first 24' in d

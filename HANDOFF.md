@@ -1,5 +1,34 @@
 # ExistOS for HP 39gII — 项目交接文档 (`refactor/hardening`)
 
+> **R8 是离线 System 候选，R7 仍是实机基线。** [Files 剪贴板、双槽配置与 Wrap、对照和原样回退](docs/RELEASE36_R8.md)。
+
+## 2026-12-17 · v3.6 R7 EN Datum
+
+> **v3.6 R7 EN Datum 已通过 HP 39gII 实机验证。** 仅更新 System，保留机内配套 Loader。[实机记录](DEVICE_VALIDATION.md#r7-device) · [快捷键、镜像和回退](docs/RELEASE36_R7.md) · [已知问题与复现](docs/REVIEW36_R7.md)
+
+- R7 在 Apps 增加 SHIFT+7/4/1/0，在 Calc、Lab 和 Files 支持键帽复制与粘贴。
+- [R6 文件操作](docs/RELEASE36_R6.md)、[R5 历史与 Python 定位](docs/RELEASE36_R5.md)、[R4 文本预览、拟合和分布函数](docs/RELEASE36_R4.md) 已包含在 R7。
+
+> **Files 提醒**　Cut 后若复制文件夹被拒，下一次粘贴仍会移动旧文件。先退出 Files 再重新复制。改名冲突后也请重新复制。
+
+优先处理旧 Cut 意外移动及配置读错后覆盖新槽，再处理改名冲突提示。用 `tools/reproduce_r7_review.py` 对照 `build/release36r7/ship{10,14}.elf`。脚本断言已知异常，修复后需改判定。保留原包和回退件。
+
+## 2026-12-17 · v3.6 R3 EN Datum 候选
+
+当时实机基线为 R2。下方 R2 交接中的三项负二项问题已在 R3 修正。另修 Weibull 数值支持域、Python 目录提示返回后消失、MATH 长查询尾部显示。保持英文界面、49 键映射、现有 RTC Loader 和存档格式。R3 未刷机，只做离线回归。
+
+- [候选与测量](docs/RELEASE36_R3.md) · [概率输入范围](docs/MATH_RELEASE.md#r3-math) · [上机核验](DEVICE_VALIDATION.md#r3-device)
+- 增量基于制包后补过文档的本地快照 `build/release36r3/origin/`，不是 HEAD。测试源与最终 ELF 在 `build/release36r3/src/` 和 `build/release36r3/ship{10,14}.elf`。对比依据为 `build/release36r2/ship{10,14}.elf` 及当前树独立重建的 `base{10,14}.elf`。
+
+## 2026-12-17 · v3.6 R2 EN Datum 交接
+
+当时实机基线是仓库旁的 `hw-test-v36-r2/`。这是一次 System 更新。沿用机内 Loader，升级、回退和备份时按原工具链配对。[实机记录](DEVICE_VALIDATION.md#r2-device) · [R2 发布清单](docs/RELEASE36_R2.md) · [R1 历史对照](docs/RELEASE36.md)
+
+- **功能入口**　`HOME → 1` 进入 Calc，`MATH` 可搜索 312 项模板。Python 和 3D Plot 分别使用 `HOME → 2` 和 `HOME → 3`。新实现涉及词法索引、整系数多项式积分和序列、Python 预览及配置读取。
+- **待修问题**　优先核对负二项反分布在概率跳点的舍入，再处理概率质量函数和累积分布的参数检查。两套发布镜像都能复现。[复现方法与判定标准](docs/MATH_RELEASE.md#r2-boundaries)
+- **可复现版本**　工作树包含 `22986a2` 之后的本地改动。包内 `release-r2.patch` 相对于 R2 开始时的工作树，`changed-r2.json` 记录打包时的 29 项变更。用 `build/release36r2/src/` 校验原始快照。仓库文档另含打包后的实机反馈和复查结果。
+- **保留材料**　`build/release36r2/ship{10,14}.elf` 用于复测，`build/release36/ship{10,14}.elf` 是 R1 对照。保留 `build/arm-sim/` 以及打包脚本依赖的 Catalog 和 Loader 基线。历史编译目录中已清理部分对象、静态库和链接图，重链接旧版本时应先按相应快照重新构建。
+
 <a id="v35-candidate-20261216"></a>
 ## 2026-12-16 · `v3.5` 五阶段全量合入与终验交接（`hw-test-20261216-final`）
 
@@ -208,7 +237,7 @@ PYTHONPATH=build/arm-sim python3 -B tools/check_loader_profile.py build/loader-l
 
 > **合并候选（2026-12-14）：** [cas-surface-candidate](RELEASE_CANDIDATE.md#cas-surface-candidate) 已在下方实数流、正值等差对数基础上叠加局部整数优化、DEC 严格满秩方阵证明，以及 3D 召回、配对、原样确认不重采样。双 GCC 模拟；没有刷机。`build/cas-surface-candidate/` 下 `math-only`、`surface-only` 可分别定位变化；完整命令和证据索引见该目录 `REPRODUCE.md`。校验见 [真机清单](DEVICE_VALIDATION.md)。
 
-> **当前基线：** `build/dot-plot-point-verify/` 为 2026-12-14 已通过 HP 39gII 实机验证的封存回退基线；主 Git 工作树现已完整同步该基线源码、合入 `plot-rows.patch`/`plot-band.patch` 并完成 P0/P1 安全/电源/RTC/VROM/SRAM/性能加固，生成双工具链 ARM 模拟已验候选 [`build/dot-hardened-opt55/`](RELEASE_CANDIDATE.md#dot-hardened-opt55)（待实机验收）。见 [验收记录](DEVICE_VALIDATION.md) 与 [发布基线与校验](RELEASE_CANDIDATE.md#dot-hardened-opt55)。
+> **2026-12-14 历史基线**　`build/dot-plot-point-verify/` 为 2026-12-14 已通过 HP 39gII 实机验证的封存回退基线；主 Git 工作树现已完整同步该基线源码、合入 `plot-rows.patch`/`plot-band.patch` 并完成 P0/P1 安全/电源/RTC/VROM/SRAM/性能加固，生成双工具链 ARM 模拟已验候选 [`build/dot-hardened-opt55/`](RELEASE_CANDIDATE.md#dot-hardened-opt55)（待实机验收）。见 [验收记录](DEVICE_VALIDATION.md) 与 [发布基线与校验](RELEASE_CANDIDATE.md#dot-hardened-opt55)。
 
 > **2026-12-14 再续：** [正值等差对数候选](RELEASE_CANDIDATE.md#cas-dec-log) 已叠加，双 ARM 模拟通过，未刷机。主目录实数流与 analytic 解析版分别可校验。原例两版同值，GCC 10/14 完整求值翻译块约为实数流的 1/56，仅指该输入。
 
@@ -905,7 +934,7 @@ python3 tests/arm/vrom.py build/System/sys.elf
 ### 新增与核心模块（Calc、3D Plot、MicroPython）
 - `System/applications/user/calc/CasStubs.cpp`：轻量级 Giac 运行时与平台桩层（彻底取代 `libkcasgui.libcpp` 与 `System/applications/user/khicas/`），初始化 28 KB `tab16/24/32`、接管 `back_key_pressed()` 中断与 `dConsolePut()` 输出。
 - `System/applications/user/calc/CalcEngine.h` / `CalcEngine.cpp` / `CalcPlotRpn.h`：异步非阻塞启动 Giac CAS 工作线程（28 KB 静态栈、`ON/C` 即时中断、自动 `ans`、`python_compat(0)` + `autosimplify("regroup")`、`wrapAutoSimplify()` 自动合并代数项并保留 `factor`/`expand` 等 58 条指令不化简、`at_int`/`at_integrate`/`at_sum`/`at_limit` 精确结果后化简、`formatGiacSafe()` 极坐标复数转 `polar_complex(r,theta)`、`calcNormalizeMathUtf8()` 完整映射希腊/数学/极坐标/4 字节 `𝐢` 符号且保持 `oo`/容器标签回传语义完整、`VARS` 双槽持久化）+ 四槽（`f1..f4`）RPN 2D 绘图器引擎（支持显式 `f(x)`/`y=...` 极速路径与 `OP_VAR_Y` + ARM `-O2` 自适应 Marching Squares 通用方程 `(LHS)-(RHS)=0` 光栅化、极点跳变过滤与 Giac 1D/2D 回退）。
-- `System/applications/user/calc/CalcCatalog.h` / `CalcCatalog.cpp`：125 条常用 Giac CAS 命令目录（8 分类，`.rodata` 零 RAM 占用，支持大小写无关前缀优先筛选）。
+- `System/applications/user/calc/CalcCatalog.h` / `CalcCatalog.cpp`：206 条实测可用 Giac CAS 命令目录（8 分类，16 B 紧凑 `.rodata` 零静态 RAM；`All` 空查询按客观使用频率排序并后置 `F1 CAS`/`F2 Func`/硬件键重复项，输入字母实时按纯客观频率前缀优先+子串筛选；`cat_matches` 采用 `uint8_t[240]` 使 `CalcState` 反省 40 B 堆空间）。
 - `System/applications/user/calc/CalcPretty.h` / `CalcPretty.cpp`：192 节点 2D 数学公式自然排版渲染器（同时兼容 `^` 与 `**` 幂运算、积分 `∫`、求和 `∑`、连乘 `∏`、极限 `lim`、微分 `d/dx`、n 次根号、分式、上标、下标 `NK_INDEX`、`e^u`、二项式、绝对值、`list[...]`/`matrix[...]`/`set[...]`/`set[ ]` 无前缀容器、`oo`/`-oo` 转 `∞`、`polar_complex`/`|_` 转 6×10 `∠`、顶层逗号序列 `,`、阶乘/撇号、希腊/数学符号、2D 矩阵、隐式乘法与自适应圆括号，复用按需堆分配 `PrettyCtx` 并在退出时由 `calcPrettyReleaseCache()` 释放）。
 - `System/applications/user/calc/CalcApp.h` / `CalcApp.cpp`：16 级灰阶现代计算器/绘图器/函数表格一体化 UI（脏区位掩码局部刷新、1 Hz 顶栏缓存、按 `layout_inner_w` 缓存历史卡片 2D 布局避免重复 AST 解析、自动 `ans` 续算、`([{}])` 栈式自动补全括号、历史双槽落盘与旧 UTF-8 历史读入兼容、默认开启的行内自适应 2D 自然排版历史卡片与 2D/1D 切换、可搜索 CAS 目录、`VARS` 管理器、`Both`/`Res`/`In` + `<Prev`/`Next>` 全屏 2D 公式查看器、`f1..f4` 灰阶绘制、矩阵与列表编辑 + 数值求根/极值/交点 + `NUM` 函数值表格）。
 - `System/applications/user/surface/`：独立 3D 数值曲面与局部追踪。
@@ -993,7 +1022,7 @@ cmake --build build -j"$(nproc)"
 通过 `F3` 进入 EDB 维护模式后，先确认 `EOSRECDISK` 为 128 KiB 且 `RO=0`。若同步升级两件镜像，先刷引导器再刷主系统。支持逐页回读的 EDB 可按下列方式在同一次会话完成写入，成功后自动复位。
 
 ```bash
-# 刷写最新 ARM 已验加固候选（GCC 10.3.1，建议先备份；回退基线见 build/dot-plot-point-verify/）：
+# 2026-12-14 历史加固候选的刷写示例（GCC 10.3.1，建议先备份；回退基线见 build/dot-plot-point-verify/）：
 ./tools/edb -r -s -f build/dot-hardened-opt55/gcc10/OSLoader.sb 1408 b -f build/dot-hardened-opt55/gcc10/ExistOS.sys 1984
 # 实机已验封存回退基线（GCC 10.3.1）：
 ./tools/edb -r -s -f build/dot-plot-point-verify/gcc10/OSLoader.sb 1408 b -f build/dot-plot-point-verify/gcc10/ExistOS.sys 1984
@@ -1070,27 +1099,27 @@ Calc/SYMB 光标放在字段首尾，`SHIFT+F1` 进入选择，看到 `Comma:Arg
 
 ## 2026-12-14：单字母与嵌套 F<>D 组合候选
 
-最新真机锚仍是 build/dot-verified-bundle。新候选见 [使用与核验](build/dot-letter-fd-verify/README.md)：A:1x 默认关，F5→F4 切换；solve 嵌套 F<>D 只切换显示，保留精确 Ans；有界小线性方程快路径在两个编译器均有回归。仅模拟，未刷机。CAS 升级边界与可行的渐进路径见 [CAS_UPGRADE_EVALUATION.md](CAS_UPGRADE_EVALUATION.md)。
+当时实机基线为 `build/dot-verified-bundle`。使用与核验（历史构建 `dot-letter-fd-verify`）：A:1x 默认关，F5→F4 切换；solve 嵌套 F<>D 只切换显示，保留精确 Ans；有界小线性方程快路径在两个编译器均有回归。仅模拟，未刷机。CAS 升级边界与可行的渐进路径见 [CAS_UPGRADE_EVALUATION.md](CAS_UPGRADE_EVALUATION.md)。
 
-[后续 3D Plot 大偏移精度组合候选](build/dot-surface-letter-verify/README.md)：两编译器组合回放通过，保留上一候选全部改动；未刷机，极点与符号求和另行验证。
+后续 3D Plot 大偏移精度组合候选（历史构建 `dot-surface-letter-verify`）：两编译器组合回放通过，保留上一候选全部改动；未刷机，极点与符号求和另行验证。
 
-[后续符号求和与 3D 偏移极点组合候选](build/dot-weighted-surface-verify/README.md)：沿用之前全部功能，双工具链验证通过；取消晚窗口、赋值提示和整数拟合未并入。未刷机。
+后续符号求和与 3D 偏移极点组合候选（历史构建 `dot-weighted-surface-verify`）：沿用之前全部功能，双工具链验证通过；取消晚窗口、赋值提示和整数拟合未并入。未刷机。
 
-[后续列表拟合、分数保真与晚取消组合候选](build/dot-stats-stop-verify/README.md)：两套 ARM 回归通过，保留旧真机基线；取消不回滚已执行赋值。未刷机。
+后续列表拟合、分数保真与晚取消组合候选（历史构建 `dot-stats-stop-verify`）：两套 ARM 回归通过，保留旧真机基线；取消不回滚已执行赋值。未刷机。
 
-[独立求根及长结果 F<>D 候选](build/dot-root-rows-verify/README.md)：双编译器通过；保留原精确 Ans。此版未含默认示例与大区间求和；未刷机。
+独立求根及长结果 F<>D 候选（历史构建 `dot-root-rows-verify`）：双编译器通过；保留原精确 Ans。此版未含默认示例与大区间求和；未刷机。
 
-[2D 示例退出及大区间有限和候选](build/dot-plot-sum-verify/README.md)：首条用户绘图替换未认领示例，3D 验证不改；双编译器通过三角、反向大边界及极长平方根保护。已校验，未刷机。
+2D 示例退出及大区间有限和候选（历史构建 `dot-plot-sum-verify`）：首条用户绘图替换未认领示例，3D 验证不改；双编译器通过三角、反向大边界及极长平方根保护。已校验，未刷机。
 
-[后续高偏移 2D 绘图与可证明舍入的平方根求和](build/dot-ordinate-sqrt-verify/README.md)：同轴图形、渲染回退、超长 DEC 和的真值舍入与取消在双工具链验证；未刷机。
+后续高偏移 2D 绘图与可证明舍入的平方根求和（历史构建 `dot-ordinate-sqrt-verify`）：同轴图形、渲染回退、超长 DEC 和的真值舍入与取消在双工具链验证；未刷机。
 
-[千项级 DEC 平方根优化的审核启用候选](build/dot-audited-stream-verify/README.md)：默认构建关闭，候选固件明确启用；两套端到端模拟、实际链接审核、旧结果与高偏移绘图通过；未刷机。
+千项级 DEC 平方根优化的审核启用候选（历史构建 `dot-audited-stream-verify`）：默认构建关闭，候选固件明确启用；两套端到端模拟、实际链接审核、旧结果与高偏移绘图通过；未刷机。
 
-[仿射三角和与 2D 多曲线重绘加速候选](build/dot-affine-raster-verify/README.md)：双工具链模拟回归、LCD 像素与实际数学库审核通过；未刷机。
+仿射三角和与 2D 多曲线重绘加速候选（历史构建 `dot-affine-raster-verify`）：双工具链模拟回归、LCD 像素与实际数学库审核通过；未刷机。
 
-[有理式求和、大分数 F<>D 与图形高位读数](build/dot-rational-readout-verify/README.md)：保持精确 Ans；双工具链数值、图形和 Rows 回归通过。新坐标复制另行验证；未刷机。
+有理式求和、大分数 F<>D 与图形高位读数（历史构建 `dot-rational-readout-verify`）：保持精确 Ans；双工具链数值、图形和 Rows 回归通过。新坐标复制另行验证；未刷机。
 
-[小整矩阵求逆与阶乘超限组合候选](build/dot-inverse-round-verify/README.md)：双工具链回归、5 阶精确 M1 约三分之一指令；超范围阶乘不再产生假无穷，保留旧 Ans；未刷机。
+小整矩阵求逆与阶乘超限组合候选（历史构建 `dot-inverse-round-verify`）：双工具链回归、5 阶精确 M1 约三分之一指令；超范围阶乘不再产生假无穷，保留旧 Ans；未刷机。
 
 [Plot 坐标复制与根式 DEC RREF 组合基线](build/dot-plot-point-verify/README.md)：**已于 2026-12-14 通过 HP 39gII 实机验证，确认为封存实机回退基线**；上述所有更早历史版本目录均已从 `build/` 清理（保留更新的独立实验目录 `editor-plot-toggle`、`editor-plot-overlay`、`cas-upgrade-evaluation`）。
 

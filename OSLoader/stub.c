@@ -281,7 +281,7 @@ int _wait_r(struct _reent *pReent, int *wstat)
     return -1;
 }
 
-char log_buf[SYS_LOG_BUFSIZE] = {0};
+char log_buf[SYS_LOG_BUFSIZE] __attribute__((section(".usb_work_bss")));
 uint32_t log_i = 0, log_j = 0;
 
 _ssize_t _write_r(struct _reent *pReent, int fd, const void *buf, size_t nbytes)

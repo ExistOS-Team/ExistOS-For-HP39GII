@@ -649,11 +649,11 @@ struct App {
             d->draw_vline(39+6*editColumn,21,35,UI_COL_WHITE);
         } else {
             d->draw_rect(28,18,227,21,UI_COL_INK,replace ? UI_COL_FOCUS_BG : UI_COL_WHITE);
-            const int color=replace ? UI_COL_WHITE : UI_COL_INK;
+            const int color=UI_COL_INK;
             if (firstChar) d->draw_text_raw(30,22,12,color,-1,"<");
             if (n>shown) d->draw_text_raw(244,22,12,color,-1,">");
         }
-        if (replace) d->draw_text_raw(39,22,12,UI_COL_WHITE,-1,screen);
+        if (replace) d->draw_text_raw(39,22,12,UI_COL_INK,-1,screen);
         else {
             const int was=patch ? strlen(readout) : 0;
             for (int i=0;i<shown || i<was;++i) {
@@ -683,7 +683,7 @@ struct App {
         d->draw_text_raw(7,59,8,UI_COL_MUTED,-1,"Use x*y, x^2, sin(x), sqrt(x+y)");
         d->draw_text_raw(7,72,8,UI_COL_MUTED,-1,"SH+LN: exp   SH+F3: abs   a b/c: pi");
         d->draw_text_raw(7,85,8,UI_COL_MUTED,-1,"Use radians. ENTER: plot   ON: back");
-        keys(d,"x",shift ? "Pair" : "y",editLabel(),"Clear","Draw","Back",4,shift);
+        keys(d,"x",shift ? "Pair" : "y",editLabel(),"Clear","Draw","Back",-1,shift);
     }
 
     void restoreMarker(UI_Display *d) {
@@ -785,12 +785,12 @@ struct App {
     }
 
     void drawIndicator(UI_Display *d) {
-        if (shift) d->draw_text_raw(209,3,8,UI_COL_WHITE,-1,"SH");
+        UI_Chrome::modifier(d,207,shift);
     }
 
     void graphTitle(UI_Display *d) {
         // A long expression must never enter the Shift / RAD cluster.
-        d->draw_text_clipped(37,3,166,8,UI_COL_WHITE,-1,mesh.shown.text);
+        d->draw_text_clipped(37,3,166,8,UI_COL_INK,-1,mesh.shown.text);
     }
 
     static void updateKey(UI_Display *d,int slot,const char *label,int cells) {
@@ -799,19 +799,17 @@ struct App {
         const int w=cells*6;
         const int x=(UI_SoftBar::left(slot)+UI_SoftBar::left(slot+1)-w)/2;
         d->beginFrame();
-        d->draw_rect(x,UI_SOFTKEY_Y+1,w,12,-1,UI_COL_SURFACE);
+        d->draw_rect(x,UI_SOFTKEY_Y+1,w,12,-1,UI_COL_KEYBAR);
         UI_SoftBar::label(d,slot,label,false);
         d->endFrame();
     }
 
     void drawShift(UI_Display *d) {
         d->beginFrame();
-        d->draw_rect(209,3,12,8,-1,UI_COL_INK);
         drawIndicator(d);
         d->endFrame();
         d->beginFrame();
-        d->draw_hline(0,255,UI_SOFTKEY_Y,shift ? UI_COL_INK : UI_COL_BORDER);
-        if (editing) d->draw_hline(UI_SoftBar::left(4),UI_SoftBar::left(5)-1,UI_SOFTKEY_Y,UI_COL_INK);
+        UI_SoftBar::rail(d,UI_SOFTKEY_COUNT,shift);
         d->endFrame();
         if (editing) updateKey(d,1,shift ? "Pair" : "y",4);
         else if (hasRecall() && !recall(false)) updateKey(d,1,demoLabel(),6);
@@ -864,12 +862,13 @@ struct App {
         }
         marker=false;
         d->clear(UI_COL_WHITE);
-        d->draw_rect(0,0,256,14,-1,UI_COL_INK);
-        d->draw_text_raw(5,3,8,UI_COL_WHITE,-1,"3D");
-        d->draw_text_raw(232,3,8,UI_COL_SURFACE,-1,"RAD");
+        UI_Chrome::topBar(d);
+        d->draw_text_raw(5,0,12,UI_COL_INK,-1,"3D");
+        UI_Chrome::identitySplit(d,21);
+        d->draw_text_raw(233,3,8,UI_COL_SECONDARY,-1,"RAD");
         drawIndicator(d);
         if (mesh.busy) {
-            d->draw_text_clipped(25,3,175,8,UI_COL_WHITE,-1,mesh.next.text);
+            d->draw_text_clipped(25,3,175,8,UI_COL_INK,-1,mesh.next.text);
             d->draw_text_centered(0,34,256,12,UI_COL_INK,-1,"Building 25 x 25 surface");
             d->draw_progress_bar(34,53,188,9,100*mesh.row/Side);
             d->draw_text_centered(0,73,256,8,UI_COL_MUTED,-1,"ON / F6: cancel");
@@ -890,24 +889,27 @@ struct App {
                 "F5 / ENTER: show this point in 3D",
                 "F6: back   HOME: menu   APPS: Calc",
                 "MATH / VIEWS: help   Any key: close"};
-            d->draw_text_raw(25,3,8,UI_COL_WHITE,-1,section ? "Slice controls" : "Surface controls");
-            for (int i=0;i<8;++i) d->draw_text_raw(7,18+i*12,8,UI_COL_TEXT,-1,section ? cuts[i] : rows[i]);
-            keys(d,"","","","","","Back",5);
+            d->draw_text_raw(25,3,8,UI_COL_INK,-1,section ? "Slice controls" : "Surface controls");
+            for (int i=0;i<8;++i) {
+                if (i&1) d->draw_rect(3,16+i*12,250,11,-1,UI_COL_CARD);
+                d->draw_text_raw(7,18+i*12,8,UI_COL_TEXT,-1,section ? cuts[i] : rows[i]);
+            }
+            keys(d,"","","","","","Back");
         } else if (section) {
             const int fixed=alongY ? col : row;
             char value[32];
             calc_decimal::format(value,Mesh::axis(fixed,mesh.span),4);
-            d->draw_text_raw(25,3,8,UI_COL_WHITE,-1,alongY ? "Y-Z slice   x=" : "X-Z slice   y=");
-            d->draw_text_raw(109,3,8,UI_COL_WHITE,-1,value);
+            d->draw_text_raw(25,3,8,UI_COL_INK,-1,alongY ? "Y-Z slice   x=" : "X-Z slice   y=");
+            d->draw_text_raw(109,3,8,UI_COL_INK,-1,value);
             d->draw_text_centered(4,16,248,8,UI_COL_MUTED,-1,limits);
             Section{mesh,fixed,alongY}.paint(d);
             drawTrace(d,false);
             keys(d,"X-Z","Y-Z","First","Last","Trace","Back",alongY?1:0);
         } else if (editing) {
-            d->draw_text_raw(25,3,8,UI_COL_WHITE,-1,"Edit surface");
+            d->draw_text_raw(25,3,8,UI_COL_INK,-1,"Edit surface");
             drawEdit(d);
         } else if (mesh.ready) {
-            d->draw_text_raw(25,3,8,UI_COL_SURFACE,-1,"z=");
+            d->draw_text_raw(25,3,8,UI_COL_SECONDARY,-1,"z=");
             graphTitle(d);
             renderMesh(d,mesh,view,wire);
             drawInfo(d);

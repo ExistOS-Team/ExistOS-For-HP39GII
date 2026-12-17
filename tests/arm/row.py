@@ -31,7 +31,8 @@ def labels(fb):
     rows = set()
     for r in range(6):
         y0 = 31 + r*13
-        pixels = b''.join(fb[y*128+3:y*128+41] for y in range(y0, y0+8))
+        # Single-function table: x is right-aligned up to x=107 (divider at 112).
+        pixels = b''.join(fb[y*128+3:y*128+55] for y in range(y0, y0+8))
         rows.add(bytes(int((v >> sh & 15)<8) for v in pixels for sh in (4, 0)))
     return len(rows)
 

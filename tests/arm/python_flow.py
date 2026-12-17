@@ -87,6 +87,32 @@ def scroll(path, old=False):
     return samples, bodies
 
 
+def library_focus(path, baseline=False):
+    disk = {'/' + prefix + str(i) + '.py': b'print(12)\n'
+            for i in range(10) for prefix in ('a', 'z'*43)}
+    w = PythonKeys(path, disk)
+    sequence = ('DOWN DOWN DOWN DOWN UP UP UP UP '*3).split()
+    m = Meter(w)
+    insns = [0]
+    def count(*args):
+        insns[0] += 1
+    code = w.u.hook_add(UC_HOOK_CODE, count)
+    w.u.ctl_flush_tb()
+    for key in sequence:
+        w.tick(key)
+    w.u.hook_del(code)
+    blocks, _, lcd = m.get()
+    print('Library 24 moves, instructions / blocks / LCD pixels:',
+          insns[0], blocks, lcd, flush=True)
+    if not baseline:
+        # Two 244px rows; 4bpp transfer alignment can round to four pixels.
+        assert lcd <= 24*2*248*15
+        for key in ['DOWN']*32 + ['UP']*32 + ['RIGHT','LEFT','SH','SH']:
+            repaint(w, key)
+    w.finish()
+    return insns[0], blocks, lcd
+
+
 def exceptions(path):
     # Two wrapped rows before f(), CRLF, and a traceback with two frames.
     files = {'/a.py':b'# long: '+b'-'*78+b'\r\n'+b'# before\r\n'*16 +
@@ -168,6 +194,7 @@ if __name__ == '__main__':
     ap.add_argument('firmware')
     ap.add_argument('--baseline')
     args = ap.parse_args()
+    library_focus(args.firmware)
     exceptions(args.firmware)
     workflows(args.firmware)
     costs, frames = scroll(args.firmware)

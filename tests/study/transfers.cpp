@@ -87,8 +87,8 @@ long double integral(int k,long double theta) {
 long double cdf(int df,long double t) {
     return .5L+.5L*integral(df-1,atanl(t/sqrtl(df)))/integral(df-1,acosl(0));
 }
-int calls;
-bool stop() {return ++calls>4;}
+int calls, stopAt;
+bool stop() {return ++calls==stopAt;}
 void meanTests() {
     using T=study::MeanTest;
     T f{};strcpy(f.nullMean,"0");
@@ -113,7 +113,16 @@ void meanTests() {
             f.next();++cases;
         }
     }
-    assert(f.run(s,false,stop) && calls==5 && !f.result);
+    // Cancel using the route's first and last observable checkpoints.
+    // The fixed CI calculation no longer needs intermediate inverse probes.
+    assert(!f.run(s,false,stop) && f.result && calls>=2);
+    const int checkpoints=calls;
+    for (int at : {1,checkpoints}) {
+        calls=0;stopAt=at;
+        const char *message=f.run(s,false,stop);
+        assert(message && !strcmp(message,"Stopped. Inputs kept") && calls==at && !f.result);
+        assert(!strcmp(f.nullMean,"0"));
+    }
     assert(!f.run(s,false,nullptr));
     double x[]={1,1};assert(calc_stats::summarize(x,nullptr,2,0,s));
     assert(f.run(s,false,nullptr) && !f.result);

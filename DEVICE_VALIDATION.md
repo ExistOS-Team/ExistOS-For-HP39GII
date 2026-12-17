@@ -1,5 +1,44 @@
 # HP39gII 真机验收：计算、绘图与系统
 
+> **当前实机基线：`v3.6 EN Datum`（`hw-test-v36-r8/system-gcc10`）已于 2026-12-17 通过 HP 39gII 真机实测。** [发布核对与回退表](docs/RELEASE36_R8.md)
+
+<a id="r8-device"></a>
+## 2026-12-17 · v3.6 R8 EN Datum 实机记录
+
+用户确认 `hw-test-v36-r8/system-gcc10/ExistOS.sys`（`3,783,172 B`，SHA-256 `9713e30999240c9a0faa253d98ce6a3fed264e7d89975f9cc6d2a38070d3a79c`）已在 HP 39gII 上通过真机实测，当前实机基线更新为 **v3.6 R8**（`system-gcc10`，保留配套 GCC 10.3.1 Loader，USB 充电关闭）。同包 `system-gcc14` 与双工具链 366/366 ARM926 离线回归及宿主机 ASan/UBSan 全量通过。[R8 变更、镜像与回退表](docs/RELEASE36_R8.md)
+
+<a id="r7-device"></a>
+## 2026-12-17 · v3.6 R7 EN Datum 实机记录
+
+用户确认 `../hw-test-v36-r7/` 已在 HP 39gII 上验证，当前实机基线更新为 R7。未提供上机所用 GCC、SYS 哈希、Loader 版本、逐项结果或硬件计时。包内“离线候选”描述的是打包当时的状态。
+
+[镜像与同工具链回退](docs/RELEASE36_R7.md#images) · [独立复核及三个已知问题](docs/REVIEW36_R7.md)
+
+后续复验可用临时文件核对 Copy/Cut 失败后的粘贴目标，检查第 21 条历史重开、Apps 四组快捷键、RTC 与 Save/Low。配置读错用模拟盘注入，避免损坏实机数据。
+
+<a id="r3-device"></a>
+## 2026-12-17 · R3 候选待验
+
+R2 用户实机反馈：括号配对和 Wrap 背景太浅。R3 只做了 ARM 屏帧与主机回放，真实对比度、LCD 余影和耗时待验；不要覆盖 R2 的记录。
+
+- 在同一对比度和角度下输入 `2+sin(3*x`，观察自动右括号、下划线和光标；补上 `)+5` 后左移两次、SHIFT+F1、再左移八次，检查 `sin(3*x)` 选区与 F6 取消。SYMB 同验，F1 行焦点不变。
+- MATH 首屏检查五条命令，输入 `negbinomialicdf` 后 F5，补齐 `(1,1/10,19/100)` 应为 1；删字、清空、翻页不留残影。用分数，不用小数代替跳点。
+- [完整检查与同工具链回退](docs/RELEASE36_R3.md)。
+
+<a id="r2-device"></a>
+## 2026-12-17 · v3.6 R2 EN Datum 实机记录
+
+用户确认在 HP 39gII 上完成了 `hw-test-v36-r2` 的实机检验。本次反馈按交付包登记。具体刷入的 GCC 版本、SYS 哈希、机内 Loader 版本和分项测试数据未提供。
+
+| 证据 | 可确认的内容 |
+| --- | --- |
+| 实机反馈 | v3.6 R2 已经上机检验。 |
+| 镜像复核 | 从两套发布 ELF 重新提取并签名，生成的 SYS 均与包内对应文件逐字节一致。 |
+| 离线复测 | 两套 GCC 各运行六组 ARM 回放。另测负二项分布发现分位点和参数范围问题，见[数学复核](docs/MATH_RELEASE.md#r2-boundaries)。 |
+| 专项测量 | 如需比较首键延迟、低电压启动、关机电流或隔夜走时，应另记电池、供电方式、模式和原始读数。[测量范围](docs/POWER_R2.md) |
+
+包内八份旧 SYS 用于回退。按上机前的版本和工具链选择对应副本。[镜像与回退表](docs/RELEASE36_R2.md#images) · [R1 记录](docs/RELEASE36.md)
+
 <a id="v35-candidate-20261216"></a>
 ## 2026-12-16 · 实机已验收：`v3.5` `hw-test-20261216-final`（Phase 1A–5 + Python 新图标）
 
@@ -47,7 +86,7 @@
 **范围与回退边界**：
 - 本次实机确认覆盖 `gcc10` 推荐镜像与上述两套 Loader；同包内的 `gcc14` 与 `normal` 默认布局镜像仅完成了宿主机 ASan/UBSan 与 ARM926 模拟回归，本次未单独上板。
 - 历史实机回退基线 [`dot-plot-point-verify`](RELEASE_CANDIDATE.md#dot-plot-point-verify) 继续原样保留（`build/dot-plot-point-verify/` 与 `hw-test-20261215/rollback-dot-plot-point-verify/`）。
-- 主仓 C/C++ 源码树暂维持 `WS + LP`，待后台并行集成任务（`vrom-algebra-join` / `system-profile-switch` / `cas-selective-opt55`）收尾后再统一合入。
+- 主仓 C/C++ 源码树在当时阶段维持 `WS + LP`，待后台并行集成任务收尾后统一合入。
 
 <a id="loader-lease"></a>
 ## LP：待验的是 Loader，不是 System 更新
@@ -238,13 +277,13 @@
 
 ## 既有验收：递推、求和、供电与系统
 
-**当前真机基线**：用户于 2026-12-14 确认组合固件 [dot-plot-point-verify](build/dot-plot-point-verify/README.md)（`gcc10/ExistOS.sys` 3,707,300 B / `gcc10/OSLoader.sb` 101,008 B，`gcc14/ExistOS.sys` 3,755,384 B / `gcc14/OSLoader.sb` 99,216 B，校验哈希见 [RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md#dot-plot-point-verify)）已通过 HP 39gII 实机验证，继续保留作为封存实机回退基线。所有更早的 `build/` 历史版本与中间候选目录已清理。
+**历史真机基线**　用户于 2026-12-14 确认组合固件 [dot-plot-point-verify](build/dot-plot-point-verify/README.md)（`gcc10/ExistOS.sys` 3,707,300 B / `gcc10/OSLoader.sb` 101,008 B，`gcc14/ExistOS.sys` 3,755,384 B / `gcc14/OSLoader.sb` 99,216 B，校验哈希见 [RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md#dot-plot-point-verify)）已通过 HP 39gII 实机验证，继续保留作为封存实机回退基线。所有更早的 `build/` 历史版本与中间候选目录已清理。
 
 **解析扩展（[cas-dec-log](RELEASE_CANDIDATE.md#cas-dec-log)，未刷机）**：先做下方通用 DEC 检查，再试 `sum(ln(x),x,1,1000000)` → `12815518.3847`、`sum(ln(x),x,2147483392,2147483647)` → `5500.81600961`。输入百万项前确认使用 analytic 版本；普通实数流版不承诺此输入。
 
-**新增 DEC 候选检查（[cas-dec-stream](RELEASE_CANDIDATE.md#cas-dec-stream)，未刷机）**：保留下面 opt55 全部验收项。在 Calc 切至 DEC 后按 `F2 7 LN X ↓ ← BS BS 5 0 0 0 ENTER`，确认 `sum(ln(x),x,1,5000)` 默认显示 `37591.1435089`，用 `ans` 再查一次。把下限换成 0 应报定义域错误而非产生有限值。再用 `sum(ln(x)/x,x,1,5000)`（完整结果 `36.1993257787`）观察 ON 中断和保留前一条有效 Ans；计算过快来不及按时，不将未触发中断计为通过。记下模式、编译器和版本。ARM 回放不能验证实际按键时序。
+**历史 DEC 候选检查（2026-12-14 存档）**：在 Calc 切至 DEC 后按 `F2 7 LN X ↓ ← BS BS 5 0 0 0 ENTER`，确认 `sum(ln(x),x,1,5000)` 默认显示 `37591.1435089`，用 `ans` 再查一次。把下限换成 0 应报定义域错误而非产生有限值。再用 `sum(ln(x)/x,x,1,5000)`（完整结果 `36.1993257787`）观察 ON 中断和保留前一条有效 Ans；计算过快来不及按时，不将未触发中断计为通过。记下模式、编译器和版本。ARM 回放不能验证实际按键时序。
 
-**前序待实机验收候选（`dot-hardened-opt55`，2026-12-14）**：主源码树已同步 `dot-plot-point-verify/src/`、合入 `plot-rows.patch`/`plot-band.patch` 并完成 P0/P1 全栈加固（镜像位于 `build/dot-hardened-opt55/{gcc10,gcc14}/`，校验与变更见 [RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md#dot-hardened-opt55)）。双工具链构建、宿主机 9 组 ASan/UBSan/LSan 与 ARM926 核心模拟已全部通过，**实机刷写（须成对先刷 `OSLoader.sb` 再刷 `ExistOS.sys`）建议重点验收**：
+**历史 P0/P1 全栈加固验收项（2026-12-14 存档）**：双工具链构建、宿主机 ASan/UBSan 与 ARM926 核心模拟均已通过，**实机刷写（须成对先刷 `OSLoader.sb` 再刷 `ExistOS.sys`）建议重点验收**：
 1. **低电量冷启动与 USB 热插拔**：弱电池下拔 USB 冷开机确认不卡开机页、无欠压锁死；插拔 USB 确认能自动唤醒/枚举 CDC 与 MSC、拔出后无掉电且待机更省电；`F3` 维护模式与 `F2` 数据盘正常。
 2. **重启与关机 RTC 连续保时**：设置当前时间后执行系统内 `Reboot` 与 `Power Off` 静置数分钟再开机，确认时钟持续走时、不归零、无停走。
 3. **核心功能抽测**：Calc 精确/DEC 计算、2D Plot 顶栏切换与 MATH 菜单滚动、3D Plot 快速出图与 `ON/C` 中断、MicroPython 脚本运行与返回 Files。
@@ -268,7 +307,7 @@ S 是先按 SHIFT 再按下一键，A 是 ALPHA，BS 是退格，S . 输入等�
    * `S → ← S ↑ S ↑ + 1`，递推式末尾加入 `+1`；
    * `← ← ← ← ← ← BS − ENTER`，把原来的加法换成减法。
 
-   实际提交应是 `rsolve(u(n+2)=u(n+1)-u(n)+1,u(n),[u(1)=1,1=u(2)])`。预期只有 **[1]**。这是另一道题，不是把原斐波那契公式改成常数。opt53 在这里返回长复根式，算回 u(2) 是 −5/2，错误。第二项若写回 `u(2)=1`，opt53 也能答对，不能替代反向测试。
+   实际提交应是 `rsolve(u(n+2)=u(n+1)-u(n)+1,u(n),[u(1)=1,1=u(2)])`。预期只有 **[1]**。这是另一道题，不是把原斐波那契公式改成常数。早期未修复版本在这里会返回长复根式，算回 u(2) 是 −5/2，属于错误；第二项若写回 `u(2)=1` 无法触发该反向测试。
 
 前 3 步合计 139 键。下面 19 键是两条很有用的判别：
 
@@ -293,3 +332,17 @@ S 是先按 SHIFT 再按下一键，A 是 ALPHA，BS 是退格，S . 输入等�
 
 该路径在模拟器用真实按键代码、未预填历史，线性和自然模式都核对了 6 次请求、历史与每种布局 175 个帧缓冲快照。快照数包含等待帧，不是按键数。所有数字仅用于复现，不代表实机耗时或 LCD 已通过。
 
+
+## v3.5 候选：Normal / Save / Low 的 RTC 重启对照（未刷机）
+
+候选 `hw-test-v35-rtc-reset-final/` 的说明与 SHA-256 在同目录。上一版 ARM 回放可复现 ON+F6 按下即重启，以及 Save 在 CPU 时钟握手失败后继续降压；两项代码缺陷已修正。Save/Low 仅分频，电池自适应电压仍工作。不能从旧候选的 `Z:1 / A:1` 推出上一次已经保时或确定硬件复位点。
+
+拔 USB 后，每档对时到非零，再用相同键序分别做 ON+F6 松手重启、SHIFT+ON 松手关机静置 15 秒再开机。若偶发，交替复测 Normal 与异常档的 5 分钟组。先记录 F6 两行、F5 秒数、档位、供电与到达桌面的时间，再重新对时。PRE 无效不当作零；L:1 仅在两次读都有效时标记 Loader 内出现变化。若 PRE 已为默认值且秒数已零，须用实机手段再区分关机期间和 ROM 前的上电瞬态。离线日志：`build/v35-rtc-reset/verify{10,14}/gates.log` 和 `old-negative.log`。
+
+## v3.5 候选：RTC 模拟域回读与并行启动（未刷机）
+
+`hw-test-v35-rtc-overlap/` 对照 `hw-test-v35-rtc-reset-final/`，两套 SYS 各自逐字节不变，主推 gcc10。旧版用 24 MHz 毫秒计数误判 32 kHz 秒源；读到时源配置丢失还会多等 100 ms。新版在调电源前留快照、改时源前重取模拟域值，使用实际秒数做后台启动判定，并清除限制 PSWITCH 唤醒的位。只在开机时尝试 24 MHz 降级，不靠增加待机电流或拿备份值回填。若模拟域真掉电，固件不能重建准确时间。
+
+- 原 F2 串行 100 tick 和 RTC 冷启动串行 100 ms 改为并行等待；F2 须从开机按住至 MSC，F3 仍须按住至 EDB。健康电池 ≥1300 mV 且复测通过面板由 367 减为 260 tick；低于分界的全部 163 个 8 mV 读数及 USB 仍为 832 tick，泵负载下出现压降则延长泵等待。以上是代码和等待模型，非真机总耗时。
+- 沿用上面三档对照，另测 ON+F3 松手关机。若启动慢或显示 00:00，先等 4–5 秒，重进 F6 Info 拍两行、记录 F5 秒数再对时。初期 BUSY 属待验证；持续 BUSY 或 ERR 需记录。正常 P0 常见 00121，首次升级 PRE 可为 10121。L:1 现在也覆盖零变为非零及后续配置不符。若 PRE:00100、Z:1、C 且当前仍从零走起，不能仅据此把掉电定位到关机或上电某阶段。
+- 对照同电池、相同静置时间的低压开机成功率、按 ON 到可操作桌面、白屏/闪屏、误唤醒及关机电流。保留 USB-only 恢复和充电 OFF；不要用弱电刷写。旧包回退和详细表格见候选 README，ARM 双工具链复核见 `build/v35-rtc-overlap/verify{10,14}/gates.log`。

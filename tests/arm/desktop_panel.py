@@ -100,12 +100,20 @@ class Desktop:
             u.hook_add(UC_HOOK_CODE, call, begin=a & ~1, end=a & ~1)
 
         for n in ('xTaskGetSchedulerState', 'll_flash_sync', 'll_disp_set_contrast',
-                  'll_cpu_slowdown_enable', 'll_charge_enable', 'll_disp_set_indicator',
+                  'll_charge_enable', 'll_disp_set_indicator',
                   'll_get_core_temp', 'll_get_cur_freq', 'll_mem_comprate', 'll_mem_phy_info'):
             stub(n)
+        self.power_modes = []
+        stub('ll_cpu_slowdown_enable', lambda: self.power_modes.append(u.reg_read(UC_ARM_REG_R0)))
         stub('xQueueCreateMutexStatic', lambda: 1)
         stub('ll_get_time_ms', lambda: self.ms)
         stub('ll_rtc_get_sec', lambda: self.sec)
+        self.rtc_diag = 0xffffffff
+        self.rtc_pre = 0xffffffff
+        if 'll_rtc_pre' in sym:
+            stub('ll_rtc_pre', lambda: self.rtc_pre)
+        if 'll_rtc_diag' in sym:
+            stub('ll_rtc_diag', lambda: self.rtc_diag)
         stub('ll_rtc_set_sec', lambda: setattr(self, 'sec', u.reg_read(UC_ARM_REG_R0)))
         stub('ll_get_bat_voltage', lambda: self.mv)
         stub('ll_disp_put_area_4bpp', self.transfer)
@@ -124,6 +132,8 @@ class Desktop:
         self.cost = []
 
     def num(self, name):
+        if name=='viewer_line_ofs' and '_ZL12viewer_marks' in self.sym:
+            name='viewer_marks' # legacy tests of the released index pointer
         addr = self.sym['_ZL' + str(len(name)) + name]
         if name == 'fm_count' and '_ZL8fm_extra' in self.sym:
             return int.from_bytes(self.u.mem_read(addr, 2), 'little')
@@ -201,6 +211,20 @@ class Desktop:
             diff = [(i % 128, i // 128) for i, (a, b) in enumerate(zip(before, after)) if a != b]
             raise AssertionError((key, state, len(diff), diff[:10], diff[-10:]))
         return before
+
+
+def action_hint_neutral(panel,d):
+    """Mask only the reserved right part of a normal Files breadcrumb."""
+    if d.num('curPage')!=1 or d.num('viewer_active') or (d.num('fm_count') and d.text('fm_notice')):
+        return bytes(panel)
+    count=str(d.num('fm_count'))+('+' if d.num('fm_extra') else '')+' items'
+    right=247-6*len(count)
+    left=right-126
+    result=bytearray(panel)
+    for y in range(17,25):
+        a,b=y*128+left//2,y*128+(right+1)//2
+        result[a:b]=b'\0'*(b-a)
+    return bytes(result)
 
 
 def listing(size=64, order='shuffled'):

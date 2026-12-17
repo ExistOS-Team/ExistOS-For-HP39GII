@@ -1,8 +1,14 @@
 # ExistOS-For-HP39GII 深度重构与安全加固说明（`refactor/hardening`）
 
+> **R8 是离线 System 候选，R7 仍是实机基线。** [Files 剪贴板、双槽配置与 Wrap、对照和原样回退](docs/RELEASE36_R8.md)。
+
 本文档记录 `refactor/hardening` 分支（基于上游 `main` @ `af62335` / `build-125`，由 **Gemini + GPT** 协同完成代码审计、重构与复核）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）核心固件与宿主机刷机工具链的系统性代码审计、架构重构、安全加固、工具链验证以及真机 RAM 冒烟测试 / Flash 刷写操作指南。
 
-**当前版本为 `opt37`（2026-12-13，英文 4bpp 固件，含 Calc/Plot/Stats、标量/矩阵/列表临时 `F<>D`、括号配对与 `SHIFT + F2` 跳转、无穷号 `∞` 与上下标修复、3D Plot、MicroPython 1.28.0 与 OSLoader DVFS/RTC 加固）**：**已通过 GCC 10.3.1 / 14.2.1 双工具链构建、镜像校验、宿主机 9 组 ASan/UBSan/LSan 回归、每套 47 项 ARM926 模拟测试及 HP 39gII 实机检测，运行效果良好。**[当前版本与校验值](RELEASE_CANDIDATE.md) · [使用手册](USER_GUIDE.md) · [历史真机记录](#61-2026-12-11-真机刷写与复位冒烟phase-7) · [CAS 复核修复与验证](HANDOFF.md#24-calc-复核修复与验证)
+> **v3.6 R7 EN Datum 已通过 HP 39gII 实机验证。** 仅更新 System，保留机内配套 Loader。[实机记录](DEVICE_VALIDATION.md#r7-device) · [快捷键、镜像和回退](docs/RELEASE36_R7.md) · [已知问题与复现](docs/REVIEW36_R7.md)
+
+> **Files 提醒**　Cut 后若复制文件夹被拒，下一次粘贴仍会移动旧文件。先退出 Files 再重新复制。改名冲突后也请重新复制。 若开机设置意外回退，先备份配置双槽，避免修改设置覆盖较新一代。
+
+下文的 opt37、opt38 等记录按当时的构建和测试条件保留。旧地址、固件大小及哈希仅用于辨认对应版本。
 
 ---
 

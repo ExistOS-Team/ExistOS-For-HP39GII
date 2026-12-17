@@ -43,13 +43,18 @@ uint32_t portBoardGetTime_us(void);
 uint32_t portBoardGetTime_ms(void);
 uint32_t portBoardGetTime_s(void);
 
+bool portPowerFastBootOK(void);
+void board_safe_ftl_sync(void);
 void portBoardPowerOff(void);
+int portBoardPowerOffUser(void);
 void portBoardReset(void);
+int portBoardResetUser(void);
+void portBoardRTCInit(void);
 void portLRADCEnable(bool enable ,uint32_t ch);
 void portLRADC_init();
 
 void setCPUDivider(uint32_t div);
-void setCPUFracDivider(uint32_t div);
+bool setCPUFracDivider(uint32_t div);
 void setHCLKDivider(uint32_t div);
 void portGetCoreFreqDIV(uint32_t *CPU_DIV, uint32_t *CPU_Frac, uint32_t *HCLK_DIV);
 

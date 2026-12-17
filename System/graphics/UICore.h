@@ -306,6 +306,28 @@ public:
     int height() const { return disp_h; }
     bool hasBuffer() const { return disp_buf != NULL; }
 
+    // Opaque 2-bit stamp for integer-aligned static launcher icons.
+    // Code 3 maps to paper too. No temporary image nor extra framebuffer.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2"),noinline))
+#endif
+    void stamp2(int x,int y,int w,int h,const uint8_t *bits,uint8_t paper,uint8_t ink,uint8_t detail) {
+        if (!disp_buf || !bits || (x&1) || w<=0 || h<=0 || (w&3) ||
+            x<clip_x0 || y<clip_y0 || x>clip_x1-w+1 || y>clip_y1-h+1) return;
+        paper>>=4; ink>>=4; detail>>=4;
+        const uint8_t c[]={paper,ink,detail,paper};
+        uint8_t pairs[16];
+        for (int i=0;i<4;++i)
+            for(int j=0;j<4;++j) pairs[i*4+j]=(c[i]<<4)|c[j];
+        for (int r=0;r<h;++r) {
+            uint8_t *dst=&disp_buf[(y+r)*disp_stride+(x>>1)];
+            for (int i=0;i<w/4;++i) {
+                const unsigned v=*bits++;
+                *dst++=pairs[v>>4];*dst++=pairs[v&15];
+            }
+        }
+        mark_dirty(x,y,x+w-1,y+h-1);
+    }
     void setClip(int x0, int y0, int x1, int y1) {
         if (disp_w <= 0 || disp_h <= 0) return;
         if (x0 < 0) x0 = 0;
@@ -436,6 +458,9 @@ public:
 
     // Shift already rendered full-width scanlines in-place. Refuse a partial
     // clip rather than copying a neighbouring view's pixels into this one.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
     bool moveScanlines(int src, int dst, int rows) {
         if (!disp_buf || rows <= 0 || rows > disp_h || disp_stride <= 0 ||
             clip_x0 != 0 || clip_x1 != disp_w-1 ||
@@ -445,11 +470,158 @@ public:
         uint8_t *to = disp_buf + (size_t)dst * disp_stride;
         const uint8_t *from = disp_buf + (size_t)src * disp_stride;
         const size_t bytes = (size_t)rows * disp_stride;
-        // System's ARM926 memmove already handles both overlap orders
-        // with aligned block transfers, and unaligned/odd-width tails.
-        memmove(to, from, bytes);
+#ifdef __arm__
+        // Every full LCD line is four aligned 32-byte transfers. Copy in
+        // screen order for upward scrolls and reverse order for downward
+        // scrolls. Keep a generic memmove for odd-width/unaligned surfaces.
+        if (disp_stride==128 && !((uintptr_t)disp_buf&3U)) {
+#define UI_LINE(op) "ldm" op " %[s]!,{r3-r10}\n\t" "stm" op " %[d]!,{r3-r10}\n\t"
+#define UI_SCROLL(op) __asm__ volatile( \
+            UI_LINE(op) UI_LINE(op) UI_LINE(op) UI_LINE(op) \
+            : [s] "+&r"(from), [d] "+&r"(to) : \
+            : "r3","r4","r5","r6","r7","r8","r9","r10","memory")
+            if (dst<src) {
+                for (int n=rows;n;--n) UI_SCROLL("ia");
+            } else {
+                to+=bytes; from+=bytes;
+                for (int n=rows;n;--n) UI_SCROLL("db");
+            }
+#undef UI_SCROLL
+#undef UI_LINE
+        } else
+#endif
+            memmove(to, from, bytes);
         mark_dirty(dst, dst + rows-1);
         return true;
+    }
+
+    // Datum's Menu and MATH rows have invariant text and keycaps. Copy
+    // *only* their interior, in screen order, leaving the frame, gutters,
+    // underlying page and scrollbar alone. Aligned even pixel pairs make
+    // each scanline disjoint even when the two rectangles overlap.
+    bool movePickerBody(int x,int w,int y,int rows,int offset) {
+        if (!disp_buf || rows<=0 || rows>disp_h || w<=0 || w>disp_w ||
+            (x&1) || (w&1) || x<clip_x0 || x>clip_x1+1-w ||
+            y<clip_y0 || y>clip_y1+1-rows || !offset ||
+            offset<=-rows || offset>=rows) return false;
+        int delta=offset>0 ? offset : -offset;
+        for (int i=0;i<rows-delta;++i) {
+            int dst=offset>0 ? y+i : y+rows-1-i;
+            memcpy(disp_buf+dst*disp_stride+x/2,
+                   disp_buf+(dst+offset)*disp_stride+x/2,size_t(w)/2);
+        }
+        mark_dirty(x,y,x+w-1,y+rows-1);
+        return true;
+    }
+
+    // Toggle exactly once on a stable text row. Only D and F paper have
+    // bit 3; ink 1 and secondary text 6 must stay untouched. Restore the
+    // two-pixel leading stripe explicitly: no glyph overlaps that pair.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    bool togglePickerRow(int x,int y,int w,int h,bool selected) {
+        static_assert(UI_COL_WHITE==255 && UI_COL_FOCUS_BG==221 &&
+                      UI_COL_FOCUS_FG==17 && UI_COL_TEXT==17 &&
+                      UI_COL_INK==17 && UI_COL_MUTED==102,"picker palette");
+        if (!disp_buf || (disp_stride&3) || ((uintptr_t)disp_buf&3U) ||
+            (x&1) || (w&1) || w<4 || h<5 || w>disp_w || h>disp_h ||
+            x<clip_x0 || x>clip_x1+1-w || y<clip_y0 || y>clip_y1+1-h)
+            return false;
+        const int left=x/2, end=left+w/2, first=(left+3)&~3;
+        if (first>end) return false;
+        const uint8_t bg=selected?UI_COL_FOCUS_BG:UI_COL_WHITE;
+        for (int j=0;j<h;++j) {
+            auto row=disp_buf+(y+j)*disp_stride;
+            for (int k=left;k<first;++k) row[k]^=(row[k]&0x88U)>>2;
+            for (int k=first;k+4<=end;k+=4) {
+                PixelWord &v=*reinterpret_cast<PixelWord *>(row+k);
+                v^=(v&UINT32_C(0x88888888))>>2;
+            }
+            for (int k=end&~3;k<end;++k) row[k]^=(row[k]&0x88U)>>2;
+            row[left]=(selected && j>=2 && j<h-2) ? UI_COL_FOCUS_FG : bg;
+        }
+        mark_dirty(x,y,x+w-1,y+h-1);
+        return true;
+    }
+
+    // Copy one NUM row without changing any text or column-rule pixels.
+    // Only the three papers (D/E/F) have bit 2 set; ink (1) and rule (A)
+    // do not. Extract all eight flags together, then swap D <-> F or D
+    // <-> E. The first pair is reserved for the focus stripe.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    bool moveNumRow(int src,int dst,bool odd,bool selected) {
+        static_assert(UI_COL_FOCUS_BG==221 && UI_COL_ALT_ROW==238 && UI_COL_WHITE==255 &&
+                      UI_COL_INK==17 && UI_COL_BORDER==170,"packed NUM palette");
+        constexpr int rows=13;
+        if (!disp_buf || clip_x0!=0 || clip_x1!=255 || disp_w!=256 ||
+            disp_stride!=128 || rows>disp_h || dst<clip_y0 || dst>clip_y1-rows+1 ||
+            src<clip_y0 || src>clip_y1-rows+1 || (src<dst+rows && dst<src+rows) ||
+            ((uintptr_t)disp_buf&3U)) return false;
+        auto from=reinterpret_cast<const PixelWord *>(disp_buf+128*src);
+        auto to=reinterpret_cast<PixelWord *>(disp_buf+128*dst);
+        const PixelWord flags=UINT32_C(0x44444444);
+#ifdef __arm__
+        // 64 pixels per burst. Keep odd/even dispatch outside the inner
+        // word transforms and do not assume anything about the glyphs.
+#define NUM_INK(reg) "and ip," reg ",%[mask]\n\t" "eor " reg "," reg ",ip,lsr #1\n\t"
+#define NUM_ALT(reg) NUM_INK(reg) "eor " reg "," reg ",ip,lsr #2\n\t"
+#define NUM_BATCH(OP) __asm__ volatile( \
+        "ldmia %[src]!,{r3-r10}\n\t" \
+        OP("r3") OP("r4") OP("r5") OP("r6") OP("r7") OP("r8") OP("r9") OP("r10") \
+        "stmia %[dst]!,{r3-r10}" \
+        : [src] "+&r"(from), [dst] "+&r"(to) : [mask] "r"(flags) \
+        : "r3","r4","r5","r6","r7","r8","r9","r10","ip","memory")
+        if (odd) {
+            for (int i=0;i<rows*4;++i) NUM_BATCH(NUM_ALT);
+        } else {
+            for (int i=0;i<rows*4;++i) NUM_BATCH(NUM_INK);
+        }
+#undef NUM_BATCH
+#undef NUM_ALT
+#undef NUM_INK
+#else
+        for (int i=0;i<rows*32;i+=4) {
+            for (int j=0;j<4;++j) {
+                const PixelWord v=from[i+j], paper=v&flags;
+                to[i+j]=v^(paper>>1)^(odd ? paper>>2 : 0);
+            }
+        }
+#endif
+        const uint8_t base=selected ? UI_COL_FOCUS_BG : odd ? UI_COL_ALT_ROW : UI_COL_WHITE;
+        for (int i=2;i<rows-2;++i) disp_buf[128*(dst+i)]=selected ? UI_COL_INK : base;
+        mark_dirty(dst,dst+rows-1);
+        return true;
+    }
+
+    // Numeric fields have an even right edge and opaque 6x8 cells.
+    // Write three bytes per glyph row without blending or per-glyph damage.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    void numValue(int right,int y,const char *s,uint8_t paper) {
+        const int n=int(strlen(s)), x=right-6*n;
+        if (!disp_buf || !n) return;
+        if ((right&1) || x<clip_x0 || right>clip_x1+1 || y<clip_y0 || y>clip_y1-7) {
+            draw_text_raw(x,y,8,UI_COL_INK,paper,s);
+            return;
+        }
+        const PixelWord *m=textMasks(0);
+        const PixelWord base=pack_pair(paper)*UINT32_C(0x01010101);
+        const PixelWord blend=base^(pack_pair(UI_COL_INK)*UINT32_C(0x01010101));
+        for (int j=0;j<n;++j) {
+            const unsigned c=uint8_t(s[j]);
+            const uint8_t *p=VGA_Ascii_5x8+8*((c>=32 && c<=126 ? c : '?')-32);
+            uint8_t *dst=disp_buf+y*disp_stride+x/2+j*3;
+            for (int i=0;i<8;++i) {
+                const PixelWord v=base^(blend&m[p[i]>>2]);
+                dst[0]=uint8_t(v); dst[1]=uint8_t(v>>8); dst[2]=uint8_t(v>>16);
+                if (i!=7) dst+=disp_stride;
+            }
+        }
+        mark_dirty(x,y,right-1,y+7);
     }
 
     // Read back one 4bpp pixel in the same 0..255 scale as draw_point.
@@ -795,7 +967,7 @@ public:
         if (iw > 0 && ih > 0 && pct > 0U) {
             int fw = (int)(((uint32_t)iw * pct) / 100U);
             if (fw == 0) fw = 1;
-            draw_rect(x + pad, y + pad, fw, ih, -1, UI_COL_FOCUS_BG);
+            draw_rect(x + pad, y + pad, fw, ih, -1, UI_COL_DATA_INK);
         }
         endFrame();
     }
@@ -921,8 +1093,10 @@ public:
         constexpr PixelWord ink=(UI_COL_INK>>4)*UINT32_C(0x11111111);
         constexpr PixelWord white=(UI_COL_WHITE>>4)*UINT32_C(0x11111111);
         constexpr PixelWord dim=(UI_COL_MUTED>>4)*UINT32_C(0x11111111);
-        const PixelWord paper=mark==2 ? ink : mark==1 ? UINT32_C(0xbbbbbbbb) : white;
-        const PixelWord fg=mark==2 ? white : temporary ? dim : ink;
+        constexpr PixelWord wash=(UI_COL_EDIT_MARK>>4)*UINT32_C(0x11111111);
+        constexpr PixelWord ghost=(UI_COL_EDIT_GHOST>>4)*UINT32_C(0x11111111);
+        const PixelWord paper=mark==2 ? ink : mark ? wash : white;
+        const PixelWord fg=mark==2 ? white : temporary ? (mark ? ghost : dim) : ink;
         const PixelWord bar=caret ? table[48] : 0; // two leading pixels
         const PixelWord base=paper^((paper^(mark==2 ? white : ink))&bar);
         const PixelWord mask=(paper^fg)&~bar;
@@ -930,7 +1104,11 @@ public:
         const uint8_t *glyph=orp_Ascii_6x12+((index>=32 && index<=126) ? index-32 : 0)*12;
         uint8_t *row=disp_buf+y*disp_stride+(x>>1);
         for (int i=0; i<12; ++i) {
-            const PixelWord pixels=(mark==1 && i==11) ? ink : base^(mask&table[glyph[i]>>2]);
+            PixelWord pixels=(mark==1 && i==11) ? ink : base^(mask&table[glyph[i]>>2]);
+            if (mark>=4 && (i==0 || i==11)) {
+                const PixelWord ends=table[((mark&1)?56:0)|((mark&2)?7:0)];
+                pixels^=(pixels^ink)&ends;
+            }
             if (x&1) {
                 row[0]=(row[0]&0xf0)|(pixels&15);
                 row[3]=(row[3]&15)|((pixels>>24)&0xf0);
@@ -971,6 +1149,29 @@ public:
         mark_dirty(l,t,r,b);
     }
 
+private:
+    // A transparent 6px tail (short labels, last glyph, digits close
+    // to the right edge) cannot always use the 4-glyph streaming path.
+    // Blend at most two aligned words, not four byte pairs per row.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    void glyph6(int x,int y,int h,uint8_t color,const uint8_t *glyph) {
+        const PixelWord *m=textMasks(x&1);
+        const PixelWord ink=pack_pair(color)*UINT32_C(0x01010101);
+        const int shift=(x&6)*4;
+        auto row=reinterpret_cast<PixelWord *>(disp_buf+y*disp_stride)+x/8;
+        for (int i=0;i<h;++i) {
+            const PixelWord pattern=m[glyph[i]>>2];
+            if (pattern) {
+                row[0]^=(row[0]^ink)&(pattern<<shift);
+                if ((x&7)>2) row[1]^=(row[1]^ink)&((pattern>>1)>>(31-shift));
+            }
+            if (i+1<h) row+=disp_stride/4;
+        }
+    }
+
+public:
     void draw_char_ascii(int x0, int y0, char ch, uint8_t fontSize, uint8_t fg, int16_t bg) {
         if (disp_buf == NULL) return;
         unsigned char uch = (unsigned char)ch;
@@ -1014,6 +1215,13 @@ public:
             const int pairs = font_w/2 + odd;
             const uint8_t ink = pack_pair(fg);
             if (font_w == 6 && bg == -1) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                if (!(disp_w&7) && !((uintptr_t)disp_buf&3U)) {
+                    glyph6(x0,y0,font_h,fg,pCh);
+                    mark_dirty(x0,y0,x0+5,y0+font_h-1);
+                    return;
+                }
+#endif
                 // Matrix and history pages often render many 6px glyphs.
                 // Skip blank rows, and expand 3 (odd x: 4) packed pairs.
                 // Outside nibbles always have a zero mask.
@@ -1121,6 +1329,70 @@ public:
     }
 };
 
+// Shared metrics for a 6-pixel type grid. All helpers participate in the
+// caller's damage transaction; no second buffer, heap or implicit full repaint.
+struct UI_Chrome {
+    static constexpr int row=16, dense=13, margin=5, right=251;
+    static void rowFocus(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
+        d->draw_rect(x,y,w,h,-1,selected ? UI_COL_FOCUS_BG : base);
+        if (selected) d->draw_rect(x,y+2,2,h-4,-1,UI_COL_FOCUS_FG);
+    }
+    static void tile(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
+        d->draw_rect(x,y,w,h,selected ? UI_COL_FOCUS_FG : -1,selected ? UI_COL_FOCUS_BG : base);
+    }
+    static void cap(UI_Display *d,int x,int y,char digit,bool) {
+        d->draw_char_ascii(x+4,y+2,digit,8,UI_COL_MUTED,-1);
+    }
+    // Datum uses a border for a set of choices, not for every item.
+    static void group(UI_Display *d,int x,int y,int w,int h,int base=UI_COL_WHITE) {
+        d->draw_round_rect(x,y,w,h,UI_COL_GROUP,base);
+    }
+    static void deckTile(UI_Display *d,int x,int y,int w,int h,bool selected,int base) {
+        if (!selected && base==UI_COL_WHITE) {
+            d->draw_rect(x,y,w,h,-1,base);
+            return;
+        }
+        if (selected || base!=UI_COL_WHITE) {
+            d->draw_round_rect(x,y,w,h,selected ? UI_COL_INK : UI_COL_GROUP,
+                               selected ? UI_COL_FOCUS_BG : base);
+        }
+        // Same optical marker as a focused row, enclosed for 2-D movement.
+        if (selected) d->draw_rect(x+1,y+(h-11)/2,2,11,-1,UI_COL_INK);
+    }
+    static void index(UI_Display *d,int x,int y,char digit) {
+        d->draw_round_rect(x,y,11,11,-1,UI_COL_INDEX);
+        d->draw_char_ascii(x+3,y+2,digit,8,UI_COL_INK,-1);
+    }
+    static void identitySplit(UI_Display *d,int x) {
+        d->draw_vline(x,3,9,UI_COL_GROUP);
+    }
+    // Light paper header. y=13 is the only always-on separator; leave
+    // titles unboxed so the darker data and the focused element lead.
+    static void topBar(UI_Display *d) {
+        d->draw_rect(0,UI_TOPBAR_Y,256,UI_TOPBAR_H-1,-1,UI_COL_WHITE);
+        d->draw_hline(0,255,UI_TOPBAR_Y+UI_TOPBAR_H-1,UI_COL_TOP_RULE);
+    }
+    static void topBadge(UI_Display *d,int x,int w,const char *s) {
+        d->draw_round_rect(x,2,w,10,-1,UI_COL_INK);
+        d->draw_text_raw(x+2,3,8,UI_COL_WHITE,-1,s);
+    }
+    // Also clear both corner pairs on a partial release of SHIFT.
+    static void modifier(UI_Display *d,int x,bool shift) {
+        d->draw_rect(x,2,16,10,-1,UI_COL_WHITE);
+        if (shift) topBadge(d,x,16,"SH");
+    }
+    static void ribbon(UI_Display *d,const char *s,bool alert=false) {
+        d->draw_rect(0,99,256,13,-1,alert ? UI_COL_HELP : UI_COL_CARD);
+        d->draw_text_centered(4,102,248,8,alert ? UI_COL_WHITE : UI_COL_HELP,-1,s);
+    }
+    // White title, 1px inside stroke. No drawn pixels outside the card.
+    static void sheet(UI_Display *d,int x,int y,int w,int h) {
+        if (h>UI_SOFTKEY_Y-y) h=UI_SOFTKEY_Y-y;
+        d->draw_rect(x,y,w,h,UI_COL_INK,UI_COL_WHITE);
+        if (h>14) d->draw_hline(x+1,x+w-2,y+13,UI_COL_RULE);
+    }
+};
+
 // Six cells on the physical panel. Keep the very last pixel (255,126)
 // inside F6. Titles use the 6x12 face and fit six full characters, including
 // the side bearings. A call may be nested in a larger damage transaction.
@@ -1135,18 +1407,28 @@ struct UI_SoftBar {
         d->draw_text_centered(left(i)+1,line+1,left(i+1)-left(i)-2,12,
                               active ? UI_COL_WHITE : UI_COL_TEXT,-1,s);
     }
-    static void paint(UI_Display *d,const char *const labels[count],int active=-1,
-                      bool shift=false,bool firstOnly=false) {
+    static void rail(UI_Display *d,int cells,bool shift,int current=-1,bool inverted=false) {
+        d->draw_hline(0,left(cells)-1,line,shift ? UI_COL_INK : UI_COL_BORDER);
+        if (current>=0 && current<cells)
+            d->draw_hline((left(current)+left(current+1)-20)/2,
+                          (left(current)+left(current+1)-20)/2+19,line,
+                          inverted ? UI_COL_WHITE : UI_COL_INK);
+    }
+    static void paint(UI_Display *d,const char *const labels[count],int current=-1,
+                      bool shift=false,bool firstOnly=false,int pressed=-1) {
         const int n=firstOnly ? 1 : count;
         d->beginFrame();
+        d->draw_rect(0,line+1,left(n),bottom-line,-1,UI_COL_KEYBAR);
         d->draw_hline(0,left(n)-1,line,shift ? UI_COL_INK : UI_COL_BORDER);
         for (int i=0; i<n; ++i) {
-            const bool on=i==active;
+            const bool on=i==pressed && labels[i] && *labels[i];
             const int last=left(i+1)-1;
-            d->draw_box(left(i),line+!on,last,bottom,-1,on ? UI_COL_INK : UI_COL_SURFACE);
-            if (!on && i+1<count && i+1!=active)
-                d->draw_vline(last,line+2,bottom-1,UI_COL_BORDER);
+            if (on) d->draw_box(left(i),line,last,bottom,-1,UI_COL_ACTION);
+            else if (i+1<count && labels[i] && *labels[i] && labels[i+1] && *labels[i+1])
+                d->draw_vline(last,line+3,bottom-2,UI_COL_RULE);
             label(d,i,labels[i],on);
+            if (i==current && labels[i] && *labels[i])
+                d->draw_rect((left(i)+last+1-20)/2,line,20,2,-1,on ? UI_COL_WHITE : UI_COL_INK);
         }
         d->endFrame();
     }
@@ -1162,17 +1444,9 @@ public:
         const int mh = 72;
 
         disp->beginFrame();
-        /* Subtle 2px drop shadow */
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        /* Main dialog card */
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        /* Dark header strip */
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 16, -1, UI_COL_INK);
-        if (title != NULL) {
-            disp->setClip(mx + 4, my + 1, mx + mw - 5, my + 16);
-            disp->draw_text_clipped(mx + 6, my + 2, mw - 12, 12, UI_COL_WHITE, -1, title);
-            disp->resetClip();
-        }
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
+        if (title != NULL)
+            disp->draw_text_clipped(mx+6,my+4,mw-12,8,UI_COL_INK,-1,title);
         if (line1 != NULL) {
             disp->setClip(mx + 4, my + 20, mx + mw - 5, my + 52);
             disp->draw_text_centered(mx + 6, my + 28, mw - 12, 12, UI_COL_TEXT, -1, line1);
@@ -1181,7 +1455,7 @@ public:
         if (hint != NULL) {
             disp->draw_hline(mx + 6, mx + mw - 7, my + 51, UI_COL_PILL_BG);
             disp->setClip(mx + 4, my + 52, mx + mw - 5, my + mh - 2);
-            disp->draw_text_centered(mx + 4, my + 56, mw - 8, 8, UI_COL_MUTED, -1, hint);
+            disp->draw_text_centered(mx + 4, my + 56, mw - 8, 8, UI_COL_SECONDARY, -1, hint);
             disp->resetClip();
         }
         disp->endFrame();

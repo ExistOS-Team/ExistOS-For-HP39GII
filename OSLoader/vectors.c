@@ -55,7 +55,7 @@ extern bool g_chargeEnable;
 bool is_pcm_buffer_idle(void);
 #endif
 
-static void enqueue_llapi_from_swi(uint32_t SWINum, uint32_t *pRegFram)
+static void __attribute__((target("thumb"), noinline)) enqueue_llapi_from_swi(uint32_t SWINum, uint32_t *pRegFram)
 {
     BaseType_t SwitchContext = pdFALSE;
     LLAPI_CallInfo_t currentCall;
@@ -127,7 +127,11 @@ void arm_do_swi(uint32_t *pRegFram)
             break;
 
         case LL_FAST_SWI_GET_TIME_MS:
-            pRegFram[0 + 2] = portBoardGetTime_ms();
+            /* This is the independent 24 MHz digital counter, not a shadow. */
+            if (HW_RTC_CTRL_RD() & (BM_RTC_CTRL_SFTRST | BM_RTC_CTRL_CLKGATE))
+                pRegFram[0 + 2] = xTaskGetTickCountFromISR() * portTICK_PERIOD_MS;
+            else
+                pRegFram[0 + 2] = HW_RTC_MILLISECONDS_RD();
             break;
 
         case LL_FAST_SWI_VM_SLEEP_MS:
@@ -173,15 +177,22 @@ void arm_do_swi(uint32_t *pRegFram)
 
         case LL_FAST_SWI_RTC_GET_SEC:
             if (((HW_RTC_CTRL_RD() & (BM_RTC_CTRL_SFTRST | BM_RTC_CTRL_CLKGATE)) == 0U) &&
-                ((HW_RTC_STAT_RD() & BM_RTC_STAT_STALE_REGS) == 0U)) {
+                ((HW_RTC_STAT_RD() & (BM_RTC_STAT_NEW_REGS | BM_RTC_STAT_STALE_REGS)) == 0U)) {
                 pRegFram[0 + 2] = HW_RTC_SECONDS_RD();
             } else {
                 enqueue_llapi_from_swi(SWINum, pRegFram);
             }
             break;
 
+        case LL_FAST_SWI_RTC_PRE:
+            pRegFram[0 + 2] = rtc_boot_diag;
+            break;
+        case LL_FAST_SWI_RTC_DIAG:
+            pRegFram[0 + 2] = rtc_diag();
+            break;
+
         case LL_FAST_SWI_RTC_SET_SEC:
-            /* Forward to LLAPI_Task (IRQs enabled) so up-to-100ms RTC analog sync never blocks IRQs. */
+            /* Keep all analog write waits outside IRQ-masked SVC. */
             enqueue_llapi_from_swi(SWINum, pRegFram);
             break;
 
@@ -325,7 +336,8 @@ void arm_do_pab(uint32_t *pRegFram)
     }
 }
 
-void arm_do_und(uint32_t *pRegFram)
+/* Keep the rare UND slow path compact; the exception entry/return remains A32. */
+void __attribute__((target("thumb"))) arm_do_und(uint32_t *pRegFram)
 {
     /* Never call printf(), VM_Unconscious(), or vTaskSuspend() from UND exception mode.
      * Defer fault reporting and task suspension cleanly to vVMMgrSvc via PageFaultQueue. */

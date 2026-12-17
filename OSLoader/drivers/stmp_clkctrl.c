@@ -22,7 +22,7 @@
 #define CLKCTRL_CPU_FRAC_MIN          (18U)
 #define CLKCTRL_CPU_FRAC_MAX          (35U)
 
-int g_slowdown_enable = 0;
+static volatile int g_slowdown_enable = 0;
 static uint8_t min_cpu_frac_sd = CPU_DIVIDE_IDLE_INTIAL;
 static uint32_t g_slowdown_depth = 0;
 static volatile uint32_t g_boot_div_floor = 2U;
@@ -101,46 +101,39 @@ static uint32_t clkctrl_min_div_locked(void)
     return floor;
 }
 
-static void setCPUDivider_hw(uint32_t div, uint32_t timeout_iters, bool abort_if_busy)
+static bool cpu_ref_ready(uint32_t mask, uint32_t timeout)
 {
-    uint32_t timeout = timeout_iters;
-    while (BF_RD(CLKCTRL_CPU, BUSY_REF_CPU) && (--timeout > 0U)) {
-        ;
+    while (HW_CLKCTRL_CPU_RD() & mask) {
+        if (--timeout == 0U) return false;
     }
-    if (abort_if_busy && (BF_RD(CLKCTRL_CPU, BUSY_REF_CPU) != 0U)) {
-        return;
-    }
-
-    /* Set new 1-bits first so DIV_CPU never drops to 0 or transiently overclocks */
-    BF_SETV(CLKCTRL_CPU, DIV_CPU, div);
-    timeout = timeout_iters;
-    while (BF_RD(CLKCTRL_CPU, BUSY_REF_CPU) && (--timeout > 0U)) {
-        ;
-    }
-
-    uint32_t clr_bits = HW_CLKCTRL_CPU.B.DIV_CPU ^ div;
-    if (clr_bits != 0U) {
-        BF_CLRV(CLKCTRL_CPU, DIV_CPU, clr_bits);
-        timeout = timeout_iters;
-        while (BF_RD(CLKCTRL_CPU, BUSY_REF_CPU) && (--timeout > 0U)) {
-            ;
-        }
-    }
+    return true;
 }
 
-static void setCPUDivider_locked(uint32_t div)
+static bool setCPUDivider_hw(uint32_t div, uint32_t timeout)
 {
-    if (div < CLKCTRL_CPU_DIV_MIN || div > CLKCTRL_CPU_DIV_MAX) {
-        return;
+    const uint32_t busy = BM_CLKCTRL_CPU_BUSY_REF_CPU | BM_CLKCTRL_CPU_BUSY_REF_XTAL;
+    if (!cpu_ref_ready(busy, timeout)) return false;
+    /* A failed SET must never be followed by a CLR. */
+    BF_SETV(CLKCTRL_CPU, DIV_CPU, div);
+    if (!cpu_ref_ready(busy, timeout)) return false;
+    uint32_t applied = HW_CLKCTRL_CPU.B.DIV_CPU;
+    if ((applied & div) != div) return false;
+    uint32_t extra = applied & ~div;
+    if (extra != 0U) {
+        BF_CLRV(CLKCTRL_CPU, DIV_CPU, extra);
+        if (!cpu_ref_ready(busy, timeout)) return false;
     }
+    return HW_CLKCTRL_CPU.B.DIV_CPU == div;
+}
+
+static bool setCPUDivider_locked(uint32_t div)
+{
     uint32_t floor = clkctrl_min_div_locked();
-    if (div < floor) {
-        div = floor;
-    }
-    if (HW_CLKCTRL_CPU.B.DIV_CPU == div) {
-        return;
-    }
-    setCPUDivider_hw(div, CLKCTRL_BUSY_TIMEOUT_ITERS, false);
+    if (div < floor) div = floor;
+    if (HW_CLKCTRL_CPU.B.DIV_CPU == div)
+        return (HW_CLKCTRL_CPU_RD() &
+                (BM_CLKCTRL_CPU_BUSY_REF_CPU | BM_CLKCTRL_CPU_BUSY_REF_XTAL)) == 0U;
+    return setCPUDivider_hw(div, CLKCTRL_BUSY_TIMEOUT_ITERS);
 }
 
 static void setCPUDivider_isr_fast(uint32_t div)
@@ -151,22 +144,19 @@ static void setCPUDivider_isr_fast(uint32_t div)
     if (HW_CLKCTRL_CPU.B.DIV_CPU >= div) {
         return;
     }
-    setCPUDivider_hw(div, CLKCTRL_ISR_BUSY_TIMEOUT_ITERS, true);
+    (void)setCPUDivider_hw(div, CLKCTRL_ISR_BUSY_TIMEOUT_ITERS);
 }
 
-static void clkctrl_reapply_div_locked(void)
+static bool clkctrl_reapply_div_locked(void)
 {
     uint32_t want = g_target_cpu_div;
-    if (g_slowdown_enable != 0) {
-        if (g_slowdown_depth > 0U) {
-            want = min_cpu_frac_sd;
-        } else if (g_slowdown_enable == 2) {
-            want = CPU_DIVIDE_PWRSAVE;
-        } else {
-            want = CPU_DIVIDE_NORMAL;
-        }
-    }
-    setCPUDivider_locked(want);
+    if (g_slowdown_enable != 0 && g_slowdown_depth > 0U && want < min_cpu_frac_sd)
+        want = min_cpu_frac_sd;
+    /* Separate user clock policy from battery protection and VDDD. */
+    uint32_t cap = g_slowdown_enable == 2 ? CPU_DIVIDE_PWRSAVE :
+                   g_slowdown_enable == 1 ? 2U : 1U;
+    if (want < cap) want = cap;
+    return setCPUDivider_locked(want);
 }
 
 void setHCLKDivider(uint32_t div)
@@ -218,37 +208,18 @@ bool clkctrl_is_slowdown_enabled(void)
 void enterSlowDown(void)
 {
     uint32_t irq_state = clkctrl_irq_save();
-    if (g_slowdown_enable != 0) {
-        if (g_slowdown_depth < UINT32_MAX) {
-            g_slowdown_depth++;
-        }
-        if (g_slowdown_depth == 1U) {
-            setCPUDivider_locked(min_cpu_frac_sd);
-        }
-    }
+    if (g_slowdown_enable != 0 && g_slowdown_depth != UINT32_MAX)
+        g_slowdown_depth++;
+    clkctrl_reapply_div_locked();
     clkctrl_irq_restore(irq_state);
 }
 
 void exitSlowDown(void)
 {
     uint32_t irq_state = clkctrl_irq_save();
-    if (g_slowdown_enable == 0) {
-        g_slowdown_depth = 0U;
-        clkctrl_irq_restore(irq_state);
-        return;
-    }
-
-    if (g_slowdown_depth > 0U) {
+    if (g_slowdown_depth > 0U)
         g_slowdown_depth--;
-    }
-
-    if (g_slowdown_depth == 0U) {
-        if (g_slowdown_enable == 2) {
-            setCPUDivider_locked(CPU_DIVIDE_PWRSAVE);
-        } else {
-            setCPUDivider_locked(CPU_DIVIDE_NORMAL);
-        }
-    }
+    clkctrl_reapply_div_locked();
     clkctrl_irq_restore(irq_state);
 }
 
@@ -256,18 +227,8 @@ void slowDownEnable(int mode)
 {
     uint32_t irq_state = clkctrl_irq_save();
     g_slowdown_enable = mode;
-    if (g_slowdown_enable == 0) {
-        g_slowdown_depth = 0U;
-        setCPUDivider_locked(CPU_DIVIDE_NORMAL);
-    } else if (g_slowdown_enable == 2) {
-        if (g_slowdown_depth == 0U) {
-            setCPUDivider_locked(CPU_DIVIDE_PWRSAVE);
-        }
-    } else {
-        if (g_slowdown_depth == 0U) {
-            setCPUDivider_locked(CPU_DIVIDE_NORMAL);
-        }
-    }
+    if (mode == 0) g_slowdown_depth = 0U;
+    clkctrl_reapply_div_locked();
     clkctrl_irq_restore(irq_state);
 }
 
@@ -278,11 +239,11 @@ void setCPUDivider(uint32_t div)
     }
     uint32_t irq_state = clkctrl_irq_save();
     g_target_cpu_div = div;
-    setCPUDivider_locked(div);
+    clkctrl_reapply_div_locked();
     clkctrl_irq_restore(irq_state);
 }
 
-static void clkctrl_update_floor(volatile uint32_t *slot, uint32_t min_div)
+static bool clkctrl_update_floor(volatile uint32_t *slot, uint32_t min_div)
 {
     if (min_div < CLKCTRL_CPU_DIV_MIN) {
         min_div = CLKCTRL_CPU_DIV_MIN;
@@ -291,8 +252,9 @@ static void clkctrl_update_floor(volatile uint32_t *slot, uint32_t min_div)
     }
     uint32_t irq_state = clkctrl_irq_save();
     *slot = min_div;
-    clkctrl_reapply_div_locked();
+    bool ok = clkctrl_reapply_div_locked();
     clkctrl_irq_restore(irq_state);
+    return ok;
 }
 
 void clkctrl_set_boot_floor(uint32_t min_div)
@@ -300,9 +262,9 @@ void clkctrl_set_boot_floor(uint32_t min_div)
     clkctrl_update_floor(&g_boot_div_floor, min_div);
 }
 
-void clkctrl_set_power_floor(uint32_t min_div)
+bool clkctrl_set_power_floor(uint32_t min_div)
 {
-    clkctrl_update_floor(&g_power_div_floor, min_div);
+    return clkctrl_update_floor(&g_power_div_floor, min_div);
 }
 
 void clkctrl_set_brownout_floor_isr(uint32_t min_div)
@@ -341,49 +303,35 @@ uint32_t clkctrl_get_effective_floor(void)
     return clkctrl_min_div_locked();
 }
 
-void setCPUFracDivider(uint32_t div)
+bool setCPUFracDivider(uint32_t div)
 {
-    if (div < CLKCTRL_CPU_FRAC_MIN || div > CLKCTRL_CPU_FRAC_MAX) {
-        return;
+    if (div < CLKCTRL_CPU_FRAC_MIN || div > CLKCTRL_CPU_FRAC_MAX) return false;
+    uint32_t irq = clkctrl_irq_save();
+    bool ok = false;
+    if (!cpu_ref_ready(BM_CLKCTRL_CPU_BUSY_REF_XTAL | BM_CLKCTRL_CPU_BUSY_REF_CPU,
+                       CLKCTRL_BUSY_TIMEOUT_ITERS)) goto out;
+    bool bypass = BF_RD(CLKCTRL_CLKSEQ, BYPASS_CPU) != 0U;
+    if (!bypass && HW_CLKCTRL_FRAC.B.CPUFRAC == div && HW_CLKCTRL_FRAC.B.CLKGATECPU == 0U) {
+        ok = true;
+        goto out;
     }
-
-    uint32_t irq_state = clkctrl_irq_save();
-
-    if ((HW_CLKCTRL_FRAC.B.CPUFRAC == div) && (HW_CLKCTRL_FRAC.B.CLKGATECPU == 0U)) {
-        clkctrl_irq_restore(irq_state);
-        return;
-    }
-
-    bool bypass = (BF_RD(CLKCTRL_CLKSEQ, BYPASS_CPU) != 0U);
-    uint32_t prev_stable = HW_CLKCTRL_FRAC.B.CPU_STABLE;
 
     BF_SET(CLKCTRL_CLKSEQ, BYPASS_CPU);
-    uint32_t timeout = CLKCTRL_BUSY_TIMEOUT_ITERS;
-    while (BF_RD(CLKCTRL_CPU, BUSY_REF_XTAL) && (--timeout > 0U)) {
-        ;
-    }
+    if (!cpu_ref_ready(BM_CLKCTRL_CPU_BUSY_REF_XTAL, CLKCTRL_BUSY_TIMEOUT_ITERS)) goto out;
+    uint32_t frac = HW_CLKCTRL_FRAC_RD();
+    HW_CLKCTRL_FRAC_WR((frac & ~(BM_CLKCTRL_FRAC_CPUFRAC | BM_CLKCTRL_FRAC_CLKGATECPU)) |
+                      BF_CLKCTRL_FRAC_CPUFRAC(div));
+    uint32_t polls = CLKCTRL_BUSY_TIMEOUT_ITERS;
+    while (((HW_CLKCTRL_FRAC_RD() ^ frac) & BM_CLKCTRL_FRAC_CPU_STABLE) == 0U)
+        if (--polls == 0U) goto out;  /* Stay on XTAL, never select an unverified PLL clock. */
+    if (HW_CLKCTRL_FRAC.B.CPUFRAC != div) goto out;
 
-    /* Update CPUFRAC in a single 32-bit write so it never passes through an invalid divider */
-    uint32_t frac_reg = HW_CLKCTRL_FRAC_RD();
-    frac_reg &= ~(BM_CLKCTRL_FRAC_CPUFRAC | BM_CLKCTRL_FRAC_CLKGATECPU);
-    frac_reg |= BF_CLKCTRL_FRAC_CPUFRAC(div);
-    HW_CLKCTRL_FRAC_WR(frac_reg);
-
-    /* CPU_STABLE toggles once the fractional phase divider output stabilizes */
-    timeout = CLKCTRL_BUSY_TIMEOUT_ITERS;
-    while ((HW_CLKCTRL_FRAC.B.CPU_STABLE == prev_stable) && (--timeout > 0U)) {
-        ;
-    }
-
-    if (!bypass) {
-        BF_CLR(CLKCTRL_CLKSEQ, BYPASS_CPU);
-        timeout = CLKCTRL_BUSY_TIMEOUT_ITERS;
-        while (BF_RD(CLKCTRL_CPU, BUSY_REF_CPU) && (--timeout > 0U)) {
-            ;
-        }
-    }
-
-    clkctrl_irq_restore(irq_state);
+    BF_CLR(CLKCTRL_CLKSEQ, BYPASS_CPU);
+    ok = cpu_ref_ready(BM_CLKCTRL_CPU_BUSY_REF_CPU, CLKCTRL_BUSY_TIMEOUT_ITERS);
+    if (!ok) BF_SET(CLKCTRL_CLKSEQ, BYPASS_CPU);
+out:
+    clkctrl_irq_restore(irq);
+    return ok;
 }
 
 static void setCPU_HFreqDomain(bool enable)

@@ -3,91 +3,202 @@
 
 #include "board_up.h"
 #include "regsrtc.h"
+#include "regspower.h"
 #include "rtc_up.h"
+#include "llapi_code.h"
 
-/* Poll the digital and analog sides in one snapshot. A timed-out update
- * must not be followed by another write to the shadow registers. */
-#define RTC_SYNC_TIMEOUT_US  (50000U)
-#define RTC_XTAL32_SETTLE_US (250000U)
-#define RTC_BUSY_MASK (BM_RTC_STAT_NEW_REGS | BM_RTC_STAT_STALE_REGS)
+/* STMP3770 1.04 §§19.1-19.5, Fig 92 and Table 848. The initial copy
+ * takes ~3 ms. All timeouts use DIGCTL and unsigned elapsed time. */
+#define RTC_WRITE_US 300000U
+#define RTC_COPY_US   10000U
+#define RTC_START_US 700000U
+#define SRC    BM_RTC_PERSISTENT0_CLOCKSOURCE
+#define X24    BM_RTC_PERSISTENT0_XTAL24MHZ_PWRUP
+#define X32    BM_RTC_PERSISTENT0_XTAL32KHZ_PWRUP
+#define RATE   BM_RTC_PERSISTENT0_XTAL32_FREQ
+#define WAKE   (BM_RTC_PERSISTENT0_DISABLE_PSWITCH | BM_RTC_PERSISTENT0_AUTO_RESTART)
+#define OFF    (BM_RTC_CTRL_SFTRST | BM_RTC_CTRL_CLKGATE)
+#define BUSY   (BM_RTC_STAT_NEW_REGS | BM_RTC_STAT_STALE_REGS)
+#define RAM    __attribute__((section(".rtc_boot_bss")))
 
-static bool rtc_wait(uint32_t mask)
+uint32_t rtc_boot_diag RAM;
+static volatile uint32_t probe_sec RAM;
+static volatile uint32_t probe_us RAM;
+enum { FAILED, SETTLING, TESTING, RUNNING };
+static volatile uint8_t state RAM;
+
+static bool ready(uint32_t timeout)
 {
-    if (HW_RTC_CTRL_RD() & (BM_RTC_CTRL_SFTRST | BM_RTC_CTRL_CLKGATE)) return false;
+    if (HW_RTC_CTRL_RD() & OFF) return false;
     uint32_t start = portBoardGetTime_us();
-    while ((HW_RTC_STAT_RD() & mask) != 0U) {
-        if ((uint32_t)(portBoardGetTime_us() - start) >= RTC_SYNC_TIMEOUT_US) {
-            return false;
-        }
+    while (HW_RTC_STAT_RD() & BUSY) {
+        if (portBoardGetTime_us() - start >= timeout) return false;
     }
     return true;
 }
 
+void rtc_boot_sample(void)
+{
+    uint32_t power = HW_POWER_STS_RD();
+    rtc_boot_diag = (((power >> BP_POWER_STS_VDDD_BO) & 7U) |
+                     ((power & BM_POWER_STS_BATT_BO) ? 8U : 0U)) << LL_RTC_PRE_BO_SHIFT;
+    /* Before power/PLL changes, never force a copy or touch a persistent bit. */
+    if (HW_RTC_CTRL_RD() & OFF) portBoardRTCInit();
+    if (HW_RTC_CTRL_RD() & OFF) return;
+    uint32_t start = portBoardGetTime_us();
+    unsigned polls = 32768U; /* DIGCTL may not be running this early */
+    while (HW_RTC_STAT_RD() & BUSY) {
+        if (--polls == 0U || portBoardGetTime_us() - start >= RTC_COPY_US) return;
+    }
+    rtc_boot_diag |= LL_RTC_PRE_VALID | (HW_RTC_PERSISTENT0_RD() & LL_RTC_P0);
+    if (HW_RTC_SECONDS_RD() == 0U) rtc_boot_diag |= LL_RTC_PRE_ZERO;
+}
+
+/* Ask the master, not the shadow we just wrote. FORCE_UPDATE reloads
+ * all eight shadows, so never issue it with a pending write. */
+static bool refresh(void)
+{
+    if (!ready(RTC_COPY_US) && (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS) &&
+        !ready(RTC_WRITE_US)) return false;
+    if ((HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) ||
+        (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS)) return false;
+    HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
+    return ready(RTC_COPY_US);
+}
+
+uint32_t rtc_get_persistent0(void)
+{
+    return ready(RTC_COPY_US) ? HW_RTC_PERSISTENT0_RD() : UINT32_MAX;
+}
+
+/* Start the optional quartz without switching the seconds mux yet.
+ * The 24 MHz oscillator is ALWAYS on while awake; bit 4 affects off
+ * state only. Bit 16 is NOT a retention lock: it raises PSWITCH's
+ * wake threshold. Use the normal battery wake threshold (both bits 0). */
 void portRTC_init(void)
 {
-    if (!rtc_wait(RTC_BUSY_MASK)) {
-        /* Retry a stuck read only. Do not force an update over a pending
-         * write or if the board failed to release reset / clock gate. */
-        if ((HW_RTC_CTRL_RD() & (BM_RTC_CTRL_SFTRST | BM_RTC_CTRL_CLKGATE)) ||
-            (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS)) return;
-        if (HW_RTC_STAT_RD() & BM_RTC_STAT_STALE_REGS)
-            HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
-        if (!rtc_wait(RTC_BUSY_MASK)) return;
-    }
+    state = FAILED;
+    if (!refresh()) return;
+    uint32_t p = HW_RTC_PERSISTENT0_RD();
+    if ((rtc_boot_diag & LL_RTC_PRE_VALID) &&
+        (((rtc_boot_diag ^ p) & (SRC | X24 | X32 | RATE)) ||
+         ((HW_RTC_SECONDS_RD() == 0U) != ((rtc_boot_diag & LL_RTC_PRE_ZERO) != 0U))))
+        rtc_boot_diag |= LL_RTC_PRE_CHANGED;
 
-    const uint32_t p0 = HW_RTC_PERSISTENT0_RD();
-    uint32_t clear = p0 & BM_RTC_PERSISTENT0_AUTO_RESTART;
-    if (HW_RTC_STAT_RD() & BM_RTC_STAT_XTAL32768_PRESENT) {
-        /* Leave the old source powered until the replacement is selected.
-         * Boards not reporting a 32 kHz crystal keep all oscillator bits. */
-        if (p0 & BM_RTC_PERSISTENT0_XTAL32_FREQ) {
-            HW_RTC_PERSISTENT0_CLR(BM_RTC_PERSISTENT0_XTAL32_FREQ);
-            if (!rtc_wait(RTC_BUSY_MASK)) return;
-        }
-        if (!(p0 & BM_RTC_PERSISTENT0_XTAL32KHZ_PWRUP)) {
-            HW_RTC_PERSISTENT0_SET(BM_RTC_PERSISTENT0_XTAL32KHZ_PWRUP);
-            if (!rtc_wait(RTC_BUSY_MASK)) return;
-            /* Cold 32.768 kHz quartz startup settling (skipped on warm reboot/wake
-             * where XTAL32KHZ_PWRUP is already 1). */
-            uint32_t t0 = portBoardGetTime_us();
-            while ((uint32_t)(portBoardGetTime_us() - t0) < RTC_XTAL32_SETTLE_US) {
-                ;
-            }
-        }
-        if (!(p0 & BM_RTC_PERSISTENT0_CLOCKSOURCE)) {
-            HW_RTC_PERSISTENT0_SET(BM_RTC_PERSISTENT0_CLOCKSOURCE);
-            if (!rtc_wait(RTC_BUSY_MASK)) return;
-        }
-        clear |= p0 & BM_RTC_PERSISTENT0_XTAL24MHZ_PWRUP;
+    uint32_t clear = WAKE | X24 | RATE | BM_RTC_PERSISTENT0_LOWERBIAS;
+    if ((p & (SRC | X32)) != (SRC | X32)) {
+        rtc_boot_diag |= LL_RTC_PRE_COLD;
+        clear |= SRC;
     }
-    if (clear) {
+    if (p & clear) {
         HW_RTC_PERSISTENT0_CLR(clear);
-        if (!rtc_wait(RTC_BUSY_MASK)) return;
+        if (!ready(RTC_WRITE_US) || (HW_RTC_PERSISTENT0_RD() & clear)) return;
     }
-    if (!(p0 & BM_RTC_PERSISTENT0_DISABLE_PSWITCH)) {
-        HW_RTC_PERSISTENT0_SET(BM_RTC_PERSISTENT0_DISABLE_PSWITCH);
-        (void)rtc_wait(RTC_BUSY_MASK);
+    if (!(p & X32)) {
+        HW_RTC_PERSISTENT0_SET(X32);
+        if (!ready(RTC_WRITE_US) || !(HW_RTC_PERSISTENT0_RD() & X32)) return;
+    }
+    state = SETTLING;
+}
+
+/* Run after LCD reset, OTP and pump waits, BEFORE publishing DISP_READY.
+ * No new task/timer, no spinning through a fixed crystal startup delay. */
+void rtc_after_panel(void)
+{
+    if (state != SETTLING) return;
+    state = FAILED;
+    if (!ready(RTC_WRITE_US)) return;
+    if (!(HW_RTC_PERSISTENT0_RD() & X32)) {
+        rtc_boot_diag |= LL_RTC_PRE_CHANGED;
+        return;
+    }
+    if (rtc_boot_diag & LL_RTC_PRE_COLD) {
+        HW_RTC_PERSISTENT0_SET(SRC);
+        if (!ready(RTC_START_US) || !refresh()) return;
+    }
+    if ((HW_RTC_PERSISTENT0_RD() & (SRC | X32 | RATE | X24 | WAKE)) != (SRC | X32))
+        return;
+    probe_sec = HW_RTC_SECONDS_RD();
+    probe_us = portBoardGetTime_us();
+    state = TESTING;
+}
+
+/* Called from the existing main task. MILLISECONDS is 24 MHz / 24000,
+ * even with a missing 32 kHz crystal. Only SECONDS can prove progress.
+ * Don't let a user's Set Clock operation masquerade as a running clock. */
+void rtc_check_seconds(void)
+{
+    if (state != TESTING || !ready(RTC_COPY_US)) return;
+    uint32_t elapsed = portBoardGetTime_us() - probe_us;
+    if (elapsed < 2200000U) return;
+    uint32_t delta = HW_RTC_SECONDS_RD() - probe_sec;
+    /* Allow one more scheduled sample for a late-starting crystal. */
+    if (delta == 1U && elapsed < 4000000U) return;
+    state = FAILED;
+    if ((HW_RTC_PERSISTENT0_RD() & (SRC | X32 | RATE | X24 | WAKE)) != (SRC | X32)) {
+        rtc_boot_diag |= LL_RTC_PRE_CHANGED;
+    } else if (delta >= 2U && delta <= elapsed / 1000000U + 1U) {
+        state = RUNNING;
+    } else if (!delta) {
+        /* Stopped crystal: use 24 MHz only while awake, show ERR, retry
+         * 32 kHz next boot. Never silently buy retention with 24 MHz
+         * standby current. No wait in a brownout/IRQ handler. */
+        HW_RTC_PERSISTENT0_CLR(SRC);
+        (void)ready(RTC_WRITE_US);
     }
 }
 
-void rtc_sync_before_poweroff(void)
+bool rtc_cut_ready(void)
 {
-    if (!rtc_wait(RTC_BUSY_MASK)) return;
-    if (HW_RTC_PERSISTENT0_RD() & BM_RTC_PERSISTENT0_AUTO_RESTART) {
-        HW_RTC_PERSISTENT0_CLR(BM_RTC_PERSISTENT0_AUTO_RESTART);
-        (void)rtc_wait(RTC_BUSY_MASK);
+    return !(HW_RTC_CTRL_RD() & OFF) && !(HW_RTC_STAT_RD() & BUSY);
+}
+
+bool rtc_sync_before_poweroff(void)
+{
+    /* Normally no persistent writes at shutdown. Re-read the master to
+     * verify actual retained settings; don't rely on local P0 echoes. */
+    if (!ready(RTC_WRITE_US)) return false;
+    uint32_t sec = HW_RTC_SECONDS_RD();
+    if (!refresh() || (sec && HW_RTC_SECONDS_RD() - sec > 1U)) return false;
+    if (state >= TESTING &&
+        (HW_RTC_PERSISTENT0_RD() & (SRC | X32 | RATE)) != (SRC | X32)) return false;
+    if (HW_RTC_PERSISTENT0_RD() & (WAKE | X24)) {
+        HW_RTC_PERSISTENT0_CLR(WAKE | X24);
+        if (!refresh()) return false;
     }
+    return !(HW_RTC_PERSISTENT0_RD() & (WAKE | X24));
 }
 
 uint32_t rtc_get_seconds(void)
 {
-    (void)rtc_wait(BM_RTC_STAT_STALE_REGS);
-    return HW_RTC_SECONDS_RD();
+    return ready(RTC_COPY_US) ? HW_RTC_SECONDS_RD() : UINT32_MAX;
 }
 
 void rtc_set_seconds(uint32_t s)
 {
-    if (!rtc_wait(RTC_BUSY_MASK)) return;
+    if (!ready(RTC_WRITE_US) || (HW_RTC_CTRL_RD() & BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) return;
+    /* Publish the probe base before the write; a higher-priority main
+     * task may sample it while the analog transaction completes. */
+    probe_us = portBoardGetTime_us();
+    probe_sec = s;
     HW_RTC_SECONDS_WR(s);
-    (void)rtc_wait(RTC_BUSY_MASK);
+    (void)refresh();
+}
+
+uint32_t rtc_get_milliseconds(void)
+{
+    /* Not a persistent shadow. NEW/STALE cannot make this clock change
+     * epochs in the middle of a display/NAND timeout. */
+    if (!(HW_RTC_CTRL_RD() & OFF)) return HW_RTC_MILLISECONDS_RD();
+    return portBoardGetTime_us() / 1000U;
+}
+
+/* Read-only fast SWI. No waits, writes or clock changes here. */
+uint32_t rtc_diag(void)
+{
+    uint32_t stat = HW_RTC_STAT_RD();
+    uint32_t result = stat & (BM_RTC_STAT_XTAL32768_PRESENT | BM_RTC_STAT_XTAL32000_PRESENT);
+    if ((HW_RTC_CTRL_RD() & OFF) || (stat & BUSY) ||
+        state == SETTLING || state == TESTING) return result | LL_RTC_BUSY;
+    return result | (HW_RTC_PERSISTENT0_RD() & LL_RTC_P0) | (state == RUNNING ? 0U : LL_RTC_ERROR);
 }

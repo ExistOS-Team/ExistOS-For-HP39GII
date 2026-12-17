@@ -19,6 +19,8 @@ extern "C" {
  * cleans up all Giac heap allocations before returning.
  */
 int RunNativeCalc(UI_Display *disp);
+/* Same worker/session, start in the selected slot catalog. */
+int RunCalcSlots(UI_Display *disp, bool matrix);
 /* Same worker/session, open the modal study desk first. */
 int RunStudyDesk(UI_Display *disp);
 /* Open one read-only study panel, checked by the same input dispatcher. */

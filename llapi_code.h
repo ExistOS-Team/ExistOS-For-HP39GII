@@ -53,7 +53,18 @@
 #define LL_SWI_PWR_SPEED               (LL_SWI_BASE + 45)
 #define LL_FAST_SWI_RTC_GET_SEC        (LL_FAST_SWI_BASE + 46)
 #define LL_FAST_SWI_RTC_SET_SEC        (LL_FAST_SWI_BASE + 47)
-
+/* Read-only: P0[17:0], STAT[28:27], flags. v3.5 returns UINT32_MAX. */
+#define LL_FAST_SWI_RTC_DIAG           (LL_FAST_SWI_BASE + 48)
+#define LL_RTC_P0                      0x0003ffffU
+#define LL_RTC_ERROR                   0x20000000U
+#define LL_RTC_BUSY                    0x40000000U
+/* Read-only early snapshot, no retained marker; not the old P2 diagnostic. */
+#define LL_FAST_SWI_RTC_PRE            (LL_FAST_SWI_BASE + 50)
+#define LL_RTC_PRE_VALID               (1U << 18)
+#define LL_RTC_PRE_ZERO                (1U << 19)
+#define LL_RTC_PRE_CHANGED             (1U << 20)
+#define LL_RTC_PRE_COLD                (1U << 21)
+#define LL_RTC_PRE_BO_SHIFT            22U
 #define LL_SWI_SET_SERIALPORT          (LL_SWI_BASE + 50)
 #define LL_SWI_SERIAL_GETCH            (LL_SWI_BASE + 51)
 #define LL_SWI_SERIAL_RX_COUNT         (LL_SWI_BASE + 52)

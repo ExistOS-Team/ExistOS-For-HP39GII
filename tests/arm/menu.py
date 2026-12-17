@@ -45,9 +45,9 @@ def navigation(path):
     # Page and row in the real command list, insert into the Calc editor,
     # evaluate, then check the worker's recovered text. No CAS shortcuts.
     for chord, expected in [
-        ('F4 DOWN', b'E\tsum(x^2,x,1,10)\t385\n'),
-        ('F4 SH F4', b'E\tdiff(x^2,x)\t2*x\n'),
-        ('SH DOWN SH UP', b'E\tdiff(x^2,x)\t2*x\n')]:
+        ('RIGHT DOWN DOWN DOWN DOWN', b'E\tsum(x^2,x,1,10)\t385\n'),
+        ('RIGHT F4 SH F4', b'E\tdiff(x^2,x)\t2*x\n'),
+        ('RIGHT SH DOWN SH UP', b'E\tdiff(x^2,x)\t2*x\n')]:
         t,h=replay(path,'MATH '+chord+' F5 X X2 ENTER . .',True)
         assert h==snapshot(1,expected), (chord,h)
         frames.extend(x.frame for x in t)

@@ -1,97 +1,597 @@
-"""Exercise the linked OSLoader RTC entry points with modeled shadow registers.
+"""Linked ARM926 RTC, fast SWI and optional desktop replay, no device I/O.
 
-Run: python3 -B tests/arm/rtc.py build/OSLoader/rom.elf
-This checks register ordering and timeout paths, NOT battery retention, analog
-settling, real-time duration, or oscillator operation on the physical board.
+PYTHONPATH=build/arm-sim python3 -B tests/arm/rtc.py build/OSLoader/rom.elf \
+    --system build/System/sys.elf
+
+STMP3770 1.04 §19.1: separate 24 MHz ms and selectable 1 Hz counter.
+DIGCTL advances by a synthetic 250 us per read; this cannot prove retention,
+real oscillator startup, interrupt timing, or power consumption.
 """
-import struct
-import sys
+import argparse
+from pathlib import Path
 
 from elftools.elf.elffile import ELFFile
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
-from unicorn.arm_const import UC_CPU_ARM_926, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_PC
+from unicorn import (Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE,
+                     UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE)
+from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_LR, UC_ARM_REG_R0,
+                               UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_CPSR)
 
-BASE, RETURN = 0x8005c000, 0x78000
-CTRL, STATUS, SEC, P0 = 0, 0x10, 0x30, 0x60
-NEW, STALE, HAS_XTAL = 0x100, 0x10000, 0x08000000
-SRC, X24, X32, RATE, LOCK, RESTART = 1, 16, 32, 64, 65536, 131072
+BASE, US = 0x8005c000, 0x8001c0c0
+POWER_STS = 0x800440b0
+PRE_VALID, PRE_ZERO, PRE_LOST, PRE_COLD = (1 << i for i in range(18,22))
+CTRL, STATUS, MS, SEC, P0 = (BASE+i for i in (0, 0x10, 0x20, 0x30, 0x60))
+CHARGE, PWD, RESET = 0x80044034, 0x800440e0, 0x800400f0
+NEW, STALE, XTAL, ALT = 0x8000, 0x800000, 1 << 27, 1 << 28
+SRC, X24, X32, RATE, BIAS, LOCK, AUTO = 1, 16, 32, 64, 0xc000, 65536, 131072
+FORCE, ERR, BUSY = 32, 1 << 29, 1 << 30
+GOOD, BAD = SRC | X32, LOCK | AUTO | RATE | BIAS
+U32, RETURN, FRAME = 0xffffffff, 0x78000, 0x79000
+INITIAL = 1234567890
 
 
-def check(path):
-    u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
-    u.ctl_set_cpu_model(UC_CPU_ARM_926)
-    u.mem_map(0, 0x80000)
-    u.mem_map(BASE, 0x1000)
-    with open(path, 'rb') as src:
-        elf = ELFFile(src)
-        for seg in elf.iter_segments():
-            if seg['p_type'] == 'PT_LOAD' and seg['p_filesz']:
-                u.mem_write(seg['p_vaddr'], seg.data())
-        sym = {s.name: s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
+def word(n):
+    return (n & U32).to_bytes(4, 'little')
 
-    def read(off):
-        return struct.unpack('<I', u.mem_read(BASE+off, 4))[0]
 
-    def put(off, v):
-        u.mem_write(BASE+off, struct.pack('<I', v & 0xffffffff))
+class Board:
+    def __init__(self, loader):
+        u = self.u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        u.ctl_set_cpu_model(UC_CPU_ARM_926)
+        u.mem_map(0, 0x80000)
+        u.mem_map(0x80000000, 0x60000)
+        with loader.open('rb') as src:
+            elf = ELFFile(src)
+            for seg in elf.iter_segments():
+                if seg['p_type'] == 'PT_LOAD' and seg['p_filesz']:
+                    u.mem_write(seg['p_vaddr'], seg.data())
+            self.sym = {s.name: s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
+        u.hook_add(UC_HOOK_MEM_READ, self.read, begin=US, end=US)
+        u.hook_add(UC_HOOK_MEM_READ, self.read, begin=BASE, end=BASE+255)
+        u.hook_add(UC_HOOK_MEM_WRITE, self.write, begin=0x80040000, end=BASE+255)
 
-    writes = []
-    now = 0
-    stall = None
+    def get(self, addr):
+        return int.from_bytes(self.u.mem_read(addr, 4), 'little')
 
-    def timer(uc, pc, size, arg):
-        nonlocal now
-        now += 10000
-        uc.reg_write(UC_ARM_REG_R0, now & 0xffffffff)
+    def put(self, addr, value):
+        self.u.mem_write(addr, word(value))
 
-    def write(uc, access, addr, size, val, arg):
-        off = addr-BASE
-        assert off in (CTRL+4, P0+4, P0+8, SEC) and size == 4, (off, size)
-        writes.append((off, val))
-        if off != SEC:
-            reg = off & ~15
-            put(reg, read(reg) | val if off-reg == 4 else read(reg) & ~val)
-        if len(writes) == stall:
-            put(STATUS, read(STATUS) | NEW)
+    def setup(self, p0=0, stat=0, *, ctrl=0, start=0, stall=None, delay=500,
+              copy_delay=3000, ignore=None, sec=INITIAL, master=None):
+        self.now = self.msec = self.fraction = 0
+        self.start, self.stall, self.delay = start, stall, delay
+        self.copy_delay, self.ignore = copy_delay, ignore
+        self.writes, self.samples = [], []
+        self.pending = self.release = self.cut = None
+        self.analog, self.seconds = master or (p0, sec)
+        for reg, val in ((CTRL, ctrl), (STATUS, stat), (SEC, sec), (P0, p0)):
+            self.put(reg, val)
 
-    addr = sym['portBoardGetTime_us']
-    u.mem_write(addr & ~1, bytes.fromhex('7047' if addr & 1 else '1eff2fe1'))
-    u.hook_add(UC_HOOK_CODE, timer, begin=addr & ~1, end=addr & ~1)
-    u.hook_add(UC_HOOK_MEM_WRITE, write, begin=BASE, end=BASE+255)
+    def advance(self, us):
+        old = self.now
+        self.now += us
+        self.msec += us  # digital counter always runs off 24 MHz, NOT the mux
+        self.put(US, 0xffff8000 + self.now)
+        if self.analog & SRC:
+            us = max(0, self.now - max(old, self.start)) if self.analog & X32 else 0
+        ticks, self.fraction = divmod(self.fraction + us, 1000000)
+        self.seconds = (self.seconds + ticks) & U32
+        self.put(SEC, self.get(SEC) + ticks)
+        st = self.get(STATUS)
+        if self.pending and self.now >= self.pending[0]:
+            _, reg, value = self.pending
+            if reg == SEC:
+                self.seconds = value
+            else:
+                self.analog = value
+            self.pending = None
+            st &= ~NEW
+        if self.release and self.now >= self.release:
+            self.put(P0, self.analog)
+            self.put(SEC, self.seconds)
+            st &= ~STALE
+            self.release = None
+        self.put(STATUS, st)
 
-    def execute(name, status, p0, freeze=None, ctrl=0):
-        nonlocal now, stall
-        now = 0xffff8000  # exercise unsigned timeout rollover
-        stall = freeze
-        writes.clear()
-        for off, v in ((CTRL, ctrl), (STATUS, status), (SEC, 1234567890), (P0, p0)):
-            put(off, v)
+    def read(self, u, access, addr, size, val, data):
+        if addr == US:
+            self.advance(250)
+        elif addr == MS:
+            self.put(MS, 0xfffffffe + self.msec // 1000)
+            self.samples.append((self.now, self.get(MS), self.get(P0)))
+        elif addr in (SEC, P0):
+            assert not self.get(STATUS) & (STALE | NEW), ('busy read', hex(addr), self.now)
+
+    def write(self, u, access, addr, size, val, data):
+        assert size == 4
+        if addr == CHARGE:
+            assert val == 1 << 16
+            return
+        if addr in (PWD, RESET):
+            assert val == (0x3e770001 if addr == PWD else 2)
+            assert not self.get(STATUS) & (NEW | STALE)
+            self.cut = addr
+            u.emu_stop()
+            return
+        if addr == CTRL+8:
+            assert val in (1 << 30, 1 << 31)
+            self.put(CTRL, self.get(CTRL) & ~val)
+            return
+        assert not self.get(STATUS) & NEW, ('write over NEW', hex(addr), self.now)
+        self.writes.append((addr, val, self.now))
+        if addr == CTRL+4:
+            assert val == FORCE
+            self.put(STATUS, self.get(STATUS) | STALE)
+            if self.copy_delay:
+                self.release = self.now + self.copy_delay
+            return
+        assert not self.get(STATUS) & STALE
+        assert addr in (P0+4, P0+8, SEC), ('unexpected write', hex(addr))
+        reg, value = SEC, val
+        if addr != SEC:
+            reg = P0
+            value = self.get(P0) | val if addr == P0+4 else self.get(P0) & ~val
+            self.put(P0, value)
+        if (addr,val) == self.ignore:
+            value = self.analog if reg == P0 else self.seconds
+        self.put(STATUS, self.get(STATUS) | NEW)
+        if self.stall != (addr, val):
+            delay = self.delay.get((addr, val), 500) if isinstance(self.delay, dict) else self.delay
+            self.pending = (self.now + delay, reg, value)
+
+    def call(self, name, arg=0, count=500000, cpsr=0xd3):
+        u = self.u
+        u.reg_write(UC_ARM_REG_CPSR, cpsr)  # SVC, IRQ masked: no live FTL task
         u.reg_write(UC_ARM_REG_SP, 0x70000)
         u.reg_write(UC_ARM_REG_LR, RETURN)
-        u.reg_write(UC_ARM_REG_R0, 76543210)
-        u.emu_start(sym[name], RETURN, count=5000)
-        assert u.reg_read(UC_ARM_REG_PC) == RETURN
-        assert u.reg_read(UC_ARM_REG_SP) == 0x70000
-        assert read(SEC) == (76543210 if name == 'rtc_set_seconds' and writes else 1234567890)
-        return read(P0)
+        u.reg_write(UC_ARM_REG_R0, arg)
+        u.emu_start(self.sym[name], RETURN, count=count)
+        if self.cut is None:
+            assert u.reg_read(UC_ARM_REG_PC) == RETURN, (name, self.now)
+            assert u.reg_read(UC_ARM_REG_SP) == 0x70000
+        return u.reg_read(UC_ARM_REG_R0)
 
-    config = X24 | RATE | RESTART
-    init, sync, clock = 'portRTC_init', 'rtc_sync_before_poweroff', 'rtc_set_seconds'
-    assert execute(init, 0, config) == X24 | RATE | LOCK
-    assert execute(init, HAS_XTAL, config) == SRC | X32 | LOCK
-    assert writes.index((P0+4, SRC)) < writes.index((P0+8, X24 | RESTART))
-    assert execute(init, HAS_XTAL, X32 | SRC | LOCK) == X32 | SRC | LOCK and not writes
-    assert execute(init, HAS_XTAL, X24, 1) == X24 | X32 and len(writes) == 1
-    assert execute(sync, 0, config) == X24 | RATE and writes == [(P0+8, RESTART)]
-    for name in (init, sync, clock):
-        for status, ctrl in ((NEW, 0), (STALE, 0), (NEW | STALE, 0), (0, 1 << 30), (0, 1 << 31)):
-            assert execute(name, status, config, ctrl=ctrl) == config
-            assert not writes or (name == init and status == STALE and writes == [(4, 32)])
-    execute(clock, 0, config)
-    assert writes == [(SEC, 76543210)]
-    print('PASS RTC boot, crystal fallback, retained seconds, timeouts, power-off and explicit set')
+    def swi(self, number):
+        self.put(FRAME+4, 0x10)
+        self.put(FRAME+8, 0x1234)
+        self.put(FRAME+68, FRAME+88)
+        self.put(FRAME+80, 0xef000000 | number)
+        before = self.now, len(self.writes)
+        self.call('arm_do_swi', FRAME)
+        assert before == (self.now, len(self.writes)), 'fast SWI waited or wrote'
+        return self.get(FRAME+8)
+
+    def boot(self, *args, panel=260000, **kwargs):
+        self.setup(*args, **kwargs)
+        self.call('rtc_boot_sample')
+        self.call('portRTC_init')
+        self.serial = self.now
+        self.advance(panel)
+        self.call('rtc_after_panel')
+        self.serial = self.now - panel
+
+    def ops(self):
+        return [(a, v) for a, v, _ in self.writes]
+
+
+def negatives(loader):
+    """Run the PREVIOUS linked firmware, not a translation of its decisions."""
+    b = Board(loader)
+    for initial in (0x10121, 0x100):
+        b.setup(initial, sec=0, start=10**12)
+        b.call('rtc_boot_sample')
+        b.call('portRTC_init')
+        elapsed = b.now
+        b.advance(3000000)
+        assert b.swi(0xef30) == 0x10121 and b.swi(0xef2e) == 0
+        print('OLD false positive: P0=%05x init %d us + 3s elapsed; SEC=0, diag=32K'
+              % (initial,elapsed))
+    b.setup(0x100, sec=0, master=(0x10121, INITIAL))
+    b.call('rtc_boot_sample')
+    b.call('portRTC_init')
+    assert b.seconds == INITIAL and b.swi(0xef2e) == 0
+    print('OLD injected shadow mismatch: analog retained, shadow remained zero at handoff')
+    b.setup(0x121)
+    b.call('rtc_sync_before_poweroff')
+    assert b.analog == 0x10121
+    print('OLD forced DISABLE_PSWITCH=1 at poweroff')
+
+
+def check(loader):
+    b = Board(loader)
+    other = 0x12402386  # preserve unrelated P0 fields
+    switch = P0+4, SRC
+    for stat in (0, XTAL, ALT, XTAL | ALT):
+        for initial in (BAD, GOOD | LOCK, GOOD | X24, GOOD, X24, SRC, X32, 0):
+            b.boot(initial | other, stat)
+            assert b.get(P0) == b.analog == GOOD | other
+            assert b.serial < 14000 and not any(a == SEC for a,v in b.ops())
+            assert b.ops()[0] == (CTRL+4, FORCE)
+            assert all(not v & X24 for a,v in b.ops() if a == P0+4)
+            if initial & GOOD != GOOD:
+                assert b.writes[b.ops().index(switch)][2] >= 260000
+            assert b.swi(0xef30) == stat | BUSY
+            b.advance(3000000)
+            b.call('rtc_check_seconds')
+            assert b.swi(0xef30) == stat | GOOD | (other & 0x3ffff)
+            assert b.swi(0xef2e) == INITIAL + 3
+            assert b.swi(0xef07) == (0xfffffffe + b.msec//1000) & U32
+    print('PASS 32 warm/cold/source/strap combinations; independent clock model, DIGCTL/MS wrap')
+
+    # Stale seconds and writes queue; MS is not part of the copy controller.
+    queued = []
+    pc = b.sym['enqueue_llapi_from_swi']
+    b.u.mem_write(pc & ~1, bytes.fromhex('7047' if pc & 1 else '1eff2fe1'))
+    b.u.hook_add(UC_HOOK_CODE, lambda u, *args: queued.append(u.reg_read(UC_ARM_REG_R0)),
+                 begin=pc & ~1, end=pc & ~1)
+    b.u.ctl_flush_tb()
+    for status in (STALE, NEW, NEW | STALE):
+        queued.clear()
+        b.put(STATUS, status)
+        for num in (0xef2e, 0xef07, 0xef2f):
+            b.swi(num)
+        assert queued == [0xef2e, 0xef2f]
+        assert b.call('rtc_get_seconds') == U32
+    b.put(CTRL, 1 << 30)
+    b.put(b.sym['xTickCount'], 4242)
+    assert b.swi(0xef07) == 4242
+    assert len({b.call('portBoardGetTime_ms') for _ in range(8)}) >= 2
+    for old in (0,GOOD,X24):
+        b.boot(old, start=10**12, sec=0)
+        assert b.swi(0xef30) == BUSY
+        b.advance(2100000)
+        b.call('rtc_check_seconds')
+        assert b.swi(0xef30) == BUSY and b.get(SEC) == 0
+        b.advance(900000)
+        b.call('rtc_check_seconds')
+        assert b.swi(0xef30) == ERR | X32 and b.get(SEC) == 0
+        b.advance(1000000)
+        assert b.swi(0xef2e) == 1 and not b.analog & X24
+        assert b.call('rtc_sync_before_poweroff') == 1 and b.analog == X32
+    b.boot(0x100, sec=0, start=756000)
+    b.advance(3000000)
+    b.call('rtc_check_seconds')
+    assert b.swi(0xef30) == 0x121 and b.get(SEC) == 2
+    b.boot(GOOD, sec=U32-1)
+    b.advance(3000000)
+    b.call('rtc_check_seconds')
+    assert b.swi(0xef30) == GOOD and b.get(SEC)==1
+    for jump in (1, 8, -1):
+        b.boot(GOOD, start=10**12)
+        b.advance(3000000)
+        b.put(SEC, INITIAL + jump)
+        b.call('rtc_check_seconds')
+        if jump == 1:
+            assert b.swi(0xef30) == BUSY
+            b.advance(1000000)
+            b.call('rtc_check_seconds')
+        assert b.swi(0xef30) == ERR | GOOD
+    b.boot(GOOD, start=10**12)
+    b.advance(2999000)
+    b.call('rtc_set_seconds', INITIAL+3)
+    b.call('rtc_check_seconds')
+    assert b.swi(0xef30) == BUSY
+    b.advance(3000000)
+    b.call('rtc_check_seconds')
+    assert b.swi(0xef30) == ERR | X32
+    print('PASS missing/late quartz, forward/backward/glitch/set, seconds wrap, 24M awake only')
+
+    # A digital echo can disagree with the master. Reload before trusting it.
+    b.boot(0x100, sec=0, master=(0x10121,INITIAL))
+    assert b.get(P0) == 0x121 and b.get(SEC) == INITIAL and b.seconds == INITIAL
+    assert b.swi(0xef32) == 0x100 | PRE_VALID | PRE_ZERO | PRE_LOST
+    assert switch not in b.ops() and all(a != SEC for a,v in b.ops())
+    b.boot(0x100, sec=0)
+    assert b.get(SEC) == b.seconds == 0 and not any(a == SEC for a,v in b.ops())
+    b.boot(0, ignore=switch)
+    assert b.swi(0xef30) == ERR | X32
+    b.boot(0, delay={switch:425000})
+    assert b.get(P0) == GOOD and 425000 < b.serial < 445000
+    b.boot(0, stall=switch)
+    assert b.swi(0xef30) == BUSY and 700000 <= b.serial < 715000
+    assert b.ops()[-1] == switch
+    b.boot(BAD, STALE, copy_delay=None)
+    assert b.swi(0xef30) == BUSY and b.ops() == [(CTRL+4, FORCE)]
+    b.boot(BAD, NEW | STALE)
+    assert b.swi(0xef30) == BUSY and not b.writes and b.serial >= 300000
+    b.setup(0x100,STALE,master=(0x121,INITIAL))
+    b.release=3050
+    b.call('rtc_boot_sample')
+    assert b.swi(0xef32)==PRE_VALID|0x121
+    b.setup(0x121,ctrl=64)
+    b.call('portRTC_init')
+    assert not b.writes and b.swi(0xef30)==ERR|0x121
+
+    for name in ('portRTC_init', 'rtc_sync_before_poweroff', 'rtc_set_seconds'):
+        for ctrl, st in ((1 << 31, 0), (1 << 30, 0), (0, NEW)):
+            b.setup(BAD, st, ctrl=ctrl)
+            b.call(name, 13)
+            assert not b.writes and b.get(SEC) == INITIAL
+    b.setup(GOOD, delay=260000)
+    b.call('rtc_set_seconds', 13)
+    assert b.get(SEC) == b.seconds == 13 and b.ops() == [(SEC, 13), (CTRL+4, FORCE)]
+    b.setup(GOOD, stall=(SEC, 17))
+    b.call('rtc_set_seconds', 17)
+    assert b.now >= 300000 and b.ops() == [(SEC, 17)]
+    b.setup(GOOD, ignore=(SEC,17))
+    b.call('rtc_set_seconds', 17)
+    assert b.get(SEC) == b.seconds == INITIAL
+    for name, cut in (('rtc_sync_before_poweroff',None),('portBoardPowerOff',PWD),
+                      ('portBoardReset',RESET)):
+        b.setup(AUTO | LOCK | SRC | X32, NEW)
+        b.pending = (270000, P0, b.get(P0))
+        b.call(name)
+        assert b.get(P0) == b.analog == GOOD and b.cut == cut
+        assert b.writes[0][2] >= 270000 and b.pending is None
+    for fn in ('portBoardPowerOffUser','portBoardResetUser'):
+        for cfg in (dict(master=(GOOD,0)),dict(copy_delay=None)):
+            b.setup(GOOD,**cfg)
+            assert b.call(fn) == U32-1 and b.cut is None
+    print('PASS forced master recovery vs true zero; copy faults, set readback, pre-cut barrier and SWIs')
+
+
+def stub(b, name, action):
+    a = b.sym[name]
+    b.u.mem_write(a & ~1, bytes.fromhex('7047' if a & 1 else '1eff2fe1'))
+    def f(u, pc, sz, arg):
+        u.reg_write(UC_ARM_REG_R0, action(u.reg_read(UC_ARM_REG_R0)) or 0)
+    b.u.hook_add(UC_HOOK_CODE, f, begin=a & ~1, end=a & ~1)
+
+
+def snapshots(loader):
+    b = Board(loader)
+    for p, sec, bo, cold in ((0x10121,INITIAL,0,False),(0x100,0,0x10e0,True)):
+        b.setup(p, sec=sec, ctrl=0xc0000000)
+        b.put(POWER_STS, bo)
+        b.call('rtc_boot_sample')
+        expected = p | PRE_VALID | (PRE_ZERO if sec == 0 else 0) | ((15<<22) if bo else 0)
+        assert b.swi(0xef32) == expected and not b.writes and not b.get(CTRL)
+        b.call('portRTC_init')
+        b.advance(260000)
+        b.call('rtc_after_panel')
+        assert b.swi(0xef32) == expected | (PRE_COLD if cold else 0)
+        assert b.get(SEC) == sec and b.get(P0) == 0x121
+    b.setup(0x10121)
+    b.put(POWER_STS,0)
+    b.call('rtc_boot_sample')
+    b.analog, b.seconds = 0x100, 0
+    b.put(P0,0x100)
+    b.put(SEC,0)
+    b.call('portRTC_init')
+    assert b.swi(0xef32) == (PRE_VALID|PRE_LOST|PRE_COLD|0x10121)
+    b.setup(0x100, STALE, sec=0)
+    b.put(POWER_STS,0)
+    b.call('rtc_boot_sample')
+    assert b.swi(0xef32) == 0 and not b.writes
+    for fn in ('portBoardPowerOffUser','portBoardResetUser'):
+        b.setup(GOOD, NEW)
+        assert b.call(fn) == U32 - 1 and b.cut is None and not b.writes
+    print('PASS earliest snapshot after digital gate release, late change, stale not zero; manual reset/off cancel on RTC busy')
+
+
+def reboot_chord(loader, key=11):
+    b = Board(loader)
+    b.setup(GOOD)
+    # Distinguish an F6 release, ON held, and both up for two scans.
+    # A separate F3 hold stays in place for maintenance on the next boot.
+    seq = [(True, False, [(80,True)]),
+           (True, True, [(key,True)]),
+           (True, False, [(key,False)]),
+           (True, False, []),
+           (False, False, [(80,False)]),
+           (False, False, [])]
+    pos, events = -1, []
+    def scan(_):
+        nonlocal pos
+        pos += 1
+        assert pos < len(seq) and not events
+        events.extend(ck for ck,_ in seq[pos][2])
+    def down(k):
+        return int(seq[pos][0] if k==80 else seq[pos][1] if k==key else k==1)
+    def stop(_):
+        assert pos == 5 and down(1) == (key==11) and not down(80) and not down(key)
+        b.cut = 'chord'
+        b.u.emu_stop()
+    stub(b,'vTaskDelay',lambda t: None)
+    stub(b,'portKeyScan',scan)
+    stub(b,'portGetChangedKey',lambda _: events.pop(0) if events else 255)
+    stub(b,'portIsKeyDown',down)
+    stub(b,'portOnKeyPressed',lambda _: down(80))
+    stub(b,'portBoardResetUser' if key == 11 else 'portBoardPowerOffUser',stop)
+    b.call('key_task')
+    assert b.cut == 'chord'
+    print('PASS linked power chord',key,'waits for both releases; F6 allows F3 hold')
+
+
+def keys(loader):
+    b = Board(loader)
+    waited, observed = [], []
+    keys = []
+    def on_key(_):
+        assert b.get(P0) == GOOD and not b.get(STATUS) & NEW
+        observed.append(1)
+        return keys.pop(0) if keys else 1
+    stub(b, 'portOnKeyPressed', on_key)
+    stub(b, 'vTaskDelay', lambda t: waited.append(t))
+    for seq, expected, n in (((0,0,0,0), PWD, 2),
+                             ((1,0,1,0,0,0,0), PWD, 5),
+                             ((0,0,0,1), None, 2),
+                             ((), None, 100)):
+        waited.clear()
+        keys[:] = seq
+        b.setup(AUTO | X32 | SRC)
+        ret = b.call('portBoardPowerOffUser')
+        assert b.cut == expected and waited == [5] * n
+        if expected is None:
+            assert ret == U32
+    observed.clear()
+    b.setup(GOOD)
+    b.call('portBoardPowerOff')
+    assert b.cut == PWD and not observed
+    b.setup(GOOD)
+    assert b.call('portBoardResetUser', cpsr=0x13) == U32 and b.cut is None
+    assert not b.u.reg_read(UC_ARM_REG_CPSR) & 0xc0
+    late = Board(loader)
+    late.setup(GOOD)
+    stub(late,'portOnKeyPressed',lambda _:0)
+    stub(late,'vTaskDelay',lambda _:late.put(STATUS, NEW))
+    assert late.call('portBoardPowerOffUser',cpsr=0x13)==U32-1 and late.cut is None
+    assert not late.u.reg_read(UC_ARM_REG_CPSR) & 0xc0
+    print('PASS post-barrier RTC busy cancel, debounce, last-moment re-press, held timeout, emergency bypass')
+
+
+def boot_keys(loader):
+    # Stop at service boundaries, but execute the real boot mode dispatch
+    # and, on normal boot, the real ARM privilege/stack handoff.
+    for key,usb,at_ms in ((None,False,0),(9,False,0),(9,False,65),(9,False,240),(1,False,0),
+                          (None,True,0),(9,True,0),(9,True,65),(1,True,0)):
+        b = Board(loader)
+        b.setup(GOOD)
+        events = []
+        waits = []
+        def stop(tag):
+            events.append(tag)
+            b.cut = tag
+            b.u.emu_stop()
+        for name in ('setvbuf','printf','iprintf','puts','putchar', 'slowDownEnable',
+                     'tud_disconnect','DisplayFillBox','DisplayPutStr',
+                     'setCPUDivider','portDelayus','msc_start_data_io'):
+            if name in b.sym:
+                stub(b,name,lambda r,n=name: events.append(n))
+        def board(_):
+            events.append('boardInit')
+        stub(b,'boardInit',board)
+        stub(b,'portKeyScan',lambda _: events.append('scan'))
+        stub(b,'portIsKeyDown',lambda k: int(k == key and sum(waits) >= at_ms))
+        stub(b,'xEventGroupCreate',lambda _: stop('start-services'))
+        b.call('_startup')
+        assert b.cut == 'start-services' and 'boardInit' in events
+        assert events.count('scan') == (2 if key == 1 else 1)
+        assert b.u.mem_read(b.sym['usb_maintenance'],1)[0] == int(key == 1)
+        b.cut = None
+        b.put(0x800440b0, 0x10 if usb else 0)
+        stub(b,'vTaskDelay',lambda n: waits.append(n))
+        b.u.mem_map(0x100000,0x1000)
+        b.put(0x100000,0xef5ae0ef)
+        b.put(0x100004,0xfecdafde)
+        stub(b,'tud_connect',lambda _: stop('f2-msc'))
+        stub(b,'vTaskSuspend',lambda _: stop('f3-edb'))
+        def system(u, pc, size, arg):
+            assert u.reg_read(UC_ARM_REG_CPSR) & 31 == 0x10
+            assert u.reg_read(UC_ARM_REG_R0 + 2) == 0x100000 + 2250 * 2048
+            assert u.reg_read(UC_ARM_REG_SP) == 0x0203ffc0
+            stop('normal-vm')
+        b.u.hook_add(UC_HOOK_CODE, system, begin=0x100010, end=0x100010)
+        def prereq(_):
+            assert waits == [100]
+            events.append('joined')
+            waits.append(160)
+            return 17
+        b.put(b.sym['g_boot_events'], 1)
+        stub(b, 'xEventGroupWaitBits', prereq)
+        b.call('System')
+        assert 'joined' in events
+        assert b.cut == {None:'normal-vm',9:'f2-msc',1:'f3-edb'}[key]
+        assert waits[0] == 100
+        if key == 9:
+            assert b.get(b.sym['g_MSC_Configuration']) == 1
+    print('PASS normal ARM handoff, held/late F2 and F3 USB/battery routing')
+
+
+def desktop(path):
+    from desktop_panel import Desktop, Volume, string
+    d = Desktop(path, Volume())
+    lines, tips = [], []
+
+    def shortcut(u, addr, size, arg):
+        line = string(u, d.c.read32(u.reg_read(UC_ARM_REG_SP) + 8), 40)
+        if line == b'0 Keys':
+            tips.append((u.reg_read(UC_ARM_REG_R0+1), u.reg_read(UC_ARM_REG_R0+2)))
+
+    raw = d.sym['_ZN10UI_Display13draw_text_rawEiihhsPKc'] & ~1
+    d.u.hook_add(UC_HOOK_CODE, shortcut, begin=raw, end=raw)
+
+    def capture(u, addr, size, arg):
+        line = string(u, d.c.read32(u.reg_read(UC_ARM_REG_SP) + 12), 32)
+        if line.startswith((b'RTC:',b'PRE:')):
+            assert u.reg_read(UC_ARM_REG_R0+1) == 56 and u.reg_read(UC_ARM_REG_R0+2) in (36,45)
+            assert len(line) * 6 <= u.reg_read(UC_ARM_REG_R0+3)
+            lines.append(line)
+
+    fn = d.sym['_ZN10UI_Display17draw_text_clippedEiiihhsPKc'] & ~1
+    d.u.hook_add(UC_HOOK_CODE, capture, begin=fn, end=fn)
+    d.u.ctl_flush_tb()
+    home = d.verify('.')
+    assert tips and all(30 <= x < 52 and y == 3 for x,y in tips), tips
+    assert d.verify('VIEWS') == home and d.num('curPage') == 0
+    blank = d.verify('F6')  # a v3.5 loader returns -1
+    assert not lines and d.num('curPage') == 5
+    assert d.verify('HOME') == home
+    assert d.verify('VIEWS') == blank
+    d.verify('F5')
+    assert d.power_modes == [1]
+    for k in ('RIGHT','RIGHT','RIGHT','LEFT'):
+        d.verify(k)
+    assert d.power_modes == [1,2,0,1,0]
+    d.verify('HOME')
+    reopened = Desktop(path, d.volume)
+    assert reopened.power_modes == [0]
+    blank = d.verify('F6')
+    for value, message in (
+            (GOOD, b'RTC:32K S27/28:0/0 P0:00021'),
+            (X24 | X32 | LOCK | XTAL, b'RTC:24M S27/28:1/0 P0:10030'),
+            (ERR | ALT, b'RTC:ERR S27/28:0/1 P0:00000'),
+            (BUSY | ALT | XTAL, b'RTC:BUSY S27/28:1/1 P0:-----')):
+        d.rtc_diag = value
+        lines.clear()
+        image = d.verify(refresh=True)
+        assert lines == [message, message], lines
+        diff = [i for i, (a, b) in enumerate(zip(blank, image)) if a != b]
+        assert diff and all(45 <= i//128 < 53 and 28 <= i%128 < 125 for i in diff)
+    d.rtc_diag = 0x10121
+    d.rtc_pre = PRE_VALID | PRE_ZERO | (8<<22) | PRE_COLD | 0x100
+    lines.clear()
+    d.verify(refresh=True)
+    assert lines == [b'RTC:32K S27/28:0/0 P0:10121', b'PRE:00100 Z:1 B:8 L:0 C'] * 2
+    d.tick('F5 SH DOWN ENTER')
+    assert d.num('clock_edit_mode')
+    old = d.sec
+    d.tick('RIGHT RIGHT UP ENTER')
+    assert d.sec == old + 1 and not d.num('clock_edit_mode')
+    # Stub the System-to-Loader boundary: an actual power-off never returns.
+    calls = []
+    for name in ('puts', 'll_power_off'):
+        a = d.sym[name]
+        d.u.mem_write(a & ~1, bytes.fromhex('7047' if a & 1 else '1eff2fe1'))
+        def at(u, pc, sz, arg, name=name):
+            calls.append(name)
+            u.reg_write(UC_ARM_REG_R0, U32 if name == 'll_power_off' else 0)
+        d.u.hook_add(UC_HOOK_CODE, at, begin=a & ~1, end=a & ~1)
+    # Handle the cancellation prompt without driving a real dialog wait.
+    wd = next(k for k in d.sym if 'waitModalKey' in k)
+    a = d.sym[wd] & ~1
+    d.u.mem_write(a, bytes.fromhex('7047' if d.sym[wd] & 1 else '1eff2fe1'))
+    d.u.hook_add(UC_HOOK_CODE, lambda u,*args: calls.append('cancel-prompt'),
+                 begin=a, end=a)
+    d.u.ctl_flush_tb()
+    d.tick('SH ON')
+    assert calls.count('ll_power_off') == 1 and 'cancel-prompt' in calls
+    print('PASS VIEWS recent-only, Power setting persistence, F6 RTC Info, F5 Clock, SHIFT+ON cancel')
 
 
 if __name__ == '__main__':
-    for path in sys.argv[1:]:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('loader', type=Path, nargs='+')
+    p.add_argument('--system', type=Path)
+    p.add_argument('--baseline',type=Path)
+    args = p.parse_args()
+    if args.baseline:
+        negatives(args.baseline)
+    for path in args.loader:
         check(path)
+        snapshots(path)
+        reboot_chord(path)
+        reboot_chord(path,1)
+        keys(path)
+        boot_keys(path)
+    if args.system:
+        desktop(args.system)

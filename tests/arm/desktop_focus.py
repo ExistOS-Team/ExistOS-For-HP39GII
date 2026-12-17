@@ -4,7 +4,8 @@ Paired tests compare the actual LCD image, not just internal text or framebuffer
 import argparse
 import hashlib
 import random
-from desktop_panel import Desktop, Volume, listing
+from desktop_panel import Desktop, Volume, listing, action_hint_neutral
+MASK_ACTIONS=False
 
 
 class Evidence:
@@ -16,7 +17,7 @@ class Evidence:
 
     def record(self, frame, offset):
         d = self.d
-        self.sha.update(frame)
+        self.sha.update(action_hint_neutral(frame,d) if MASK_ACTIONS else frame)
         self.count += 1
         self.pixels += d.cost[offset][1]
         self.heap = max(self.heap, d.c.read32(d.sym['heap']) - d.sym['__HEAP_START'])
@@ -164,17 +165,87 @@ def nested(elf):
     return w.done()
 
 
+def design(elf):
+    d = Desktop(elf, Volume())
+    def pair(frame,x,y):
+        return frame[y*128+x//2]
+
+    apps = d.verify('HOME')
+    assert pair(apps,8,19) == 0xdd
+    assert pair(apps,12,17) == 0x11
+    moved = d.verify('RIGHT')
+    assert pair(moved,8,19) == 0xee and pair(moved,136,19) == 0x11
+    assert pair(moved,134,17) == pair(apps,134,17) == 0xbb
+    shifted = d.verify('SH')
+    assert pair(shifted,0,112) == 0x11
+    unshifted = d.verify('LEFT')
+    assert pair(unshifted,0,112) == 0xaa
+
+    settings = d.verify('F5')
+    assert pair(settings,4,18) == 0x11 and pair(settings,6,18) == 0xdd
+    for _ in range(5):
+        settings = d.verify('DOWN')
+    y = 16 + 16*(5-d.num('set_scroll'))
+    assert pair(settings,4,y+2) == 0x11
+    clock = d.verify('ENTER')
+    assert pair(clock,4,y+2) == 0xff and pair(clock,184,y) == 0x11
+    clock = d.verify('RIGHT')
+    assert pair(clock,184,y) == 0xff and pair(clock,206,y) == 0x11
+    d.verify('.',second=1)
+    clock_pixels = d.cost[-2][1]
+    assert 0 < clock_pixels < 256*15
+    done = d.verify('F5')
+    assert pair(done,4,y+2) == 0x11
+    assert pair(done,188,126) == 0xee and pair(done,188,112) == 0x11
+    # Identical long prefixes must not conceal different filename suffixes.
+    prefix = b'A'*120
+    files = Desktop(elf,Volume({b'/':[(prefix+b'one.py',1,False),
+                                     (prefix+b'two.py',1,False)]}))
+    listing_frame = files.verify('F2 DOWN DOWN') # second DOWN stays on the bottom
+    # Focus is on row 1. Compare the ink shape rather than background colour.
+    def filename_ink(y):
+        return bytes((((b>>4) < 8) << 1) | ((b&15) < 8)
+                     for line in range(y,y+12)
+                     for b in listing_frame[line*128+14:line*128+115])
+    assert filename_ink(30) != filename_ink(46)
+    print('PASS design: Apps, Set, Clock, SHIFT geometry; clock tick',clock_pixels,'pixels')
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('elf')
     ap.add_argument('--baseline')
+    ap.add_argument('--design',action='store_true')
+    ap.add_argument('--preview-bookmarks',action='store_true',
+                    help='require the reduced R4 heap on the dense viewer route')
+    ap.add_argument('--actions',action='store_true',help='compare with R5; allow only Files action hint and 8 B path allocation')
     args = ap.parse_args()
+    MASK_ACTIONS=args.actions
+    if args.design:
+        design(args.elf)
     for case in (focus, lists, viewer, nested):
         print(case.__name__,flush=True)
         data = case(args.elf)
         if args.baseline:
             before = case(args.baseline)
-            assert data[:2] == before[:2] and data[4] == before[4], (data,before)
+            if args.actions:
+                assert data[:3]==before[:3],(data,before)
+                # The path allocation has one additional ARM pointer,
+                # malloc rounds to the next 8-byte size class.
+                assert before[4] <= data[4] <= before[4]+8,(data,before)
+            elif args.preview_bookmarks and case is viewer:
+                # Same 247 frames, disk calls and transmitted pixels. The R4
+                # sparse source bookmarks intentionally cut the peak heap break.
+                assert data[:3] == before[:3] and data[0] == 247, (data,before)
+                assert (before[4],data[4]) == (22108,13904), (data,before)
+            else:
+                assert data[0] == before[0] and data[4] == before[4], (data,before)
             assert data[3] <= before[3]+192
-            if case != nested:
+            if not args.design:
+                assert data[1] == before[1], (data,before)
+            if args.design:
+                # Each ELF is independently compared with a complete repaint.
+                # The baseline checksum intentionally differs for the new style.
+                assert data[2] <= before[2], (data,before)
+            elif case != nested:
                 assert data[2] < before[2]

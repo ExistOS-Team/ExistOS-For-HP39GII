@@ -61,14 +61,21 @@ namespace {
  * Constants & Layout Geometry (256x127 8-bit Grayscale LCD)
  * ============================================================================ */
 
-static const int CALC_HIST_MAX            = 20;
+static const int CALC_HIST_MAX            = 64;
+static const int CALC_HIST_LEGACY         = 20;
 static const int CALC_HIST_VISIBLE        = 3;
 static const size_t CALC_HIST_EXPR_MAX    = CALC_EXPR_MAX;
 static const size_t CALC_HIST_RES_MAX     = CALC_OUT_MAX;
 /* E, two tabs, 191 input bytes, 255 result bytes, newline. With an
  * alternate the two shorter strings and their separator fit in 255 bytes. */
 static const size_t CALC_HIST_LINE_MAX    = CALC_HIST_EXPR_MAX + CALC_HIST_RES_MAX + 2U;
-static const size_t CALC_HIST_FILE_MAX    = CALC_HIST_MAX * CALC_HIST_LINE_MAX + 1U;
+static const size_t CALC_HIST_RAM_BYTES   = CALC_HIST_LEGACY * (CALC_EXPR_MAX + CALC_OUT_MAX);
+static const size_t CALC_HIST_FILE_LEGACY = CALC_HIST_LEGACY * CALC_HIST_LINE_MAX + 1U;
+// One tag and at most one more delimiter than the packed NUL bytes.
+static const size_t CALC_HIST_FILE_MAX    = CALC_HIST_RAM_BYTES + 2U * CALC_HIST_MAX;
+static const CalcStoragePaths CALC_HIST_EXPANDED = {
+    "/history5.txt", "/history5.bak", nullptr
+};
 static const CalcStoragePaths CALC_HIST_FILES = {
     "/calc_history.txt", "/calc_history.bak", "/calc_history.tmp"
 };
@@ -90,6 +97,8 @@ static const uint8_t CALC_DIRTY_RESULT    = CALC_DIRTY_TABLE;
 // This combination is meaningful only in a settled Plot without a modal.
 static const uint8_t CALC_DIRTY_TRACE_MODE = CALC_DIRTY_TABLE | CALC_DIRTY_TRACE;
 static const uint8_t CALC_DIRTY_PAN       = 0x80U;
+// No history pan while a catalog is open. Mixed damage implies HIST.
+static const uint8_t CALC_DIRTY_QUERY     = CALC_DIRTY_PAN;
 static const uint8_t CALC_DIRTY_FULL      = 0x0FU;
 
 /* Calc Mode vertical layout */
@@ -161,7 +170,8 @@ enum CalcPopup {
     POPUP_DESK,
     POPUP_PATHS,
     POPUP_GUIDE,
-    POPUP_REGION
+    POPUP_REGION,
+    POPUP_PURGE
 };
 
 /* Distinct 16-level solid grayscale shades for f1..f4 (pure black -> light-mid gray) */
@@ -178,6 +188,14 @@ static const CalcCharItem kCharsItems[CHARS_COUNT] = {
     { "<",   "<" },      { ">",   ">" },      { "==",  "==" },     { "|",   "|" },      { "'",   "'" },      { "oo",  "oo" },
     { "|_",  "|_" },     { "+-",  "+-" },     { "th",  "theta" },  { "al",  "alpha" },  { "be",  "beta" },   { "ga",  "gamma" },
     { "de",  "delta" },  { "De",  "Delta" },  { "la",  "lambda" }, { "mu",  "mu" },     { "si",  "sigma" },  { "om",  "omega" }
+};
+
+/* Page 2 of SHIFT + VARS: 24 high-frequency Giac units (all verified via mksa()) */
+static const CalcCharItem kUnitItems[CHARS_COUNT] = {
+    { "m",   "_m" },     { "cm",  "_cm" },    { "mm",  "_mm" },    { "km",  "_km" },    { "kg",  "_kg" },    { "g",   "_g" },
+    { "s",   "_s" },     { "min", "_min" },   { "h",   "_h" },     { "m/s", "_(m/s)" }, { "N",   "_N" },     { "Pa",  "_Pa" },
+    { "kPa", "_kPa" },   { "MPa", "_MPa" },   { "atm", "_atm" },   { "J",   "_J" },     { "W",   "_W" },     { "K",   "_K" },
+    { "V",   "_V" },     { "A",   "_A" },     { "Ohm", "_Ohm" },   { "Hz",  "_Hz" },    { "deg", "_deg" },   { "mol", "_mol" }
 };
 
 static const int MAT_OP_COUNT = 6;
@@ -274,15 +292,15 @@ static const char *const kMenuItems[MENU_ITEM_COUNT] = {
 };
 static const int PLOT_CALC_COUNT = 9;
 static const char *const kPlotCalc[PLOT_CALC_COUNT] = {
-    "1. Root (f = 0)",
-    "2. Minimum",
-    "3. Maximum",
-    "4. Intersect",
-    "5. Slope dy/dx  [Trace:5 live]",
-    "6. Jump x  [Plot:6 / 0=zero]",
-    "7. Window Setup",
-    "8. Value Table (NUM)",
-    "9. Signed integral  [Plot:9]"
+    "Root (f = 0)",
+    "Minimum",
+    "Maximum",
+    "Intersect",
+    "Slope dy/dx  [Trace:5 live]",
+    "Jump x  [Plot:6 / 0=zero]",
+    "Window Setup",
+    "Value Table (NUM)",
+    "Signed integral  [Plot:9]"
 };
 static const int TABLE_STEP_COUNT = 6;
 static const double kTableSteps[TABLE_STEP_COUNT] = {
@@ -310,8 +328,7 @@ struct CalcHistCardLayout {
 };
 static_assert(sizeof(CalcHistCardLayout)<=12, "bounded history geometry");
 
-struct CalcHistEntry : CalcHistoryText {
-    char expr[CALC_HIST_EXPR_MAX];
+struct CalcHistEntry : CalcPackedText {
     bool is_error;
     bool is_approx;
     bool layout_valid;
@@ -333,8 +350,9 @@ struct CalcHistEntry : CalcHistoryText {
         return view!=View::Archived && (matrix==MatrixPreview::Ready || (!is_error && *alternate()));
     }
 };
-static_assert(sizeof(CalcHistEntry) == CALC_HIST_RES_MAX + CALC_HIST_EXPR_MAX + 8 +
-              sizeof(CalcHistCardLayout), "Do not grow the 20 history cards");
+#ifdef __arm__
+static_assert(sizeof(CalcHistEntry) <= 36, "packed history metadata");
+#endif
 
 // The next editing key after a Find roundtrip may still undo a fresh template
 // or Wrap. Nothing to serialize, no copy of the draft: these actions
@@ -411,7 +429,7 @@ struct EditorInk {
     int8_t caret;
     uint8_t offset;
     uint8_t count, hints;
-    uint8_t width = 0; // zero = unknown; 40/36 + high bit for a Wrap range
+    uint8_t width = 0; // zero = unknown; 40/30 + high bit for a Wrap range
 };
 
 static inline uint8_t editorCell(const CalcEditor *ed,int at) {
@@ -438,19 +456,20 @@ struct CalcState {
     int shift; /* 0 = off, 1 = one-shot shift */
     int alpha; /* 0 = off, 1 = A..Z, 2 = a..z, 3 = a..z once */
 
-    CalcHistory<CalcHistEntry, CALC_HIST_MAX> hist;
+    CalcPackedHistory<CalcHistEntry, CALC_HIST_MAX, CALC_HIST_RAM_BYTES> hist;
     int hist_count;
     int hist_focus;   /* -1 = editor focused, 0..hist_count-1 = browsing */
     int hist_scroll;  /* first visible history index */
     uint16_t hist_hscroll; /* shared position; each line clamps independently */
     uint16_t hist_end = 0;
-    bool history_dirty;
+    bool history_dirty, history_expanded;
     // Read-only borrow of the published Eval mailbox. Retired before
     // drawing the next request, including when it fails or is cancelled.
     const char *live_matrix="";
     CalcHistAnswer live_layout{}; // paired only with the current answer
     uint8_t live_shape=0;
     bool history_read_failed = false;
+    uint8_t var_gate=0; // armed only after the deletion prompt reaches the LCD
 
     CalcEditor editor;
     CalcEditor plot_edit;
@@ -477,10 +496,11 @@ struct CalcState {
     uint8_t guide_mode=0; // 0: unused, 1: hints, 2: panel only
     uint8_t guide_hint=0;
     bool guide_names=false;
-    int cat_query_len;
-    uint16_t cat_matches[140];
-    int cat_match_count;
-    int cat_scroll;
+    uint8_t cat_query_len;
+    CalcCatalogMatches cat_matches;
+    uint16_t cat_match_count;
+    uint16_t cat_scroll;
+    uint16_t old_scroll = 0;
 
     /* VARS popup state */
     // Mutually exclusive popups. Engine mailbox prevents concurrent VARS/grid replies.
@@ -494,7 +514,7 @@ struct CalcState {
         char history_io[1024 + CALC_HIST_LINE_MAX];
     };
     uint8_t last_slot[2] = {};
-    uint8_t old_focus = 0, old_scroll = 0;  // first move since the last painted frame
+    uint16_t old_focus = 0;  // first move since the last painted frame
     int vars_scroll;
 
     /* 2D Pretty-Print popup state */
@@ -513,7 +533,9 @@ struct CalcState {
     uint32_t plot_revision[CALC_PLOT_SLOTS];
     bool plot_pending;
     bool plot_starter = false; // only the constructor's unclaimed f1, never inferred from text
-    int8_t analysis_row = -1; // last painted row in Plot Analysis
+    // Packed viewport start (high nibble) and painted slot (low nibble).
+    // FF means a new Plot Analysis session; reuse existing CalcState byte.
+    uint8_t analysis_paint = 0xff;
     bool trace_needs_pick = false; // no prior hover after an unresolved solver request
     int plot_pending_slot;
     uint32_t plot_pending_revision;
@@ -543,7 +565,7 @@ struct CalcState {
     double trace_exact_x = NAN;
     double measured_x, measured_y;
     int16_t marker_x, marker_y;
-    uint8_t marker_bg[37]; // 5x5 square and four three-pixel arms
+    uint8_t marker_bg[37]; // 7px disc: 3+5+7+7+7+5+3
     int8_t marker_slot = -1; // legend as actually painted, not last input
     CalcPlotData plot_data[CALC_PLOT_SLOTS];
 
@@ -604,6 +626,7 @@ struct CalcState {
           hist_scroll(0),
           hist_hscroll(0),
           history_dirty(false),
+          history_expanded(false),
           eval_pending(false),
           reset_pending(false),
           vars_pending(false),
@@ -664,7 +687,7 @@ struct CalcState {
         memset(pending_expr, 0, sizeof(pending_expr));
         memset(&tmp_eval, 0, sizeof(tmp_eval));
         memset(cat_query, 0, sizeof(cat_query));
-        memset(cat_matches, 0, sizeof(cat_matches));
+        memset(&cat_matches, 0, sizeof(cat_matches));
         memset(&vars_list, 0, sizeof(vars_list));
         memset(&pretty_bounds, 0, sizeof(pretty_bounds));
         memset(plot_expr, 0, sizeof(plot_expr));
@@ -1177,38 +1200,43 @@ static void histAppend(CalcState *st, const char *expr, const char *res,
                        const char *alternate, bool is_error, bool is_approx, bool restored=false,
                        MatrixPreview matrix=MatrixPreview::None, uint8_t matrix_digits=0) {
     if (st == NULL || expr == NULL || res == NULL) return;
-    retireResultView(st);
-    if (st->hist_count >= CALC_HIST_MAX) {
-        st->hist.erase(0, CALC_HIST_MAX);
+    if (!restored) retireResultView(st); // startup records are already archived
+    const bool live=matrix==MatrixPreview::Ready || matrix==MatrixPreview::Paged;
+    if (strlen(res)>=CALC_HIST_RES_MAX) {
+        res="Result too large";
+        alternate=nullptr;
+        is_error=true;
+    }
+    const bool ready=live && !restored && alternate && *alternate;
+    if (live) {
+        if (ready) st->live_matrix=alternate;
+        else matrix=MatrixPreview::None;
+        alternate=nullptr;
+    }
+    auto fields=st->hist.fields(expr,res,alternate);
+    while (!st->hist.fits(st->hist_count,fields)) {
+        st->hist.erase(0,st->hist_count--);
         if (st->popup == POPUP_PRETTY) {
             if (st->pretty_hist_idx > 0) --st->pretty_hist_idx;
             else {
-                // The viewed oldest item was evicted by an in-flight job.
                 st->pretty_pan_x = st->pretty_pan_y = 0;
                 st->pretty_bounds = {};
             }
         }
-        st->hist_count = CALC_HIST_MAX - 1;
         if (st->hist_focus > 0) st->hist_focus--;
     }
-    CalcHistEntry *e = &st->hist[st->hist_count++];
-    copyStrSafe(e->expr, sizeof(e->expr), expr);
-    const bool live=matrix==MatrixPreview::Ready || matrix==MatrixPreview::Paged;
-    const bool ready=live && !restored && alternate && *alternate;
-    if (ready) st->live_matrix=alternate;
-    e->matrix=live && !ready ? MatrixPreview::None : matrix;
+    CalcHistEntry *e=&st->hist.append(st->hist_count++,expr,res,alternate,fields);
+    e->matrix=matrix;
     e->matrix_digits=matrix_digits;
-    if (!e->setResult(res, live ? "" : alternate)) {
-        e->setResult("Result too large", NULL);
-        is_error = true;
-    }
     e->is_error = is_error;
     e->is_approx = is_approx;
     e->view = (is_error && !ready) || restored ? CalcHistoryText::View::Archived : CalcHistoryText::View::Original;
     e->layout_valid = false;
     e->layout_inner_w = 0;
-    if (st->hist_focus <= 0) st->hist_hscroll = 0;
-    histEnsureVisible(st);
+    if (!restored) {
+        if (st->hist_focus <= 0) st->hist_hscroll = 0;
+        histEnsureVisible(st);
+    }
 }
 
 static bool parseHistoryLine(CalcState *st, char *line) {
@@ -1274,6 +1302,7 @@ struct HistoryReader {
     static void consume(void *user, const char *data, size_t n) {
         auto &r = *static_cast<HistoryReader *>(user);
         if (!data) {
+            r.st->hist.clear();
             r.st->hist_count = 0;
             r.bad = false;
             r.len = 0;
@@ -1306,16 +1335,30 @@ static void loadHistory(CalcState *st) {
                   "history startup scratch");
     HistoryReader reader{st, chunk + 1024, 0, false};
     const CalcStorageReader stream{chunk, 1024, &reader, HistoryReader::consume};
-    const auto status = SystemFSIsMounted()
-        ? calcStorageStream(&file, CALC_HIST_FILES, CALC_HIST_FILE_MAX, stream)
-        : CalcLoadStatus::Failed;
-    if (status == CalcLoadStatus::Loaded && reader.len) HistoryReader::consume(&reader, "\n", 1);
-    st->vars_list.count = 0;
-    st->history_read_failed = status == CalcLoadStatus::Failed || reader.bad;
-    if (st->history_read_failed) {
-        st->hist_count = 0;
-        setToast(st, "History read failed - session only");
+    auto read=[&](const CalcStoragePaths &paths,size_t limit) {
+        HistoryReader::consume(&reader,nullptr,0);
+        auto status=calcStorageStream(&file,paths,limit,stream);
+        if (status==CalcLoadStatus::Loaded && reader.len)
+            HistoryReader::consume(&reader,"\n",1);
+        return reader.bad ? CalcLoadStatus::Failed : status;
+    };
+    auto status=CalcLoadStatus::Failed;
+    bool expanded_unavailable=false;
+    if (SystemFSIsMounted()) {
+        status=read(CALC_HIST_EXPANDED,CALC_HIST_FILE_MAX);
+        st->history_expanded=status!=CalcLoadStatus::Missing;
+        expanded_unavailable=status==CalcLoadStatus::Failed;
+        if (status!=CalcLoadStatus::Loaded) status=read(CALC_HIST_FILES,CALC_HIST_FILE_LEGACY);
     }
+    st->vars_list.count = 0;
+    if (status==CalcLoadStatus::Failed) {
+        st->hist.clear();
+        st->hist_count=0;
+    }
+    st->history_read_failed=expanded_unavailable || status==CalcLoadStatus::Failed;
+    if (st->history_read_failed)
+        setToast(st, expanded_unavailable ? "Expanded history unavailable - session only" :
+                                           "History read failed - session only");
     st->history_dirty = false;
     st->hist_focus = -1;
     histEnsureVisible(st);
@@ -1323,12 +1366,8 @@ static void loadHistory(CalcState *st) {
 
 static void saveHistory(CalcState *st) {
     if (!st->history_dirty || st->history_read_failed || !SystemFSIsMounted()) return;
-    size_t length = 0;
-    for (int i = 0; i < st->hist_count; ++i) {
-        const CalcHistEntry &e = st->hist[i];
-        const char *alt = e.savedAlternate();
-        length += 4 + strlen(e.expr) + strlen(e.result) + (*alt ? 1 + strlen(alt) : 0);
-    }
+    // Each field's previous NUL becomes its TAB; add the mode and LF.
+    const size_t length=st->hist.occupied()+2U*st->hist_count;
     if (length > CALC_HIST_FILE_MAX) return;
     // Only after CalcEngine::stop has synchronously retired the worker.
     // The shared stack lease is nonblocking. A competing owner keeps its
@@ -1354,9 +1393,12 @@ static void saveHistory(CalcState *st) {
         *p++ = '\n';
     }
     FIL file{};
-    if (calcStorageSave(&file, CALC_HIST_FILES, buf, length, CALC_HIST_FILE_MAX,
-                        st->history_io, 1024))
-        st->history_dirty = false;
+    const bool expanded=st->history_expanded || st->hist_count>CALC_HIST_LEGACY;
+    if (size_t(p-buf)==length && calcStorageSave(&file,expanded ? CALC_HIST_EXPANDED : CALC_HIST_FILES,buf,length,
+                        expanded ? CALC_HIST_FILE_MAX : CALC_HIST_FILE_LEGACY,st->history_io,1024)) {
+        st->history_dirty=false;
+        st->history_expanded=expanded;
+    }
     if (lease) SystemReleaseCasStack();
     else free(buf);
 }
@@ -2254,9 +2296,14 @@ static void closePopup(CalcState *st) {
     st->dirty_mask = CALC_DIRTY_FULL;
 }
 
+// Symb edits in place: preserve all four slot names, check marks and
+// swatches. Only the horizontally scrolled viewport is narrower.
+static constexpr int SYMB_VIS=30;
+static constexpr int symbY(int slot) { return 16+20*slot; }
+
 static CalcEditor *activeEditor(CalcState *st, int *vis_chars_out) {
     if ((st->mode == MODE_SYMB || st->mode == MODE_PLOT) && st->plot_editing_fx) {
-        if (vis_chars_out != NULL) *vis_chars_out = 36;
+        if (vis_chars_out != NULL) *vis_chars_out = SYMB_VIS;
         return &st->plot_edit;
     }
     if (vis_chars_out != NULL) *vis_chars_out = CALC_ED_VIS_CHARS;
@@ -2537,11 +2584,28 @@ static void handleResultView(CalcState *st) {
     toggleResultView(st,st->hist_focus<0 ? st->hist_count-1 : st->hist_focus);
 }
 
+static constexpr int CATALOG_ROWS=5;
 static void refreshCatalogFilter(CalcState *st) {
     if (st == NULL) return;
-    st->cat_match_count = calcCatalogFilter(st->cat_id, st->cat_query, st->cat_matches, 140);
+    st->cat_match_count = calcCatalogFilter(st->cat_id, st->cat_query, &st->cat_matches, CALC_CATALOG_MAX);
     st->popup_sel = 0;
     st->cat_scroll = 0;
+}
+
+// Typical search refinements (fs -> fsolve) change only the title.
+// Compare the actual visible row IDs, not just match counts. No stored
+// cache: an interleaved navigation, completion, toast or redraw wins.
+static void changeCatalogFilter(CalcState *st) {
+    const bool clean=(!st->dirty_mask || st->dirty_mask==CALC_DIRTY_QUERY) &&
+                     !st->popup_sel && !st->cat_scroll && !st->toast_until_ms;
+    const int count=st->cat_match_count;
+    const int visible=count<CATALOG_ROWS ? count : CATALOG_ROWS;
+    int ids[CATALOG_ROWS];
+    if (clean) for (int i=0;i<visible;++i) ids[i]=st->cat_matches[i];
+    refreshCatalogFilter(st);
+    bool same=clean && count==st->cat_match_count;
+    for (int i=0;same && i<visible;++i) same=ids[i]==st->cat_matches[i];
+    st->dirty_mask|=same ? CALC_DIRTY_QUERY : CALC_DIRTY_HIST;
 }
 
 static void openCatalogPopup(CalcState *st) {
@@ -2682,7 +2746,7 @@ static study::Error insertStudyText(CalcState *st,const char *value,uint8_t retr
     const bool a=word(left) || left==')' || left==']' || left=='!';
     const bool b=word(right) || right=='(' || right=='[';
     const bool group=!retreat && (additive || value[0]=='-' || strchr(value,'/') ||
-                    strchr(value,'*') || strchr(value,'^'));
+                    strchr(value,'*') || strchr(value,'^') || strchr(value,'_'));
     const size_t n=strlen(value);
     const size_t total=n+a+b+2*group;
     // No reclamation of auto-generated closing delimiters, no truncation,
@@ -2746,19 +2810,88 @@ static const char *lastCard(const CalcState *st) {
     return h.displayError() ? "" : h.visibleResult(st->live_matrix);
 }
 
+// Copy is all-or-nothing. A rejected source must not discard the prior
+// clipboard, consume a saved slot or evaluate the text along the way.
+static __attribute__((noinline)) void copyUiValue(CalcState *st,const char *src,const char *ok) {
+    if (!src || !*src) setToast(st,"Nothing to copy");
+    else if (strlen(src)>=sizeof(st->clipboard)) setToast(st,"Copy too long");
+    else {
+        strcpy(st->clipboard,src);
+        setToast(st,ok);
+    }
+}
+
 // Keep infrequent transfer paths out of the already profiled UI hot pages.
 static __attribute__((noinline)) bool deskTransfer(CalcState *st,uint32_t key) {
     using namespace study;
     Desk &d=st->desk;
-    if (key==KEY_F5 && (d.page==Units || d.page==Constants)) {
-        char buf[32];
-        if (d.page==Units) {
-            d.error=d.q.answer(buf);
+    if (key==KEY_LEFTBRACKET && (d.page==Units || d.page==Constants)) key=KEY_F5;
+    if (d.page==Constants) {
+        if (key==KEY_RIGHTBRACKET) {setToast(st,"Paste in Calc or a numeric field");return true;}
+        if (key==KEY_F3) { d.constant=0; return true; }
+        if (key==KEY_F4 || key==KEY_F5) {
+            const Constant &item=constants[d.constant];
+            const bool wantUnit=(key==KEY_F5) && d.const_units;
+            char buf[64];
+            if (!formatConstant(item,false,wantUnit,buf,sizeof(buf))) {
+                d.error=Error::Full; return true;
+            }
+            if (*buf=='-' || strchr(buf,'_')) snprintf(st->clipboard,sizeof(st->clipboard),"(%s)",buf);
+            else strcpy(st->clipboard,buf);
+            setToast(st,wantUnit ? (item.giacUnit ? "Copied with Giac unit"
+                                                  : "Copied decimal (no Giac unit)")
+                                 : "Copied decimal without units");
+            return true;
+        }
+    }
+    if (d.page==Units && (key==KEY_F1 || key==KEY_F2)) {
+        const Measure &m=families[d.q.group].units[d.q.focus ? d.q.dst : d.q.src];
+        if (!m.giacUnit) {
+            setToast(st,"No Giac unit");
+            return true;
+        }
+        if (key==KEY_F1) {
+            if (!editorInsert(&st->editor,m.giacUnit,0,CALC_ED_VIS_CHARS)) {
+                d.error=Error::Full; return true;
+            }
+            returnToCalc(st);
+            return true;
+        }
+        char val[32], buf[48];
+        if (d.q.focus==0) {
+            double x;
+            if (!parseDecimal(d.q.raw,x)) { d.error=Error::Input; return true; }
+            strcpy(val,d.q.raw);
+        } else {
+            d.error=d.q.answer(val);
             if (d.error!=Error::None) return true;
-        } else strcpy(buf,constants[d.constant].display);
+        }
+        if (!formatQuantity(val,m,true,buf,sizeof(buf))) {
+            d.error=Error::Full; return true;
+        }
+        d.error=insertStudyText(st,buf,0);
+        if (d.error==Error::None) returnToCalc(st);
+        return true;
+    }
+    if (key==KEY_F5 && d.page==Units) {
+        char buf[32];
+        d.error=d.q.answer(buf);
+        if (d.error!=Error::None) return true;
         if (*buf=='-') snprintf(st->clipboard,sizeof(st->clipboard),"(%s)",buf);
         else strcpy(st->clipboard,buf);
         setToast(st,"Copied decimal without units");
+        return true;
+    }
+    if (key==KEY_LEFTBRACKET) {
+        const char *field=nullptr;
+        if (d.page==Solver && !d.sheet.display)
+            field=d.sheet.editingExpr()?d.sheet.expression():d.sheet.number();
+        else if (d.page==Probability && !d.stats.result && !d.stats.help)
+            field=d.stats.field(d.stats.focus);
+        else if (d.page==Algebra && !d.sheet.cpx.visible)
+            field=d.sheet.cpx.raw[d.sheet.cpx.focus];
+        else return false;
+        copyUiValue(st,field,"Copied field. Shift + ) to paste");
         return true;
     }
     if (key!=KEY_F3 && key!=KEY_RIGHTBRACKET && key!=KEY_F4) return false;
@@ -2771,7 +2904,7 @@ static __attribute__((noinline)) bool deskTransfer(CalcState *st,uint32_t key) {
     } else if (d.page==Solver && !d.sheet.display) {
         auto &s=d.sheet;
         if (s.editingExpr()) {
-            if (key!=KEY_F3) return false; // retain ')' and Copy CAS
+            if (key==KEY_F4) return false; // keep symbolic Copy CAS
             s.why=Issue::OK;
             s.fromDraft(src);
             return true;
@@ -2809,6 +2942,12 @@ static void deskKey(CalcState *st,uint32_t key,bool repeat) {
         st->desk.error=study::Error::None;
         if (deskTransfer(st,key)) {refreshIndicators(st,false);return;}
     }
+    // Result sheets already have a Copy soft action. Alias it only while
+    // displaying a result, not when that key means editing or clearing.
+    if (shifted && !repeat && key==KEY_LEFTBRACKET &&
+        ((st->desk.page==study::Solver && st->desk.sheet.display) ||
+         (st->desk.page==study::Probability && st->desk.stats.result && !st->desk.stats.help) ||
+         (st->desk.page==study::Algebra && st->desk.sheet.cpx.visible))) key=KEY_F4;
     auto action=study::handle(st->desk,key,repeat);
     if (home && st->desk.page==study::Home && action==study::Wait) {
         st->old_focus=before;
@@ -2998,17 +3137,17 @@ static void guidePaint(UI_Display *disp,CalcState *st) {
     for (int index=first;index<first+4 && index<g.n;++index) {
         const int y=31+13*(index-first);
         const bool selectedRow=index==selected;
-        p.bg(5,y,246,12,selectedRow?34:238);
+        if (selectedRow) UI_Chrome::rowFocus(disp,5,y,246,12,true);
         char number[2]={char('1'+index-first),0};
-        p.center(8,y+2,15,number,selectedRow?221:85);
+        p.center(8,y+2,15,number,UI_COL_MUTED);
         if (names) {
             const auto &a=st->vars_list.items[g.slot[index]];
-            p.label(26,y+2,145,a.name,selectedRow?255:17);
-            p.label(174,y+2,70,a.preview,selectedRow?221:85);
+            p.label(26,y+2,145,a.name,UI_COL_INK);
+            p.label(174,y+2,70,a.preview,UI_COL_MUTED);
         } else {
             const auto &a=guide::catalog[c.first+index];
             snprintf(line,sizeof(line),"%s(%s)",a.name,a.fields);
-            p.label(26,y+2,221,line,selectedRow?255:17);
+            p.label(26,y+2,221,line,UI_COL_INK);
         }
     }
     const bool demo=!names && g.n && !g.span.scan.forward;
@@ -3025,7 +3164,7 @@ static void guidePaint(UI_Display *disp,CalcState *st) {
     else if (g.n) p.hint("1-4: insert    L/R: page    MATH: pair");
     else p.hint("F1/F2: adjacent field    MATH: pair");
     p.softbar("<Arg",st->shift?"Pair":"Arg>",names?"Math":"Names",st->guide_mode==1?"Hide":"Hints",
-              g.n?(st->shift && demo?"Demo":"Use"):"","Back",g.n?5:6,st->shift);
+              g.n?(st->shift && demo?"Demo":"Use"):"","Back",st->shift);
     disp->resetClip();disp->endFrame();
 }
 
@@ -3035,6 +3174,7 @@ static void openCharsPopup(CalcState *st) {
     st->shift = 0;
     st->popup = POPUP_CHARS;
     st->popup_sel = 0;
+    st->help_page = 0;
     st->dirty_mask = CALC_DIRTY_FULL;
 }
 
@@ -3157,42 +3297,43 @@ static void drawCurveSwatch(UI_Display *disp, int x, int y, int slot, bool enabl
 }
 
 static int drawTopPill(UI_Display *disp, int x, int max_x, const char *text,
-                       uint8_t fill_col, uint8_t text_col) {
+                       bool strong) {
     int tw = disp->measure_text_px(text, 8);
     int pw = tw + 4;
     if (x + pw > max_x) return x;
-    disp->draw_round_rect(x, 2, pw, 10, -1, fill_col);
-    disp->draw_text_raw(x + 2, 3, 8, text_col, -1, text);
+    if (!strong)
+        disp->draw_text_raw(x + 2, 3, 8, UI_COL_SECONDARY, -1, text);
+    else UI_Chrome::topBadge(disp,x,pw,text);
     return x + pw + 2;
 }
 
 static int drawEditStatus(UI_Display *disp,const CalcState *st,int x,int end) {
     const bool wide=end-x>=94 && !st->alpha;
     if (st->copy_hint)
-        return drawTopPill(disp,x,end,wide ? "Range copied" : "Copied",UI_COL_WHITE,UI_COL_INK);
+        return drawTopPill(disp,x,end,wide ? "Range copied" : "Copied",true);
     if (st->editor.wrap)
-        return drawTopPill(disp,x,end,st->shift ? "SH Wrap" : "Wrap",UI_COL_WHITE,UI_COL_INK);
+        return drawTopPill(disp,x,end,st->shift ? "SH Wrap" : "Wrap",true);
     if (!st->shift) {
         if (st->alpha==ALPHA_ONCE)
-            return drawTopPill(disp,x,end,"a-z 1x",UI_COL_WHITE,UI_COL_BLACK);
+            return drawTopPill(disp,x,end,"a-z 1x",true);
         if (st->guide_mode==1 && st->guide_hint && !st->alpha && !st->popup &&
             st->hist_focus<0 && end>=x+40) {
             char label[16];
             if (guide::caption(st->guide_hint,label,unsigned(end-x-4)/6))
-                return drawTopPill(disp,x,end,label,UI_COL_PILL_BG,UI_COL_INK);
+                return drawTopPill(disp,x,end,label,false);
         }
         if (st->quick_alpha && !st->alpha && !st->popup && st->hist_focus<0)
-            return drawTopPill(disp,x,end,"A:1x",UI_COL_PILL_BG,UI_COL_INK);
+            return drawTopPill(disp,x,end,"A:1x",false);
         return x;
     }
-    return drawTopPill(disp,x,end,"SH",UI_COL_WHITE,UI_COL_BLACK);
+    return drawTopPill(disp,x,end,"SH",true);
 }
 
 static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, bool plot_band = false) {
     st->edit_hint_x=0;
     if (!plot_band) {
         disp->setClip(0, UI_TOPBAR_Y, LCD_PIX_W - 1, UI_TOPBAR_Y + UI_TOPBAR_H - 1);
-        disp->draw_box(0, UI_TOPBAR_Y, LCD_PIX_W - 1, UI_TOPBAR_Y + UI_TOPBAR_H - 1, -1, UI_COL_INK);
+        UI_Chrome::topBar(disp);
     }
 
     if (st->mode == MODE_CALC) {
@@ -3205,7 +3346,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
                  (unsigned long)((sec / 60U) % 60U));
         int hm_w = disp->measure_text_px(hm, 8);
         rx -= hm_w;
-        disp->draw_text_raw(rx, 3, 8, UI_COL_WHITE, -1, hm);
+        disp->draw_text_raw(rx, 3, 8, UI_COL_INK, -1, hm);
 
         rx -= 6;
         uint32_t mv = ll_get_bat_voltage();
@@ -3219,18 +3360,17 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
         }
         int bat_w = disp->measure_text_px(bat, 8);
         rx -= bat_w;
-        disp->draw_text_raw(rx, 3, 8, UI_COL_PILL_BG, -1, bat);
+        disp->draw_text_raw(rx, 3, 8, UI_COL_SECONDARY, -1, bat);
 
         int max_left = rx - 4;
 
         /* Left title + compact status pills (y=0 aligns 12px title with 8px pills/clock) */
         const char *title = "Calc";
-        disp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, title);
+        disp->draw_text_raw(5, 0, 12, UI_COL_INK, -1, title);
         int px = 5 + disp->measure_text_px(title, 12) + 4;
-        px = drawTopPill(disp, px, max_left, st->deg_mode ? "DEG" : "RAD",
-                         UI_COL_PILL_BG, UI_COL_INK);
-        px = drawTopPill(disp, px, max_left, st->approx_mode ? "DEC" : "EXACT",
-                         UI_COL_PILL_BG, UI_COL_INK);
+        UI_Chrome::identitySplit(disp,px-2);
+        px = drawTopPill(disp, px, max_left, st->deg_mode ? "DEG" : "RAD",false);
+        px = drawTopPill(disp, px, max_left, st->approx_mode ? "DEC" : "EXACT",false);
 
         const bool available=st->engine.isReady() && !st->engine.isBusy() &&
             !st->engine.varsReadFailed() && !st->history_read_failed;
@@ -3239,41 +3379,38 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
             ((st->copy_hint || ((st->quick_alpha || (st->guide_mode==1 && st->guide_hint && !st->popup && st->hist_focus<0)) && !st->alpha)) && available))
             px=drawEditStatus(disp,st,px,max_left);
         if (st->alpha == 1) {
-            px = drawTopPill(disp, px, max_left, "A-Z", UI_COL_WHITE, UI_COL_BLACK);
+            px = drawTopPill(disp, px, max_left, "A-Z",true);
         } else if (st->alpha == 2) {
-            px = drawTopPill(disp, px, max_left, "a-z", UI_COL_WHITE, UI_COL_BLACK);
+            px = drawTopPill(disp, px, max_left, "a-z",true);
         }
         if (!st->engine.isReady()) {
-            px = drawTopPill(disp, px, max_left, "CAS...", UI_COL_WHITE, UI_COL_INK);
+            px = drawTopPill(disp, px, max_left, "CAS...",true);
         } else if (st->engine.isBusy()) {
             static const char *const kBusyStr[3] = { "BUSY.", "BUSY..", "BUSY..." };
-            px = drawTopPill(disp, px, max_left, kBusyStr[st->busy_anim % 3U],
-                             UI_COL_WHITE, UI_COL_INK);
+            px = drawTopPill(disp, px, max_left, kBusyStr[st->busy_anim % 3U],true);
         } else if (st->engine.varsReadFailed()) {
-            px = drawTopPill(disp, px, max_left, "VARS!", UI_COL_WHITE, UI_COL_INK);
+            px = drawTopPill(disp, px, max_left, "VARS!",true);
         } else if (st->history_read_failed) {
-            px = drawTopPill(disp, px, max_left, "HIST!", UI_COL_WHITE, UI_COL_INK);
+            px = drawTopPill(disp, px, max_left, "HIST!",true);
         }
         // Preserve the warning and its position. Only use spare space
         // after it; the separate body error keeps its own expiry.
         if (st->copy_hint && !available)
-            drawTopPill(disp,px,max_left,max_left-px>=40 ? "Copied" : "OK",UI_COL_WHITE,UI_COL_INK);
+            drawTopPill(disp,px,max_left,max_left-px>=40 ? "Copied" : "OK",true);
     } else if (st->mode == MODE_SYMB) {
         const char *title = st->plot_edit.wrap ? "Wrap" : "Symb";
-        disp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, title);
+        disp->draw_text_raw(5, 0, 12, UI_COL_INK, -1, title);
         int rx = LCD_PIX_W - 4;
         const char *ang = st->deg_mode ? "DEG" : "RAD";
         int ang_w = disp->measure_text_px(ang, 8) + 4;
         rx -= ang_w;
-        disp->draw_round_rect(rx, 2, ang_w, 10, -1, UI_COL_PILL_BG);
-        disp->draw_text_raw(rx + 2, 3, 8, UI_COL_INK, -1, ang);
+        disp->draw_text_raw(rx + 2, 3, 8, UI_COL_SECONDARY, -1, ang);
 
         if (st->shift || st->copy_hint) {
             const char *label = st->copy_hint ? (st->alpha ? "Copied" : "Range copied") : "SH";
             int sw = disp->measure_text_px(label, 8) + 4;
             rx -= (sw + 2);
-            disp->draw_round_rect(rx, 2, sw, 10, -1, UI_COL_WHITE);
-            disp->draw_text_raw(rx + 2, 3, 8, UI_COL_BLACK, -1, label);
+            UI_Chrome::topBadge(disp,rx,sw,label);
         }
         if (!st->shift && (st->alpha || (st->quick_alpha && st->plot_editing_fx &&
             !st->plot_edit.wrap && !st->popup && !st->copy_hint))) {
@@ -3281,32 +3418,31 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
                              st->alpha==ALPHA_ONCE ? "a-z 1x" : "A:1x";
             int aw = disp->measure_text_px(al, 8) + 4;
             rx -= (aw + 2);
-            disp->draw_round_rect(rx, 2, aw, 10, -1, UI_COL_WHITE);
-            disp->draw_text_raw(rx + 2, 3, 8, UI_COL_BLACK, -1, al);
+            UI_Chrome::topBadge(disp,rx,aw,al);
         }
 
         int info_x = 5 + disp->measure_text_px(title, 12) + 4;
+        if (!plot_band) UI_Chrome::identitySplit(disp,info_x-2);
         int info_w = rx - info_x - 3;
         if (info_w > 12) {
             if (st->plot_editing_fx) {
-                snprintf(st->scratch, sizeof(st->scratch), "Edit f%d(x) or eq", st->plot_edit_slot + 1);
-                disp->draw_text_clipped(info_x, 3, info_w, 8, UI_COL_PILL_BG, -1, st->scratch);
+                snprintf(st->scratch, sizeof(st->scratch), st->plot_edit.wrap ? "Wrap f%d(x)" : "Edit f%d(x) or eq", st->plot_edit_slot + 1);
+                disp->draw_text_clipped(info_x, 3, info_w, 8, UI_COL_SECONDARY, -1, st->scratch);
             } else {
-                int nx = drawTopPill(disp, info_x, rx - 3, "Func", UI_COL_PILL_BG, UI_COL_INK);
+                int nx = drawTopPill(disp, info_x, rx - 3, "Func",false);
                 if (rx - 3 - nx > 12) {
                     snprintf(st->scratch, sizeof(st->scratch), "f1..f4 (%d)", activePlotCount(st));
-                    disp->draw_text_clipped(nx, 3, rx - 3 - nx, 8, UI_COL_PILL_BG, -1, st->scratch);
+                    disp->draw_text_clipped(nx, 3, rx - 3 - nx, 8, UI_COL_SECONDARY, -1, st->scratch);
                 }
             }
         }
     } else if (st->mode == MODE_TABLE) {
         const char *ang = st->deg_mode ? "DEG" : "RAD";
         if (st->shift) {
-            disp->draw_round_rect(5,2,16,10,-1,UI_COL_WHITE);
-            disp->draw_text_raw(7,3,8,UI_COL_BLACK,-1,"SH");
+            UI_Chrome::modifier(disp,5,true);
         }
         if (st->table_detail) {
-            disp->draw_text_raw(st->shift?25:5, 0, 12, UI_COL_WHITE, -1, "Row");
+            disp->draw_text_raw(st->shift?25:5, 0, 12, UI_COL_INK, -1, "Row");
             snprintf(st->scratch, sizeof(st->scratch), "NUM:grid   ENTER:f%d   %s",
                      st->table_fn + 1, ang);
         } else if (!st->table_digits) {
@@ -3314,7 +3450,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
             calc_decimal::format(base, tableBase(st), 17);
             snprintf(st->scratch, sizeof(st->scratch), "Base=%s  f%d %s", base, st->table_fn + 1, ang);
         } else {
-            if (!st->shift) disp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, "Table");
+            disp->draw_text_raw(st->shift?25:5,0,12,UI_COL_INK,-1,"Table");
             char sdx[16];
             if (st->table_custom_step > 0.0) formatCompactNum(st->table_custom_step, sdx, sizeof(sdx));
             else copyStrSafe(sdx, sizeof(sdx), kTableStepLabels[st->table_step_idx % TABLE_STEP_COUNT]);
@@ -3322,7 +3458,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
                      st->table_fn + 1, sdx, ang);
         }
         int sw = disp->measure_text_px(st->scratch, 8);
-        disp->draw_text_raw(LCD_PIX_W - 5 - sw, 3, 8, UI_COL_PILL_BG, -1, st->scratch);
+        disp->draw_text_raw(LCD_PIX_W - 5 - sw, 3, 8, UI_COL_SECONDARY, -1, st->scratch);
     } else {
         /* Plot mode top bar */
         const bool slope = st->plot_trace_mode && st->plot_trace_slope;
@@ -3333,19 +3469,18 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
         int ang_w = disp->measure_text_px(ang, 8) + 4;
         int rx = LCD_PIX_W - 4 - ang_w;
         if (!plot_band) {
-            disp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, title);
-            disp->draw_round_rect(rx, 2, ang_w, 10, -1, UI_COL_PILL_BG);
-            disp->draw_text_raw(rx + 2, 3, 8, UI_COL_INK, -1, ang);
+            disp->draw_text_raw(5, 0, 12, UI_COL_INK, -1, title);
+            disp->draw_text_raw(rx + 2, 3, 8, UI_COL_SECONDARY, -1, ang);
         }
 
         if (st->shift != 0) {
             int sw = disp->measure_text_px("SH", 8) + 4;
             rx -= (sw + 2);
-            disp->draw_round_rect(rx, 2, sw, 10, -1, UI_COL_WHITE);
-            disp->draw_text_raw(rx + 2, 3, 8, UI_COL_BLACK, -1, "SH");
+            UI_Chrome::topBadge(disp,rx,sw,"SH");
         }
 
         int info_x = 5 + disp->measure_text_px(title, 12) + 4;
+        if (!plot_band) UI_Chrome::identitySplit(disp,info_x-2);
         int info_w = rx - info_x - 3;
         if (info_w > 12) {
             if (plot_band) {
@@ -3353,7 +3488,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
                 // Preserve the title and units only when neither has changed.
                 const int end = info_x + info_w - 1;
                 disp->setClip(info_x, 2, end, 11);
-                disp->draw_box(info_x, 2, end, 11, -1, UI_COL_INK);
+                disp->draw_box(info_x, 2, end, 11, -1, UI_COL_WHITE);
             }
             if (st->plot_trace_mode) {
                 const int fn = plotSlotEnabled(st, st->plot_trace_fn) ? st->plot_trace_fn : firstActivePlotSlot(st);
@@ -3389,15 +3524,15 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
                              estimated ? "f%d x=%s y~%s" : "f%d x=%s y=%s",
                              fn < 0 ? 1 : fn + 1, sx, sy);
                 }
-                disp->draw_text_clipped(info_x, 3, info_w, 8, UI_COL_WHITE, -1, st->scratch);
+                disp->draw_text_clipped(info_x, 3, info_w, 8, UI_COL_INK, -1, st->scratch);
             } else {
-                int nx = drawTopPill(disp, info_x, rx - 3, "PAN", UI_COL_WHITE, UI_COL_INK);
+                int nx = drawTopPill(disp, info_x, rx - 3, "PAN",false);
                 int rem_w = rx - nx - 3;
                 if (rem_w > 12) {
                     int fn = firstActivePlotSlot(st);
                     if (fn < 0) fn = 0;
                     snprintf(st->scratch, sizeof(st->scratch), "f%d=%s", fn + 1, st->plot_expr[fn]);
-                    disp->draw_text_clipped(nx, 3, rem_w, 8, UI_COL_PILL_BG, -1, st->scratch);
+                    disp->draw_text_clipped(nx, 3, rem_w, 8, UI_COL_SECONDARY, -1, st->scratch);
                 }
             }
         }
@@ -3420,7 +3555,7 @@ static bool softbarHasShift(const CalcState *st) {
 }
 
 // Keep optional study labels out of the common Calc redraw path.
-static __attribute__((noinline)) int statsStudyKeys(const GridEditor &ed,const char **labels) {
+static __attribute__((noinline)) void statsStudyKeys(const GridEditor &ed,const char **labels) {
     if (ed.test.active) {
         const bool done=ed.test.result;
         labels[0]=done?"Edit":"Tail";
@@ -3429,7 +3564,7 @@ static __attribute__((noinline)) int statsStudyKeys(const GridEditor &ed,const c
         labels[3]=done?"Cp p":"Last";
         labels[4]=done?"Cp CI":"Run";
         labels[5]="Back";
-        return done?3:4;
+        return;
     }
     if (ed.stats==STAT_FIT || stats_view::isPlot(ed.stats)) {
         labels[0]="Cp a";labels[1]="Cp b";labels[2]="Cp r";labels[3]="Line";
@@ -3439,7 +3574,6 @@ static __attribute__((noinline)) int statsStudyKeys(const GridEditor &ed,const c
         labels[3]="Box 5";labels[4]="t Test";
     }
     labels[5]="Back";
-    return -1;
 }
 
 static __attribute__((noinline)) void tableCopyKeys(const CalcState *st,const char **labels) {
@@ -3462,29 +3596,29 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
     if (st->popup == POPUP_VIEWS) {
         labels[4] = "Open";
         labels[5] = "Back";
-        active_idx = 4;
+
     } else if (st->popup == POPUP_RESULT_ROWS) {
         labels[0] = st->popup_sel>0 ? (st->shift ? "First" : "Prev") : "";
         labels[1] = unsigned(st->popup_sel+1)<(st->live_shape>>4) ? (st->shift ? "Last" : "Next") : "";
         labels[2] = "Back";
         labels[5] = "Back";
-        active_idx=5;
-    } else if (st->popup == POPUP_CONFIRM) {
-        labels[4] = "OK";
+
+    } else if (st->popup==POPUP_PURGE || st->popup==POPUP_CONFIRM) {
+        labels[4] = st->popup==POPUP_PURGE ? "Delete" : "OK";
         labels[5] = "Cancel";
-        active_idx = 5;
+
     } else if (gridPopup(st->popup)) {
         const GridEditor &ed = st->grid;
         const bool mat = ed.data.matrix;
         if (ed.inputError) {
             labels[5] = "Edit";
-            active_idx = 5;
+
         } else if (ed.confirm) {
             labels[4] = ed.confirm == GRID_PROMPT_OMIT ? "Omit" : ed.editing ? "Drop" : "Clear";
             labels[5] = ed.confirm == GRID_PROMPT_OMIT ? "Edit" : "Cancel";
-            active_idx = 5;
+
         } else if (ed.stats && !ed.pending && (ed.test.active || st->shift)) {
-            active_idx=statsStudyKeys(ed,labels);
+            statsStudyKeys(ed,labels);
         } else if (ed.stats && !ed.pending) {
             labels[0] = stats_view::axisKey(0,ed.stats,ed.report.ySlot);
             labels[1] = stats_view::axisKey(1,ed.stats,ed.report.ySlot);
@@ -3506,7 +3640,6 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
             labels[3] = save_first ? "S+Ins" : "Ins";
             labels[4] = ed.editing && !st->shift ? "Save" : save_first ? "S+Eval" : "Eval";
             labels[5] = "Back";
-            active_idx = ed.editing ? 4 : 0;
         }
     } else if (st->popup == POPUP_RECURRENCE) {
         labels[0] = st->rec.second ? "1st" : "2nd";
@@ -3515,15 +3648,17 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[3] = "Clear";
         labels[4] = "Insert";
         labels[5] = "Cancel";
-        active_idx = 4;
+
     } else if (st->popup == POPUP_CHARS) {
-        labels[0] = "";
-        labels[1] = "";
-        labels[2] = "";
-        labels[3] = "";
+        const bool unit_page = (st->help_page != 0);
+        labels[0] = "Sym";
+        labels[1] = "Unit";
+        labels[2] = unit_page ? "SI" : "";
+        labels[3] = unit_page ? "Conv" : "";
         labels[4] = "Ins";
         labels[5] = "Close";
-        active_idx = 4;
+        active_idx = unit_page ? 1 : 0;
+
     } else if (st->popup == POPUP_PLOT_SETUP) {
         labels[0] = "Std";
         labels[1] = "Trig";
@@ -3531,11 +3666,11 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[3] = "Clr";
         labels[4] = "OK";
         labels[5] = "Close";
-        active_idx = 4;
+
     } else if (st->popup == POPUP_INTEGRAL) {
         if (st->follow_root) {
             labels[5] = "Cancel";
-            active_idx = 5;
+
         } else {
             labels[0] = "Clr";
             labels[1] = "Trace";
@@ -3543,7 +3678,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
             labels[3] = "Swap";
             labels[4] = "Run";
             labels[5] = "Close";
-            active_idx = 4;
+
         }
     } else if (st->popup == POPUP_NUM_SETUP || st->popup == POPUP_JUMP_X) {
         labels[0] = "Clr";
@@ -3552,15 +3687,15 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[3] = "";
         labels[4] = "OK";
         labels[5] = "Close";
-        active_idx = 4;
+
     } else if (st->popup == POPUP_MODES) {
         labels[0] = "";
         labels[1] = "";
         labels[2] = "";
         labels[3] = "";
-        labels[4] = "Tog";
-        labels[5] = "Close";
-        active_idx = 5;
+        labels[4] = "Change";
+        labels[5] = "Back";
+
     } else if (st->popup == POPUP_HELP) {
         labels[0] = (st->help_page == 0) ? "Next>" : "<Prev";
         labels[1] = "";
@@ -3568,7 +3703,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[3] = "";
         labels[4] = "";
         labels[5] = "Close";
-        active_idx = 5;
+
     } else if (st->popup == POPUP_PLOT_CALC) {
         labels[0] = "Copy X";
         labels[1] = st->plot_trace_slope ? "Copy m" : "Copy Y";
@@ -3576,7 +3711,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[3] = "";
         labels[4] = "OK";
         labels[5] = "Close";
-        active_idx = 5;
+
     } else if (st->popup == POPUP_PRETTY) {
         // Header = current view. F2 names the destination. A failed
         // expression has no result to copy, but can be recalled for repair.
@@ -3590,13 +3725,13 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[3] = (st->pretty_hist_idx > 0) ? "<Prev" : "";
         labels[4] = (st->pretty_hist_idx + 1 < st->hist_count) ? "Next>" : "";
         labels[5] = "Close";
-        active_idx = 5;
+
     } else if (st->popup == POPUP_VARS) {
         labels[0] = "Ins";
         labels[3] = "Del";
         labels[4] = "Insert";
         labels[5] = "Back";
-        active_idx = 4;
+
     } else if (st->popup == POPUP_CATALOG) {
         labels[0] = "<Cat";
         labels[1] = "Cat>";
@@ -3604,7 +3739,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[3] = st->shift ? "<Page" : "Page";
         labels[4] = "Insert";
         labels[5] = "Back";
-        active_idx = 4;
+
     } else if (st->popup != POPUP_NONE) {
         labels[0] = "CAS";
         labels[1] = "Cat";
@@ -3616,7 +3751,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[4] = st->popup==POPUP_MENU ? "Open" :
                     st->shift && !st->plot_editing_fx ? "Menu" : "Insert";
         labels[5] = "Back";
-        active_idx = 4;
+
     } else if (st->editor.wrap || st->plot_edit.wrap) {
         if (st->shift) {
             labels[0]="Exit";
@@ -3632,7 +3767,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
             labels[3]="sqrt";
             labels[4]="All";
             labels[5]="Cancel";
-            active_idx=0;
+
         }
     } else if (st->mode == MODE_SYMB) {
         if (st->plot_editing_fx) {
@@ -3642,7 +3777,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
             labels[3] = "=";
             labels[4] = "OK";
             labels[5] = "Back";
-            active_idx = 4;
+
         } else {
             labels[0] = "Edit";
             labels[1] = "Chk";
@@ -3650,7 +3785,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
             labels[3] = "Win";
             labels[4] = "Plot";
             labels[5] = "Calc";
-            active_idx = 4;
+
         }
     } else if (st->mode==MODE_TABLE && st->shift) {
         tableCopyKeys(st,labels);
@@ -3661,15 +3796,16 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[3] = "dx<>";
         labels[4] = (activePlotCount(st) > 2) ? (st->table_detail ? "Next" : "Cols") : "Plot";
         labels[5] = st->table_detail ? "Grid" : "Back";
-        active_idx = 4;
+
     } else if (st->mode == MODE_PLOT) {
+        active_idx = 0;
         labels[0] = st->plot_trace_mode ? "Trace" : "Pan";
         labels[1] = "Z+";
         labels[2] = "Z-";
         labels[3] = st->shift ? "Math" : (st->plot_autofit_pending ? "Cancel" : st->plot_y_fitted ? "1:1" : "Auto");
         labels[4] = "Symb";
         labels[5] = "Back";
-        active_idx = 0;
+
     } else if (st->hist_focus >= 0) {
         labels[0] = "CopyE";
         const auto &entry=st->hist[st->hist_focus];
@@ -3717,25 +3853,34 @@ static void editorSide(UI_Display *d,int x,int y,int hints,int side) {
     }
 }
 
+// 1px insertion bar + a clear 1px gap. The gap survives blinking so
+// neither the minus sign nor the decimal moves, and only 10 LCD pixels
+// need to be sent on a blink. Reuse the spare high bit of the hint mask.
+static constexpr int EditorBar=0x10;
+static inline int editorStyle(EditorMarks m,int i,bool range) {
+    if (!range) return m.style(i);
+    if (i<m.first || i>=m.second) return 0;
+    return 4; // continuous Wrap highlight with no corner strokes
+}
+
 // A clean editor keeps its border, margins and unmodified cells. Redraw
 // conservatively on any change of focus or view. A caret one past the last
 // visible column uses two pixels of padding, not a 41st glyph.
 template<bool wrap=false>
 static CALC_DRAW_FAST bool paintEditorDelta(UI_Display *d, CalcEditor *ed,
-                                          EditorInk &ink, int width, bool visible) {
+                                          EditorInk &ink, int width, bool visible, int slot) {
     if ((ink.width & (wrap ? 127 : 255)) != width) return false;
-    const bool symb = width == 36;
-    const int x = symb ? 18 : CALC_ED_TEXT_X, y = symb ? 52 : CALC_ED_TEXT_Y;
+    const bool symb = width == SYMB_VIS;
+    const int x = symb ? 60 : CALC_ED_TEXT_X, y = symb ? symbY(slot)+3 : CALC_ED_TEXT_Y;
     const int count = ed->len-ed->scroll < width ? ed->len-ed->scroll : width;
-    const int caret = visible ? ed->cursor-ed->scroll : -1;
+    const int caret = ed->cursor-ed->scroll;
     const bool oldRange=wrap && (ink.width&128), range=wrap && ed->wrap;
     const EditorMarks marks=range ? editorRange(ed,width) : editorMarks(ed,width);
     const bool highlights=marks!=ink.marks || range!=oldRange;
-    const int hints=editorHints(ed,width,marks);
-    if ((hints^ink.hints)&5) editorSide(d,symb ? 16 : CALC_ED_BOX_X+2,y,hints,1);
-    if ((hints^ink.hints)&10) editorSide(d,symb ? 239 : CALC_ED_BOX_X+CALC_ED_BOX_W-3,y,hints,2);
+    const int hints=editorHints(ed,width,marks)|(visible ? EditorBar : 0);
+    if ((hints^ink.hints)&5) editorSide(d,symb ? 58 : CALC_ED_BOX_X+2,y,hints,1);
+    if ((hints^ink.hints)&10) editorSide(d,symb ? 243 : CALC_ED_BOX_X+CALC_ED_BOX_W-3,y,hints,2);
     int n = count>ink.count ? count : ink.count;
-    if (n<width) ++n;  // insertion caret on the blank cell after the text
     // Text edits damage a suffix; pure cursor moves usually change two
     // cells. A viewport shift can change the entire row. Preserve the
     // unchanged opening bracket when its other end advances.
@@ -3747,7 +3892,10 @@ static CALC_DRAW_FAST bool paintEditorDelta(UI_Display *d, CalcEditor *ed,
         if (i<first) first=i;
         if (i>=last) last=i+1;
     };
-    if (ink.caret!=caret) { include(ink.caret); include(caret); }
+    if (ink.caret!=caret) {
+        include(ink.caret); include(caret);
+        if (ink.caret==n || caret==n) last=n;
+    }
     // The selection endpoints can both lie outside the viewport. Compare
     // the visible styles, not just the two endpoints. Keep the regular
     // typing path specialized for individual bracket highlights.
@@ -3763,12 +3911,15 @@ static CALC_DRAW_FAST bool paintEditorDelta(UI_Display *d, CalcEditor *ed,
         const uint8_t cell=i<count ? editorCell(ed,ed->scroll+i) : ' ';
         const uint8_t previous=i<ink.count ? ink.cells[i] : ' ';
         ink.cells[i]=cell;
-        if (previous==cell && (i==ink.caret)==(i==caret) &&
-            (!highlights || marks.style(i,range)==ink.marks.style(i,oldRange))) continue;
-        if (!d->drawEditorCell(x+6*i,y,cell&127,i==caret,marks.style(i,range),cell&128)) return false;
+        if (previous==cell && (i>=ink.caret)==(i>=caret) &&
+            (!highlights || editorStyle(marks,i,range)==editorStyle(ink.marks,i,oldRange))) continue;
+        const int col=x+6*i+(i>=caret ? 2 : 0);
+        if (!d->drawEditorCell(col,y,cell&127,false,editorStyle(marks,i,range),cell&128)) return false;
     }
-    if ((ink.caret==width) != (caret==width))
-        d->draw_rect(x+width*6, y, 2, 12, -1, caret==width ? UI_COL_INK : UI_COL_WHITE);
+    const int bar=x+caret*6;
+    if (ink.caret!=caret) d->draw_rect(bar,y,2,12,-1,UI_COL_WHITE);
+    if (ink.caret!=caret || ((ink.hints^hints)&EditorBar))
+        d->draw_vline(bar,y+1,y+10,visible ? UI_COL_INK : UI_COL_WHITE);
     ink.marks = marks;
     if (wrap) ink.width=width|(range ? 128 : 0);
     ink.offset=ed->scroll;
@@ -3783,7 +3934,7 @@ static void drawEditorBox(UI_Display *disp, CalcEditor *ed, EditorInk &ink,
                           int box_x, int box_y, int box_w, int box_h,
                           int text_x, int text_y, int vis_chars,
                           bool focused, bool cursor_vis) {
-    disp->draw_round_rect(box_x, box_y, box_w, box_h,
+    disp->draw_rect(box_x, box_y, box_w, box_h,
                           focused ? UI_COL_INK : UI_COL_BORDER, UI_COL_WHITE);
 
     disp->setClip(box_x + 2, box_y + 1, box_x + box_w - 3, box_y + box_h - 2);
@@ -3794,33 +3945,27 @@ static void drawEditorBox(UI_Display *disp, CalcEditor *ed, EditorInk &ink,
     const bool range=focused && ed->wrap;
     ink.marks=range ? editorRange(ed,vis_chars) :
               focused ? editorMarks(ed,vis_chars) : EditorMarks{-1,-1};
-    ink.hints=editorHints(ed,vis_chars,ink.marks);
+    ink.hints=editorHints(ed,vis_chars,ink.marks)|(focused && cursor_vis ? EditorBar : 0);
     if (ink.hints&1) editorSide(disp,box_x+2,text_y,ink.hints,1);
     if (ink.hints&2) editorSide(disp,box_x+box_w-3,text_y,ink.hints,2);
     for (int i=ed->scroll;i<end_idx;++i) {
-        const int mark=ink.marks.style(i-ed->scroll,range);
+        if (focused && i==ed->cursor) x+=2;
+        const int mark=editorStyle(ink.marks,i-ed->scroll,range);
         const uint8_t cell=ink.cells[i-ed->scroll]=editorCell(ed,i);
         if ((!mark && !(cell&128)) ||
-            !disp->drawEditorCell(x,text_y,cell&127,cursor_vis && i==ed->cursor,mark,cell&128))
+            !disp->drawEditorCell(x,text_y,cell&127,false,mark,cell&128))
             disp->draw_char_ascii(x,text_y,ed->buf[i],12,UI_COL_INK,-1);
         x+=6;
     }
 
-    if (focused && cursor_vis) {
-        int col = ed->cursor - ed->scroll;
-        if (col >= 0 && col <= vis_chars && !ink.marks.style(col,range)) {
-            int cx = text_x + col * 6;
-            if (cx + 1 <= box_x + box_w - 3) {
-                disp->draw_rect(cx, text_y, 2, 12, -1, UI_COL_INK);
-            }
-        }
-    }
+    if (focused && cursor_vis)
+        disp->draw_vline(text_x+(ed->cursor-ed->scroll)*6,text_y+1,text_y+10,UI_COL_INK);
 
     disp->resetClip();
     ink.width = focused ? vis_chars|(range ? 128 : 0) : 0;
     ink.offset=ed->scroll;
     ed->changed_from=255;
-    ink.caret = cursor_vis ? ed->cursor-ed->scroll : -1;
+    ink.caret = focused ? ed->cursor-ed->scroll : -1;
     ink.count = end_idx-ed->scroll;
 }
 
@@ -3892,7 +4037,7 @@ static void drawHistInput(UI_Display *disp, CalcState *st, const char *expr,
         disp->fillBand(x,y,w,8,UI_COL_SURFACE);
     }
     disp->draw_char_ascii(x, y, pan ? '<' : '>', 8, UI_COL_MUTED, -1);
-    disp->draw_text_clipped(x+12, y, w-12, 8, UI_COL_TEXT, -1, expr+pan);
+    disp->draw_text_clipped(x+12, y, w-12, 8, UI_COL_SECONDARY, -1, expr+pan);
 }
 
 static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistEntry &entry,
@@ -3916,10 +4061,8 @@ static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistE
     const int end = len > cap ? len - cap : 0;
     if (pan_only) {
         if (!end) return;
-        // Erase both arrowheads too. The left one covers the second
-        // column of the focus stripe: restore it before drawing the text.
+        // The left arrow starts just beyond the two-column stripe.
         disp->fillBand(card_x+2,y,card_w-3,12,UI_COL_SURFACE);
-        disp->draw_vline(card_x+2, y, y+11, UI_COL_INK);
     }
     const int scroll = focused ? histPan(st, end) : 0;
     const int right = card_x + card_w - 5;
@@ -3937,11 +4080,9 @@ static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistE
     }
 }
 
-// Remove both old arrowheads and the old prefix. The left arrow is on the
-// focus stripe; for 2D cards its final row stops one pixel above the border.
-static void clearHistAnswer(UI_Display *disp, int x, int y, int w, int h, bool focused, int stripe_end) {
+// Clear answer ink and both arrowheads, not the stripe or row above.
+static void clearHistAnswer(UI_Display *disp,int x,int y,int w,int h,bool focused) {
     disp->fillBand(x+2,y,w-3,h,focused ? UI_COL_SURFACE : UI_COL_WHITE);
-    if (focused) disp->draw_vline(x+2,y,stripe_end,UI_COL_INK);
 }
 
 static void drawCalcKeys(UI_Display *disp,const CalcState *st) {
@@ -3957,13 +4098,17 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
     if (st->hist_focus < 0) histEnsureVisible(st);
 
     if (st->hist_count == 0) {
-        disp->draw_round_rect(8, 22, 240, 62, UI_COL_BORDER, UI_COL_SURFACE);
-        disp->draw_text_centered(12, 24, 232, 12, UI_COL_INK, -1, "ExistOS CAS");
-        disp->draw_hline(24, 231, 38, UI_COL_PILL_BG);
-        disp->draw_text_centered(12, 43, 232, 8, UI_COL_MUTED, -1,
-                                 "diff(sin(x),x)   int(x^2,x)");
-        disp->draw_text_centered(12, 54, 232, 8, UI_COL_MUTED, -1,
-                                 "solve(x^2-2=0,x)   factor(x^4-1)");
+        // A live key guide rather than a second oversized title. This band
+        // also has a tiny, independent repaint when Wrap is toggled.
+        disp->draw_text_raw(14,22,12,UI_COL_INK,-1,"ExistOS CAS");
+        disp->draw_text_raw(147,25,8,UI_COL_SECONDARY,-1,"SH+F6   Guide");
+        disp->draw_hline(12,243,37,UI_COL_RULE);
+        disp->draw_text_raw(14,41,8,UI_COL_INK,-1,"diff(sin(x),x)");
+        disp->draw_text_raw(134,41,8,UI_COL_INK,-1,"int(x^2,x)");
+        disp->draw_text_raw(14,53,8,UI_COL_INK,-1,"solve(x^2-2=0,x)");
+        disp->draw_text_raw(134,53,8,UI_COL_INK,-1,"factor(x^4-1)");
+        disp->draw_vline(126,41,59,UI_COL_RULE);
+        disp->draw_rect(7,65,242,17,-1,UI_COL_CARD);
         drawCalcKeys(disp,st);
     } else if (!st->pretty_mode) {
         bool has_sb = (st->hist_count > CALC_HIST_VISIBLE);
@@ -3981,10 +4126,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
             int card_y = 15 + (first_slot + i) * CALC_HIST_ITEM_STRIDE;
 
             if (focused && !partial) {
-                disp->draw_round_rect(card_x, card_y, card_w, CALC_HIST_ITEM_H,
-                                      UI_COL_INK, UI_COL_SURFACE);
-                disp->draw_rect(card_x + 1, card_y + 2, 2, CALC_HIST_ITEM_H - 4,
-                                -1, UI_COL_INK);
+                UI_Chrome::rowFocus(disp,card_x,card_y,card_w,CALC_HIST_ITEM_H,true);
             } else if (!partial && i + 1 < visible) {
                 disp->draw_hline(card_x + 4, card_x + card_w - 5,
                                  card_y + CALC_HIST_ITEM_H, UI_COL_PILL_BG);
@@ -3994,7 +4136,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
             int inner_x = card_x + 6;
             int inner_w = card_w - 11;
             drawHistInput(disp, st, e->expr, focused, inner_x, card_y+2, inner_w, pan_only, flip_only);
-            if (flip_only) clearHistAnswer(disp,card_x,card_y+10,card_w,12,focused,card_y+21);
+            if (flip_only) clearHistAnswer(disp,card_x,card_y+10,card_w,12,focused);
             drawHistPlainResult(disp, st, *e, focused, card_x, card_w, card_y + 10, pan_only);
         }
 
@@ -4090,10 +4232,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
             }
             const auto &rb=e->view==CalcHistoryText::View::Other ? st->live_layout : lay.primary;
             if (focused && !partial) {
-                disp->draw_round_rect(card_x, card_y, card_w, lay.card_h,
-                                      UI_COL_INK, UI_COL_SURFACE);
-                disp->draw_rect(card_x + 1, card_y + 2, 2, lay.card_h - 4,
-                                -1, UI_COL_INK);
+                UI_Chrome::rowFocus(disp,card_x,card_y,card_w,lay.card_h,true);
             } else if (!partial && i + 1 < vis_cnt) {
                 disp->draw_hline(card_x + 4, card_x + card_w - 5,
                                  card_y + lay.card_h, UI_COL_PILL_BG);
@@ -4107,7 +4246,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
                 disp->draw_char_ascii(inner_x, my, '>', 8, UI_COL_MUTED, -1);
                 calcPrettyRenderEx(disp, e->expr,
                                    inner_x + 8, top_y, inner_w - 8, lay.top_h,
-                                   0, 0, PRETTY_ALIGN_LEFT, true, UI_COL_TEXT, NULL);
+                                   0, 0, PRETTY_ALIGN_LEFT, true, UI_COL_SECONDARY, NULL);
                 disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, CALC_HIST_Y1);
             } else if (lay.top_base<0) {
                 drawHistInput(disp, st, e->expr, focused, inner_x, top_y, inner_w, pan_only, flip_only);
@@ -4121,7 +4260,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
                 continue;
             }
             if (flip_only || (pan_only && rb.height))
-                clearHistAnswer(disp,card_x,res_y,card_w,lay.res_h,focused,card_y+lay.card_h-3);
+                clearHistAnswer(disp,card_x,res_y,card_w,lay.res_h,focused);
             if (rb.height) {
                 char pfx = e->visibleApprox() ? '~' : '=';
                 int draw_top = (rb.height <= lay.res_h)
@@ -4236,7 +4375,7 @@ static bool picker(const CalcState *st) {
            st->popup==POPUP_CATALOG || st->popup==POPUP_MODES;
 }
 
-static constexpr int MENU_ROWS=6, CATALOG_ROWS=5;
+static constexpr int MENU_ROWS=6;
 static int menuFirst(int index) {
     return index<MENU_ROWS ? 0 : index-MENU_ROWS+1;
 }
@@ -4253,12 +4392,11 @@ static __attribute__((noinline)) void drawMeanTest(UI_Display *disp,const GridEd
     const bool second=secondColumn(ed);
     const auto &col=second?s.y:s.x;
     study::Paint a{disp};
-    disp->draw_round_rect(6,15,244,96,UI_COL_INK,UI_COL_WHITE);
-    a.bg(7,16,242,13,UI_COL_INK);
+    UI_Chrome::sheet(disp,6,15,244,96);
     char buf[48];
     snprintf(buf,sizeof(buf),"One-sample t    L%d    n=%d   df=%d",
              second?s.ySlot:ed.data.slot+1,s.n,s.n-1);
-    a.label(14,19,228,buf,UI_COL_WHITE);
+    a.label(14,19,228,buf,UI_COL_TEXT);
     auto row=[&](int y,const char *label,double x) {
         char val[32];
         calc_decimal::format(val,x,13);
@@ -4267,9 +4405,9 @@ static __attribute__((noinline)) void drawMeanTest(UI_Display *disp,const GridEd
     };
     if (!f.result) {
         row(32,"Mean",col.mean);row(45,"Sample SD",col.sample);
-        a.bg(9,59,238,17,UI_COL_INK);
-        a.label(14,61,70,"H0: mu =",UI_COL_WHITE,12);
-        a.label(87,61,153,*f.nullMean?f.nullMean:"_",UI_COL_WHITE,12);
+        a.label(14,61,70,"H0: mu =",UI_COL_TEXT,12);
+        disp->draw_rect(84,59,158,17,UI_COL_INK,UI_COL_WHITE);
+        a.label(87,61,153,*f.nullMean?f.nullMean:"_",UI_COL_TEXT,12);
         snprintf(buf,sizeof(buf),"H1: mu %s H0 mean     F1: tail",f.hypothesis());
         a.center(10,81,236,buf);
         a.center(9,98,238,"Assume independent normal observations",UI_COL_MUTED);
@@ -4289,11 +4427,10 @@ static void drawRecurrence(UI_Display *disp,CalcState *st,bool moving) {
     if (f.dirty & Form::Layout) moving=false;
     if (!moving) {
         // Covers the CAS template panel including its shadow.
-        disp->draw_round_rect(7,15,242,96,UI_COL_INK,UI_COL_WHITE);
-        disp->draw_rect(9,17,238,13,-1,UI_COL_INK);
-        disp->draw_text_raw(14,20,8,UI_COL_WHITE,-1,
+        UI_Chrome::sheet(disp,7,15,242,96);
+        disp->draw_text_raw(14,20,8,UI_COL_TEXT,-1,
             f.second ? "u(n+2)=A*u(n+1)+B*u(n)+C" : "u(n+1)=A*u(n)+C");
-        disp->draw_text_raw(181,20,8,UI_COL_PILL_BG,-1,f.second ? "2nd order" : "1st order");
+        disp->draw_text_raw(181,20,8,UI_COL_MUTED,-1,f.second ? "2nd order" : "1st order");
     }
     const char *const name[]={ "A","B","C",f.start() ? "u(1)" : "u(0)",f.start() ? "u(2)" : "u(1)" };
     const char *const note[]={ f.second ? "int -127..127" : "nonzero integer",
@@ -4308,11 +4445,11 @@ static void drawRecurrence(UI_Display *disp,CalcState *st,bool moving) {
                 disp->draw_text_raw(148,y+2,8,UI_COL_TEXT,-1,note[i]);
             }
             disp->draw_rect(46,y,95,12,active ? UI_COL_INK : UI_COL_BORDER,
-                            replace ? UI_COL_INK : active ? UI_COL_SURFACE : UI_COL_WHITE);
+                            replace ? UI_COL_FOCUS_BG : UI_COL_WHITE);
             const size_t n=strlen(f.cells[i]);
             memcpy(st->scratch,f.cells[i],n+1);
             if (active && f.editing) { st->scratch[n]='_'; st->scratch[n+1]=0; }
-            disp->draw_text_raw(51,y+2,8,replace ? UI_COL_WHITE : UI_COL_INK,-1,st->scratch);
+            disp->draw_text_raw(51,y+2,8,UI_COL_INK,-1,st->scratch);
         }
         y+=f.second ? 13 : 20;
     }
@@ -4331,19 +4468,18 @@ static void drawResultRows(UI_Display *disp,CalcState *st,bool moving) {
     const auto v=calc_result_rows::View::open(st->live_matrix,st->live_shape);
     const unsigned r=st->popup_sel;
     if (!moving) {
-        disp->draw_round_rect(x+2,y+2,w,h,-1,UI_COL_BORDER);
-        disp->draw_round_rect(x,y,w,h,UI_COL_INK,UI_COL_WHITE);
+        UI_Chrome::sheet(disp,x,y,w,h);
         disp->draw_hline(x+8,x+w-9,y+74,UI_COL_BORDER);
         disp->draw_text_centered(x+6,y+80,w-12,8,UI_COL_MUTED,-1,"Read only. Ans unchanged");
     }
-    disp->draw_rect(x+1,y+1,w-2,13,-1,UI_COL_INK);
+    if (moving) disp->draw_rect(x+1,y+1,w-2,12,-1,UI_COL_WHITE);
     if (!v.payload || r>=v.rows) {
-        disp->draw_text_raw(x+5,y+4,8,UI_COL_WHITE,-1,"Rows unavailable");
+        disp->draw_text_raw(x+5,y+4,8,UI_COL_TEXT,-1,"Rows unavailable");
         return;
     }
     snprintf(st->scratch,sizeof(st->scratch),"Row %u  |  %u/%u  |  ~2 sig%s",
              r,r+1,v.rows,v.sci ? " SCI" : "");
-    disp->draw_text_raw(x+5,y+4,8,UI_COL_WHITE,-1,st->scratch);
+    disp->draw_text_raw(x+5,y+4,8,UI_COL_TEXT,-1,st->scratch);
     for (unsigned c=0;c<v.cols;++c) {
         char text[16];
         if (!v.cell(r,c,text)) return;
@@ -4355,38 +4491,52 @@ static void drawResultRows(UI_Display *disp,CalcState *st,bool moving) {
     }
 }
 
-// Plot Analysis rows are opaque and start below the modal toast. Remember
-// the *painted* selection, not the last key, including batched up/down.
+// Keep the visible page at rest until focus actually leaves it. A
+// repaint consumes the same window as the incremental paths; a key burst
+// can skip intervening slots without replaying every viewport shift.
 static void drawAnalysisRows(UI_Display *disp, CalcState *st, bool move) {
     constexpr int x = 32, y = 31, w = 188, h = 13, visible = 6;
-    static_assert(PLOT_CALC_COUNT >= visible, "Plot Analysis rows");
+    static_assert(PLOT_CALC_COUNT >= visible && PLOT_CALC_COUNT < 15,"Plot Analysis rows");
     const int sel = st->popup_sel;
-    const int old = move ? st->analysis_row : -1;
-    if (sel == old) return;
-    const int first = sel < visible ? 0 : sel - visible + 1;
-    const bool same = old >= 0 && (old < visible ? 0 : old - visible + 1) == first;
-    if (move && !same) {
-        // Clear the old range and both outside columns of the 3px thumb.
-        disp->draw_rect(x, y, w + 5, h * visible, -1, UI_COL_WHITE);
+    const bool painted=st->analysis_paint!=0xff;
+    const int old=painted ? st->analysis_paint&15 : -1;
+    const int oldFirst=painted ? st->analysis_paint>>4 : 0;
+    const int first=std::max(sel-visible+1,std::min(oldFirst,sel));
+    if (move && sel==old) return;
+    const bool same=move && first==oldFirst && painted;
+    const bool split=same && (sel-old>1 || old-sel>1);
+    bool drew=false;
+    for (int row=0;row<visible;++row) {
+        const int index=first+row;
+        if (same && index!=old && index!=sel) continue;
+        // Disjoint focus bands from a FIFO burst must not resubmit the
+        // rows between them. Consecutive keyboard moves submit one band.
+        if (split && drew) { disp->endFrame(); disp->beginFrame(); }
+        drew=true;
+        const int ry=y+row*h;
+        UI_Chrome::rowFocus(disp,x,ry,w,h-1,index==sel);
+        UI_Chrome::cap(disp,x+3,ry+1,char('1'+index),index==sel);
+        disp->draw_text_clipped(x+21,ry,w-25,12,UI_COL_INK,-1,kPlotCalc[index]);
     }
-    for (int row = 0; row < visible; ++row) {
-        const int index = first + row;
-        if (same && index != old && index != sel) continue;
-        const int ry = y + row * h;
-        if (index == sel) {
-            if (same && (row & 1)) // expose four white corners, not stale stripes
-                disp->draw_rect(x, ry, w, h, -1, UI_COL_WHITE);
-            disp->draw_round_rect(x, ry, w, h, UI_COL_INK, UI_COL_FOCUS_BG);
-        } else if (same || (row & 1)) {
-            disp->draw_rect(x, ry, w, h, -1, (row & 1) ? UI_COL_ALT_ROW : UI_COL_WHITE);
-        }
-        disp->draw_text_clipped(x + 4, ry, w - 8, 12, index == sel ? UI_COL_WHITE : UI_COL_TEXT,
-                                -1, kPlotCalc[index]);
+    if (!same) {
+        // Row painters already clear their own paper. Only the old
+        // scrollbar needs erasing; leave the footer and graph alone.
+        if (move) disp->draw_rect(x+w+2,y,3,h*visible,-1,UI_COL_WHITE);
+        disp->draw_scrollbar(x+w+2,y,h*visible,PLOT_CALC_COUNT,visible,first);
     }
-    if (!same) disp->draw_scrollbar(x + w + 2, y, h * visible, PLOT_CALC_COUNT, visible, first);
-    st->analysis_row = sel;
+    st->analysis_paint=uint8_t((first<<4)|sel);
 }
 
+static void drawCatalogQuery(UI_Display *disp,CalcState *st,bool clear=false) {
+    snprintf(st->scratch,sizeof(st->scratch),"CAS [%s] %s_",
+             calcCatalogCatName(st->cat_id),st->cat_query);
+    // 23 letters plus the widest category and caret. Long queries have
+    // fewer than 100 results; reserve the actual counter width.
+    const int digits=st->cat_match_count<10 ? 1 : st->cat_match_count<100 ? 2 : 3;
+    const int width=232-6*digits;
+    if (clear) disp->fillBand(11,19,width,8,UI_COL_WHITE);
+    disp->draw_text_clipped(11,19,width,8,UI_COL_TEXT,-1,st->scratch);
+}
 
 static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) {
     if (st->popup == POPUP_NONE) return;
@@ -4398,23 +4548,24 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
             "1  Calc", "2  SYMB", "3  Plot", "4  NUM", "5  Matrix", "6  List"
         };
         if (!moving) {
-            disp->draw_round_rect(9, 17, 238, 92, UI_COL_INK, UI_COL_WHITE);
-            disp->draw_rect(10, 18, 236, 13, -1, UI_COL_INK);
-            disp->draw_text_raw(16, 21, 8, UI_COL_WHITE, -1, "VIEWS             1-6 / ENTER");
+            UI_Chrome::sheet(disp,10,17,236,92);
+            disp->draw_text_raw(16,21,8,UI_COL_TEXT,-1,"Views");
+            disp->draw_text_raw(174,21,8,UI_COL_MUTED,-1,"1-6 / ENTER");
         }
         for (int i=0; i<6; ++i) {
             if (moving && i != st->old_focus && i != st->popup_sel) continue;
             const int x = 15 + i%2*115, y = 35 + i/2*24;
             const bool sel = i == st->popup_sel;
-            disp->draw_round_rect(x, y, 111, 21, sel ? UI_COL_INK : UI_COL_BORDER,
-                                  sel ? UI_COL_FOCUS_BG : UI_COL_ALT_ROW);
-            disp->draw_text_raw(x+8, y+4, 12, sel ? UI_COL_WHITE : UI_COL_TEXT, -1, views[i]);
+            UI_Chrome::tile(disp, x, y, 111, 21, sel);
+            disp->draw_text_raw(x+8, y+4, 12, UI_COL_TEXT, -1, views[i]);
         }
+    } else if (st->popup==POPUP_PURGE) {
+        UI_Modal::drawCard(disp,"Delete variable?",st->vars_list.items[st->popup_sel].name,
+                           "ENTER / F5: Delete    F6: Cancel");
     } else if (st->popup == POPUP_CONFIRM) {
-        disp->draw_round_rect(12, 37, 232, 50, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_text_centered(15, 46, 226, 12, UI_COL_INK, -1,
-                                 st->popup_sel == 7 ? "Clear all history?" : "Erase all vars incl. M1-L9?");
-        disp->draw_text_centered(15, 66, 226, 8, UI_COL_MUTED, -1, "ENTER / F5: OK     F6: Cancel");
+        UI_Modal::drawCard(disp,"Confirm",
+            st->popup_sel==7 ? "Clear all history?" : "Erase all vars incl. M1-L9?",
+            "ENTER / F5: OK     F6: Cancel");
     } else if (st->popup == POPUP_CAS || st->popup == POPUP_FUNC) {
         const CalcTemplateItem *items =
             (st->popup == POPUP_CAS) ? kCasTemplates : kFuncTemplates;
@@ -4429,12 +4580,11 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int mh = 92;
 
         if (!moving) {
-            disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-            disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-            disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+            UI_Chrome::sheet(disp,mx,my,mw,mh);
+            disp->draw_vline(mx+118,my+17,my+85,UI_COL_RULE);
 
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, title);
-            disp->draw_text_raw(mx + mw - 72, my + 4, 8, UI_COL_PILL_BG, -1, "1-0 / ENTER");
+            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, title);
+            disp->draw_text_raw(mx + mw - 72, my + 4, 8, UI_COL_MUTED, -1, "1-0 / ENTER");
         }
 
         for (int i = 0; i < count; i++) {
@@ -4447,44 +4597,35 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
             bool sel = (i == st->popup_sel);
             if (moving) {
                 if (!sel && i!=st->old_focus) continue;
-                // Restore white at the rounded corners, not just the label.
-                disp->draw_rect(cx,cy,cw,ch,-1,UI_COL_WHITE);
             }
-            if (sel) {
-                disp->draw_round_rect(cx, cy, cw, ch, UI_COL_INK, UI_COL_FOCUS_BG);
-            } else if ((row & 1) != 0) {
-                disp->draw_round_rect(cx, cy, cw, ch, -1, UI_COL_ALT_ROW);
-            }
+            UI_Chrome::tile(disp,cx,cy,cw,ch,sel);
 
             char digit = (i < 9) ? (char)('1' + i) : '0';
-            st->scratch[0]=digit; st->scratch[1]=' ';
-            copyStrSafe(st->scratch+2,sizeof(st->scratch)-2,items[i].label);
-            disp->draw_text_clipped(cx + 3, cy + 3, cw - 6, 8,
-                                    sel ? UI_COL_WHITE : UI_COL_TEXT, -1, st->scratch);
+            UI_Chrome::cap(disp,cx+2,cy+1,digit,sel);
+            disp->draw_text_clipped(cx+18,cy+3,cw-20,8,UI_COL_TEXT,-1,items[i].label);
         }
     } else if (st->popup == POPUP_MENU) {
-        const int mx = 28;
+        const int mx = 10;
         const int my = 15;
-        const int mw = 200;
+        const int mw = 236;
         const int mh = 96;
         const int vis = MENU_ROWS;
 
         const int scroll=menuFirst(st->popup_sel);
         const bool scrolled=moving && scroll!=menuFirst(st->old_focus);
-        if (scrolled) {
+        const int oldFirst=menuFirst(st->old_focus);
+        const bool reuse=moving && (!scrolled ||
+            disp->movePickerBody(mx+4,mw-12,my+16,13*vis,13*(scroll-oldFirst)));
+        if (scrolled && reuse) {
+            disp->fillBand(mx+mw-6,my+16,3,13*vis,UI_COL_WHITE);
+        } else if (scrolled) {
             disp->draw_rect(mx+4,my+16,mw-7,13*vis,-1,UI_COL_WHITE);
         } else if (!moving) {
-            // The last shadow line otherwise overwrites Close (y=112)
-            // whenever the history repaints without the softkey bar.
-            disp->setClip(0,UI_CONTENT_Y,LCD_PIX_W-1,UI_SOFTKEY_Y-1);
-            disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-            disp->resetClip();
-            disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-            disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+            UI_Chrome::sheet(disp,mx,my,mw,mh);
 
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1,
+            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1,
                 st->mode!=MODE_CALC ? "Menu" : st->quick_alpha ? "Menu   ALPHA:1x" : "Menu   ALPHA:Lock");
-            disp->draw_text_raw(mx + mw - 66, my + 4, 8, UI_COL_PILL_BG, -1, st->mode==MODE_CALC ? "1-9 0:Lab" : "1-9 / OK");
+            disp->draw_text_raw(mx + mw - 66, my + 4, 8, UI_COL_MUTED, -1, st->mode==MODE_CALC ? "1-9 0:Lab" : "1-9 / OK");
         }
 
         const char *const *items = kMenuItems;
@@ -4493,21 +4634,16 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
             if (i >= MENU_ITEM_COUNT) break;
             int ry = my + 16 + r * 13;
             bool sel = (i == st->popup_sel);
-            if (moving && !scrolled) {
-                if (!sel && i!=st->old_focus) continue;
-                disp->draw_rect(mx+4,ry,mw-12,13,-1,UI_COL_WHITE);
+            if (reuse && i>=oldFirst && i<oldFirst+vis) {
+                if (sel==(i==st->old_focus)) continue;
+                if (disp->togglePickerRow(mx+4,ry,mw-12,13,sel)) continue;
             }
-            if (sel) {
-                disp->draw_round_rect(mx + 4, ry, mw - 12, 13, UI_COL_INK, UI_COL_FOCUS_BG);
-            } else if ((r & 1) != 0) {
-                disp->draw_rect(mx + 4, ry, mw - 12, 13, -1, UI_COL_ALT_ROW);
-            }
+            UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 12, 13, sel);
             const char *lbl = items[i];
             static_assert(MENU_ITEM_COUNT<=9,"single-digit menu shortcuts");
-            st->scratch[0]=char('1'+i); st->scratch[1]='.'; st->scratch[2]=' ';
-            copyStrSafe(st->scratch+3,sizeof(st->scratch)-3,lbl);
-            disp->draw_text_clipped(mx + 8, ry, mw - 20, 12,
-                                    sel ? UI_COL_WHITE : UI_COL_TEXT, -1, st->scratch);
+            UI_Chrome::cap(disp,mx+7,ry+1,char('1'+i),sel);
+            disp->draw_text_clipped(mx+25,ry,mw-38,12,UI_COL_TEXT,-1,lbl);
+            if (i>=7) disp->draw_text_raw(mx+mw-25,ry+2,8,UI_COL_MUTED,-1,"!");
         }
         if (!moving || scrolled) disp->draw_scrollbar(mx+mw-6,my+16,vis*13,MENU_ITEM_COUNT,vis,(uint32_t)scroll);
     } else if (st->popup == POPUP_CATALOG) {
@@ -4518,21 +4654,21 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int vis = CATALOG_ROWS;
 
         const bool scrolled=moving && st->cat_scroll!=st->old_scroll;
-        if (scrolled) {
-            // Include the old scrollbar thumb and restore alternating rows.
+        const int oldFirst=st->old_scroll;
+        const bool reuse=moving && (!scrolled ||
+            disp->movePickerBody(mx+4,mw-12,my+16,13*vis,13*(st->cat_scroll-oldFirst)));
+        if (scrolled && reuse) {
+            disp->fillBand(mx+mw-6,my+16,3,13*vis,UI_COL_WHITE);
+        } else if (scrolled) {
             disp->draw_rect(mx+4,my+16,mw-7,13*vis,-1,UI_COL_WHITE);
         } else if (!moving) {
-            disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-            disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-            disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+            UI_Chrome::sheet(disp,mx,my,mw,mh);
 
-            snprintf(st->scratch, sizeof(st->scratch), "CAS [%s] %s_",
-                     calcCatalogCatName(st->cat_id), st->cat_query);
-            disp->draw_text_clipped(mx + 5, my + 4, mw - 42, 8, UI_COL_WHITE, -1, st->scratch);
+            drawCatalogQuery(disp,st);
             char ccnt[12];
             snprintf(ccnt, sizeof(ccnt), "%d", st->cat_match_count);
             int cw = disp->measure_text_px(ccnt, 8);
-            disp->draw_text_raw(mx + mw - 5 - cw, my + 4, 8, UI_COL_PILL_BG, -1, ccnt);
+            disp->draw_text_raw(mx + mw - 5 - cw, my + 4, 8, UI_COL_MUTED, -1, ccnt);
         }
 
         if (st->cat_match_count <= 0) {
@@ -4545,19 +4681,15 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
                 if (e == NULL) continue;
                 int ry = my + 16 + r * 13;
                 bool sel = (idx == st->popup_sel);
-                if (moving && !scrolled) {
-                    if (!sel && idx!=st->old_focus) continue;
-                    disp->draw_rect(mx+4,ry,mw-12,12,-1,UI_COL_WHITE);
+                if (reuse && idx>=oldFirst && idx<oldFirst+vis) {
+                    if (sel==(idx==st->old_focus)) continue;
+                    if (disp->togglePickerRow(mx+4,ry,mw-12,12,sel)) continue;
                 }
-                if (sel) {
-                    disp->draw_round_rect(mx + 4, ry, mw - 12, 12, UI_COL_INK, UI_COL_FOCUS_BG);
-                } else if ((r & 1) != 0) {
-                    disp->draw_rect(mx + 4, ry, mw - 12, 12, -1, UI_COL_ALT_ROW);
-                }
+                UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 12, 12, sel);
                 disp->draw_text_clipped(mx + 8, ry + 2, 110, 8,
-                                        sel ? UI_COL_WHITE : UI_COL_INK, -1, e->tmpl);
+                                        UI_COL_INK, -1, e->tmpl);
                 disp->draw_text_clipped(mx + 120, ry + 2, mw - 130, 8,
-                                        sel ? UI_COL_PILL_BG : UI_COL_MUTED, -1, e->hint);
+                                        UI_COL_MUTED, -1, e->hint);
             }
             if ((!moving || scrolled) && st->cat_match_count > vis) {
                 disp->draw_scrollbar(mx + mw - 6, my + 16, vis * 13,
@@ -4581,9 +4713,7 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int mh = 92;
         const int vis = 5;
 
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
         const char *heading = "Variables (VARS)";
         if (st->engine.varsReadFailed()) heading = "VARS: session only";
         else if (!st->vars_pending && !st->purge_pending && st->vars_list.count > 0) {
@@ -4595,8 +4725,8 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
                 break;
             }
         }
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, heading);
-        disp->draw_text_raw(mx + mw - 78, my + 4, 8, UI_COL_PILL_BG, -1, "OK:Ins DEL:Rm");
+        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, heading);
+        disp->draw_text_raw(mx + mw - 84, my + 4, 8, UI_COL_MUTED, -1, "OK:Ins DEL:Rm");
 
         if (st->vars_pending || st->purge_pending) {
             disp->draw_text_centered(mx + 6, my + 40, mw - 12, 8, UI_COL_MUTED, -1, "Loading...");
@@ -4609,18 +4739,14 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
                 if (idx >= st->vars_list.count) break;
                 int ry = my + 17 + r * 14;
                 bool sel = (idx == st->popup_sel);
-                if (sel) {
-                    disp->draw_round_rect(mx + 4, ry, mw - 12, 13, UI_COL_INK, UI_COL_FOCUS_BG);
-                } else if ((r & 1) != 0) {
-                    disp->draw_rect(mx + 4, ry, mw - 12, 13, -1, UI_COL_ALT_ROW);
-                }
+                UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 12, 13, sel);
                 char plain_prev[sizeof(st->vars_list.items[idx].preview)];
                 calcFormatPlainDisplay(st->vars_list.items[idx].preview, plain_prev, sizeof(plain_prev));
                 snprintf(st->scratch, sizeof(st->scratch),
                          st->vars_list.items[idx].session_only ? "*%s = %s" : "%s = %s",
                          st->vars_list.items[idx].name, plain_prev);
                 disp->draw_text_clipped(mx + 8, ry + 3, mw - 20, 8,
-                                        sel ? UI_COL_WHITE : UI_COL_TEXT, -1, st->scratch);
+                                        UI_COL_TEXT, -1, st->scratch);
             }
             if (st->vars_list.count > vis) {
                 disp->draw_scrollbar(mx + mw - 6, my + 17, vis * 14,
@@ -4635,9 +4761,7 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int mw = 244;
         const int mh = 93;
 
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
 
         if (st->pretty_hist_idx >= 0 && st->pretty_hist_idx < st->hist_count) {
             const CalcHistEntry &e = st->hist[st->pretty_hist_idx];
@@ -4658,8 +4782,8 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
                 const size_t n=strlen(st->scratch);
                 snprintf(st->scratch+n,sizeof(st->scratch)-n," ~%u sig",unsigned(e.matrix_digits));
             }
-            disp->draw_text_clipped(mx + 5, my + 4, mw - 72, 8, UI_COL_WHITE, -1, st->scratch);
-            disp->draw_text_raw(mx + mw - 66, my + 4, 8, UI_COL_PILL_BG, -1, "SH: Edges");
+            disp->draw_text_clipped(mx + 5, my + 4, mw - 72, 8, UI_COL_TEXT, -1, st->scratch);
+            disp->draw_text_raw(mx + mw - 66, my + 4, 8, UI_COL_MUTED, -1, "SH: Edges");
             st->pretty_last_res_h = PRETTY_H;
             if (st->pretty_view_mode == 0) {
                 /* Both mode: input expr in top band (up to 28px), divider, result in bottom band */
@@ -4688,15 +4812,13 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int my = 15;
         const int mw = 200;
         const int mh = 96;
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
         int fk = plotSlotEnabled(st, st->plot_trace_fn) ? st->plot_trace_fn : firstActivePlotSlot(st);
         if (fk < 0) fk = 0;
         snprintf(st->scratch, sizeof(st->scratch),
                  st->plot_trace_slope ? "Plot f%d / Tangent" : "Plot Analysis (f%d)", fk + 1);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, st->scratch);
-        disp->draw_text_raw(mx + mw - 54, my + 4, 8, UI_COL_PILL_BG, -1, "1-9 / OK");
+        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
+        disp->draw_text_raw(mx + mw - 54, my + 4, 8, UI_COL_MUTED, -1, "1-9 / OK");
 
         drawAnalysisRows(disp, st, false);
     } else if (st->popup==POPUP_LIST && st->grid.stats && st->grid.test.active) {
@@ -4708,29 +4830,27 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const GridEditor &ed = st->grid;
         const CalcGrid &g = ed.data;
         if (!moving) {
-            disp->draw_round_rect(6, 15, 244, 96, UI_COL_INK, UI_COL_WHITE);
-            disp->draw_rect(7, 16, 242, 13, -1, UI_COL_INK);
-            disp->draw_text_raw(13, 19, 8, UI_COL_WHITE, -1,
+            UI_Chrome::sheet(disp,6,15,244,96);
+            disp->draw_text_raw(13, 19, 8, UI_COL_TEXT, -1,
                                 g.matrix ? "Matrix    M1 - M9" : "List    L1 - L9");
             if (ed.pending && g.cmd == GRID_INDEX) {
                 disp->draw_text_centered(9, 58, 238, 8, UI_COL_MUTED, -1, "Reading slots...");
                 return;  // no empty placeholders while the catalog is unknown
             }
-            disp->draw_text_raw(135, 19, 8, UI_COL_WHITE, -1, "1-9 Edit  MATH Ops");
+            disp->draw_text_raw(135, 19, 8, UI_COL_MUTED, -1, "1-9 Edit  MATH Ops");
         }
         for (int i=0; i<9; ++i) {
             if (moving && i != st->old_focus && i != g.slot) continue;
             const int x=12 + i%3*78, y=33 + i/3*21;
-            const bool sel = i == g.slot;
+            const bool sel = i == g.slot && !ed.confirm && !ed.pending && !ed.inputError;
             const int size = g.sizes[i];
             char info[10];
             if (size == 255 || !size) strcpy(info, size ? "Other" : "Empty");
             else if (g.matrix) snprintf(info, sizeof(info), "%dx%d", size/8, size%8);
             else snprintf(info, sizeof(info), "%d", size);
             snprintf(st->scratch, sizeof(st->scratch), "%c%d  %s", g.matrix ? 'M' : 'L', i+1, info);
-            disp->draw_round_rect(x, y, 76, 19, sel ? UI_COL_INK : UI_COL_BORDER,
-                                  sel ? UI_COL_FOCUS_BG : UI_COL_ALT_ROW);
-            disp->draw_text_centered(x+1, y+6, 74, 8, sel ? UI_COL_WHITE : UI_COL_INK, -1, st->scratch);
+            UI_Chrome::tile(disp, x, y, 76, 19, sel);
+            disp->draw_text_centered(x+1, y+6, 74, 8, UI_COL_INK, -1, st->scratch);
         }
         if (!moving)
             disp->draw_text_centered(9, 99, 238, 8, UI_COL_MUTED, -1,
@@ -4744,15 +4864,13 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int mh = 96;
 
         if (!moving) {
-            disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-            disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-            disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+            UI_Chrome::sheet(disp,mx,my,mw,mh);
             snprintf(st->scratch, sizeof(st->scratch), "M%d%s  %dx%d [%s]", m->data.slot+1, m->dirty ? "*" : "",
                      m->data.rows, m->data.cols, kMatOpNames[m->op % MAT_OP_COUNT]);
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, st->scratch);
+            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
             snprintf(st->scratch, sizeof(st->scratch), "SH: F1/2 -  F5 Eval");
             int cw = disp->measure_text_px(st->scratch, 8);
-            disp->draw_text_raw(mx + mw - 6 - cw, my + 4, 8, UI_COL_PILL_BG, -1, st->scratch);
+            disp->draw_text_raw(mx + mw - 6 - cw, my + 4, 8, UI_COL_MUTED, -1, st->scratch);
         }
         int cell_w = (mw - 12) / m->data.cols;
         if (cell_w > 56) cell_w = 56;
@@ -4760,19 +4878,32 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         int grid_w = cell_w * m->data.cols;
         int gx0 = mx + (mw - grid_w) / 2;
         int gy0 = my + 17;
+        if (!moving) {
+            // The matrix has one semantic boundary, not one box per entry.
+            const int floor=gy0 + m->data.rows*(cell_h+1) - 2;
+            const int xl=gx0-4, xr=gx0+grid_w+3;
+            disp->draw_vline(xl,gy0,floor,UI_COL_SECONDARY);
+            disp->draw_vline(xr,gy0,floor,UI_COL_SECONDARY);
+            for (int y : {gy0,floor}) {
+                disp->draw_hline(xl,xl+2,y,UI_COL_SECONDARY);
+                disp->draw_hline(xr-2,xr,y,UI_COL_SECONDARY);
+            }
+        }
 
         for (int r = 0; r < m->data.rows; r++) {
             for (int c = 0; c < m->data.cols; c++) {
                 int cx = gx0 + c * cell_w;
                 int cy = gy0 + r * (cell_h + 1);
-                bool sel = (r == m->r && c == m->c);
+                bool sel = r==m->r && c==m->c && !m->confirm && !m->pending && !m->inputError;
                 if (moving && !sel && 5*r+c != st->old_focus) continue;
                 disp->draw_rect(cx, cy, cell_w - 1, cell_h,
-                                sel ? UI_COL_INK : UI_COL_BORDER,
-                                sel ? UI_COL_FOCUS_BG : ((r & 1) ? UI_COL_ALT_ROW : UI_COL_WHITE));
+                                sel ? UI_COL_INK : -1,
+                                sel ? UI_COL_FOCUS_BG : UI_COL_WHITE);
                 const char *val = m->data.cells[5*r+c][0] ? m->data.cells[5*r+c] : "0";
-                disp->draw_text_clipped(cx + 2, cy + 3, cell_w - 5, 8,
-                                        sel ? UI_COL_WHITE : UI_COL_TEXT, -1, val);
+                const int avail=cell_w-5;
+                const int text_w=disp->measure_text_px(val,8);
+                const int left=text_w<avail ? avail-text_w : 0;
+                disp->draw_text_clipped(cx+2+left,cy+2,avail-left,8,UI_COL_TEXT,-1,val);
             }
         }
         if (moving) {
@@ -4795,32 +4926,26 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const bool added = old_rows != l->data.rows;
         l->painted_rows = l->data.rows;
         if (!moving) {
-            disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-            disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
+            UI_Chrome::sheet(disp,mx,my,mw,mh);
         }
         if (!moving || added) {
-            disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+            if (moving) disp->draw_rect(mx+1,my+1,mw-2,12,-1,UI_COL_WHITE);
             snprintf(st->scratch, sizeof(st->scratch), "L%d%s  (%d) [%s]", l->data.slot+1, l->dirty ? "*" : "",
                      l->data.rows, kListOpNames[l->op % LIST_OP_COUNT]);
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, st->scratch);
-            disp->draw_text_raw(mx + mw - 66, my + 4, 8, UI_COL_PILL_BG, -1, "SH+F5: Eval");
+            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
+            disp->draw_text_raw(mx + mw - 72, my + 4, 8, UI_COL_MUTED, -1, "SH+F5: Eval");
         }
         for (int r = 0; r < vis; r++) {
             int idx = l->scroll + r;
             if (idx >= l->data.rows) break;
             int ry = my + 17 + r * 13;
-            bool sel = (idx == l->r);
+            bool sel = idx==l->r && !l->confirm && !l->pending && !l->inputError;
             if (moving && idx < old_rows && st->old_scroll == l->scroll && !sel && idx != st->old_focus) continue;
-            if (moving) disp->draw_rect(mx+4, ry, mw-14, 12, -1, UI_COL_WHITE);
-            if (sel) {
-                disp->draw_round_rect(mx + 4, ry, mw - 14, 12, UI_COL_INK, UI_COL_FOCUS_BG);
-            } else if ((r & 1) != 0) {
-                disp->draw_rect(mx + 4, ry, mw - 14, 12, -1, UI_COL_ALT_ROW);
-            }
+            UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 14, 12, sel);
             const char *val = l->data.cells[idx][0] ? l->data.cells[idx] : "_";
             snprintf(st->scratch, sizeof(st->scratch), "[%d]  %s", idx + 1, val);
             disp->draw_text_clipped(mx + 8, ry + 2, mw - 22, 8,
-                                    sel ? UI_COL_WHITE : UI_COL_TEXT, -1, st->scratch);
+                                    UI_COL_TEXT, -1, st->scratch);
         }
         if (l->data.rows > vis && (!moving || added || st->old_scroll != l->scroll)) {
             if (moving) disp->draw_rect(mx+mw-6, my+17, 3, vis*13, -1, UI_COL_WHITE);
@@ -4838,27 +4963,45 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int mw = 236;
         const int mh = 92;
         const int cols = 6;
+        const bool unit_page = (st->help_page != 0);
+        const CalcCharItem *items = unit_page ? kUnitItems : kCharsItems;
 
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, "Special Chars (SH+Vars)");
-        disp->draw_text_raw(mx + mw - 56, my + 4, 8, UI_COL_PILL_BG, -1, "OK:Insert");
+        if (!moving) {
+            UI_Chrome::sheet(disp,mx,my,mw,mh);
+            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1,
+                                unit_page ? "Giac Units (F1:Sym)" : "Special Chars (F2:Unit)");
+            disp->draw_text_raw(mx + mw - 56, my + 4, 8, UI_COL_MUTED, -1, "OK:Insert");
+        }
 
         int cw = (mw - 10) / cols;
         int ch = 16;
         int gx0 = mx + (mw - cw * cols) / 2;
+        if (!moving) {
+            for (int i=0;i<(CHARS_COUNT+cols-1)/cols;++i) {
+                const int y=my+18+i*(ch+1);
+                disp->draw_rect(gx0-1,y,cw*cols,16,-1,UI_COL_CARD);
+                for (int c=1;c<cols;++c)
+                    disp->draw_vline(gx0+c*cw-1,y+3,y+12,UI_COL_GROUP);
+            }
+        }
+        // Repaint just old and new key cells. Keep the disjoint rows/cells
+        // in separate LCD transactions instead of flushing their bounding box.
+        bool painted=false;
         for (int i = 0; i < CHARS_COUNT; i++) {
+            if (moving && i!=st->old_focus && i!=st->popup_sel) continue;
+            if (moving && painted) {
+                disp->endFrame();
+                disp->beginFrame();
+            }
+            painted=true;
             int r = i / cols;
             int c = i % cols;
             int cx = gx0 + c * cw;
             int cy = my + 18 + r * (ch + 1);
             bool sel = (i == st->popup_sel);
-            disp->draw_round_rect(cx, cy, cw - 2, ch,
-                                  sel ? UI_COL_INK : UI_COL_BORDER,
-                                  sel ? UI_COL_FOCUS_BG : ((r & 1) ? UI_COL_ALT_ROW : UI_COL_WHITE));
+            UI_Chrome::tile(disp, cx, cy, cw - 2, ch, sel,UI_COL_CARD);
             disp->draw_text_centered(cx + 1, cy + 4, cw - 4, 8,
-                                     sel ? UI_COL_WHITE : UI_COL_TEXT, -1, kCharsItems[i].label);
+                                     UI_COL_TEXT, -1, items[i].label);
         }
     } else if (st->popup == POPUP_PLOT_SETUP) {
         static const char *const kLabels[4] = { "Xmin:", "Xmax:", "Ymin:", "Ymax:" };
@@ -4867,11 +5010,9 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int mw = 236;
         const int mh = 90;
 
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, "Plot Window Setup");
-        disp->draw_text_raw(mx + mw - 80, my + 4, 8, UI_COL_PILL_BG, -1, "Expr ok (pi)");
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
+        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, "Plot Window Setup");
+        disp->draw_text_raw(mx + mw - 80, my + 4, 8, UI_COL_MUTED, -1, "Expr ok (pi)");
 
         for (int i = 0; i < 4; i++) {
             int ry = my + 18 + i * 15;
@@ -4879,7 +5020,7 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
             disp->draw_text_raw(mx + 8, ry + 3, 8, UI_COL_TEXT, -1, kLabels[i]);
             disp->draw_round_rect(mx + 46, ry, mw - 54, 13,
                                   sel ? UI_COL_INK : UI_COL_BORDER,
-                                  sel ? UI_COL_SURFACE : UI_COL_WHITE);
+                                  UI_COL_WHITE);
             snprintf(st->scratch, sizeof(st->scratch), "%s%s", st->form_buf[i], sel ? "_" : "");
             disp->draw_text_clipped(mx + 50, ry + 3, mw - 62, 8, UI_COL_INK, -1, st->scratch);
         }
@@ -4894,12 +5035,10 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int mw = 236;
         const int mh = area ? 76 : 66;
 
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
         if (area) snprintf(st->scratch, sizeof(st->scratch), "Signed integral of f%d(x)  [%s]",
                            st->plot_root_slot1+1, st->deg_mode ? "DEG" : "RAD");
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, area ? st->scratch : "Table Setup (SH+NUM)");
+        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, area ? st->scratch : "Table Setup (SH+NUM)");
 
         for (int i = 0; i < 2; i++) {
             int ry = my + 19 + i * 17;
@@ -4907,15 +5046,15 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
             disp->draw_text_raw(mx + 8, ry + 3, 8, UI_COL_TEXT, -1, area ? kBounds[i] : kLabels[i]);
             disp->draw_round_rect(mx + 56, ry, mw - 64, 14,
                                   sel ? UI_COL_INK : UI_COL_BORDER,
-                                  sel ? UI_COL_SURFACE : UI_COL_WHITE);
+                                  UI_COL_WHITE);
             snprintf(st->scratch, sizeof(st->scratch), "%s%s", st->form_buf[i], sel ? "_" : "");
             disp->draw_text_clipped(mx + 60, ry + 3, mw - 72, 8, UI_COL_INK, -1, st->scratch);
         }
         if (area) {
             const char *text = st->follow_root ? "Integrating... ON:Cancel" :
                 st->form_buf[2][0] ? st->form_buf[2] : "Set bounds, ENTER for estimate";
-            disp->draw_round_rect(mx+5, my+55, mw-10, 16, -1, UI_COL_INK);
-            disp->draw_text_centered(mx+7, my+59, mw-14, 8, UI_COL_WHITE, -1, text);
+            disp->draw_rect(mx+5,my+55,mw-10,16,-1,UI_COL_CARD);
+            disp->draw_text_centered(mx+7,my+59,mw-14,8,UI_COL_HELP,-1,text);
         } else disp->draw_text_centered(mx + 6, my + mh - 11, mw - 12, 8, UI_COL_MUTED, -1,
                                         "UP/DN:Field  ENTER/F5:Apply");
     } else if (st->popup == POPUP_JUMP_X) {
@@ -4924,10 +5063,8 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int mw = 196;
         const int mh = 54;
 
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, "Jump Trace to x =");
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
+        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, "Jump Trace to x =");
 
         disp->draw_round_rect(mx + 8, my + 19, mw - 16, 15, UI_COL_INK, UI_COL_SURFACE);
         snprintf(st->scratch, sizeof(st->scratch), "%s_", st->form_buf[0]);
@@ -4935,17 +5072,15 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         disp->draw_text_centered(mx + 6, my + 40, mw - 12, 8, UI_COL_MUTED, -1,
                                  "Supports pi, e, /  [ENTER] Go");
     } else if (st->popup == POPUP_MODES) {
-        const int mx = 26;
-        const int my = 17;
-        const int mw = 204;
-        const int mh = 90;
+        const int mx = 10;
+        const int my = 15;
+        const int mw = 236;
+        const int mh = 96;
 
         if (!moving) {
-            disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-            disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-            disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, "Modes (SH+HOME)");
-            disp->draw_text_raw(mx + mw - 54, my + 4, 8, UI_COL_PILL_BG, -1, "OK:Toggle");
+            UI_Chrome::sheet(disp,mx,my,mw,mh);
+            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, "Modes (SH+HOME)");
+            disp->draw_text_raw(mx + mw - 90, my + 4, 8, UI_COL_MUTED, -1, "ENTER: Change");
         }
 
         char contrast_row[28];
@@ -4963,19 +5098,14 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
             digits_row
         };
         for (int i = 0; i < MODE_ROWS; i++) {
-            int ry = my + 16 + i * 10;
+            int ry = my + 16 + i * UI_Chrome::dense;
             bool sel = (i == st->popup_sel);
             if (moving) {
                 if (!sel && i!=st->old_focus) continue;
-                disp->draw_rect(mx+4,ry,mw-8,10,-1,UI_COL_WHITE);
             }
-            if (sel) {
-                disp->draw_round_rect(mx + 4, ry, mw - 8, 10, UI_COL_INK, UI_COL_FOCUS_BG);
-            } else if ((i & 1) != 0) {
-                disp->draw_rect(mx + 4, ry, mw - 8, 10, -1, UI_COL_ALT_ROW);
-            }
-            disp->draw_text_clipped(mx + 8, ry + 1, mw - 16, 8,
-                                    sel ? UI_COL_WHITE : UI_COL_TEXT, -1, rows[i]);
+            UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 8, UI_Chrome::dense, sel);
+            disp->draw_text_clipped(mx + 8, ry + 2, mw - 16, 8,
+                                    UI_COL_TEXT, -1, rows[i]);
         }
     } else if (st->popup == POPUP_HELP) {
         static const char *const kHelpPage0[7] = {
@@ -5001,12 +5131,10 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         const int mw = 244;
         const int mh = 95;
 
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
         snprintf(st->scratch, sizeof(st->scratch), "Keymap Help (%d/2)", (st->help_page & 1) + 1);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, st->scratch);
-        disp->draw_text_raw(mx + mw - 72, my + 4, 8, UI_COL_PILL_BG, -1, "L/R:Pg F6:X");
+        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
+        disp->draw_text_raw(mx + mw - 72, my + 4, 8, UI_COL_MUTED, -1, "L/R:Pg F6:X");
 
         const bool second=st->help_page & 1;
         const char *const *lines = second ? kHelpPage1 : kHelpPage0;
@@ -5055,6 +5183,13 @@ static void plotBounds(char (&out)[44],char axis,double lo,double hi,bool local=
 }
 
 // Even the widest x-axis label (120 px) leaves all four tags visible.
+// The graph stays visible beside a modal. Remove the two caption strips
+// in both draw paths: no chopped-off formula, no second curve evaluation.
+static void clearPlotCaptions(UI_Display *d) {
+    d->fillBand(0,PLOT_Y0+1,256,10,UI_COL_WHITE);
+    d->fillBand(0,PLOT_Y1-10,256,10,UI_COL_WHITE);
+}
+
 static void drawTraceLegend(UI_Display *disp, const CalcState *st, bool changed_only) {
     static_assert(PLOT_X1 - 120 - 4 - 3 >= 2 + CALC_PLOT_SLOTS*23, "curve legend");
     int lx = 2;
@@ -5071,12 +5206,12 @@ static void drawTraceLegend(UI_Display *disp, const CalcState *st, bool changed_
     }
 }
 
-// Background of the marker's 37 opaque pixels only. The off-screen
-// 3x2 indicator lies entirely within the central 5x5 square as well.
+// Exactly the 37 opaque pixels of the hollow 7px marker. No heap or
+// second canvas, and the off-scale 3x2 indicator is a subset of this mask.
 static void markerPixels(UI_Display *disp, CalcState *st, bool save) {
     int n = 0;
-    for (int j=-5; j<=5; ++j) {
-        const int half = j == 0 ? 5 : (j < -2 || j > 2) ? 0 : 2;
+    for (int j=-3; j<=3; ++j) {
+        const int half = abs(j)<=1 ? 3 : 4-abs(j);
         for (int i=-half; i<=half; ++i) {
             const int x = st->marker_x+i, y = st->marker_y+j;
             if (save) st->marker_bg[n] = disp->pixelAt(x, y);
@@ -5112,11 +5247,13 @@ static void drawTraceMarker(UI_Display *disp, CalcState *st, double y, bool rest
         st->marker_y = py;
         markerPixels(disp, st, true);
         if (visible) {
-            disp->draw_hline(cx - 5, cx - 3, py, UI_COL_INK);
-            disp->draw_hline(cx + 3, cx + 5, py, UI_COL_INK);
-            disp->draw_vline(cx, py - 5, py - 3, UI_COL_INK);
-            disp->draw_vline(cx, py + 3, py + 5, UI_COL_INK);
-            disp->draw_rect(cx - 2, py - 2, 5, 5, UI_COL_INK, UI_COL_WHITE);
+            disp->draw_rect(cx-2,py-2,5,5,UI_COL_INK,UI_COL_WHITE);
+            for (int sign=-1;sign<=1;sign+=2) {
+                disp->draw_hline(cx-1,cx+1,py+sign*2,UI_COL_WHITE);
+                disp->draw_hline(cx-1,cx+1,py+sign*3,UI_COL_INK);
+                disp->draw_vline(cx+sign*2,py-1,py+1,UI_COL_WHITE);
+                disp->draw_vline(cx+sign*3,py-1,py+1,UI_COL_INK);
+            }
             disp->draw_point(cx, py, UI_COL_BLACK);
         } else {
             disp->draw_rect(cx - 1, py, 3, 2, -1, UI_COL_INK);
@@ -5205,7 +5342,7 @@ drawPlotCanvas(UI_Display *disp, CalcState *st, bool accelerate=true) {
             int px = fastPlotRound((gx - x_min) * x_scale);
             if (px >= PLOT_X0 && px <= PLOT_X1) {
                 for (int py = PLOT_Y0 + 1; py <= PLOT_Y1 - 1; py += 3) {
-                    ink.point(px, py, UI_COL_SURFACE);
+                    ink.point(px, py, UI_COL_RULE);
                 }
             }
         }
@@ -5217,7 +5354,7 @@ drawPlotCanvas(UI_Display *disp, CalcState *st, bool accelerate=true) {
             int py = PLOT_Y0 + fastPlotRound((y_max - gy) * y_scale);
             if (py >= PLOT_Y0 && py <= PLOT_Y1) {
                 for (int px = PLOT_X0 + 1; px <= PLOT_X1 - 1; px += 3) {
-                    ink.point(px, py, UI_COL_SURFACE);
+                    ink.point(px, py, UI_COL_RULE);
                 }
             }
         }
@@ -5227,7 +5364,7 @@ drawPlotCanvas(UI_Display *disp, CalcState *st, bool accelerate=true) {
         if (x_min <= 0.0 && x_max >= 0.0) {
             ax_x = fastPlotRound((0.0 - x_min) * x_scale);
             if (ax_x >= PLOT_X0 && ax_x <= PLOT_X1) {
-                disp->draw_vline(ax_x, PLOT_Y0, PLOT_Y1, UI_COL_PILL_BG);
+                disp->draw_vline(ax_x, PLOT_Y0, PLOT_Y1, UI_COL_BORDER);
                 double ty0 = ceil(y_min / tick_step_y) * tick_step_y;
                 for (int n = 0; n < 32; n++) {
                     double gy = ty0 + (double)n * tick_step_y;
@@ -5244,7 +5381,7 @@ drawPlotCanvas(UI_Display *disp, CalcState *st, bool accelerate=true) {
         if (y_min <= 0.0 && y_max >= 0.0) {
             ax_y = PLOT_Y0 + fastPlotRound((y_max - 0.0) * y_scale);
             if (ax_y >= PLOT_Y0 && ax_y <= PLOT_Y1) {
-                disp->draw_hline(PLOT_X0, PLOT_X1, ax_y, UI_COL_PILL_BG);
+                disp->draw_hline(PLOT_X0, PLOT_X1, ax_y, UI_COL_BORDER);
                 double tx0 = ceil(x_min / tick_step_x) * tick_step_x;
                 for (int n = 0; n < 32; n++) {
                     double gx = tx0 + (double)n * tick_step_x;
@@ -5446,7 +5583,7 @@ drawPlotCanvas(UI_Display *disp, CalcState *st, bool accelerate=true) {
     }
 
     /* The region workspace has its own live axis readout and needs all columns. */
-    if (st->popup!=POPUP_REGION) {
+    if (st->popup==POPUP_NONE) {
         char ylbl[44],xlbl[44];
         plotBounds(ylbl,'y',y_min,y_max,local_axis);
         const int yw=disp->measure_text_px(ylbl,8);
@@ -5479,6 +5616,8 @@ drawPlotCanvas(UI_Display *disp, CalcState *st, bool accelerate=true) {
             }
         }
     }
+
+    if (st->popup!=POPUP_NONE && st->popup!=POPUP_REGION) clearPlotCaptions(disp);
 
     // A draft can move outside the previously sampled domain; never show
     // a stale error or infer validity from that sparse layer.
@@ -5522,7 +5661,6 @@ drawPlotCanvas(UI_Display *disp, CalcState *st, bool accelerate=true) {
             "Plotting..  [ON] Cancel",
             "Plotting... [ON] Cancel"
         };
-        disp->draw_round_rect(35, 21, 186, 16, -1, UI_COL_BORDER);
         disp->draw_round_rect(34, 20, 186, 16, UI_COL_INK, UI_COL_WHITE);
         disp->draw_text_centered(38, 24, 178, 8, UI_COL_INK, -1, kPlotBusy[st->busy_anim % 3U]);
     }
@@ -5695,92 +5833,54 @@ static void drawRegion(UI_Display *d,CalcState *st,uint8_t mask) {
 }
 
 static void drawSymbEditHint(UI_Display *disp,const CalcState *st) {
-    disp->draw_rect(14,71,228,8,-1,UI_COL_WHITE);
-    disp->draw_text_centered(14,71,228,8,UI_COL_MUTED,-1,
+    UI_Chrome::ribbon(disp,
         !st->plot_edit.wrap ? "ENTER Save  SH:Wrap/Pair  ON Back" :
         !st->alpha && strchr(st->plot_edit.buf,',') ? "<> Select Comma:Arg SH+(:Copy" :
         "<> Select  SH+(:Copy  ENTER:()");
 }
 
+static void drawSymbRow(UI_Display *d, CalcState *st, int s, bool partial) {
+    const int y=symbY(s);
+    const bool edit=st->plot_editing_fx && st->plot_edit_slot==s;
+    const bool focus=!st->plot_editing_fx && st->symb_sel==s;
+    if (partial || focus) UI_Chrome::rowFocus(d,4,y,248,19,focus);
+    // Opaque checkboxes and swatches have identical pixels on every paper.
+    d->draw_rect(11,y+5,9,9,UI_COL_INK,UI_COL_WHITE);
+    if (plotSlotEnabled(st,s)) {
+        d->draw_line(12,y+9,14,y+11,UI_COL_INK);
+        d->draw_line(14,y+11,18,y+7,UI_COL_INK);
+    }
+    d->draw_rect(25,y+7,5,5,-1,kPlotCurveCol[s]);
+    const char name[]={'f',char('1'+s),':',0};
+    d->draw_text_raw(35,y+3,12,UI_COL_TEXT,-1,name);
+    if (edit) {
+        drawEditorBox(d,&st->plot_edit,st->ink,56,y+1,190,17,60,y+3,
+                      SYMB_VIS,true,st->cursor_visible);
+        return;
+    }
+    const char *expr=st->plot_expr[s];
+    if (!*expr) {
+        d->draw_text_raw(60,y+5,8,UI_COL_MUTED,-1,"(empty)");
+        return;
+    }
+    const auto &data=st->plot_data[s];
+    const char *badge=plotSlotPending(st,s) ? "..." :
+        data.err_msg[0] && !data.valid ? "!Err" :
+        data.is_implicit || strchr(expr,'=') ? "eq" : nullptr;
+    int right=248;
+    if (badge) {
+        right-=6*int(strlen(badge));
+        d->draw_text_raw(right,y+5,8,UI_COL_SECONDARY,-1,badge);
+        right-=4;
+    }
+    d->draw_text_clipped(60,y+3,right-60,12,UI_COL_TEXT,-1,expr);
+}
+
 static void drawSymbView(UI_Display *disp, CalcState *st) {
-    disp->setClip(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1);
-    disp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
-
-    for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
-        int ry = UI_CONTENT_Y + 3 + s * 19;
-        bool sel = (s == st->symb_sel);
-        bool en = plotSlotEnabled(st, s);
-        if (sel) {
-            disp->draw_round_rect(3, ry, LCD_PIX_W - 6, 17, UI_COL_INK, UI_COL_SURFACE);
-            disp->draw_rect(4, ry + 2, 2, 13, -1, UI_COL_INK);
-        } else {
-            disp->draw_hline(6, LCD_PIX_W - 7, ry + 18, UI_COL_PILL_BG);
-        }
-
-        /* Checkbox [x] / [ ] */
-        disp->draw_rect(9, ry + 4, 9, 9, UI_COL_INK, en ? UI_COL_INK : UI_COL_WHITE);
-        if (en) {
-            disp->draw_char_ascii(11, ry + 5, 'x', 8, UI_COL_WHITE, -1);
-        }
-
-        /* 6x6 grayscale swatch */
-        drawCurveSwatch(disp, 22, ry + 6, s, en);
-
-        /* f1..f4 label */
-        char flbl[6];
-        snprintf(flbl, sizeof(flbl), "f%d:", s + 1);
-        disp->draw_text_raw(31, ry + 3, 12, UI_COL_INK, -1, flbl);
-
-        /* Status badge on right */
-        const char *badge = "";
-        if (st->plot_expr[s][0] != '\0') {
-            if (plotSlotPending(st, s)) badge = "...";
-            else if (st->plot_data[s].err_msg[0] != '\0' && !st->plot_data[s].valid) badge = "!Err";
-            else if (st->plot_data[s].is_implicit || strchr(st->plot_expr[s], '=') != NULL) badge = "eq";
-        }
-        int bw = badge[0] ? (disp->measure_text_px(badge, 8) + 4) : 0;
-        if (bw > 0) {
-            disp->draw_text_raw(LCD_PIX_W - 6 - bw, ry + 5, 8, UI_COL_MUTED, -1, badge);
-        }
-
-        int expr_x = 50;
-        int expr_w = LCD_PIX_W - expr_x - 8 - bw;
-        if (st->plot_expr[s][0] != '\0') {
-            disp->draw_text_clipped(expr_x, ry + 3, expr_w, 12,
-                                    en ? UI_COL_INK : UI_COL_MUTED, -1, st->plot_expr[s]);
-        } else {
-            disp->draw_text_clipped(expr_x, ry + 5, expr_w, 8, UI_COL_BORDER, -1, "(empty)");
-        }
-    }
-
-    /* Bottom hint bar inside Symb content area (y=94..107) */
-    disp->draw_hline(4, LCD_PIX_W - 5, UI_CONTENT_Y + 80, UI_COL_BORDER);
-    disp->draw_text_centered(4, UI_CONTENT_Y + 83, LCD_PIX_W - 8, 8, UI_COL_MUTED, -1,
-                             "ENTER:Edit F2:Chk SYMB:Param PLOT:Draw");
-
-    /* Inline edit box overlay when editing selected slot */
-    if (st->plot_editing_fx) {
-        const int mx = 8;
-        const int my = 32;
-        const int mw = 240;
-        const int mh = 54;
-
-        disp->draw_round_rect(mx + 2, my + 2, mw, mh, -1, UI_COL_BORDER);
-        disp->draw_round_rect(mx, my, mw, mh, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_rect(mx + 1, my + 1, mw - 2, 13, -1, UI_COL_INK);
-        snprintf(st->scratch, sizeof(st->scratch), "Edit f%d(x) or F(x,y)=0", st->plot_edit_slot + 1);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_WHITE, -1, st->scratch);
-
-        drawEditorBox(disp, &st->plot_edit, st->ink,
-                      mx + 6, my + 18, mw - 12, 16,
-                      mx + 10, my + 20, 36,
-                      true, st->cursor_visible);
-
-        disp->setClip(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1);
-        drawSymbEditHint(disp,st);
-    }
-
-    disp->resetClip();
+    disp->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,UI_CONTENT_H,UI_COL_WHITE);
+    for (int s=0; s<CALC_PLOT_SLOTS; ++s) drawSymbRow(disp,st,s,false);
+    if (st->plot_editing_fx) drawSymbEditHint(disp,st);
+    else UI_Chrome::ribbon(disp,"ENTER:Edit F2:Chk SYMB:Param PLOT:Draw");
 }
 
 // A narrow table still has room for more than three or four digits.
@@ -5837,16 +5937,17 @@ static void drawTableDetail(UI_Display *disp, CalcState *st, bool moved) {
         const bool on = slot < 0 || plotSlotEnabled(st, slot);
         const bool selected = slot == st->table_fn && slot >= 0;
         if (moved && (i == 1 || !on)) continue;
-        const int bg = selected ? UI_COL_INK : (i & 1) ? UI_COL_ALT_ROW : UI_COL_WHITE;
-        const int fg = selected ? UI_COL_WHITE : on ? UI_COL_INK : UI_COL_MUTED;
+        const int bg = selected ? UI_COL_FOCUS_BG : (i & 1) ? UI_COL_ALT_ROW : UI_COL_WHITE;
+        const int fg = on ? UI_COL_INK : UI_COL_MUTED;
         int left = moved ? 36 : 0;
         disp->draw_rect(left, y, LCD_PIX_W-left, 13, -1, bg);
+        if (!moved && selected) disp->draw_rect(0,y+2,2,9,-1,UI_COL_INK);
         if (!moved) disp->draw_text_raw(6, y+2, 8, fg, -1, names[i]);
         char value[32];
         if (slot < 0) tableNumber(i ? tableStep(st) : x, value, sizeof(value), 17);
         else if (on) formatTableValue(st, slot, x, value, sizeof(value), 17);
         else copyStrSafe(value, sizeof(value), "-");
-        disp->draw_text_raw(38, y+2, 8, fg, -1, value);
+        disp->draw_text_raw(248-int(strlen(value))*6, y+2, 8, fg, -1, value);
     }
 }
 
@@ -5857,9 +5958,6 @@ static void drawTableView(UI_Display *disp, CalcState *st, int delta = 0) {
     }
     disp->setClip(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1);
     const int y0 = UI_CONTENT_Y + 15, h = 13;
-    if (delta && !disp->moveScanlines(y0 + (delta > 0 ? h : 0),
-                                     y0 + (delta < 0 ? h : 0), 5*h))
-        delta = 0;
     int active_slots[CALC_PLOT_SLOTS];
     int active_n = 0;
     for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
@@ -5878,7 +5976,6 @@ static void drawTableView(UI_Display *disp, CalcState *st, int delta = 0) {
     bool has_B = (st->table_col_offset + 1 < active_n);
     int slotB = has_B ? active_slots[st->table_col_offset + 1] : -1;
 
-    int col_x = 4;
     int col_f1 = has_B ? 84 : 112;
     int col_f2 = 170;
 
@@ -5890,21 +5987,16 @@ static void drawTableView(UI_Display *disp, CalcState *st, int delta = 0) {
         /* Column header row (y=14..26) */
         disp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + 12, -1, UI_COL_SURFACE);
         disp->draw_hline(0, LCD_PIX_W - 1, UI_CONTENT_Y + 13, UI_COL_BORDER);
-        disp->draw_text_raw(col_x + 4, UI_CONTENT_Y + 3, 8, UI_COL_INK, -1,
-                            st->table_digits ? "x" : "x-Base");
-        if (!st->table_digits)
-            disp->draw_text_raw(col_x + 46, UI_CONTENT_Y + 3, 8, UI_COL_MUTED, -1, "[NUM]");
-
-        char hdrA[12];
-        snprintf(hdrA, sizeof(hdrA), "f%d(x)", slotA + 1);
-        drawCurveSwatch(disp, col_f1 + 4, UI_CONTENT_Y + 4, slotA, true);
-        disp->draw_text_clipped(col_f1 + 13, UI_CONTENT_Y + 3, has_B ? 70 : 126, 8, UI_COL_INK, -1, hdrA);
-        if (has_B) {
-            char hdrB[12];
-            snprintf(hdrB, sizeof(hdrB), "f%d(x)", slotB + 1);
-            drawCurveSwatch(disp, col_f2 + 4, UI_CONTENT_Y + 4, slotB, true);
-            disp->draw_text_clipped(col_f2 + 13, UI_CONTENT_Y + 3, 70, 8, UI_COL_INK, -1, hdrB);
-        }
+        const char *head=st->table_digits ? "x" : "x-Base";
+        disp->draw_text_raw(col_f1-4-int(strlen(head))*6,17,8,UI_COL_INK,-1,head);
+        if (!st->table_digits) disp->draw_text_raw(6,17,8,UI_COL_SECONDARY,-1,"[NUM]");
+        auto caption=[&](int right,int slot) {
+            const char name[]={'f',char('1'+slot),'(','x',')',0};
+            drawCurveSwatch(disp,right-44,18,slot,true);
+            disp->draw_text_raw(right-34,17,8,UI_COL_INK,-1,name);
+        };
+        caption(has_B ? col_f2 : LCD_PIX_W,slotA);
+        if (has_B) caption(LCD_PIX_W,slotB);
 
         /* Vertical dividers */
         disp->draw_vline(col_f1, UI_CONTENT_Y, UI_CONTENT_Y + UI_CONTENT_H - 1, UI_COL_BORDER);
@@ -5913,6 +6005,18 @@ static void drawTableView(UI_Display *disp, CalcState *st, int delta = 0) {
         }
     }
 
+    if (delta) {
+        // Only the first row is selected. The copied row either becomes
+        // selected (down) or loses focus (up); no second sample required.
+        const int y=y0+(delta<0 ? h : 0);
+        const bool odd=(st->table_row+(delta<0))&1;
+        // Copy the four unchanged rows on the safe side of the
+        // recolour so that neither operation overwrites its source.
+        const int src=y0+(delta>0 ? h : 0);
+        if ((delta<0 && !disp->moveScanlines(src+h,y+h,4*h)) ||
+            !disp->moveNumRow(src,y,odd,delta>0) ||
+            (delta>0 && !disp->moveScanlines(src+h,y+h,4*h))) delta=0;
+    }
     // Row colour follows the anchored index, so moving a painted row
     // is pixel-identical to a full redraw, including negative offsets.
     const double step = tableStep(st);
@@ -5921,27 +6025,31 @@ static void drawTableView(UI_Display *disp, CalcState *st, int delta = 0) {
     for (int r = first; r < end; ++r) {
         const int ry = y0 + r*h;
         const int index = st->table_row + r;
-        disp->draw_rect(0, ry, LCD_PIX_W, h, -1, (index & 1) ? UI_COL_ALT_ROW : UI_COL_WHITE);
-        disp->draw_vline(col_f1, ry, ry + h-1, UI_COL_BORDER);
-        if (has_B) disp->draw_vline(col_f2, ry, ry + h-1, UI_COL_BORDER);
+        const int paper=!r ? UI_COL_FOCUS_BG : (index&1) ? UI_COL_ALT_ROW : UI_COL_WHITE;
+        const int rule=UI_COL_BORDER;
+        disp->draw_rect(0,ry,LCD_PIX_W,h,-1,paper);
+        if (!r) disp->draw_rect(0,ry+2,2,h-4,-1,UI_COL_INK);
+        disp->draw_vline(col_f1,ry,ry+h-1,rule);
+        if (has_B) disp->draw_vline(col_f2,ry,ry+h-1,rule);
 
         const double xv = tableCoordinate(st->table_x0, step, index);
         char bx[13], b1[14], b2[14];
         if (st->table_digits) tableNumber(xv, bx, sizeof(bx), st->table_digits);
         else tableNumber(xv - base, bx, sizeof(bx));
         formatTableValue(st, slotA, xv, b1, sizeof(b1));
-        disp->draw_text_clipped(col_x + 2, ry + 2, col_f1 - col_x - 4, 8, UI_COL_TEXT, -1, bx);
-        disp->draw_text_clipped(col_f1 + 4, ry + 2, (has_B ? col_f2 : LCD_PIX_W) - col_f1 - 6, 8, UI_COL_INK, -1, b1);
+        // 12 / 13 / 13 digits at a six-pixel advance. The formatters
+        // have already reserved space for a negative sign and exponent.
+        auto value=[&](int edge,const char *text) {
+            disp->numValue(edge-4,ry+2,text,paper);
+        };
+        value(col_f1,bx);
+        value(has_B ? col_f2 : LCD_PIX_W,b1);
         if (has_B) {
             formatTableValue(st, slotB, xv, b2, sizeof(b2));
-            disp->draw_text_clipped(col_f2 + 4, ry + 2, LCD_PIX_W - col_f2 - 6, 8, UI_COL_TEXT, -1, b2);
+            value(LCD_PIX_W,b2);
         }
     }
 
-    // The fixed pointer marks the row ENTER will send back to Trace.
-    if (delta < 0)
-        disp->draw_rect(0, y0+h, 4, h, -1, ((st->table_row+1)&1) ? UI_COL_ALT_ROW : UI_COL_WHITE);
-    disp->draw_rect(0, y0+2, 4, h-4, -1, UI_COL_INK);
     disp->resetClip();
 }
 
@@ -6029,6 +6137,7 @@ static void openPlotAnalysisPopup(CalcState *st) {
     const bool clean = canOverlayPlot(st, true);
     st->popup=POPUP_PLOT_CALC;
     st->popup_sel=0;
+    st->analysis_paint=0xff;
     st->dirty_mask=clean ? CALC_DIRTY_TOP|CALC_DIRTY_POPUP|CALC_DIRTY_SOFT : CALC_DIRTY_FULL;
 }
 
@@ -6042,27 +6151,33 @@ static void invalidateModalBody(CalcState *st) {
 }
 
 static void drawModalToast(UI_Display *disp, const CalcState *st) {
+    // An inline Symb editor can occupy row 1; keep its caret clear.
+    if (st->mode==MODE_SYMB && st->popup==POPUP_NONE) {
+        UI_Chrome::ribbon(disp,st->toast_msg,true);
+        return;
+    }
     // Errors must stay visible above modal forms without closing them.
     disp->resetClip();
     disp->draw_round_rect(8, 16, LCD_PIX_W - 16, 13, UI_COL_WHITE, UI_COL_INK);
     disp->draw_text_centered(11, 19, LCD_PIX_W - 22, 8, UI_COL_WHITE, -1, st->toast_msg);
 }
 
-static void finishGridFrame(CalcState *st, uint8_t mask) {
-    // Exclude events queued even during the full LCD transfer. Do this
-    // once per transition, not on later repaints. No sleep or debounce
-    // interval: the next fresh FIFO edge is eligible immediately.
-    if ((mask & CALC_DIRTY_HIST) && gridPopup(st->popup)) {
-        GridEditor &ed=st->grid;
-        if (ed.decisionGate == GRID_RETURNING) {
-            drainKeyFifo();
-            ed.decisionGate = 0;
-        } else if (ed.confirm == GRID_PROMPT_DELETE && !ed.decisionGate) {
-            drainKeyFifo();
-            ed.decisionGate = GRID_ARMED;
-            if (ll_vm_is_key_down(KEY_F5)) ed.decisionGate |= GRID_HOLD_F5;
-            if (ll_vm_is_key_down(KEY_ENTER)) ed.decisionGate |= GRID_HOLD_ENTER;
-        }
+static void finishDecisionFrame(CalcState *st, uint8_t mask) {
+    if (!(mask&CALC_DIRTY_HIST)) return;
+    // Only touch the active member of the Grid / VARS union. The prompt
+    // must actually reach the LCD before a fresh Enter or F5 can confirm.
+    const bool grid=gridPopup(st->popup);
+    if (!grid && st->popup!=POPUP_PURGE && !st->var_gate) return;
+    uint8_t &gate=grid ? st->grid.decisionGate : st->var_gate;
+    const bool prompt=grid ? st->grid.confirm==GRID_PROMPT_DELETE : st->popup==POPUP_PURGE;
+    if (gate==GRID_RETURNING) {
+        drainKeyFifo();
+        gate=0;
+    } else if (prompt && !gate) {
+        drainKeyFifo();
+        gate=GRID_ARMED;
+        if (ll_vm_is_key_down(KEY_F5)) gate|=GRID_HOLD_F5;
+        if (ll_vm_is_key_down(KEY_ENTER)) gate|=GRID_HOLD_ENTER;
     }
 }
 
@@ -6071,6 +6186,12 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
 
     uint8_t mask = st->dirty_mask;
     st->dirty_mask = 0U;
+    if (mask==CALC_DIRTY_QUERY && st->popup==POPUP_CATALOG) {
+        disp->beginFrame();
+        drawCatalogQuery(disp,st,true);
+        disp->endFrame();
+        return;
+    }
     if (st->popup==POPUP_GUIDE) {
         guidePaint(disp,st);
         return;
@@ -6096,7 +6217,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         !st->grid.pending && !st->grid.stats && !st->grid.confirm && !st->grid.inputError) {
         study::Paint{disp}.slotTools(st->grid.data,st->grid.ops,st->last_hm,st->last_batt_dv,
             st->shift,st->toast_until_ms?st->toast_msg:nullptr);
-        finishGridFrame(st,mask);
+        finishDecisionFrame(st,mask);
         return;
     }
     if (st->popup==POPUP_DESK) {
@@ -6115,7 +6236,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
             !st->engine.isBusy() && !st->engine.varsReadFailed() && !st->history_read_failed) {
             const int x=st->edit_hint_x;
             disp->beginFrame();
-            disp->fillBand(x,2,94,10,UI_COL_INK);
+            disp->fillBand(x,2,94,10,UI_COL_WHITE);
             drawEditStatus(disp,st,x,x+94);
             disp->endFrame();
             if (!mask) return;
@@ -6137,18 +6258,18 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         CalcEditor *ed = activeEditor(st, &width);
         const bool visible = st->cursor_visible && (st->mode==MODE_SYMB || !st->engine.isBusy());
         const bool wrap=ed->wrap || (st->ink.width&128);
-        if (wrap ? paintEditorDelta<true>(disp,ed,st->ink,width,visible) :
-                   paintEditorDelta(disp,ed,st->ink,width,visible)) {
+        if (wrap ? paintEditorDelta<true>(disp,ed,st->ink,width,visible,st->plot_edit_slot) :
+                   paintEditorDelta(disp,ed,st->ink,width,visible,st->plot_edit_slot)) {
             disp->endFrame();
             if (mask&CALC_DIRTY_SOFT) {
                 if (wrap) {
                     if (st->mode==MODE_SYMB) {
                         disp->beginFrame();
-                        drawSymbEditHint(disp,st);
+                        if (!st->toast_until_ms) drawSymbEditHint(disp,st);
                         disp->endFrame();
                     } else if (!st->hist_count) {
                         disp->beginFrame();
-                        disp->fillBand(38,68,180,8,UI_COL_SURFACE);
+                        disp->fillBand(38,68,180,8,UI_COL_CARD);
                         drawCalcKeys(disp,st);
                         disp->endFrame();
                     }
@@ -6199,6 +6320,19 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         disp->endFrame();
         return;
     }
+    // A Symb burst keeps the first painted slot; worker replies, toasts,
+    // edits and checks invalidate reuse. Split on wrap, never flush the gap.
+    if (mask==CALC_DIRTY_POPUP && st->mode==MODE_SYMB && !st->popup &&
+        !st->plot_editing_fx && !st->toast_until_ms && st->old_focus<CALC_PLOT_SLOTS) {
+        drawSymbRow(disp,st,st->old_focus,true);
+        disp->endFrame();
+        if (st->symb_sel!=st->old_focus) {
+            disp->beginFrame();
+            drawSymbRow(disp,st,st->symb_sel,true);
+            disp->endFrame();
+        }
+        return;
+    }
     // Only a single row event against an otherwise clean table is reusable.
     // Key bursts, overlays, unit changes and worker replies take the full path.
     if (mask == CALC_DIRTY_TABLE && st->mode == MODE_TABLE &&
@@ -6225,7 +6359,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     // Movement inside an unchanged opaque overlay cannot affect the hidden
     // graph or history. A completion, dismissal, resize or toast wins instead.
     if ((mask & CALC_DIRTY_POPUP) && !(mask & (CALC_DIRTY_HIST | CALC_DIRTY_ED | CALC_DIRTY_TRACE)) &&
-        (st->popup == POPUP_VIEWS || st->popup == POPUP_RECURRENCE ||
+        (st->popup == POPUP_CHARS || st->popup == POPUP_VIEWS || st->popup == POPUP_RECURRENCE ||
          st->popup == POPUP_RESULT_ROWS || gridPopup(st->popup) || plotForm(st->popup) || picker(st))) {
         if ((st->popup == POPUP_PLOT_CALC || st->popup == POPUP_INTEGRAL || st->popup == POPUP_JUMP_X) &&
             (mask & CALC_DIRTY_SOFT) && st->marker_x>=0) {
@@ -6234,8 +6368,10 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
             disp->resetClip();
             st->marker_x=-1;
         }
+        if (st->mode==MODE_PLOT && plotForm(st->popup) && (mask & CALC_DIRTY_SOFT))
+            clearPlotCaptions(disp);
         if (mask & CALC_DIRTY_TOP) drawTopBar(disp, st);
-        // The Plot Analysis shadow reaches the first softkey scanline.
+        // Keep transient forms strictly above the action strip.
         if (plotForm(st->popup)) disp->setClip(0, UI_CONTENT_Y, LCD_PIX_W-1, UI_SOFTKEY_Y-1);
         drawCalcPopup(disp, st, true);
         if (plotForm(st->popup)) disp->resetClip();
@@ -6253,12 +6389,17 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
                 disp->beginFrame();
             }
         }
-        // A full-screen formula pan only changes the opaque popup. The
-        // narrow history margins remain intact until the next full redraw.
-        if ((mask & CALC_DIRTY_HIST) && !(mask == CALC_DIRTY_HIST && st->popup == POPUP_PRETTY)) {
+        // Opaque sheets replace history and editor, rather than painting
+        // two views and exposing fragments of expressions around the sheet.
+        // The next close invalidates both. Never repaint margins on a pan.
+        const bool sheet=st->popup!=POPUP_NONE;
+        if (sheet && (mask & (CALC_DIRTY_HIST|CALC_DIRTY_ED)) &&
+            !(mask==CALC_DIRTY_HIST && st->popup==POPUP_PRETTY))
+            disp->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,UI_CONTENT_H,UI_COL_WHITE);
+        if (!sheet && (mask & CALC_DIRTY_HIST)) {
             drawCalcHistory(disp, st);
         }
-        if (mask & CALC_DIRTY_ED) {
+        if (!sheet && (mask & CALC_DIRTY_ED)) {
             disp->draw_box(0, CALC_ED_Y0, LCD_PIX_W - 1, CALC_ED_Y1, -1, UI_COL_WHITE);
             bool ed_focused = (st->hist_focus < 0 && st->popup == POPUP_NONE);
             drawEditorBox(disp, &st->editor, st->ink,
@@ -6300,9 +6441,11 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
                 disp->beginFrame();
             }
         } else if (st->mode == MODE_SYMB) {
-            drawSymbView(disp, st);
+            if (st->popup==POPUP_NONE) drawSymbView(disp,st);
+            else disp->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,UI_CONTENT_H,UI_COL_WHITE);
         } else if (st->mode == MODE_TABLE) {
-            drawTableView(disp, st);
+            if (!st->popup) drawTableView(disp, st);
+            else disp->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,UI_CONTENT_H,UI_COL_WHITE);
         } else {
             drawPlotCanvas(disp, st);
         }
@@ -6316,7 +6459,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     }
     disp->endFrame();
 
-    finishGridFrame(st,mask);
+    finishDecisionFrame(st,mask);
 }
 
 /* ============================================================================
@@ -6664,6 +6807,7 @@ static void applyMenuAction(CalcState *st, int idx) {
         openModesPopup(st);
         return;
     case 7: /* Clear History */
+        st->hist.clear();
         st->hist_count = 0;
         st->hist_focus = -1;
         st->hist_scroll = 0;
@@ -6798,6 +6942,10 @@ static __attribute__((noinline)) void meanTestKey(CalcState *st,uint32_t key) {
     st->dirty_mask=CALC_DIRTY_FULL;
     st->toast_until_ms=0;
     if (key==KEY_F6) { f.active=false;return; }
+    if (st->shift && key==KEY_LEFTBRACKET){
+        if (!f.result){copyUiValue(st,f.nullMean,"Copied null mean");return;}
+        key=KEY_F4; // same clipboard action as the existing p softkey
+    }
     if (f.result) {
         if (key==KEY_F1) { f.result=false;return; }
         if (key==KEY_F3 || key==KEY_F4 || key==KEY_F5) {
@@ -6868,6 +7016,11 @@ static void statsKey(CalcState *st, uint32_t key) {
     GridEditor &ed = st->grid;
     if (ed.test.active) {meanTestKey(st,key);return;}
     if (ed.stats && st->shift) {
+        if (key==KEY_LEFTBRACKET){
+            statsTransfer(st,ed.stats==STAT_GRAPH ? 5 : 1);
+            return;
+        }
+        if (key==KEY_RIGHTBRACKET){setToast(st,"Paste in Calc or an empty cell");return;}
         const int k=study::soft(key);
         if (k && k<6) {statsTransfer(st,k);return;}
     }
@@ -6985,6 +7138,10 @@ static void gridKey(CalcState *st, uint32_t key) {
             st->alpha=0;
             setToast(st,"Draft from text. F5 saves");
         }
+        return;
+    }
+    if (st->shift && ed.editing && key==KEY_LEFTBRACKET){
+        copyUiValue(st,g.cell(ed.r,ed.c),"Cell copied. Shift + ) to paste");
         return;
     }
     if (st->shift && ed.editing && key==KEY_RIGHTBRACKET) {
@@ -7370,21 +7527,42 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
     }
 
     if (st->popup == POPUP_CHARS) {
-        const int cols = 6;
+        const int cols = 6, old = st->popup_sel;
+        if (key == KEY_F1 || key == KEY_F2) {
+            const int target = (key == KEY_F2) ? 1 : 0;
+            if (st->help_page != target) {
+                st->help_page = target;
+                st->popup_sel = 0;
+                st->dirty_mask = CALC_DIRTY_FULL;
+            }
+            return;
+        }
+        if (st->help_page != 0 && (key == KEY_F3 || key == KEY_F4)) {
+            int vis_chars = CALC_ED_VIS_CHARS;
+            CalcEditor *ed = activeEditor(st, &vis_chars);
+            closePopup(st);
+            st->hist_focus = -1;
+            const char *tmpl = (key == KEY_F3) ? "mksa()" : "convert(,_)";
+            const int back = (key == KEY_F3) ? 1 : 3;
+            if (!editorInsert(ed, tmpl, back, vis_chars)) setToast(st, "Editor full");
+            resetCursorBlink(st);
+            return;
+        }
         if (key == KEY_LEFT) {
             st->popup_sel = (st->popup_sel + CHARS_COUNT - 1) % CHARS_COUNT;
-            st->dirty_mask = CALC_DIRTY_FULL;
+            markPopupMove(st,old);
         } else if (key == KEY_RIGHT) {
             st->popup_sel = (st->popup_sel + 1) % CHARS_COUNT;
-            st->dirty_mask = CALC_DIRTY_FULL;
+            markPopupMove(st,old);
         } else if (key == KEY_UP) {
             st->popup_sel = (st->popup_sel + CHARS_COUNT - cols) % CHARS_COUNT;
-            st->dirty_mask = CALC_DIRTY_FULL;
+            markPopupMove(st,old);
         } else if (key == KEY_DOWN) {
             st->popup_sel = (st->popup_sel + cols) % CHARS_COUNT;
-            st->dirty_mask = CALC_DIRTY_FULL;
+            markPopupMove(st,old);
         } else if (key == KEY_ENTER || key == KEY_F5) {
-            const char *tok = kCharsItems[st->popup_sel % CHARS_COUNT].token;
+            const CalcCharItem *items = (st->help_page != 0) ? kUnitItems : kCharsItems;
+            const char *tok = items[st->popup_sel % CHARS_COUNT].token;
             int vis_chars = CALC_ED_VIS_CHARS;
             CalcEditor *ed = activeEditor(st, &vis_chars);
             closePopup(st);
@@ -7549,9 +7727,9 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
 
     if (st->popup == POPUP_MODES) {
         if (key == KEY_UP) {
-            movePicker(st,(st->popup_sel + MODE_ROWS - 1) % MODE_ROWS);
+            movePicker(st,st->shift ? 0 : (st->popup_sel + MODE_ROWS - 1) % MODE_ROWS);
         } else if (key == KEY_DOWN) {
-            movePicker(st,(st->popup_sel + 1) % MODE_ROWS);
+            movePicker(st,st->shift ? MODE_ROWS-1 : (st->popup_sel + 1) % MODE_ROWS);
         } else if (key == KEY_ENTER || key == KEY_F5 || key == KEY_LEFT || key == KEY_RIGHT) {
             switch (st->popup_sel) {
             case MODE_ANGLE:
@@ -7569,8 +7747,8 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
                 break;
             case MODE_CONTRAST: {
                 int c = config_get_contrast();
-                if (key == KEY_LEFT) c -= 5;
-                else if (key == KEY_RIGHT) c += 5;
+                if (key == KEY_LEFT) c -= 1;
+                else if (key == KEY_RIGHT) c += 1;
                 else c = (c >= 100) ? 40 : (c + 10);
                 if (c < 20) c = 20;
                 if (c > 110) c = 110;
@@ -7708,13 +7886,13 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             setToast(st, "Name too long for VARS");
             return;
         }
-        if (key == KEY_UP && st->vars_list.count > 0) {
-            st->popup_sel-=st->shift ? vis : 1;
+        if ((key == KEY_UP || key == KEY_LEFT) && st->vars_list.count > 0) {
+            st->popup_sel-=(st->shift || key==KEY_LEFT) ? vis : 1;
             if (st->popup_sel<0) st->popup_sel=0;
             if (st->popup_sel < st->vars_scroll) st->vars_scroll = st->popup_sel;
             st->dirty_mask |= CALC_DIRTY_HIST;
-        } else if (key == KEY_DOWN && st->vars_list.count > 0) {
-            st->popup_sel+=st->shift ? vis : 1;
+        } else if ((key == KEY_DOWN || key == KEY_RIGHT) && st->vars_list.count > 0) {
+            st->popup_sel+=(st->shift || key==KEY_RIGHT) ? vis : 1;
             if (st->popup_sel>=st->vars_list.count) st->popup_sel=st->vars_list.count-1;
             if (st->popup_sel >= st->vars_scroll + vis) st->vars_scroll = st->popup_sel - vis + 1;
             st->dirty_mask |= CALC_DIRTY_HIST;
@@ -7730,10 +7908,10 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
         } else if ((key == KEY_BACKSPACE || key == KEY_F4) &&
                    st->vars_list.count > 0 && st->popup_sel < st->vars_list.count &&
                    !st->engine.isBusy()) {
-            if (st->engine.beginPurgeVar(st->vars_list.items[st->popup_sel].name)) {
-                st->purge_pending = true;
-                st->dirty_mask |= CALC_DIRTY_HIST;
-            }
+            st->var_gate=0;
+            st->popup=POPUP_PURGE;
+            st->toast_until_ms=0;
+            st->dirty_mask=CALC_DIRTY_FULL;
         }
         return;
     }
@@ -7742,21 +7920,18 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
         const int vis = CATALOG_ROWS;
         if (key == KEY_LEFT || key == KEY_F1) {
             st->cat_id = (uint8_t)((st->cat_id + CAT_COUNT - 1) % CAT_COUNT);
-            refreshCatalogFilter(st);
-            st->dirty_mask |= CALC_DIRTY_HIST;
+            changeCatalogFilter(st);
             return;
         }
         if (key == KEY_RIGHT || key == KEY_F2) {
             st->cat_id = (uint8_t)((st->cat_id + 1) % CAT_COUNT);
-            refreshCatalogFilter(st);
-            st->dirty_mask |= CALC_DIRTY_HIST;
+            changeCatalogFilter(st);
             return;
         }
         if (key == KEY_F3) {
             st->cat_query[0] = '\0';
             st->cat_query_len = 0;
-            refreshCatalogFilter(st);
-            st->dirty_mask |= CALC_DIRTY_HIST;
+            changeCatalogFilter(st);
             return;
         }
         if (key==KEY_UP || key==KEY_DOWN || key==KEY_F4) {
@@ -7796,8 +7971,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
         if (key == KEY_BACKSPACE) {
             if (st->cat_query_len > 0) {
                 st->cat_query[--st->cat_query_len] = '\0';
-                refreshCatalogFilter(st);
-                st->dirty_mask |= CALC_DIRTY_HIST;
+                changeCatalogFilter(st);
             }
             return;
         }
@@ -7806,8 +7980,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
         if (ch >= 'a' && ch <= 'z' && st->cat_query_len + 1 < (int)sizeof(st->cat_query)) {
             st->cat_query[st->cat_query_len++] = ch;
             st->cat_query[st->cat_query_len] = '\0';
-            refreshCatalogFilter(st);
-            st->dirty_mask |= CALC_DIRTY_HIST;
+            changeCatalogFilter(st);
         }
         return;
     }
@@ -7862,9 +8035,9 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
     } else if (key == KEY_RIGHT) {
         movePicker(st,(st->popup_sel + 1) % count);
     } else if (key == KEY_UP) {
-        movePicker(st,(st->popup_sel + count - 2) % count);
+        movePicker(st,st->shift ? st->popup_sel%2 : (st->popup_sel + count - 2) % count);
     } else if (key == KEY_DOWN) {
-        movePicker(st,(st->popup_sel + 2) % count);
+        movePicker(st,st->shift ? count-2+st->popup_sel%2 : (st->popup_sel + 2) % count);
     } else if (key == KEY_ENTER) {
         applyTemplatePopup(st, st->popup_sel);
     }
@@ -7913,13 +8086,13 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
             return;
         }
         if (key == KEY_F3) {
-            if (!editorInsert(&st->plot_edit, "y", 0, 36)) setToast(st, "Editor full");
+            if (!editorInsert(&st->plot_edit, "y", 0, SYMB_VIS)) setToast(st, "Editor full");
             resetCursorBlink(st);
             st->dirty_mask |= CALC_DIRTY_ED;
             return;
         }
         if (key == KEY_F4) {
-            if (!editorInsert(&st->plot_edit, "=", 0, 36)) setToast(st, "Editor full");
+            if (!editorInsert(&st->plot_edit, "=", 0, SYMB_VIS)) setToast(st, "Editor full");
             resetCursorBlink(st);
             st->dirty_mask |= CALC_DIRTY_ED;
             return;
@@ -7964,7 +8137,7 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
             st->dirty_mask = CALC_DIRTY_FULL;
             return;
         }
-        if (handleEditorKey(st, &st->plot_edit, 36, key, false)) {
+        if (handleEditorKey(st, &st->plot_edit, SYMB_VIS, key, false)) {
             resetCursorBlink(st);
             st->dirty_mask |= CALC_DIRTY_ED;
         } else if (st->shift != 0) {
@@ -7985,17 +8158,15 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
 
     switch (key) {
     case KEY_UP:
-        st->symb_sel = (st->symb_sel + CALC_PLOT_SLOTS - 1) % CALC_PLOT_SLOTS;
-        st->dirty_mask = CALC_DIRTY_FULL;
-        return;
     case KEY_DOWN:
-        st->symb_sel = (st->symb_sel + 1) % CALC_PLOT_SLOTS;
-        st->dirty_mask = CALC_DIRTY_FULL;
+        if (shifted) st->dirty_mask=CALC_DIRTY_FULL;
+        else markPopupMove(st,st->symb_sel);
+        st->symb_sel=(st->symb_sel+(key==KEY_UP ? CALC_PLOT_SLOTS-1 : 1))%CALC_PLOT_SLOTS;
         return;
     case KEY_F1:
     case KEY_ENTER:
         st->plot_edit_slot = st->symb_sel;
-        editorSetText(&st->plot_edit, st->plot_expr[st->symb_sel], 36);
+        editorSetText(&st->plot_edit, st->plot_expr[st->symb_sel], SYMB_VIS);
         st->plot_editing_fx = true;
         resetCursorBlink(st);
         st->dirty_mask = CALC_DIRTY_FULL;
@@ -8045,7 +8216,7 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
         st->plot_edit_slot = st->symb_sel;
         editorClear(&st->plot_edit);
         if (shifted) st->shift = 1;
-        if (handleEditorKey(st, &st->plot_edit, 36, key, false)) {
+        if (handleEditorKey(st, &st->plot_edit, SYMB_VIS, key, false)) {
             st->plot_editing_fx = true;
             resetCursorBlink(st);
             st->dirty_mask = CALC_DIRTY_FULL;
@@ -8097,6 +8268,8 @@ static void handleTableKey(CalcState *st, uint32_t key) {
         st->shift = 0;
         const int k=study::soft(key);
         if (k && k<6) {setToast(st,copyTable(st,k));return;}
+        if (key==KEY_LEFTBRACKET){setToast(st,copyTable(st,3));return;}
+        if (key==KEY_RIGHTBRACKET){setToast(st,"Paste in Calc or a numeric field");return;}
         if (key == KEY_NUM)  { openNumSetupPopup(st); return; }
         if (key == KEY_PLOT) { openPlotSetupPopup(st); return; }
         if (key == KEY_SYMB) { openModesPopup(st); return; }
@@ -8419,6 +8592,12 @@ static void handlePlotKey(CalcState *st, uint32_t key, bool is_repeat) {
 
 static void handleHistoryBrowseKey(CalcState *st, uint32_t key) {
     bool shifted = (st->shift != 0);
+    if (shifted && key==KEY_LEFTBRACKET){
+        st->shift=0;
+        const auto &e=st->hist[st->hist_focus];
+        copyUiValue(st,e.displayError()?nullptr:e.visibleResult(st->live_matrix),"Copied selected result");
+        return;
+    }
 
     switch (key) {
     case KEY_UP:
@@ -8505,6 +8684,7 @@ static void handleHistoryBrowseKey(CalcState *st, uint32_t key) {
         int idx = st->hist_focus;
         if (idx >= 0 && idx < st->hist_count) {
             st->dirty_mask|=CALC_DIRTY_SOFT;
+            if (idx==st->hist_count-1) retireResultView(st);
             st->hist.erase(idx, st->hist_count);
             st->hist_count--;
             st->history_dirty = true;
@@ -8983,6 +9163,25 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
         return;
     }
 
+    // VARS and Grid share a union. Keep the gate outside it so the exact
+    // approved name and slot survive both the prompt and its cancellation.
+    if (st->var_gate==GRID_RETURNING) return;
+    if (st->popup==POPUP_PURGE) {
+        if (is_repeat) return;
+        const bool yes=key==KEY_F5 || key==KEY_ENTER;
+        if (yes) {
+            if (!(st->var_gate&GRID_ARMED) ||
+                (st->var_gate&(key==KEY_F5 ? GRID_HOLD_F5 : GRID_HOLD_ENTER))) return;
+            const auto &item=st->vars_list.items[st->popup_sel];
+            if (!item.truncated_name && st->engine.beginPurgeVar(item.name)) st->purge_pending=true;
+            else setToast(st,"Variable unchanged");
+        } else if (key!=KEY_F6 && key!=KEY_ON && key!=KEY_VIEWS && key!=KEY_APPS && key!=KEY_HOME) return;
+        st->popup=POPUP_VARS;
+        st->var_gate=GRID_RETURNING;
+        st->dirty_mask=CALC_DIRTY_FULL;
+        return;
+    }
+
     // No queued digits, saves, shortcuts or repeats may pass a rejected
     // cell edit; dismiss only after its explanation has been drawn.
     if (gridPopup(st->popup) && st->grid.inputError) {
@@ -9308,6 +9507,9 @@ static void pollEngineResults(CalcState *st) {
 
     if (st->engine.takeVarsList(&st->vars_list)) {
         st->vars_pending = false;
+        // A list reply can precede the next animation tick. Do not leave
+        // BUSY in the status bar over an already interactive variable list.
+        st->dirty_mask |= CALC_DIRTY_TOP;
         refreshIndicators(st, false);
         if (st->popup == POPUP_VARS && st->popup_sel >= st->vars_list.count) {
             st->popup_sel = (st->vars_list.count > 0) ? (st->vars_list.count - 1) : 0;
@@ -9319,6 +9521,7 @@ static void pollEngineResults(CalcState *st) {
     if (st->engine.takePurgeDone()) {
         context_changed = true;
         st->purge_pending = false;
+        st->dirty_mask |= CALC_DIRTY_TOP;
         refreshIndicators(st, false);
         st->vars_list.count = 0;
         if (st->popup == POPUP_VARS && st->engine.beginListVars()) {
@@ -9463,6 +9666,13 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
             break;
         }
 
+        // The worker may still be restoring L/M data at launch. Open the
+        // native catalog only once it is ready, never initialize a second CAS.
+        if (!desk && shortcut && st->engine.isReady()) {
+            openGrid(st,shortcut==KEY_4);
+            shortcut=0;
+        }
+
         // UI_Resume restores an empty shared framebuffer. A cursor blink,
         // trace move or popup delta is not a valid base image after resume.
         const bool restored=UIForceRefresh;
@@ -9506,6 +9716,10 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
                     held_key = 0xFFFFU;
                 }
             } else {
+                if (st->popup==POPUP_PURGE) {
+                    if (key==KEY_F5) st->var_gate&=~GRID_HOLD_F5;
+                    if (key==KEY_ENTER) st->var_gate&=~GRID_HOLD_ENTER;
+                }
                 if (gridPopup(st->popup) && st->grid.confirm == GRID_PROMPT_DELETE) {
                     if (key == KEY_F5) st->grid.decisionGate &= ~GRID_HOLD_F5;
                     if (key == KEY_ENTER) st->grid.decisionGate &= ~GRID_HOLD_ENTER;
@@ -9637,5 +9851,8 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
 }
 
 extern "C" int RunNativeCalc(UI_Display *disp) { return runCalcView(disp,false); }
+extern "C" int RunCalcSlots(UI_Display *disp,bool matrix) {
+    return runCalcView(disp,false,matrix ? KEY_4 : KEY_7);
+}
 extern "C" int RunStudyDesk(UI_Display *disp) { return runCalcView(disp,true); }
 extern "C" int RunStudyTool(UI_Display *disp,unsigned shortcut) { return runCalcView(disp,true,shortcut); }

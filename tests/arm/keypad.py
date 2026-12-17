@@ -23,7 +23,7 @@ KEYS = {'F1':0, 'F2':9, 'F3':1, 'F4':2, 'F5':3, 'F6':11, 'UP':4, 'DOWN':28, 'LEF
 
 
 def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=0,
-        pause_at=("sin",73), physical=None, desk=False):
+        pause_at=("sin",73), physical=None, desk=False, start_shift=False):
     c = Calc(path, volume=volume, ui=True)
     u, sym = c.u, c.sym
     stack = c.stack = sym['g_cas_stack']
@@ -80,6 +80,10 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
             continue
         if not (settings and name.startswith('config_')):
             hook(name)
+    if 'll_rtc_pre' in sym:
+        hook('ll_rtc_pre', result=0xffffffff)
+    if 'll_rtc_diag' in sym:
+        hook('ll_rtc_diag', result=0xffffffff)
     if physical:
         # Test-only FIFO/time schedule. Hook after the constant stand-ins.
         hook('ll_get_time_ms', lambda: u.reg_write(UC_ARM_REG_R0,tick_ms))
@@ -125,7 +129,9 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
     page = sym['_ZL7curPage']
     assert c.read32(page) == 0
     c.call(menu, KEYS['VIEWS'], 0)
-    assert c.read32(page) == 5  # first desktop VIEWS -> Info
+    assert c.read32(page) == 0  # no recently visited tab yet
+    c.call(menu, KEYS['F6'], 0)
+    assert c.read32(page) == 5
     c.call(menu, KEYS['HOME'], 0)
     assert c.read32(page) == 0 and not engine  # HOME stays on the launcher
     c.call(menu, KEYS['VIEWS'], 0)
@@ -133,6 +139,9 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
     if desk:
         c.call(menu, KEYS['HOME'], 0)
         assert c.read32(page)==0
+    if start_shift:
+        assert isinstance(desk,str) and c.read32(page)==0 and not engine
+        c.call(menu,KEYS['SH'],0)
     u.mem_write(SP - 128 - 4096, b'\xa5' * 4096)
     u.reg_write(UC_ARM_REG_SP, SP - 128)
     u.reg_write(UC_ARM_REG_LR, RETURN)
@@ -230,7 +239,7 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
 def numeric_keys(path):
     v = FatFs()
     run(path, v, 'SH PLUS X ENTER . . F2 7 X X2 ENTER . . '
-        'MATH DOWN DOWN DOWN DOWN DOWN DOWN ENTER X DOWN LEFT BS BS 1 0 0 1 ENTER . . '
+        'MATH F2 DOWN DOWN DOWN DOWN ENTER X DOWN LEFT BS BS 1 0 0 1 ENTER . . '
         'SH HOME DOWN RIGHT UP UP RIGHT UP RIGHT F6 1 SLASH 7 ENTER . . HOME', settings=True)
     history = (b'E\tsum(x,x,1,10)\t55\nE\tsum(x^2,x,1,10)\t385\n'
                b'E\tsum(x,x,1,1001)\t501501\nA\t1/7\t1.42857e-1\t1/7\n')

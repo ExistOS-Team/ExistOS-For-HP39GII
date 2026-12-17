@@ -16,8 +16,10 @@ def check(elf,capture=None):
         sequence.append(hashlib.sha256(image).hexdigest())
         shots['panel%02d'%len(sequence)]=image
     assert sequence[0]==sequence[6]
-    # VIEWS now names Sys, not Info. Only the status bar may change.
-    assert shots['panel01'][14*128:]==shots['panel09'][14*128:] and sequence[0]!=sequence[-1]
+    # The recent page is still available, but doesn't change the launcher.
+    assert sequence[0] == sequence[-1]
+    d.verify('VIEWS')
+    assert d.num('curPage') == 3  # Sys
     assert len(set(sequence[:6]))==6
     pix=sum(d.cost[2*i][1] for i in range(1,7))
     assert 0<pix<6*256*70

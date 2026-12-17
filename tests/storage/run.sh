@@ -12,3 +12,9 @@ export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$tmp" -ISystem -I"$calc" tests/storage/storage.cpp "$calc/CalcStorage.cpp" -o "$tmp/test"
 "$tmp/test"
+
+"${CXX:-c++}" -std=c++11 -O2 -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$tmp" -ISystem -ISystem/graphics tests/storage/file_ops.cpp -o "$tmp/test"
+"$tmp/test"
+echo 'PASS FileOps names, copies, collisions, move, short writes, close and cleanup'
