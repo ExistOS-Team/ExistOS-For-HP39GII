@@ -1,15 +1,15 @@
-# ExistOS for HP 39gII `v3.7` (Gemini + GPT Refactored Edition)
+# ExistOS for HP 39gII `v3.7.1` (Gemini + GPT Refactored Edition)
 
-> **Current Release: `v3.7 EN Datum` (2026-12-18)** — integrates the hardware-verified `rtc-field-11/followup-gcc10` delivery onto mainline: **`System` invalid-time `--:--` clock & `F5 Clock` same-sample fixes**, **`v3.6.1` CAS/2D/3D/Files/VROM performance optimizations**, **`OSLoader` non-resetting `LATE_COPY` RTC recovery**, and the **`pager-next` memory/MTD acceleration pipeline** (USB charging OFF by default). [v3.7 & Cumulative Release Notes](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [RTC Recovery Details](./docs/RTC_RECOVERY.md) · [Hardware Validation](./docs/DEVICE_VALIDATION.md#v37-device)
+> **Current Release: `v3.7.1 EN Datum` (2026-12-18)** — builds atop the hardware-verified `v3.7` baseline with **`OSLoader` post-panel `panel_retry` RTC recovery, pre-cut `SUPPRESS_COPY2ANALOG` guard, desktop `SHIFT + ON` clockless `QuickOff` shutdown (`0xee36`), and coalesced boot splash progress**, alongside **`System` `Alpha Once` one-shot letter entry, omitted-comma parser diagnostics, `DEC` divergent integral & `betad_cdf` fixes, 7-column `∞` atomic symbol editing, and `Files` in-place `F2` refresh / fast sort** (USB charging remains OFF by default). [v3.7.1 & Cumulative Release Notes](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [RTC Recovery Details](./docs/RTC_RECOVERY.md) · [Hardware Validation](./docs/DEVICE_VALIDATION.md#v371-device)
 
-[中文文档 (`README.md`)](./README.md) | [v3.7 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Release & Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
+[中文文档 (`README.md`)](./README.md) | [v3.7.1 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Release & Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
 ![ExistOS v3.7 EN Datum Feature Showcase](Image/showcase_v37.png)
 
-`v3.7` preserves the complete `Datum` 16-level grayscale suite (312-entry `MATH` catalog + 91 native Giac units, 64-entry Calc history, `Files` manager `VARS → 1–6`, Apps `SHIFT + 7/4/1/0`, universal `SHIFT + (` / `SHIFT + )` Copy/Paste, dual-slot config recovery, Study Lab, 2D 3-mode plotting, 3D Surface Plotter, and MicroPython 1.28.0), while delivering **consistent `--:--` invalid-RTC rendering & single-sample `F5 Clock` redraws**, **non-resetting `LATE_COPY` RTC recovery & `SUPPRESS_COPY2ANALOG` busy diagnostics**, **`pager-next` (`32 KiB` idle VRAM PTE shadow lease, user-mode L2 ABT hit, `132 B` word-aligned MTD copy)**, and the full `v3.6.1` CAS/2D/3D/Files speedup suite. [v3.7 & Cumulative Notes since v3.0](./RELEASE_NOTES.md) · [Datum UI Design Spec](./docs/UI_DESIGN.md) · [Release & Validation Ledger](./docs/DEVICE_VALIDATION.md)
+`v3.7.1` preserves the complete `Datum` 16-level grayscale suite (312-entry `MATH` catalog + 91 native Giac units, 64-entry Calc history, `Files` manager `VARS → 1–6`, Apps `SHIFT + 7/4/1/0`, universal `SHIFT + (` / `SHIFT + )` Copy/Paste, dual-slot config recovery, Study Lab, 2D 3-mode plotting, 3D Surface Plotter, and MicroPython 1.28.0), while adding **`Alpha Once` & 19 F1/F2 templates**, **omitted-field lexer guards, divergent affine-pole `undef` & `betad_cdf` tail precision fixes**, **7-col `∞` / 6-col `π` atomic glyph editing**, **`Files` in-place `F2` reload & sort speedups**, **`OSLoader` `panel_retry` recovery + `SHIFT + ON` clockless `QuickOff`**, and all `v3.7` RTC/`pager-next` improvements. [v3.7.1 & Cumulative Notes since v3.0](./RELEASE_NOTES.md) · [Datum UI Design Spec](./docs/UI_DESIGN.md) · [Release & Validation Ledger](./docs/DEVICE_VALIDATION.md)
 
 Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **Gemini + GPT** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
 
@@ -305,7 +305,7 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-Mainline `v3.7` GCC 10.3.1 reference sizes: `OSLoader.sb` **`101,520 B`**, `ExistOS.sys` **`3,785,004 B`** (`rtc-field-11/followup-gcc10` `01-System-only` verified build `3,785,220 B`, `02-Loader-optional` `101,520 B`); GCC 14.2.1 reference: `OSLoader.sb` **`99,536 B`**, `ExistOS.sys` **`3,836,488 B`**. Compiler flags, build paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v3.7 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release & Validation Ledger](docs/DEVICE_VALIDATION.md)
+Mainline `v3.7.1` GCC 10.3.1 reference sizes: `OSLoader.sb` **`101,456 B`**, `ExistOS.sys` **`3,795,396 B`**; GCC 14.2.1 reference: `OSLoader.sb` **`99,456 B`**, `ExistOS.sys` **`3,849,952 B`** (prior `v3.7` mainline reference: `101,520 B` / `3,785,004 B`). Compiler flags, build paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v3.7.1 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release & Validation Ledger](docs/DEVICE_VALIDATION.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh

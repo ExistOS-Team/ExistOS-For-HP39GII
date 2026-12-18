@@ -145,7 +145,7 @@ class PythonKeys:
         self.frames.append(frame)
         return frame
 
-    def execute(self, interrupt=None):
+    def execute(self, interrupt=None, *, exit_after=None):
         assert self.worker and not self.disk.handles
         c, u = self.c, self.u
         ui = u.context_save()
@@ -193,7 +193,7 @@ class PythonKeys:
         result = b'\n'.join(bytes(u.mem_read(self.job + ((first+i)%64)*41, 41)).split(b'\0')[0]
                             for i in range(count))
         u.context_restore(ui)
-        self.tick('.', exit=interrupt=='HOME')
+        self.tick('.', exit=(interrupt=='HOME' if exit_after is None else exit_after))
         assert self.worker is None and self.ended == self.started
         assert u.mem_read(c.sym['g_cas_stack_busy'], 1) == b'\0'
         return result

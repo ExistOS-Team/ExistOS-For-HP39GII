@@ -31,7 +31,7 @@ static uint32_t __attribute__((target("arm"), noinline)) board_read_cpsr(void)
     return cpsr;
 }
 
-static uint32_t __attribute__((target("arm"), noinline)) board_disable_irqs(void)
+uint32_t __attribute__((target("arm"), noinline)) board_disable_irqs(void)
 {
     uint32_t cpsr, masked;
     __asm volatile(
@@ -45,12 +45,12 @@ static uint32_t __attribute__((target("arm"), noinline)) board_disable_irqs(void
     return cpsr;
 }
 
-static void __attribute__((target("arm"), noinline)) board_restore_irqs(uint32_t saved)
+void __attribute__((target("arm"), noinline)) board_restore_irqs(uint32_t saved)
 {
     __asm volatile("msr cpsr_c, %0" :: "r"(saved) : "memory");
 }
 
-void board_safe_ftl_sync(void)
+bool board_safe_ftl_sync(void)
 {
     uint32_t cpsr = board_read_cpsr();
     uint32_t mode = cpsr & 0x1FU;
@@ -65,9 +65,10 @@ void board_safe_ftl_sync(void)
         if (name != NULL &&
             strcmp(name, "FTL Svc") != 0 &&
             strcmp(name, "MTD Svc") != 0) {
-            (void)FTL_Sync();
+            return FTL_Sync() == 0;
         }
     }
+    return false;
 }
 
 uint64_t nsToCycles(uint64_t nstime, uint64_t period, uint64_t min)

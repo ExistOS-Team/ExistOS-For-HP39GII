@@ -3806,6 +3806,90 @@ namespace giac {
     return out.a>=-8191 && out.a<=8191 && out.b>=-8191 && out.b<=8191 &&
       out.c>=-8191 && out.c<=8191;
   }
+  // A literal rational endpoint or its exactly representable dyadic.
+  // Values outside the proven bounds remain on the usual Giac path.
+  static bool hpPoleEndpoint(const gen &g,int &p,int &q){
+    if (hpEndpoint(g,p,q)) return true;
+    if (g.type==_FRAC && hpLiteral(g._FRACptr->num) &&
+        hpLiteral(g._FRACptr->den) && g._FRACptr->den.val>0){
+      p=g._FRACptr->num.val; q=g._FRACptr->den.val;
+      return true;
+    }
+    if (g.type!=_DOUBLE_) return false;
+    const double n=g._DOUBLE_val*32768.;
+    if (!(n>=-1073741824. && n<=1073741824.)) return false;
+    p=int(n); q=32768;
+    return n==p;
+  }
+
+  // Ordinary numerical integration, not a Cauchy principal value:
+  // if the closed, nonzero interval meets the affine root and at least
+  // one net pole order survives cancellation, a one-sided integral
+  // diverges. Inspect a bounded literal AST only; never sample/simplify.
+  static __attribute__((noinline)) bool hpProvedAffinePole(
+      const gen &args,GIAC_CONTEXT){
+    if (args.type!=_VECT || args.subtype!=_SEQ__VECT || !contextptr ||
+        !contextptr->tabptr || complex_mode(contextptr) ||
+        complex_variables(contextptr) || auto_assume(contextptr) ||
+        calc_mode(contextptr) || xcas_mode(contextptr) ||
+        python_compat(contextptr) || step_infolevel(contextptr) ||
+        ctrl_c || interrupted) return false;
+    const vecteur &v=*args._VECTptr;
+    const gen *x,*a,*b;
+    if (v.size()==4){
+      x=&v[1]; a=&v[2]; b=&v[3];
+    } else if (v.size()==2){
+      const vecteur *eq=hpBinary(v[1],at_equal);
+      if (!eq) return false;
+      const vecteur *range=hpBinary(eq->back(),at_interval);
+      if (!range) return false;
+      x=&eq->front(); a=&range->front(); b=&range->back();
+    } else return false;
+    if (!approx_mode(contextptr) && a->type!=_DOUBLE_ && b->type!=_DOUBLE_) return false;
+    if (x->type!=_IDNT || x->subtype) return false;
+    const char *name=x->_IDNTptr->id_name;
+    if (!name || *name<'a' || *name>'z' || *name=='e' || *name=='i' || name[1] ||
+        contextptr->tabptr->find(name)!=contextptr->tabptr->end()) return false;
+    int p,q,r,t;
+    if (!hpPoleEndpoint(*a,p,q) || !hpPoleEndpoint(*b,r,t) ||
+        (long long)p*t==(long long)r*q) return false;
+    const gen *f=&v.front(), *den=nullptr, *num=nullptr;
+    if (f->is_symb_of_sommet(at_neg)) f=&f->_SYMBptr->feuille;
+    int order=1;
+    if (const vecteur *ratio=hpBinary(*f,at_division)){
+      num=&ratio->front(); den=&ratio->back();
+      if (const vecteur *power=hpBinary(*den,at_pow)){
+        if (!hpLiteral(power->back()) || power->back().val<1) return false;
+        order=power->back().val; den=&power->front();
+      }
+    } else if (f->is_symb_of_sommet(at_inv)){
+      den=&f->_SYMBptr->feuille;
+    } else if (const vecteur *power=hpBinary(*f,at_pow)){
+      const gen &exponent=power->back();
+      const gen &mag=exponent.is_symb_of_sommet(at_neg) ?
+                     exponent._SYMBptr->feuille : exponent;
+      if (!hpLiteral(mag)) return false;
+      order=exponent.is_symb_of_sommet(at_neg) ? mag.val : -mag.val;
+      if (order<1) return false;
+      den=&power->front();
+    } else return false;
+
+    HpIntegralQuad d,n={0,0,1};
+    unsigned left=32;
+    if (!hpIntegralQuad(*den,*name,d,8,left) || d.a || !d.b) return false;
+    const long long lo=(long long)d.b*p+(long long)d.c*q;
+    const long long hi=(long long)d.b*r+(long long)d.c*t;
+    if (lo && hi && (lo<0)==(hi<0)) return false;
+    if (num && !hpIntegralQuad(*num,*name,n,8,left)) return false;
+    if (!n.a && !n.b && !n.c) return false;
+    // At x=-d.c/d.b, multiply N and N' by the denominator squared
+    // and by the denominator respectively; these are exact integers.
+    const long long value=(long long)n.a*d.c*d.c-(long long)n.b*d.c*d.b+
+                          (long long)n.c*d.b*d.b;
+    if (value) return true;
+    const long long slope=(long long)n.b*d.b-2LL*n.a*d.c;
+    return order>(slope ? 1 : 2);
+  }
   // A local real-domain proof for angle-independent algebraic integrands.
   // This does NOT integrate the expression. It grants the ordinary rational
   // integrator permission to use pi/K * atan(...) for real conjugate pairs.
@@ -5227,6 +5311,7 @@ namespace giac {
 #endif
   gen _integrate(const gen & args,GIAC_CONTEXT){
 #ifdef HP39
+    if (hpProvedAffinePole(args,contextptr)) return undef;
     if (args.type==_VECT && args.subtype==_SEQ__VECT){
       gen area;
       if (hpArcArea(*args._VECTptr,area,contextptr)) return area;

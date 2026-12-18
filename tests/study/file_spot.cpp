@@ -39,6 +39,7 @@ static void check(Search &s,unsigned n,unsigned anchor) {
     assert(s.id(s.count())==Search::Capacity);
     for(unsigned i=0;i<ref.size();++i) {
         assert(s.id(i)==ref[i]);
+        assert(s.nextId(ref[i])==(i+1<ref.size()?ref[i+1]:unsigned(Search::Capacity)));
         ++n_select;
         char surface[34];
         s.label(entries[ref[i]].name,surface);

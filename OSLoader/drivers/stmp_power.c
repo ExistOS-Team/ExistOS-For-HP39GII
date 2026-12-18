@@ -11,6 +11,7 @@
 #include "hw_irq.h"
 #include "regsrtc.h"
 #include "rtc_up.h"
+#include "llapi_code.h"
 #include "services.h"
 
 #include "../debug.h"
@@ -586,17 +587,33 @@ void portPowerIRQ(uint32_t nirq)
     }
 }
 
-static int power_off(bool user)
+/* Never use degraded shutdown while USB power or the USB service
+ * may be active. The normal/emergency paths keep their existing policy. */
+static bool clockless_ok(void)
+{
+    return !usb_service_is_active() &&
+           !(HW_POWER_STS_RD() & (BM_POWER_STS_VBUSVALID | BM_POWER_STS_VBUSVALID_STATUS |
+                                  BM_POWER_STS_VDD5V_GT_VDDIO | BM_POWER_STS_VDD5V_FAULT)) &&
+           rtc_clockless_ready();
+}
+
+static int power_off(bool user, bool clockless)
 {
     /* Always power down the battery charger before cutting power */
     HW_POWER_CHARGE_SET(BM_POWER_CHARGE_PWD_BATTCHRG);
     g_chargeEnable = false;
 
     /* Flush FTL journal only when safely in task context with IRQs enabled */
-    board_safe_ftl_sync();
+    bool synced = board_safe_ftl_sync();
 
-    /* Ensure pending RTC seconds/persistent shadow writes reach the analog domain */
-    if (!rtc_sync_before_poweroff(user) && user) return -2;
+    if (clockless) {
+        /* Explicitly confirmed in System, while it is suspended in LLAPI.
+         * FTL success is mandatory; no RTC operation is started. */
+        if (!synced) return (int32_t)LL_PWR_CLOCKLESS_FTL_ERROR;
+        if (!clockless_ok()) return -2;
+    } else if (!rtc_sync_before_poweroff(user) && user) {
+        return (synced && clockless_ok()) ? (int32_t)LL_PWR_CLOCKLESS_AVAILABLE : -2;
+    }
 
     if (user) {
         /* Require a stable release *after* the flash/RTC barriers. A held
@@ -611,7 +628,7 @@ static int power_off(bool user)
     }
     uint32_t saved = power_disable_irqs();
     /* Other tasks can run between sync and the key-release barrier. */
-    if (user && !rtc_cut_ready()) {
+    if (user && !(clockless ? clockless_ok() : rtc_cut_ready())) {
         power_irq_restore(saved);
         return -2;
     }
@@ -633,12 +650,17 @@ static int power_off(bool user)
 
 void portBoardPowerOff(void)
 {
-    (void)power_off(false);
+    (void)power_off(false, false);
 }
 
 int portBoardPowerOffUser(void)
 {
-    return power_off(true);
+    return power_off(true, false);
+}
+
+int portBoardPowerOffClockless(void)
+{
+    return power_off(true, true);
 }
 
 void portPowerInit(void)

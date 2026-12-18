@@ -47,7 +47,7 @@ class Prompt(PythonKeys):
         return b'\n'.join(bytes(self.u.mem_read(self.job + ((first+i)%64)*41, 41)).split(b'\0')[0]
                           for i in range(count))
 
-    def interact(self, lines, measure=False, *, confirm_exit=False):
+    def interact(self, lines, measure=False, *, confirm_exit=None):
         assert self.worker and not self.disk.handles
         c, u = self.c, self.u
         ui = u.context_save()
@@ -106,6 +106,11 @@ class Prompt(PythonKeys):
                     assert self.posts == requested+i
                 else:
                     self.tick(key)
+            if closing and confirm_exit:
+                assert self.posts == requested+i, 'exit key stopped job before confirmation'
+                assert not self.events and not self.exited
+                self.tick(confirm_exit)
+                closing = confirm_exit == 'F5'
             assert self.posts == requested+i+1
             ui = u.context_save()
             u.context_restore(worker)
@@ -115,7 +120,7 @@ class Prompt(PythonKeys):
         self.worker_used = max(self.worker_used, used)
         assert 0 < used < 28000
         u.context_restore(ui)
-        self.tick('.', exit=closing and not confirm_exit)  # dirty RAM editor may ask first
+        self.tick('.', exit=closing)
         assert self.worker is None and self.ended == self.started
         assert u.mem_read(c.sym['g_cas_stack_busy'], 1) == b'\0'
         return value

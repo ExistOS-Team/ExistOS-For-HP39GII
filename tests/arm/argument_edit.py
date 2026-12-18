@@ -45,9 +45,9 @@ def check(path):
     submit(path, 'UP F1 LEFT LEFT LEFT LP 4 PLUS 5 RP TIMES', NEW, saved=seed('sin(1+23)'))
     submit(path, 'UP F1 LEFT LEFT LP', '"1(2"', saved=seed('"12"'))
     for start, finish in [('', ''), ('SYMB DOWN ENTER ', ' SH LP F6 APPS SH RP')]:
-        submit(path, start+'F2 7 X X2 SH DOWN SH DOWN SH DOWN 0'+finish,
+        submit(path, start+'SH PLUS X X2 SH DOWN SH DOWN 1 SH DOWN 1 0 0'+finish,
                'sum(x^2,x,1,100)', '338350')
-        submit(path, start+'F2 7 SIN X SH DOWN SH UP SLASH 2'+finish,
+        submit(path, start+'SH PLUS SIN X SH DOWN SH UP SLASH 2 SH DOWN SH DOWN 1 SH DOWN 1 0'+finish,
                'sum(sin(x)/2,x,1,10)')
     # An unmatched bracket and a quoted comma cannot steal the cursor.
     for expr, left in [('f(1,23]', 4), ('"123,4"', 4), ('([1,2)]', 4)]:

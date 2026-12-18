@@ -28,13 +28,14 @@ def record(e): return ('E\tf(1)\t'+e+'\n').encode()
 def binary(frame, y0, y1, x0, x1):
     return [bytes(int((frame[128*y+x//2]>>(0 if x&1 else 4)&15)<10) for x in range(x0,x1)) for y in range(y0,y1)]
 def infinity(frame, old=False, panel=False):
-    # Compare the actual raster, not only AST width. The six-column
-    # historical shape lacks exactly the three rightmost dark pixels.
+    # Compare actual raster ink, not only AST width. The optional
+    # historical opt36 shape is a separate legacy oracle.
     x0,x1,y0,y1=(10,246,32,105) if panel else (8,250,15,92)
     rows=binary(frame,y0,y1,x0,x1)
-    w=7
-    side='1001000' if old else '1001001'
-    ref=[bytes(int(k) for k in s) for s in ('0110110',side,side,side,'0110110')]
+    mask=('0110110','1001000','1001000','1001000','0110110') if old else (
+          '0110110','1001001','1001001','1001001','0110110')
+    w=len(mask[0])
+    ref=[bytes(int(k) for k in s) for s in mask]
     out=[]
     for y in range(len(rows)-4):
         x=rows[y].find(ref[0])
@@ -144,6 +145,6 @@ if __name__=='__main__':
         for (b,p),(a,q) in zip(before,costs):
             assert a<b and p==q
         print('Identical control frames:',len(control),'six pans (blocks, LCD):',before,'->',costs)
-    print('PASS',count,'fully closed infinity rasters across actual key flows; Greek, aliases,',
+    print('PASS',count,'exact infinity rasters across actual key flows; Greek, aliases,',
           'mixed lower limits, two-edge clipping and neighbors;',len(frames),'frames',
           hashlib.sha256(b''.join(frames)).hexdigest()[:16], 'UI/worker stack',tuple(map(max,stack)))

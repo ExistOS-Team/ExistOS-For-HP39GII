@@ -777,6 +777,10 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 *currentCall.pRet = (uint32_t)portBoardPowerOffUser();
                 break;
 
+            case LL_SWI_PWR_CLOCKLESS:
+                *currentCall.pRet = (uint32_t)portBoardPowerOffClockless();
+                break;
+
             case LL_SWI_PWR_RESET:
                 *currentCall.pRet = (uint32_t)portBoardResetUser();
                 break;

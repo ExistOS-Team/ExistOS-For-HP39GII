@@ -1,14 +1,28 @@
-# ExistOS for HP 39gII `v3.7`（Gemini + GPT 重构版）更新与操作说明
+# ExistOS for HP 39gII `v3.7.1`（Gemini + GPT 重构版）更新与操作说明
 
-> **版本状态**：`v3.7 EN Datum`（2026-12-18）· 精简英文界面 · **USB 充电默认关闭（防误充碱性电池）** · 基于已通过 HP 39gII 真机核验的 `rtc-field-11/followup-gcc10` 交付包合并主线，统一提供 **System 时钟显示 / `F5 Clock` 同样本防撕裂修复**、`v3.6.1` **全系统性能优化**、**OSLoader 无复位 `LATE_COPY` RTC 恢复** 与 **`pager-next` 内存/读页加速**。双工具链（GCC 10.3.1 / 14.2.1）洁净构建、全量宿主机 ASan/UBSan 回归及 ARM926 离线回归均已通过。
+> **版本状态**：`v3.7.1 EN Datum`（2026-12-18）· 精简英文界面 · **USB 充电默认关闭（防误充碱性电池）** · 基于真机核验的 `v3.7`（`rtc-field-11/followup-gcc10`）基线，叠加 **`rtc-clockless-quickoff-candidate`**（孤立秒失效一键无时钟安全关机 `QuickOff` + 启动条合并）、**`rtc-b21-field-candidate`**（LCD 初始化后一次性 `panel_retry` 补救 + 断电前 `SUPPRESS_COPY2ANALOG` 复核），以及 **`v3.7` 输入/CAS/字形/Files 全面修订**（`Alpha Once` 单次字母、空逗号词法检查、发散定积分/`betad_cdf` 修正、7 列 `∞` 整符号编辑、`Files` `F2` 就地刷新与目录排序加速）。双工具链（GCC 10.3.1 / 14.2.1）洁净构建、全量宿主机 ASan/UBSan 及 ARM926 离线回归均已通过。
 >
 > 📎 本次 Release 附件已随固件附带中/英文完整操作手册：**`USER_GUIDE.md`**（简体中文）与 **`USER_GUIDE_en.md`**（English）。
 >
-> ℹ️ **关于官方仓库对照与 `v3.5` / `v3.6` / `v3.6.1` 可见性说明**：上游官方仓库 [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) 当前公开发布（GitHub Releases）停留在 `v3.0-build.141`，未包含后续个人仓库发布的 `v3.5`、`v3.6` 与 `v3.6.1` 独立 Release 记录。因此**本文档第二节完整汇总结算自 `v3.0` → `v3.5` → `v3.6` → `v3.6.1` → `v3.7` 的全部累计更新**，确保无论从哪一版本迁移都可一目了然。
+> ℹ️ **关于官方仓库对照说明**：上游官方仓库 [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) 当前公开发布停留在 `v3.7-build.142`（此前停留在 `v3.0-build.141`）；个人仓库先发布 **`v3.7.1`** 候选更新供测试与日常使用，本文档同时包含自 `v3.0` 起的完整累计升级指南。
 
 ---
 
-## 一、`v3.7` 核心更新（相对 `v3.6` / `v3.6.1`）
+## 一、`v3.7.1` 新增更新（相对 `v3.7` / `v3.7-build.21`）
+
+### 1. `OSLoader` + `System`：`QuickOff` 无时钟安全关机、`panel_retry` 启动补救与写回抑制复核
+- **孤立秒失效手动无时钟快速关机（`QuickOff`，`LL_SWI_PWR_CLOCKLESS` `0xee36`）**：在桌面按下 `SHIFT + ON` 正常关机时，若常规 RTC 同步失败、且 `OSLoader` 严密确认“仅 `SECONDS` 影子 `STALE`（`NEW == 0`）、无复位/门控/写回抑制、`PERSISTENT0` 影子有效且低功耗唤醒策略安全（无 `WAKE`/`X24`/闹钟唤醒）、无 USB VBUS 供电或活动 USB 服务、FTL 刷盘成功且 `ON` 键稳定松开”，不再二次阻塞等待按键确认，而是短显 **`Clock unavailable. / Turning off...`** 约 `600 ms` 后自动调用安全降级断电（不触发 `SFTRST`、不写入推算时间；条件变化或 FTL 失败时短显 **`RTC check failed. / Still on`** `900 ms` 或按任意键安全返回桌面，绝不强行断电）。自动关机、重启与紧急欠压保护保持严格常规策略。
+- **LCD 面板初始化后一次性 `panel_retry` 补救（`stmp_rtc.c`）**：若启动早期因已有待写、门控或写回抑制超过引导预算而退出，在 LCD 初始化完成、`DISP_READY` 发布前额外无阻塞复查一次；仅当总线完全干净时发起一次主域→影子刷新，恢复已有低功耗时钟校验（持续异常时仍保持只读 `BUSY`，不反复重试）。
+- **断电/重启前最终 `SUPPRESS_COPY2ANALOG` 防护**：`rtc_cut_ready()` 在关中断的最终断电/重启检查中补入 `BM_RTC_CTRL_SUPPRESS_COPY2ANALOG` 检查，防止等待松键间隙出现的写回抑制绕过屏障；合并 `vmMgr_init` 启动进度条 37 次重叠绘制为单次填充（39→3），并精简冗长串口日志，严格守住 `OSLoader` `__HEAP_START = 0x00076000` 边界。
+
+### 2. `System`：输入习惯、Giac 词法/数学修正、7 列 `∞` 字形与 `Files` 提速
+- **`Alpha Once` 单次字母与 19 项 F1/F2 模板**：`Modes` 与 `F5 Menu` 新增 `F4 Alpha: Lock / Once` 开关（记入配置偏好，绝不持久化输入锁），支持 `ALPHA` 一次小写、连按两次一次大写；F1/F2 扩展至 19 项对齐 `MATH` 目录；`SHIFT + +`（`sum(,x,,)`）与 `solve`/`csolve`/`fsolve` 不再预填哑上下限或 `=0`，漏填时触发 `Fill the empty field` 引导光标就地补齐。
+- **Giac 空逗号词法检测、发散实积分 `undef` 与 `betad_cdf` 修正**：`input_lexer` 不再吞并连续双逗号 `,,`（拦住 `int(x,x,,4)`、`[1,,2]` 等静默缺参）；`DEC` 下证明跨越未消极点的仿射幂分母积分（如 `int(1/(2*x-1)^2,x,0,1)`）返回 `undef`；修复 `betad_cdf` 在区间端点趋近 `1` 时的右尾相消零值误差。
+- **7 列 `∞` / 6 列 `π` 共源字形与整符号编辑**：`Calc`/`SYMB` 编辑、历史与自然排版共享 [UIMathGlyph.h](System/graphics/UIMathGlyph.h) 点阵，支持按整枚跨越/退格/选区（底层 ASCII、剪贴板与保存格式不变）；`Files` 内按 `F2` 就地重读当前目录、源路径失效自动作废剪贴板并优化大目录排序/搜索遍历；Python 运行草稿切出先确认 Keep / Drop。
+
+---
+
+## 二、`v3.7` 核心更新（相对 `v3.6` / `v3.6.1`）
 
 ### 1. `System`：RTC 无效时间全界面 `--:--` 统一与 `F5 Clock` 防撕裂修复
 - **消除失效时间误显示 `06:28`**：此前当 `ll_rtc_get_sec()` 因硬件 `BUSY` 返回 `UINT32_MAX`（`0xFFFFFFFF`）时，`Calc` 顶栏与 `Study Lab` 工作台（`DeskPaint.h`）直接对其进行 `3600`/`60` 取模而误显示为 `06:28`，让人误以为时钟已恢复；`v3.7` 在桌面、`Calc`（含 `Guide`/`Desk`/`Paths` 弹窗刷新同步）与 `Study Lab` 统一将 `UINT32_MAX` 渲染为 **`--:--`**，仅在有效读秒时显示时间。
@@ -89,15 +103,25 @@
 
 ---
 
-# English Release Notes (`v3.7 EN Datum` — Clock UI, Non-Resetting RTC Recovery & Pager-Next)
+# English Release Notes (`v3.7.1 EN Datum` — Clockless QuickOff, `panel_retry` RTC & Input/CAS/Glyph Refinement)
 
-> **Release Status**: `v3.7 EN Datum` (2026-12-18) · English-only lean UI · **USB charging OFF by default** · Integrates the hardware-verified `rtc-field-11/followup-gcc10` delivery onto mainline: **`System` invalid-RTC `--:--` rendering & `F5 Clock` same-sample redraw**, **`OSLoader` non-resetting `LATE_COPY` RTC recovery**, **`pager-next` VRAM/ABT/MTD acceleration**, and the complete `v3.6.1` CAS/2D/3D/Files/VROM performance suite. Passes clean dual-GCC (10.3.1 & 14.2.1) builds, full host ASan/UBSan tests, and ARM926 offline regressions.
+> **Release Status**: `v3.7.1 EN Datum` (2026-12-18) · English-only lean UI · **USB charging OFF by default** · Builds onto the hardware-verified `v3.7` (`rtc-field-11/followup-gcc10`) baseline with **`rtc-clockless-quickoff-candidate`** (desktop `SHIFT + ON` clockless `QuickOff` shutdown when only `SECONDS` is stale + coalesced boot splash progress), **`rtc-b21-field-candidate`** (post-panel one-shot `panel_retry` RTC recovery + final `SUPPRESS_COPY2ANALOG` cut guard), and **`v3.7` System refinements** (`Alpha Once` one-shot letters, omitted-comma parser checks, `DEC` divergent integral & `betad_cdf` fixes, 7-column `∞` atomic symbol editing, and `Files` in-place `F2` reload / sort speedups). Clean dual-GCC (10.3.1 & 14.2.1) builds, full host ASan/UBSan tests, and ARM926 regressions all pass.
 >
 > 📎 Complete manuals are attached directly to this Release: **`USER_GUIDE_en.md`** (English) and **`USER_GUIDE.md`** (简体中文).
 >
-> ℹ️ **Note for Upstream (`ExistOS-Team`) Readers**: Official releases on `ExistOS-Team/ExistOS-For-HP39GII` stop at `v3.0-build.141` and do not include intermediate `v3.5`, `v3.6`, or `v3.6.1` releases published on the personal fork. Section II below therefore summarizes all cumulative improvements from `v3.0` through `v3.7`.
+> ℹ️ **Note for Upstream (`ExistOS-Team`) Readers**: Upstream releases currently stand at `v3.7-build.142` (previously `v3.0-build.141`). `v3.7.1` is published to the personal fork for testing and daily use; Section II preserves the `v3.7` notes and Section III summarizes cumulative improvements since `v3.0-build.141`.
 
-### I. What's New in `v3.7` (since `v3.6` / `v3.6.1`)
+### I. What's New in `v3.7.1` (since `v3.7` / `v3.7-build.21`)
+- **`OSLoader` + `System`: Clockless `QuickOff` Shutdown, `panel_retry` Recovery & Cut-Guard Hardening** ([details](docs/RTC_RECOVERY.md)):
+  - **Quick clockless manual power-off (`QuickOff`, `LL_SWI_PWR_CLOCKLESS` `0xee36`)**: On desktop `SHIFT + ON`, when normal RTC sync fails but `OSLoader` proves an isolated `SECONDS`-only `STALE` fault (`NEW == 0`, no reset/gate/`SUPPRESS_COPY2ANALOG`, valid `PERSISTENT0` with safe wake bits `WAKE | X24 | ALARM`, no VBUS/active USB, `FTL_Sync()` succeeded, and `ON` released), Calc displays **`Clock unavailable. / Turning off...`** for ~`600 ms` and invokes the safe degraded power-off SWI without an extra `ENTER` prompt or touching RTC time (`RTC check failed. / Still on` for ~`900 ms` if conditions change). Emergency brownout, auto-off, and reboot remain strict.
+  - **One-shot post-panel RTC rescue (`panel_retry`)**: If an early boot transfer is blocked by pre-existing `NEW`/gate/suppress past the bootstrap budget, `rtc_after_panel()` checks once after LCD setup and before `DISP_READY`; if clean, it triggers one read-only master→shadow refresh while keeping persistent `BUSY` fail-closed.
+  - **Pre-cut `SUPPRESS_COPY2ANALOG` guard & boot splash union**: `rtc_cut_ready()` checks `BM_RTC_CTRL_SUPPRESS_COPY2ANALOG` in the final IRQ-off barrier before power cut/reset; `vmMgr_init()` collapses 37 overlapping boot progress fills into one rectangle (`39→3`), keeping `__HEAP_START = 0x00076000`.
+- **`System`: `Alpha Once`, Giac Empty-Field/Integral/Beta Fixes, 7-Col `∞` Glyphs & `Files` Refinements**:
+  - Added `Alpha: Lock / Once` mode (`Modes` / `F5 Menu → F4`) for one-shot lowercase/uppercase letters, expanded F1/F2 to 19 templates, and updated `sum(,x,,)` / `solve` / `csolve` / `fsolve` to avoid prefilling dummy limits or `=0` (`Fill the empty field` caret guidance).
+  - Kept consecutive commas distinct in Giac lexer (`input_lexer.ll`) instead of silently dropping arguments; returned `undef` in `DEC` for proven divergent definite integrals across affine-power poles; fixed right-tail `betad_cdf` underflow near `1`.
+  - Unified 7-col `∞` and 6-col `π` via `UIMathGlyph.h` with whole-symbol caret navigation/editing; `Files` `F2` refreshes in place while staying in the current subdirectory and drops stale clipboards when targets vanish/become directories.
+
+### II. Prior `v3.7` Core Highlights (since `v3.6` / `v3.6.1`)
 - **`System`: Consistent `--:--` Invalid Clock & Torn-Free `F5 Clock`**:
   - Fixes `UINT32_MAX` (`0xFFFFFFFF`) clock formatting across `Calc` (`CalcApp.cpp`, incl. Guide/Desk/Paths popup invalidation) and `Study Lab` (`DeskPaint.h`) alongside `Apps` (`UICore.cpp`), displaying **`--:--`** cleanly instead of bogus `06:28` whenever RTC seconds are temporarily unavailable.
   - Fixes `F5 Set → Clock` (`drawSetClock()`) by reusing the exact outer sampled `cur_sec` for both dirty-field mask selection and rendering, preventing split-read tearing where seconds briefly turn into `--` while minutes stay stale; blocks accidental `SECONDS` writes while RTC is invalid.
@@ -107,12 +131,12 @@
   - Reports `BM_RTC_CTRL_SUPPRESS_COPY2ANALOG` consistently as **`RTC:BUSY`** (`LL_RTC_BUSY`) in `F6 Info`, and widens manual shutdown sync (`SHIFT + ON` / `ON + F6`) to `300 ms` (`RTC_WRITE_US`) while keeping emergency brownout short.
   - Enables **`pager-next`** (`HP39_IDLE_PTE_KIB=32` zero-copy L2 VROM shadows in idle VRAM with dynamic `vrom_shrink()`, `HP39_ABT_SOFT=ON` bounded user-mode L2 ABT hit, `HP39_MTD_READCOPY132=ON` word-aligned 132 B MTD metadata/page copies; PIX clock unchanged).
 
-### II. Cumulative Highlights Since Upstream `v3.0-build.141` (`d5ba5f4`)
+### III. Cumulative Highlights Since Upstream `v3.0-build.141` (`d5ba5f4`)
 - **`v3.6.1` Performance Suite (Zero Static Footprint Creep)**: Integer±fraction fast path, 2×2–4×4 integer/rational/mixed determinants (**−12.85% / −24.83% / −28.90%**), faster `bn_mp_toradix` decimal formatting (**−11.39%** across 30 jobs), Auto-Y sort-key reuse in 2D Plotter, faster 3D surface rotation & near-sorted `Files` listing, retrained VROM layouts, and explicit `-z noexecstack`.
 - **`v3.6` (`Datum` 16-Grayscale Redesign, R1–R8)**: Crisp `Datum` paper/light UI + `Apps` `SHIFT + 7/4/1/0` shortcuts; universal keycap **`SHIFT + (` / `SHIFT + )`** Copy/Paste across Calc/Lab/NUM/List/Files; **64-entry CRC `/history5.txt/.bak`** history; **in-app `Files` manager (`VARS → 1–6`)** & 128 B bookmark reader; **dual-slot fault-tolerant JSON config**; **312-entry `MATH` catalog + 91 native Giac units**; Study Lab (9 tools) + uniform/exponential/negbinomial/Weibull boundary fixes.
 - **`v3.5` (Native 2D Calc, MicroPython 1.28, 3D Plotter & `OSLoader` `d-wide-1a`)**: Async instant-on native 2D CAS `Calc` replacing legacy KhiCAS (inline/full-screen 2D math, live `F3 F<>D`, Matrix/List catalogs, regression, residuals & one-sample t-test); 4-curve solid grayscale 2D Plotter (`Func ↔ Param ↔ Polar`, implicit equations, `PLOT 7/8/9`, live slope `5`, 9-action Plot Analysis, `NUM`); standalone `3D Plot` (hold-to-orbit & X-Z/Y-Z slices); **MicroPython 1.28.0 (MIT)** + Code Lens + `show_data()`; hardened `OSLoader` with `64 KiB` revocable VROM borrow, zero-copy PTE shadow, `WIDE` batched LCD DMA, `F3` `RO=0` EDB guard, and `USB charging OFF` by default.
 
-### III. Installing / Upgrading to `v3.7`
+### IV. Installing / Upgrading to `v3.7.1`
 1. Back up `/calc_vars.txt`, `/calc_history.txt`, `/history5.txt` (and `.bak` copies), and `/existos_config.json`/`.bak` via USB MSC (hold **`F2`** at boot).
-2. Hold **`F3`** at boot until **`USB EDB Maintenance`** (`RO=0`) appears → flash **`OSLoader.sb` first** (`./edb -r -s -f OSLoader.sb 1408 b`) while keeping `F3` held through reboot → then flash **`ExistOS.sys`** (`./edb -r -s -f ExistOS.sys 1984`).
+2. Hold **`F3`** at boot until **`USB EDB Maintenance`** (`RO=0`) appears → flash **`OSLoader.sb` first** (`./edb -r -s -f OSLoader.sb 1408 b`) while keeping `F3` held through reboot → then flash **`ExistOS.sys`** (`./edb -r -s -f ExistOS.sys 1984`). **(Paired `OSLoader.sb` + `ExistOS.sys` required to unlock `v3.7.1` `QuickOff` & `panel_retry`.)**
 3. See the attached **`USER_GUIDE_en.md`** for the 5-minute quick start, complete keybindings, examples, and limits.

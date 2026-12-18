@@ -68,6 +68,9 @@
 #define LL_SWI_SET_SERIALPORT          (LL_SWI_BASE + 50)
 #define LL_SWI_SERIAL_GETCH            (LL_SWI_BASE + 51)
 #define LL_SWI_SERIAL_RX_COUNT         (LL_SWI_BASE + 52)
+#define LL_SWI_PWR_CLOCKLESS           (LL_SWI_BASE + 54)
+#define LL_PWR_CLOCKLESS_AVAILABLE     0xfffffffcU /* -4; offered by normal shutdown only */
+#define LL_PWR_CLOCKLESS_FTL_ERROR     0xfffffffbU /* -5; do not cut */
 
 #define LL_SWI_CLKCTL_GET_DIV          (LL_SWI_BASE + 60)
 #define LL_SWI_CLKCTL_SET_DIV          (LL_SWI_BASE + 61)

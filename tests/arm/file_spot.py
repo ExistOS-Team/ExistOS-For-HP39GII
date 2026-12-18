@@ -2,6 +2,7 @@
 a script or delete an entry. All service calls use the standard FAT model."""
 import argparse,hashlib
 from pathlib import Path
+from unicorn import UC_HOOK_CODE
 from desktop_panel import Desktop,Volume,listing,KEYS
 
 def check(elf,capture=None):
@@ -80,6 +81,67 @@ def check(elf,capture=None):
     results['viewer']=[hashlib.sha256(x).hexdigest()for x in (a,viewer,q)]
     return results
 
+class Count:
+    def __init__(self,c):
+        self.n=0
+        c.u.hook_add(UC_HOOK_CODE,self.ins,begin=0x100000,end=0x4fffff)
+    def ins(self,*_): self.n+=1
+    def marker(self):return self.n
+    def since(self,n):return self.n-n
+
+def bench(elf,entries,keys):
+    disk=Volume({b'/':entries})
+    d=Desktop(elf,disk,Count)
+    d.verify('F2')
+    before=tuple(disk.calls)
+    d.verify('MATH')
+    d.verify('F4')
+    phases=[]
+    for tag, seq in keys:
+        beforei=len(d.cost)
+        pixels=hashlib.sha256()
+        for k in seq.split():
+            pixels.update(d.verify(k))
+        # Per-key interactions only; each verify also forced a reference redraw.
+        m=d.cost[beforei::2]
+        phases.append((tag,pixels.digest(),sum(c[1] for c in m),sum(c[2] for c in m)))
+    assert tuple(disk.calls)==before and not disk.writes and not disk.handles and not disk.dirs
+    return phases, before, d.stack
+
+def compare_cost(base, candidate):
+    KEYS['LN']=35
+    case=[
+        ('256',listing(256), [('head','DOWN '*12+'UP '*8),('to-tail','RIGHT '*60),
+                            ('tail','DOWN DOWN UP DOWN LEFT UP DOWN LEFT RIGHT RIGHT'), ('select','ENTER')]),
+        ('64',listing(64), [('head','DOWN '*10),('mid','RIGHT '*5+'DOWN '*8),
+                            ('tail','RIGHT '*10+'UP '*8),('select','ENTER')]),
+        ('short',listing(6), [('keys','DOWN DOWN UP RIGHT UP LEFT RIGHT LEFT'),('select','ENTER')]),
+        ('sparse',[(b'%03d_%s.txt'%(i,b'match' if i%3 else b'else'),i,False) for i in range(256)],
+         [('index','RP VARS 4 ABC LN'),('head','DOWN '*10),('mid','RIGHT '*20),
+          ('tail','DOWN '*8+'UP '*9),('select','ENTER')]),
+        ('very-sparse',[(b'%03d_%s.txt'%(i,b'match' if i%85==0 else b'else'),i,False)
+                        for i in range(256)],
+         [('index','RP VARS 4 ABC LN'),('keys','DOWN DOWN DOWN UP RIGHT UP LEFT RIGHT'),
+          ('select','ENTER')]),
+    ]
+    for label,entries,keys in case:
+        old,c0,stack0=bench(base,entries,keys)
+        new,c1,stack1=bench(candidate,entries,keys)
+        assert c0==c1
+        assert [i[:3] for i in old]==[i[:3] for i in new],label
+        for x,y in zip(old,new):
+            print(label,x[0],x[-1],y[-1],f'{(y[-1]/x[-1]-1)*100:+.2f}%',
+                  'pixels',x[2],flush=True)
+        print(label,'stack',stack0,stack1,flush=True)
+
+
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('elf',type=Path)
-    check(p.parse_args().elf)
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('elf',type=Path)
+    p.add_argument('--baseline',type=Path,help='Same-toolchain baseline; compare ARM instructions, pixels and file calls')
+    q=p.parse_args()
+    frames=check(q.elf)
+    if q.baseline:
+        assert frames==check(q.baseline)
+        compare_cost(q.baseline,q.elf)
+        print('PASS same-input ARM instructions, identical panels, transfer area and file calls')

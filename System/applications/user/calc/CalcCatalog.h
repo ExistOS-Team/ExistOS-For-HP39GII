@@ -2,6 +2,10 @@
 
 #include <stdint.h>
 
+// Keep the keyboard and MATH summation skeleton in sync. Bounds have no defaults.
+static constexpr char kSumTemplate[] = "sum(,x,,)";
+static constexpr int kSumCursorBack = sizeof(kSumTemplate) - sizeof("sum(");
+
 enum CalcCatId : uint8_t {
     CAT_ALL   = 0,
     CAT_CALC  = 1,

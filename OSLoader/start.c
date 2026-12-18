@@ -151,9 +151,9 @@ void __attribute__((target("thumb"))) printTaskList(void)
 
     printf("Free PhyMem:   %u Bytes\n", (unsigned int)xPortGetFreeHeapSize());
 
-    printf("=================OS Loader Info==================\r\n");
-    printf("VRAM PageFault:   %lu \n", (unsigned long)g_page_vram_fault_cnt);
-    printf("VROM PageFault:   %lu \n", (unsigned long)g_page_vrom_fault_cnt);
+    printf("VRAM PageFault:   %lu \nVROM PageFault:   %lu \n",
+           (unsigned long)g_page_vram_fault_cnt,
+           (unsigned long)g_page_vrom_fault_cnt);
 #if defined(HP39_PAGER_DIAGNOSTICS)
     extern uint32_t g_page_vrom_l2_hit_cnt;
     extern volatile uint32_t g_page_diag[6];
@@ -165,11 +165,12 @@ void __attribute__((target("thumb"))) printTaskList(void)
 #endif
     printf("HCLK Freq:%lu MHz\n", (unsigned long)(HCLK_Freq / 1000000U));
     printf("CPU Freq:%lu MHz\n", (unsigned long)g_core_cur_freq_mhz);
-    printf("Flash IO_Writes:%lu\n", (unsigned long)g_mtd_write_cnt);
-    printf("Flash IO_Reads:%lu\n", (unsigned long)g_mtd_read_cnt);
-    printf("Flash IO_Erases:%lu\n", (unsigned long)g_mtd_erase_cnt);
-    printf("Flash ECC Count:%lu\n", (unsigned long)g_mtd_ecc_cnt);
-    printf("Flash ECC FATAL:%lu\n", (unsigned long)g_mtd_ecc_fatal_cnt);
+    printf("Flash IO_Writes:%lu\nFlash IO_Reads:%lu\nFlash IO_Erases:%lu\nFlash ECC Count:%lu\nFlash ECC FATAL:%lu\n",
+           (unsigned long)g_mtd_write_cnt,
+           (unsigned long)g_mtd_read_cnt,
+           (unsigned long)g_mtd_erase_cnt,
+           (unsigned long)g_mtd_ecc_cnt,
+           (unsigned long)g_mtd_ecc_fatal_cnt);
     uint32_t bo_d = 0U, bo_io = 0U, bo_a = 0U, bo_b = 0U;
     portPowerGetBrownoutCounts(&bo_d, &bo_io, &bo_a, &bo_b);
     printf("PWR Prof:%u VDDD:%lu mV Floor:%lu BO(D/I/A/B):%lu/%lu/%lu/%lu\n",
@@ -195,7 +196,6 @@ void __attribute__((target("thumb"))) printTaskList(void)
     uint32_t cr_pct = update_mem_comp_rate();
     printf("Memory Compression Rate:%lu.%02lu\n",
            (unsigned long)(cr_pct / 100U), (unsigned long)(cr_pct % 100U));
-    printf("=============================================\r\n\n");
 }
 
 static void getKey(uint32_t *key, uint32_t *press)
@@ -741,23 +741,18 @@ void __attribute__((target("thumb"))) tud_cdc_line_state_cb(uint8_t itf, bool dt
     (void)itf;
     cdc_line_coding_t c;
 
-    if (dtr) {
-        printf("CDC RESET\n");
-    }
+    (void)dtr;
     tud_cdc_get_line_coding(&c);
 
     switch (c.bit_rate) {
     case 14400:
-        printf("CDC LOADER PATH\n");
         g_CDC_TransTo = CDC_PATH_LOADER;
         tud_cdc_write_str("USB CDC-ACM OPEN.\n");
         break;
     case 9600:
-        printf("CDC SYS PATH\n");
         g_CDC_TransTo = CDC_PATH_SYS;
         break;
     case 38400:
-        printf("CDC SCRCAP PATH\n");
         g_CDC_TransTo = CDC_PATH_SCRCAP;
         break;
     default:
@@ -768,9 +763,6 @@ void __attribute__((target("thumb"))) tud_cdc_line_state_cb(uint8_t itf, bool dt
     transBinMode = rts;
     if (transBinMode) {
         cdcBlockCnt = 0U;
-        printf("CDC BIN MODE\n");
-    } else {
-        printf("CDC TEXT MODE\n");
     }
 }
 

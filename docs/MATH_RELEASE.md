@@ -179,11 +179,26 @@ for gcc in (10, 14):
 PY
 ```
 
+## v3.7 follow-up: omitted fields are not a shorter call
+
+The previous Giac lexer collapsed two adjacent commas into one. For example, `int(x,x,,4)` returned `1/2*x^2+4`, `limit(x,x,,0)` returned `0`, `gcd(6,,4)` returned `2`, and `[1,,2]` became `[1,2]`; a user-defined two-argument function had the same ambiguity. Both shipped toolchains reproduced this behavior.
+
+The lexer now emits the two separators independently; regular Giac grammar rejects the incomplete form. The Calc and SYMB editors share a caret hint and keep the draft before invoking the worker or replacing a formula. This does not impose a function-arity table: `f()`, `[]`, explicit shorter overloads, backwards bounds, valid bracket ranges and the legacy trailing list comma remain available. The hint ignores delimiters inside quoted strings, backquoted identifiers and comments; MicroPython is separate.
+
+F1/MATH Solve, csolve and fsolve now start with an empty expression slot rather than a bare `=0`: an unsupplied left side was accepted as a spreadsheet-style expression. The solver still accepts `x^2-4` or `x^2=4`. See the dual-toolchain keypad and worker checks in `tests/arm/empty_math_fields.py` and `tests/arm/math_shortcuts.py`.
+
+## v3.7 follow-up: divergent real integrals in DEC
+
+A numerical approximation is not a finite value when a pole makes the ordinary definite integral diverge. For example, the prior candidate could report a finite expression for `int(1/(2*x-1)^2,x,0,1)` in DEC even though both sides approach positive infinity. This candidate returns `undef` for that proven case, also with reversed bounds and an endpoint pole. It first checks the finite literal interval, verifies a nonconstant affine denominator raised to a positive integer power, and subtracts any shared zero of the bounded polynomial numerator. It does not infer divergence for unsupported expressions or substitute a Cauchy principal value. Fully canceled poles and integrable square-root endpoints remain on their existing paths. See `tests/arm/cas_affine_poles.py`.
+
 ## Comparing what Calc offers
 
 A separate ARM check reads the linked Input Guide, F1 CAS, F2 Func and
-MATH tables from each release ELF. All 16 call templates from F1/F2
-are represented; `pi`, `e`, `i`, and `infinity` are constants, not calls.
+MATH tables from each release ELF. The v3.7 input candidate has 19 distinct
+call templates across F1/F2, all represented in MATH, plus the constant
+`infinity`. Dedicated key functions such as `sqrt`, `abs`, `sum`, `pi`,
+`i` and `e` do not consume F2 slots. The historical R3 inventory above
+describes its original keymap.
 Of 43 Guide names, 42 occur literally and `log` is covered as `ln`:
 `log(2.0)` and `ln(2.0)` both give `0.69314718056`. Use `log10(100)`
 to get `2`. This special parser spelling is checked by

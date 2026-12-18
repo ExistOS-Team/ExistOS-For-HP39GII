@@ -76,12 +76,12 @@ static void glyphRows() {
     assert(!calcPrettyHasRichMath("info") && !calcPrettyHasRichMath("infinite"));
     // Prove there are no set bits outside the measured horizontal advance,
     // and each eight-row window keeps all ink except beta's compact redraw.
-    static_assert(sizeof(kSymGlyphs)/sizeof(*kSymGlyphs)==SYM_COUNT,"glyph table");
+    static_assert(sizeof(kOtherSymGlyphs)/sizeof(*kOtherSymGlyphs)==SYM_COUNT-SYM_THETA,"glyph table");
     for (int i=0;i<SYM_COUNT;++i) {
-        const auto &g=kSymGlyphs[i];
+        const auto *g=symbolRows(i);
         const int w=symbolWidth(i);
         assert(w==(i==SYM_INF ? 7 : 6) && g[0]==0);
-        for (uint8_t v:g) assert(!(v & (255U>>w)));
+        for (int row=0;row<10;++row) assert(!(g[row] & (255U>>w)));
         if (g[1] && i!=SYM_BETA) assert(!g[9]);
         for (bool small:{false,true}) {
             UI_Display display;
@@ -91,7 +91,7 @@ static void glyphRows() {
             display.resetClip();
         }
     }
-    assert(kSmallBeta[0] && kSmallBeta[7] && kSymGlyphs[SYM_MU][9]);
+    assert(kSmallBeta[0] && kSmallBeta[7] && symbolRows(SYM_MU)[9]);
     puts("PASS math glyphs: 20 masks at both sizes, all infinity spellings and side bearings");
 }
 

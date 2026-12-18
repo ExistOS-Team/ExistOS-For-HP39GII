@@ -44,9 +44,12 @@ uint32_t portBoardGetTime_ms(void);
 uint32_t portBoardGetTime_s(void);
 
 bool portPowerFastBootOK(void);
-void board_safe_ftl_sync(void);
+uint32_t board_disable_irqs(void);
+void board_restore_irqs(uint32_t saved);
+bool board_safe_ftl_sync(void);
 void portBoardPowerOff(void);
 int portBoardPowerOffUser(void);
+int portBoardPowerOffClockless(void);
 void portBoardReset(void);
 int portBoardResetUser(void);
 void portBoardRTCInit(void);

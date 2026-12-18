@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 #include <initializer_list>
 #include <algorithm>
 #include <string>
@@ -170,14 +171,34 @@ static void templatesAndModes(UI_Display &d) {
             !strcmp(item.name,"normal_icdf"))
             slot = strchr(start,')');
         assert(s.editor.cursor == slot-start);
-        if (!strcmp(item.name,"sum") || !strcmp(item.name,"product") || !strcmp(item.name,"seq")) {
+        if (!strcmp(item.name,"sum")) {
+            keys(s,{KEY_XTPHIN});
+            assert(!strcmp(s.editor.buf,"sum(x,x,,)"));
+            keys(s,{KEY_SHIFT,KEY_DOWN,KEY_SHIFT,KEY_DOWN,KEY_2,
+                    KEY_SHIFT,KEY_DOWN,KEY_4});
+            assert(!strcmp(s.editor.buf,"sum(x,x,2,4)"));
+        } else if (!strcmp(item.name,"product") || !strcmp(item.name,"seq")) {
             keys(s,{KEY_XTPHIN});
             assert(strstr(s.editor.buf,"(x,x,1,10)"));
         }
     }
+    const struct { Keys_t key; const char *text; int back; } shortcuts[] = {
+        {KEY_1,"approx()",1}, {KEY_2,"round()",1}, {KEY_3,"floor()",1},
+        {KEY_4,"ceil()",1}, {KEY_5,"lcm(,)",2}, {KEY_6,"median([])",2},
+        {KEY_7,"det()",1}, {KEY_8,"rref()",1}, {KEY_9,"rank()",1},
+        {KEY_0,"infinity",0}
+    };
+    for (const auto &item : shortcuts) {
+        CalcState s;
+        keys(s,{KEY_F2,item.key});
+        assert(!s.popup && !strcmp(s.editor.buf,item.text));
+        assert(s.editor.cursor==s.editor.len-item.back);
+    }
     CalcState s;
     keys(s,{KEY_SHIFT,KEY_PLUS,KEY_XTPHIN});
-    assert(!strcmp(s.editor.buf,"sum(x,x,1,10)"));
+    assert(!strcmp(s.editor.buf,"sum(x,x,,)"));
+    keys(s,{KEY_SHIFT,KEY_DOWN,KEY_SHIFT,KEY_DOWN,KEY_2,
+            KEY_SHIFT,KEY_DOWN,KEY_4});
     keys(s,{KEY_SHIFT,KEY_HOME,KEY_UP});
     assert(s.popup==POPUP_MODES && s.popup_sel==MODE_DIGITS);
     for (int n : {6,9,12,13,0}) {
@@ -187,9 +208,92 @@ static void templatesAndModes(UI_Display &d) {
     }
     keys(s,{KEY_LEFT,KEY_UP,KEY_ENTER,KEY_F6});
     assert(display_digits==13 && display_sci && !s.popup);
-    assert(!strcmp(s.editor.buf,"sum(x,x,1,10)"));
+    assert(!strcmp(s.editor.buf,"sum(x,x,2,4)"));
+    for (bool sym:{false,true}) {
+        for (auto key : {KEY_ENTER,KEY_F5}) {
+            if (!sym && key==KEY_F5) continue;
+            for (const auto &entry : {
+                std::pair{"sum(,x,2,4)",4}, std::pair{"sum(x,,2,4)",6},
+                std::pair{"sum(x,x,,4)",8}, std::pair{"sum(x,x,2,)",10},
+                std::pair{"1+int (x,x, \t ,4)*2",14},
+                std::pair{"sin(gcd(6,))",10},
+                std::pair{"myfunc(1,,4",9},
+                std::pair{"int(x,x,2,",10},
+                std::pair{"[1,,2]",3}, std::pair{"[,]",1},
+                std::pair{"1,,2",2}
+            }) {
+                CalcState draft;
+                if (sym) keys(draft,{KEY_SYMB,KEY_DOWN,KEY_ENTER});
+                auto &ed=sym ? draft.plot_edit : draft.editor;
+                editorSetText(&ed,entry.first,sym ? SYMB_VIS : CALC_ED_VIS_CHARS);
+                const int before=requests;
+                keys(draft,{key});
+                assert(ed.cursor==entry.second && !strcmp(ed.buf,entry.first));
+                assert(requests==before && !draft.eval_pending && !draft.plot_compile_queue);
+                assert(!strcmp(draft.toast_msg,"Fill the empty field"));
+                if (sym) assert(draft.plot_editing_fx && !draft.plot_expr[1][0]);
+            }
+        }
+    }
+    for (auto expr : {"sum([1,2,3])","sum(x,x,2,4)","sum(x,x)",
+                      "sum(f(x,2),x,-2,4)", "\"sum(x,x,,4)\"",
+                      "long_sum(x,4)","foo()", "[]", "matrix[]",
+                      "[1,]", "[[1,2],[3,4],]", "v[..1]", "v[1..,]",
+                      "`a,,b`","f(g(),[],\",\")","1+/* [,] */2",
+                      "1+#++ ,,, ++#2", "1// ,,,\n+2"}) {
+        assert(calcEmptyMathField(expr,strlen(expr))<0);
+    }
     config_set_calc_display(0,false);
     printf("UI: %d catalog cursors, sum shortcuts and Modes OK\n",calcCatalogTotalCount());
+}
+
+static void atomicConstants() {
+    // Offsets are the original CAS bytes. The field mask is independent
+    // of the drawing projection and the real movement is checked both ways.
+    for (auto expr : {"pi+infinity-oo+inf", "pilot+root+oo2+infVar",
+                       "\"pi+infinity\"+`a,oo`+pi", "p+i",
+                       "(pi+infinity)/inf"}) {
+        auto sample=std::string(expr);
+        std::vector<int> edges{0};
+        int quote=0;
+        if (sample.front()=='"') quote=1; // only the first span includes quotes
+        for (int i=0;i<(int)sample.size();) {
+            int n=1;
+            // Explicit expected character positions, not the implementation's lexer.
+            if (sample=="pi+infinity-oo+inf") {
+                if (i==0 || i==12) n=2; else if (i==3) n=8; else if (i==15) n=3;
+            } else if (quote && i==21) n=2;
+            else if (sample=="(pi+infinity)/inf") {
+                if (i==1) n=2; else if (i==4) n=8; else if (i==14) n=3;
+            }
+            edges.push_back(i+=n);
+        }
+        for (int width : {CALC_ED_VIS_CHARS,SYMB_VIS,8}) {
+            CalcEditor ed{};
+            editorSetText(&ed,expr,width);
+            for (int i=int(edges.size())-1;i>=0;--i) {
+                assert(ed.cursor==edges[i] && !strcmp(ed.buf,expr));
+                int n;
+                assert(calcConstantAcross(ed.buf,ed.len,ed.scroll,&n)<0);
+                editorMoveCursor(&ed,-1,width);
+            }
+            for (auto edge:edges) {
+                assert(ed.cursor==edge);
+                editorMoveCursor(&ed,1,width);
+            }
+        }
+    }
+    CalcEditor ed{};
+    editorSetText(&ed, "p+i", CALC_ED_VIS_CHARS);
+    editorMoveCursor(&ed,-1,CALC_ED_VIS_CHARS);
+    assert(editorBackspace(&ed,CALC_ED_VIS_CHARS));
+    assert(!strcmp(ed.buf,"pi") && ed.cursor==2);
+    assert(editorBackspace(&ed,CALC_ED_VIS_CHARS) && !ed.len);
+    for (auto expr:{"-infinity","-oo","-inf","-pi"}) {
+        editorSetText(&ed,expr,SYMB_VIS);
+        assert(editorBackspace(&ed,SYMB_VIS) && !strcmp(ed.buf,"-") && ed.cursor==1);
+    }
+    puts("PASS atomic constant cursor and scroll endpoints, quoted names, join and whole delete");
 }
 
 static void navigation(UI_Display &d) {
@@ -1856,9 +1960,8 @@ static void mathBounds(UI_Display &d) {
     }
     assert(n==1594);
     printf("Math bounds: %d guarded layouts, both sizes, mixed lower limits, Greek and symbols\n",n);
-    // Oracle for the seventh column plus legal viewport clipping. Compare
-    // every LCD pixel, including background beyond the viewport, with the
-    // original 7x5 pattern centered inside each measured cell.
+    // Independent seven-column oracle for the shared glyph. Compare every
+    // LCD pixel, including background outside the clipped viewport.
     const uint8_t expected[5]={0x6c,0x92,0x92,0x92,0x6c};
     for (bool small:{false,true}) for (auto expr:{"oo","inf","infinity","∞"})
     for (int width=1;width<=7;++width) for(int pan=0;pan<=7-width;++pan)
@@ -1984,10 +2087,23 @@ static void packedPixels(UI_Display &d) {
     }
     d.resetClip();
     for (int x:{0,1,7,18,241,249,250}) for (int y:{0,52,115})
-      for (bool caret:{false,true}) for (int ch=0; ch<256; ++ch) {
-        assert(d.drawEditorCell(x,y,char(ch),caret));
-        for (int i=0;i<12;++i) for (int j=0;j<6;++j) {
-            const bool on=(caret && j<2) || (ch>=32 && ch<=126 &&
+      for (bool caret:{false,true}) for (int code=0; code<258; ++code) {
+        const bool math=code>=256;
+        const int ch=code==256 ? UI_Display::MathPi :
+                     code==257 ? UI_Display::MathInfinity : code;
+        const bool wide=math && ch==UI_Display::MathInfinity;
+        const int width=wide ? 7 : 6;
+        const bool ok=d.drawEditorCell(x,y,char(ch),caret,math ? UI_Display::MathCell : 0);
+        assert(ok==(x+width<=256));
+        if (ok) for (int i=0;i<12;++i) for (int j=0;j<width;++j) {
+            // Scalar golden rows for the two internal math glyph IDs.
+            const bool pi = math && ch==UI_Display::MathPi &&
+                (i==3 || (i>=4 && i<=8 && (j==1 || j==4)) ||
+                 (i==9 && (j==0 || j==5)));
+            const bool inf=wide &&
+                (((i==4 || i==8) && (j==1 || j==2 || j==4 || j==5)) ||
+                 ((i>=5 && i<=7) && (j==0 || j==3 || j==6)));
+            const bool on=pi || inf || (caret && j<2) || (ch>=32 && ch<=126 &&
                 (orp_Ascii_6x12[(ch-32)*12+i] & (128>>j)));
             put(x+j,y+i,on ? UI_COL_INK : UI_COL_WHITE);
         }
@@ -1996,12 +2112,17 @@ static void packedPixels(UI_Display &d) {
     // Independent scalar reference for the preview-ink palette. The
     // insertion bar and matched underline must not fade with the glyph.
     for (int x:{0,7,18,249,250}) for (bool preview:{false,true})
-      for (bool caret:{false,true}) for (int mark:{0,1,2,4,5,6,7}) for (int ch:{')',']','}'}) {
-        assert(d.drawEditorCell(x,52,char(ch),caret,mark,preview));
-        for (int i=0;i<12;++i) for (int j=0;j<6;++j) {
-            const bool tip=mark>=4 && (i==0 || i==11) && ((mark&1 && j<3) || (mark&2 && j>=3));
+      for (bool caret:{false,true}) for (int mark:{0,1,2,4,5,6,7})
+       for (int ch:{int(')'),int(']'),int('}'),int(UI_Display::MathInfinity)}) {
+        const bool wide=ch==UI_Display::MathInfinity;
+        const int width=wide ? 7 : 6;
+        const bool ok=d.drawEditorCell(x,52,char(ch),caret,mark|(wide ? UI_Display::MathCell : 0),preview);
+        assert(ok==(x+width<=256));
+        static constexpr uint8_t infRows[12]={0,0,0,0,0x6c,0x92,0x92,0x92,0x6c,0,0,0};
+        if (ok) for (int i=0;i<12;++i) for (int j=0;j<width;++j) {
+            const bool tip=mark>=4 && (i==0 || i==11) && ((mark&1 && j<3) || (mark&2 && j>=width-3));
             const bool strong=(caret && j<2) || (mark==1 && i==11) || tip;
-            const bool glyph=orp_Ascii_6x12[(ch-32)*12+i] & (128>>j);
+            const bool glyph=(wide ? infRows[i] : orp_Ascii_6x12[(ch-32)*12+i]) & (128>>j);
             const int faint=mark ? 68 : UI_COL_MUTED;
             int value=strong ? UI_COL_INK : glyph ? (preview ? faint : UI_COL_INK) :
                       mark ? 187 : UI_COL_WHITE;
@@ -2328,7 +2449,8 @@ static void localPairsAndArguments(UI_Display &d) {
         auto &ed=sym ? s.plot_edit : s.editor;
         keys(s,{KEY_SHIFT,KEY_PLUS,KEY_XTPHIN,KEY_X2});
         renderScreen(&d,&s);
-        keys(s,{KEY_SHIFT,KEY_DOWN,KEY_SHIFT,KEY_DOWN,KEY_SHIFT,KEY_DOWN,KEY_0});
+        keys(s,{KEY_SHIFT,KEY_DOWN,KEY_SHIFT,KEY_DOWN,KEY_1,
+                KEY_SHIFT,KEY_DOWN,KEY_1,KEY_0,KEY_0});
         assert(!strcmp(ed.buf,"sum(x^2,x,1,100)") && ed.cursor==ed.len-1);
         assert(!s.shift && s.hist_focus<0 && ed.generated.has(ed.cursor));
         renderScreen(&d,&s);
@@ -3867,6 +3989,7 @@ int main() {
     phase3Navigation(d);
     (void)refineRpnPlotEdges;
     templatesAndModes(d);
+    atomicConstants();
     navigation(d);
     limits();
     drafts(d);

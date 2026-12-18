@@ -1,6 +1,6 @@
-# HP 39gII · RTC BUSY 恢复与时钟显示修复（`v3.7` / `followup-gcc10`）
+# HP 39gII · RTC BUSY 恢复、无时钟安全关机与时钟显示修复（`v3.7` → `v3.7.1`）
 
-> **当前状态（`v3.7 EN Datum` · 2026-12-18）**：`/home/zzy/Documents/HP39gII/rtc-field-11/followup-gcc10`（`01-System-only/ExistOS.sys` 与 `02-Loader-optional/OSLoader.sb`）已通过真机核验，并在主线 `v3.7` 中合入 **System 时钟显示 / `F5 Clock` 同样本刷新修复** 与 **OSLoader 无复位 `LATE_COPY` RTC 恢复及诊断改进**。升级完整 `v3.7` 时建议成对刷写 `OSLoader.sb` 与 `ExistOS.sys`（USB 充电保持 `OFF`）。
+> **当前状态（`v3.7.1 EN Datum` · 2026-12-18）**：在已通过真机核验的 `v3.7`（`rtc-field-11/followup-gcc10`）之上，`v3.7.1` 叠加 **`rtc-b21-field-candidate`**（LCD 初始化后一次性 `panel_retry` 启动补救 + 断电/重启最终 `SUPPRESS_COPY2ANALOG` 防护）与 **`rtc-clockless-quickoff-candidate`**（桌面 `SHIFT + ON` 孤立秒失效无时钟快速安全关机 `QuickOff` + 启动条合并）。升级完整 `v3.7.1` 须**成对**刷写 `OSLoader.sb` 与 `ExistOS.sys`（USB 充电保持 `OFF`）。
 
 ---
 
@@ -31,6 +31,13 @@
 - **`SUPPRESS_COPY2ANALOG` 诊断一致**：`F6 Info`（`LL_RTC_DIAG`）在检测到 `BM_RTC_CTRL_SUPPRESS_COPY2ANALOG` 时与秒读、关机屏障一致报告 `LL_RTC_BUSY`。
 - **手动关机 300 ms 同步预算**：`SHIFT + ON` / `ON + F6` 的 `rtc_sync_before_poweroff(true)` 允许最高 `RTC_WRITE_US`（300 ms）完成慢速回读与独立二次校验，紧急低电掉电路径保持短超时 `RTC_COPY_US`。
 
+### 3. `v3.7.1` 新增安全增强（`panel_retry` + 断电抑制复核 + `QuickOff`）
+- **面板初始化后一次性 `panel_retry` 补救（`stmp_rtc.c`）**：若启动期 `portRTC_init()` 因前置写操作、门控或 `SUPPRESS_COPY2ANALOG` 超出预算未能发起 `issue_refresh()`，仅标记 `panel_retry = true`；在 LCD 初始化后、`DISP_READY` 前由 `rtc_after_panel()` 关中断复查一次 `rtc_cut_ready()`，仅当完全干净时补发一次 `FORCE_UPDATE` 进入 `LATE_COPY`（无周期重试、不猜写时间）。
+- **断电/重启最终 `SUPPRESS_COPY2ANALOG` 复核**：`rtc_cut_ready()` 统一要求 `!(HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) && !(HW_RTC_STAT_RD() & BUSY)`，阻止松键间隙出现的写回抑制绕过最终关中断屏障。
+- **桌面 `SHIFT + ON` 无时钟快速关机（`QuickOff`，`LL_SWI_PWR_CLOCKLESS` `0xee36`）**：
+  - 仅在桌面显式按 `SHIFT + ON` 且常规 `ll_power_off()` 判定 `LL_PWR_CLOCKLESS_AVAILABLE`（`-4`）时，屏幕短显 **`Clock unavailable. / Turning off...`** 约 `600 ms` 后调用 `portBoardPowerOffClockless()`（无需再按 `ENTER`）；
+  - `rtc_clockless_ready()` 与 `clockless_ok()` 仅在满足以下全部条件时放行：① 无 `OFF` / `SUPPRESS_COPY2ANALOG`；② `HW_RTC_STAT & BUSY == (0x80 << BP_RTC_STAT_STALE_REGS)`（`NEW` 全零，仅 `SECONDS` 影子 `STALE`，`P0` 影子有效）；③ `P0` 不含 `WAKE | X24 | ALARM_EN | ALARM_WAKE_EN`；④ `usb_service_is_active()` 为假且 `HW_POWER_STS` 无 VBUS/5V；⑤ `board_safe_ftl_sync()` 成功且 `ON` 已稳定松开；⑥ 关中断后再次复核。不触碰 RTC 影子，不保证下次开机保时；若条件变化则返回并短显 **`RTC check failed. / Still on`**（`900 ms`），`FTL` 失败返回 `LL_PWR_CLOCKLESS_FTL_ERROR`（`-5`）。自动关机、重启与欠压路径均保持常规严格策略。
+
 ---
 
 ## 三、CDC 现场排查参考
@@ -49,5 +56,5 @@
 ## 四、验证与构建记录
 
 - **`rtc-field-11/followup-gcc10`**：用户已于 2026-12-18 完成 HP 39gII 真机核验；附带的 `clock_ui_full_replay`、`f5_clock_replay`、`field` 与 192 组 `mode_rtc_matrix` ARM 模拟套全通过。
-- **主线 `v3.7` 离线门禁**：已通过 GCC 10.3.1 与 GCC 14.2.1 双工具链洁净编译、`sh tests/run.sh`（Host ASan/UBSan + `x86-64-v3`）及 `tests/arm/rtc.py`（含 `LATE_COPY` 零复位恢复、24 组按寄存器 `NEW`/`STALE` 屏蔽、`SUPPRESS_COPY2ANALOG` BUSY、300 ms 关机同步预算及桌面交互测试）。
-- **历史对照存档**：早期 `boot_reload` `v3.6.1` 参考包尺寸为 GCC 10.3.1 `OSLoader.sb` `101,344 B`（`f861e291...`）/ GCC 14.2.1 `99,392 B`（`d2e5f63c...`）；`v3.7` 统一发布版最新校验值见 [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md#v37-device)。
+- **`v3.7.1` 主线离线全门禁**：已通过 GCC 10.3.1 与 GCC 14.2.1 双工具链洁净编译、`sh tests/run.sh`（Host ASan/UBSan + `x86-64-v3`）、`tests/arm/rtc.py`、192 组功耗/RTC 矩阵（`matrix-b21.py`）、`replay-b21.py`、`replay-boot.py`、`replay-clockless.py`、`replay-swi.py` 与 `replay-quickoff.py`（600 ms / 900 ms 真实按键回放）。
+- **历史对照存档**：早期 `boot_reload` `v3.6.1` 参考包尺寸为 GCC 10.3.1 `OSLoader.sb` `101,344 B`（`f861e291...`）/ GCC 14.2.1 `99,392 B`（`d2e5f63c...`）；`v3.7.1` 与 `v3.7` 统一发布校验值见 [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md#v371-device)。

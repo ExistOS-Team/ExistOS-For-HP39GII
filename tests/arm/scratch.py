@@ -151,14 +151,22 @@ def check(path):
     w.tick('F5')
     assert b'stopped' in w.interact(['ON'])
     w.tick('F5')
-    assert b'stopped' in w.interact(['HOME'],confirm_exit=True)
-    assert not w.exited
-    w.tick('F6')  # keep the draft after stopping input
+    for key in ('HOME', 'APPS', 'SH ON'):
+        assert w.interact(['4 2 ' + key], confirm_exit='F6 ENTER') == b'n?42\n42'
+        assert not w.events and not w.exited
+        if key != 'SH ON': w.tick('F5')
     runkeys='F1 SH BS F5 F4 ENTER 5 F5'
     run(w,runkeys,b'5')
     w.tick('F1 APPS F5',exit=True)
     assert w.events==['launchCalc']
     close(w)
+
+    for key, event in [('HOME', []), ('APPS', ['launchCalc']), ('SH ON', ['performShutdown'])]:
+        w=Prompt(path,b'print(input())')
+        w.tick('DOWN ENTER F1 SH RIGHT F2 F5')
+        assert b'stopped' in w.interact([key], confirm_exit='F5')
+        assert w.exited and w.events == event
+        close(w)
 
     w=Prompt(path,b'print(input())')
     w.tick('DOWN ENTER F1 SH RIGHT F2 F5')
@@ -170,10 +178,25 @@ def check(path):
     w.tick('DOWN ENTER F1 SH RIGHT F2 F5')
     assert b'stopped' in w.execute('ON')
     w.tick('F5')
-    assert b'stopped' in w.execute('HOME F5')  # attempted drop during live VM
-    w.tick('F6')
-    run(w,runkeys,b'5')
-    w.tick('HOME F5',exit=True)
+    assert b'stopped' in w.execute('HOME F5',exit_after=True)
+    close(w)
+
+    finite=b'x=0\nfor i in range(100000): x+=1\nprint(x)\n'
+    for answer in ('F6', 'F5'):
+        w=PythonKeys(path,{'/a.py':finite})
+        w.tick('DOWN ENTER F1 SH RIGHT F2 F5')
+        assert w.execute('HOME',exit_after=False) == b'100000'
+        # Worker finishes naturally behind the question; neither the
+        # decision nor the draft is lost when the result is collected.
+        if answer=='F6':
+            w.tick('F6 F1 HOME F5',exit=True)
+        else:
+            w.tick('F5',exit=True)
+        close(w)
+    w=PythonKeys(path,{'/a.py':finite})
+    w.tick('DOWN ENTER F1 SH RIGHT F2 F5')
+    assert w.execute('HOME F6') == b'100000'  # Keep during an executing VM
+    w.tick('F1 HOME F5',exit=True)
     close(w)
 
     w=PythonKeys(path,{'/a.py':b'show_data([1,2,3])\n'})

@@ -111,7 +111,7 @@ def controls(path, baseline):
     # Pause at a real sin() call, try Menu/Find while busy and cancel.
     # The user's last search must not reuse the worker's scratch or leave
     # a history record. Only the requested DEC setting may be written.
-    body = 'SH HOME DOWN RIGHT F6 F2 7 SIN X DOWN LEFT BS BS 1 0 0 0 0 ENTER '
+    body = 'SH HOME DOWN RIGHT F6 SH PLUS SIN X SH DOWN SH DOWN 1 SH DOWN 1 0 0 0 0 ENTER '
     _, busy, _ = live(path, body + 'F5 F3 ON . .', hold=3)
     _, paused, _ = live(path, body + '. . ON . .', hold=3)
     assert busy.writes == paused.writes == 1 and busy.files == paused.files

@@ -18,7 +18,7 @@ from numeric import Calc, begin, take
 KEYS.update(LN=35)
 MAIN = 'sum(ln(x),x,1,5000)'
 EXPECTED = '37591.1435089'
-KEYS_LN = 'F2 7 LN X DOWN LEFT BS BS 5 0 0 0 ENTER '
+KEYS_LN = 'SH PLUS LN X SH DOWN SH DOWN 1 SH DOWN 5 0 0 0 ENTER '
 SUM = '_ZN4giac4_sumERKNS_3genEPKNS_7contextE'
 
 

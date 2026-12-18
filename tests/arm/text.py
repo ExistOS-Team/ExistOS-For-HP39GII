@@ -54,7 +54,7 @@ def work(path, insns=False):
               ('answer','1 SLASH 3 ENTER . .'),
               ('fraction','F3 F3 UP F4 F3 F6 F6'),
               ('integral','F1 2 X X2 LEFT RIGHT ON'),
-              ('Sigma','F2 7 X X2 LEFT RIGHT ON')]
+              ('Sigma','SH PLUS X X2 LEFT RIGHT ON')]
     t, hist = replay(path, ' '.join(keys for _, keys in groups), True, insns=insns)
     assert hist.endswith(b'E\t1/3\t1/3\t0.333333333333\n')
     frames.extend(x.frame for x in t)

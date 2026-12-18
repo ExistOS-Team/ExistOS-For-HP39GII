@@ -1,30 +1,40 @@
 # HP 39gII · 发布校验台账、历史基线与真机验收清单
 
-> **当前最新实机核验：`v3.7 EN Datum`（2026-12-18）** —— 基于已在 HP 39gII 上通过真机核验的 `rtc-field-11/followup-gcc10` 交付包统一合入主线：**`System`** 修复无效 RTC 时间统一渲染 `--:--`（消除 `06:28` 误显）、`F5 Clock` 同样本防撕裂重绘，并内置 `v3.6.1` 全系统性能加速；**`OSLoader`** 合入无复位 `LATE_COPY` RTC 恢复、按寄存器 `SECONDS` 读可用性、`SUPPRESS_COPY2ANALOG` 忙诊断、300 ms 手动关机回读与 `pager-next` 管线，USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）。
+> **当前发布：`v3.7.1 EN Datum`（2026-12-18）**（基于已通过 HP 39gII 真机核验的 `v3.7` `rtc-field-11/followup-gcc10` 基线）—— 合入 **`rtc-clockless-quickoff-candidate`**（桌面 `SHIFT + ON` 孤立秒失效无时钟快速关机 `QuickOff` + 启动条合并）、**`rtc-b21-field-candidate`**（LCD 初始化后一次性 `panel_retry` RTC 补救 + 断电前写回抑制复核），以及 **`v3.7` System 全面修订**（`Alpha Once` 单次字母、19 项 F1/F2、空逗号词法检查、`DEC` 发散积分/`betad_cdf` 修复、7 列 `∞` 整符号编辑、`Files` `F2` 就地刷新/排序加速），USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）。
 >
-> [v3.7 更新说明](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [RTC 技术详单](RTC_RECOVERY.md) · [架构与加固指南](HARDENING_GUIDE.md)
+> [v3.7.1 更新说明](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [RTC 技术详单](RTC_RECOVERY.md) · [架构与加固指南](HARDENING_GUIDE.md)
 
 ---
 
-<a id="v37-device"></a>
-## 1. 当前版本：`v3.7 EN Datum`（2026-12-18）
+<a id="v371-device"></a>
+## 1. 当前版本：`v3.7.1 EN Datum`（2026-12-18）与 `v3.7` 真机核验基线
 
-### 1.1 真机核验来源包（`rtc-field-11/followup-gcc10`，GCC 10.3.1，USB 充电 `OFF`）
+### 1.1 `v3.7.1` 主线洁净构建产物与离线校验（USB 充电 `OFF`）
+
+| 镜像（`v3.7.1` 主线洁净构建） | 字节 | ELF `text / data / bss` | SHA-256 | 说明 |
+| --- | ---: | :--- | --- | --- |
+| **GCC 10.3.1 `OSLoader.sb`** | 101,456 | `100875 / 344 / 382104` | `c384c79118fbe8a9471a3ed3e8b3fd20f5b7625b9e078b774558eb10419cd658` | 含 `panel_retry` + `SUPPRESS` 复核 + `QuickOff` `0xee36` + 启动条合并，`__HEAP_START = 0x00076000` |
+| **GCC 10.3.1 `ExistOS.sys`** | 3,795,396 | `3793549 / 1840 / 63968` | `a5db21074e849aa80a8a02299c9f09df0bed412538c5f645b616836dda80c4a1` | 含 `QuickOff` UI + `Alpha Once` + 词法/积分/Beta + 7 列 `∞` + `Files`，堆起点 `0x02016fc0`，`mp_div 0x001de000` |
+| GCC 14.2.1 `OSLoader.sb` | 99,456 | `98894 / 328 / 384104` | `b7b601d3086f4e3f9acc083fa96db6efcf9441d2ad296fbe46815262c7e90907` | 双工具链离线全门禁对照（`__HEAP_START = 0x00076000`） |
+| GCC 14.2.1 `ExistOS.sys` | 3,849,952 | `3848397 / 1552 / 64152` | `2ac4e2565f1b519f94b06b3b40216611768b9b22777238be7e48e9fa8c5b11e3` | 双工具链离线对照（`HP39_TEXT6=OFF`，堆起点 `0x02017050`，`mp_div 0x001dd000`） |
+
+- **`v3.7.1` 主线离线全门禁**：已通过双工具链洁净编译、`ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh`（默认及 `x86-64-v3`）、`sbtoelf`、`readelf -lW`（5 个 `LOAD` 段、零 `RWE`）、`giac_yyparse #200`、双工具链 16 项 ARM System 回归（含 `alpha_once_v37.py`、`input_walkthrough_v37.py`、`empty_math_fields.py`、`cas_affine_poles.py`、`cas_beta_interval.py`、`calc_atomic_symbols.py`、`files_active_tab.py` 等）+ `vrom.py --check`（35 式一致）、以及双工具链 `rtc.py`、`replay-b21.py`、`matrix-b21.py`（192 组矩阵）、`replay-boot.py`、`replay-clockless.py`、`replay-swi.py` 与 `replay-quickoff.py`。
+
+<a id="v37-device"></a>
+### 1.2 `v3.7 EN Datum` 已真机核验来源包（`rtc-field-11/followup-gcc10`，GCC 10.3.1，USB 充电 `OFF`）
 - `01-System-only/ExistOS.sys`：**`3,785,220 B`**（SHA-256 `e5f9b4e3cdee67e07667760344155975048a99f2dd69776716ca0f3d4fe9b6bd`）—— 合入 `rtc-clock-ui.patch` + `f5-same-sample.patch` + `v3.6.1` 性能优化。
 - `02-Loader-optional/OSLoader.sb`：**`101,520 B`**（SHA-256 `29689f5ab694ac01d5661b6966a93bb3672d9e7667bf76a97f978fe1ab813532`）—— 合入无复位 `LATE_COPY` RTC 恢复 + `SUPPRESS_COPY2ANALOG` 忙诊断 + `pager-next`（`HP39_IDLE_PTE_KIB=32` / `HP39_ABT_SOFT=ON` / `HP39_MTD_READCOPY132=ON`）。
 
-### 1.2 主线 `v3.7` 洁净构建产物与校验（USB 充电 `OFF`）
+### 1.3 主线 `v3.7` 历史洁净构建参考（USB 充电 `OFF`）
 
 | 镜像（`v3.7` 主线洁净构建） | 字节 | ELF `text / data / bss` | SHA-256 | 说明 |
 | --- | ---: | :--- | --- | --- |
-| **GCC 10.3.1 `OSLoader.sb`** | 101,520 | `100947 / 344 / 382032` | `2574656e788029fecf92225cf12e7cbb4ae0b789f1739870942f224bbe8dd069` | 与真机核验 Loader 源码一致，`HP39_TEXT6=ON` |
-| **GCC 10.3.1 `ExistOS.sys`** | 3,785,004 | `3783157 / 1840 / 63968` | `31acd811913c9ad920e1646486acc027659c8a157abb4eb4e16808acd7f24c41` | 合并真机补丁，堆起点 `0x02016fc0`，`mp_div 0x001e0000` |
+| GCC 10.3.1 `OSLoader.sb` | 101,520 | `100947 / 344 / 382032` | `2574656e788029fecf92225cf12e7cbb4ae0b789f1739870942f224bbe8dd069` | 与真机核验 Loader 源码一致，`HP39_TEXT6=ON` |
+| GCC 10.3.1 `ExistOS.sys` | 3,785,004 | `3783157 / 1840 / 63968` | `31acd811913c9ad920e1646486acc027659c8a157abb4eb4e16808acd7f24c41` | 合并真机补丁，堆起点 `0x02016fc0`，`mp_div 0x001e0000` |
 | GCC 14.2.1 `OSLoader.sb` | 99,536 | `98978 / 328 / 384016` | `5bc235d92b12eabfe7a802dfd164dd7a5c12b7ab866e6926d380e34035685996` | 双工具链离线全门禁对照 |
 | GCC 14.2.1 `ExistOS.sys` | 3,836,488 | `3834929 / 1552 / 64152` | `a9f43ae357bcdb2b93596dd84ae8ef864c8c03227c2b366ff064b29a5ec31e3a` | 双工具链离线对照（`HP39_TEXT6=OFF`，堆起点 `0x02017050`，`mp_div 0x001dc400`） |
 
-- **主线合并校验**：已通过双工具链洁净编译、`ASAN_OPTIONS=detect_leaks=0 sh tests/run.sh`（默认及 `x86-64-v3`）、`sbtoelf`、`readelf -lW`（5 个 `LOAD` 段、零 `RWE`）、`tests/arm/rtc.py`、`tests/arm/ui_design.py` 及 `tests/arm/vrom.py --check`（35 式 Calc 一致通过）。
-
-> **提示**：`F6 Info` 版本字样由同代多个构建共用，请务必以完整 **SHA-256** 区分镜像；仅更新 System 时必须匹配机内已刷入的 Loader 工具链，升级完整 `v3.7` 建议从 [GitHub Releases](../../releases) 成对刷写 `OSLoader.sb` 与 `ExistOS.sys`。
+> **提示**：`F6 Info` 版本字样由同代多个构建共用，请务必以完整 **SHA-256** 区分镜像；仅更新 System 时必须匹配机内已刷入的 Loader 工具链，升级完整 `v3.7.1` 建议从 [GitHub Releases](../../releases) 成对刷写 `OSLoader.sb` 与 `ExistOS.sys`。
 
 ---
 
@@ -107,9 +117,9 @@
   - **3D Plot**：`13×13` 长按旋转、缩放、`F2` 示例、`F3` 线框/填色、`F5 Trace`/`X-Z`/`Y-Z` 截面后 `F6` 返回无残影；
   - **Python**：预览/运行 `examples/python/{hello,scale,fit}.py`、`ON/C` 停止长循环、`F1 Locate` 定位异常行、从 Files 子目录打开返回不跳回根目录。
 
-### 3.3 线性递推 `rsolve` 真机按键核对序列（86 + 21 + 32 键）
+### 3.3 线性递推 `rsolve` 真机按键核对序列
 > 清空输入栏，设为 `EXACT`、实数、关闭 `ALPHA`，未赋值 `n`（`S`=SHIFT、`A`=ALPHA、`BS`=退格、`S .`=`=`、`S 5`/`S 6`=`[`/`]`）：
 
 1. **标准斐波那契（86 键）**：输入 `rsolve(u(n+2)=u(n+1)+u(n),u(n),[u(1)=1,u(2)=1])` → `ENTER`，得通式 `[(((1+sqrt(5))/2)^n-((1-sqrt(5))/2)^n)/sqrt(5)]`。
-2. **前缀求和（21 键）**：紧接按 `F2 7 S ENTER S 5 0 S 6 S ↓ BS A ÷ A A S ↓ BS 0 ENTER`（即 `sum(ans[0],n,0,10)`），应得 **`143`**。
+2. **前缀求和**：在 v3.7 输入候选上，紧接按 `S + S ENTER S 5 0 S 6 S ↓ BS A ÷ A A S ↓ 0 S ↓ 1 0 ENTER`（字母偏好 Lock）。在本页 §1 的原实机包上按 `F2 7 S ENTER S 5 0 S 6 S ↓ BS A ÷ A A S ↓ BS 0 ENTER`（即 `sum(ans[0],n,0,10)`），应得 **`143`**。
 3. **常数项 + 反向等式（32 键）**：按 `↑ ↑ F1` 调回第 1 式，编辑为 `rsolve(u(n+2)=u(n+1)-u(n)+1,u(n),[u(1)=1,1=u(2)])`，预期得 **`[1]`**（旧版误报长复根式）；再试 `[u(1)=1,1=u(4)]` 得含 `rsolve_x0` 通式，改为 `[u(1)=1,2=u(4)]` 得 **`[]`**。

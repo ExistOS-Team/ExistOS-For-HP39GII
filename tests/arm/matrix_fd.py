@@ -150,7 +150,7 @@ def keys(path, *, expanded=False):
     assert r == [(X, 0), (b'1/', 0), (b'1/3', 0)] and not m
     assert EM+b'!\t1/\t' in v.files[H] and v.files[H].endswith(E3)
     v = FatFs()
-    expr = DEC+MAT+'F3 F2 7 SIN X DOWN LEFT BS BS 1 0 0 0 0 ENTER '
+    expr = DEC+MAT+'F3 SH PLUS SIN X SH DOWN SH DOWN 1 SH DOWN 1 0 0 0 0 ENTER '
     r, m, f = session(path, expr+'F3 ON F3 . . F3 ON '+THIRD, v, hold=3, skip=1)
     assert r == [(X, 1), (b'sum(sin(x),x,1,10000)', 1), (b'1/3', 1)] and m == [1]
     assert len(f) == 4 and f[0] == f[1] and v.files[H] == snapshot(1, AM+A3)

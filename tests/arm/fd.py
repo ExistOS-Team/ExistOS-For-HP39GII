@@ -105,7 +105,7 @@ def settings(path):
     # Pause the next real worker at sin #73. Press F3 while busy, cancel,
     # then F3 again before and after the worker yields. No hidden re-eval.
     v = FatFs()
-    expr = DEC+THIRD+'F3 F2 7 SIN X DOWN LEFT BS BS 1 0 0 0 0 ENTER '
+    expr = DEC+THIRD+'F3 SH PLUS SIN X SH DOWN SH DOWN 1 SH DOWN 1 0 0 0 0 ENTER '
     r, m, f = session(path, expr+'F3 ON F3 . . F3 ON '+THIRD, v, hold=3, skip=1)
     assert r == [(b'1/3', 1), (b'sum(sin(x),x,1,10000)', 1), (b'1/3', 1)] and m == [1]
     # Computing... [ON] Cancel takes precedence over ephemeral notices.

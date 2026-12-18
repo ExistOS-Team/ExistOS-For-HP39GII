@@ -4,6 +4,8 @@ from pathlib import Path
 
 from elftools.elf.elffile import ELFFile
 
+from argument_edit import submit
+from fd import H, FatFs, session
 from guide import DEMOS
 from numeric import Calc, answer
 
@@ -38,13 +40,18 @@ def verify(path):
     assert guide == [e.split('(', 1)[0] for e, _ in DEMOS]
     calls = {x.split('(', 1)[0] for x in cas + func if '(' in x}
     constants = {x for x in cas + func if '(' not in x}
-    assert len(calls) == 16 and calls <= catalog
+    assert len(calls) == 19 and calls <= catalog
+    assert func == ["approx()", "round()", "floor()", "ceil()", "lcm(,)",
+                    "median([])", "det()", "rref()", "rank()", "infinity"]
+    hardware = {"sqrt", "abs", "sum", "pi", "i", "e", "sin", "cos", "tan",
+                "asin", "acos", "atan", "ln", "exp", "log10"}
+    assert not hardware.intersection(x.split("(", 1)[0] for x in func)
     flags = [c.u.mem_read(c.sym['_ZL8kCatalog']+16*i+15,1)[0] for i in range(len(quick))]
     assert calls <= {n for n,f in zip(quick,flags) if f & 1}
     homes = [(f >> 1,n) for n,f in zip(quick,flags) if f >> 1]
     assert sorted(homes)==list(enumerate(('fsolve','linsolve','inv','gcd','mean'),1))
     assert not calls.intersection(n for _,n in homes)
-    assert constants == {'pi', 'e', 'i', 'infinity'}
+    assert constants == {'infinity'}
     assert set(guide) - catalog == {'log'}
     assert {'ln', 'log10'} <= catalog
     assert answer(c, 'log(100)') == answer(c, 'ln(100)') == 'ln(100)'
@@ -52,10 +59,36 @@ def verify(path):
     assert answer(c, 'log10(100)') == '2'
     # The similar-looking series positional form is already correct.
     expected = '1+x+1/2*x^2+1/6*x^3+1/24*x^4+1/120*x^5+x^6*order_size(x)'
+    assert 'solve(,x)' in cas
     assert 'series(,x,0,5)' in cas
     assert answer(c, 'series(exp(x),x,0,5)') == expected
     assert answer(c, 'taylor(exp(x),x=0,5)') == expected
-    print('PASS guide 42 exact + log/ln, F1+F2 16/16 call templates + 4 constants')
+    for keys, expr, expected in (
+        ("F1 3 X X2 MINUS 4", "solve(x^2-4,x)", "list[-2,2]"),
+        ("F1 3 X X2 SH DOT 4", "solve(x^2=4,x)", "list[-2,2]"),
+        ("MATH F5 X MINUS 2", "fsolve(x-2,x,0)", "2"),
+        ("F2 1 3 SLASH 2", "approx(3/2)", "1.5"),
+        ("F2 2 1 DOT 8", "round(1.8)", "2"),
+        ("F2 3 NEG 1 DOT 8", "floor(-1.8)", "-2"),
+        ("F2 4 NEG 1 DOT 8", "ceil(-1.8)", "-1"),
+        ("F2 5 6 SH DOWN 8", "lcm(6,8)", "24"),
+        ("F2 6 1 COMMA 4 COMMA 2", "median([1,4,2])", "2"),
+        ("F2 0", "infinity", None),
+        ("SH PLUS X SH DOWN SH DOWN 2 SH DOWN 4", "sum(x,x,2,4)", "9"),
+    ):
+        submit(path, keys, expr, expected)
+    untouched_solve = FatFs()
+    session(path, "F1 3 ENTER . .", untouched_solve)
+    assert b'E\tsolve(' not in untouched_solve.files.get(H,b'')
+    rejected = FatFs()
+    requests, _, _ = session(path, "SH PLUS X SH DOWN SH DOWN SH DOWN 4 ENTER . .", rejected)
+    assert not requests and H not in rejected.files
+    # The failed ENTER puts the caret in the missing lower-bound field.
+    submit(path, "SH PLUS X SH DOWN SH DOWN SH DOWN 4 ENTER 2", "sum(x,x,2,4)", "9")
+    # Saving from SYMB must keep the draft open, including via its F5 Save.
+    submit(path, "SYMB DOWN ENTER SH PLUS X SH DOWN SH DOWN SH DOWN 4 F5 2 "
+                 "ENTER . . ENTER SH LP F6 APPS SH RP", "sum(x,x,2,4)", "9")
+    print('PASS guide 42 exact + log/ln, F1+F2 19/19 distinct calls + infinity, no F2 hardware duplicates')
     print('PASS log vs log10, series and Taylor at center zero, order five')
 
 

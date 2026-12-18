@@ -86,11 +86,25 @@ public:
         }
         setSaved(n);setCount(hits);p[Cursor]=uint8_t(selected);
     }
+    unsigned nextId(unsigned after) const {
+        for (unsigned i=after+1;i<Capacity;i=(i+8U)&~7U) {
+            unsigned bits=p[Matches+i/8]>>(i%8);
+            if (!bits) continue;
+            while (!(bits&1U)) { ++i; bits>>=1; }
+            return i;
+        }
+        return Capacity;
+    }
     // Cursor keys and forced repaints read only the 32-byte bitmap.
     unsigned id(unsigned ordinal) const {
         if(ordinal>=count())return Capacity;
         for(unsigned start=0;start<Capacity;start+=8) {
             unsigned bits=p[Matches+start/8];
+            if (bits==255) {
+                if (ordinal<8) return start+ordinal;
+                ordinal-=8;
+                continue;
+            }
             for(unsigned k=0;bits;++k,bits>>=1) if(bits&1U) {
                 if(!ordinal)return start+k;
                 --ordinal;

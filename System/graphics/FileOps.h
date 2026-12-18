@@ -7,7 +7,7 @@
 
 namespace fileops {
 enum class Result {
-    Ok, Exists, InvalidName, Missing, IsFolder, NoMemory, NoSpace, Failed, CleanupFailed
+    Ok, Exists, InvalidName, Missing, IsFolder, NoMemory, NoSpace, Failed, CleanupFailed, SourceChanged
 };
 
 inline const char *message(Result r) {
@@ -16,6 +16,7 @@ inline const char *message(Result r) {
     case Result::Exists: return "Name already exists";
     case Result::InvalidName: return "Invalid name or path";
     case Result::Missing: return "Source or folder not found";
+    case Result::SourceChanged: return "Source changed; clipboard cleared";
     case Result::IsFolder: return "Files only for copy/move";
     case Result::NoMemory: return "Not enough memory";
     case Result::NoSpace: return "Disk full or too short";
@@ -89,7 +90,8 @@ inline Result regular(const char *src) {
     FILINFO *info=static_cast<FILINFO *>(malloc(sizeof(FILINFO)));
     if (!info) return Result::NoMemory;
     Result r=status(f_stat(src,info));
-    if (r==Result::Ok && (info->fattrib&AM_DIR)) r=Result::IsFolder;
+    if (r==Result::Missing || (r==Result::Ok && (info->fattrib&AM_DIR)))
+        r=Result::SourceChanged;
     free(info);
     return r;
 }
@@ -99,7 +101,11 @@ inline Result move(const char *src,const char *dst) {
     const Result r=regular(src);
     if (r!=Result::Ok) return r;
     if (!strcmp(src,dst)) return Result::Exists;
-    return status(f_rename(src,dst));
+    const Result moved=status(f_rename(src,dst));
+    // A missing destination does not invalidate a still-present source.
+    if (moved==Result::Missing && regular(src)==Result::SourceChanged)
+        return Result::SourceChanged;
+    return moved;
 }
 
 inline Result copy(const char *src,const char *dst) {
@@ -110,7 +116,10 @@ inline Result copy(const char *src,const char *dst) {
     auto *c=static_cast<Copy *>(malloc(sizeof(Copy)));
     if (!c) return Result::NoMemory;
     Result r=status(f_open(&c->source,src,FA_READ));
-    if (r!=Result::Ok) { free(c); return r; }
+    if (r!=Result::Ok) {
+        free(c);
+        return r==Result::Missing ? Result::SourceChanged : r;
+    }
     r=status(f_open(&c->dest,dst,FA_CREATE_NEW|FA_WRITE));
     const bool created=r==Result::Ok;
     if (created) {

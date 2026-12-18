@@ -2127,9 +2127,9 @@ void VROM_INIT VROM_SMALL vmMgr_init(void)
 
     DisplayFillBox(48, 80, 208, 96, 200);
     DisplayFillBox(50, 82, 206, 94, 255);
-    for (int i = 54; i <= 90; ++i) {
-        DisplayFillBox(i - 2, 84, i, 92, 72);
-    }
+    /* These overlapping progress strips had no delay between them.
+     * Draw their exact union once instead of queuing 37 repaints. */
+    DisplayFillBox(52, 84, 90, 92, 72);
 
     if (mapList_AddPartitionMap(MAP_PART_RAWFLASH, PERM_R, VM_ROM_BASE, FLASH_SYSTEM_BLOCK * 64U, VM_ROM_SIZE) != 0U) {
         VM_ERR("FATAL: Failed to register VM_ROM partition map!\n");

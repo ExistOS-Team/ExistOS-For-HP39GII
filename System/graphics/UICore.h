@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "UI_Config.h"
+#include "UIMathGlyph.h"
 
 extern const unsigned char VGA_Ascii_5x8[];
 extern const unsigned char orp_Ascii_6x12[];
@@ -1077,6 +1078,58 @@ public:
         return true;
     }
 
+    // Internal display glyph IDs. Never stored in a Calc expression.
+    enum : uint8_t { MathPi = 1, MathInfinity = 2, MathCell = 8 };
+    static const uint8_t *mathCellGlyph(uint8_t ch) {
+        return ch == MathPi ? ui_math_ink::pi() :
+               ch == MathInfinity ? ui_math_ink::infinity() : nullptr;
+    }
+
+    // Full seven-column infinity. Keep a separate packed loop so ordinary
+    // six-pixel text never pays for an extra branch or store per scanline.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    bool drawEditorInfinity(int x,int y,bool caret,int mark,bool temporary) {
+        if (!disp_buf || x<clip_x0 || x>clip_x1-6 || y<clip_y0 || y>clip_y1-11) return false;
+        const bool odd=x&1;
+        const PixelWord *table=textMasks(odd);
+        const PixelWord last=odd ? 0x0f000000U : 0xf0000000U;
+        constexpr PixelWord ink=(UI_COL_INK>>4)*UINT32_C(0x11111111);
+        constexpr PixelWord white=(UI_COL_WHITE>>4)*UINT32_C(0x11111111);
+        constexpr PixelWord dim=(UI_COL_MUTED>>4)*UINT32_C(0x11111111);
+        constexpr PixelWord wash=(UI_COL_EDIT_MARK>>4)*UINT32_C(0x11111111);
+        constexpr PixelWord ghost=(UI_COL_EDIT_GHOST>>4)*UINT32_C(0x11111111);
+        const PixelWord paper=mark==2 ? ink : mark ? wash : white;
+        const PixelWord fg=mark==2 ? white : temporary ? (mark ? ghost : dim) : ink;
+        const PixelWord bar=caret ? table[48] : 0;
+        const PixelWord base=paper^((paper^(mark==2 ? white : ink))&bar);
+        const PixelWord blend=(paper^fg)&~bar;
+        const uint8_t *glyph=ui_math_ink::infinity();
+        uint8_t *row=disp_buf+y*disp_stride+(x>>1);
+        for (int i=0;i<12;++i) {
+            const PixelWord mask=table[glyph[i]>>2]|((glyph[i]&2) ? last : 0);
+            PixelWord pixels=(mark==1 && i==11) ? ink : base^(blend&mask);
+            if (mark>=4 && (i==0 || i==11)) {
+                const PixelWord ends=table[((mark&1)?56:0)|((mark&2)?3:0)]|((mark&2)?last:0);
+                pixels^=(pixels^ink)&ends;
+            }
+            const uint8_t end=pixels>>24;
+            if (odd) {
+                row[0]=(row[0]&0xf0)|(pixels&15);
+                row[3]=end;
+            } else {
+                row[0]=pixels;
+                row[3]=(row[3]&15)|(end&0xf0);
+            }
+            row[1]=pixels>>8;
+            row[2]=pixels>>16;
+            if (i<11) row+=disp_stride;
+        }
+        mark_dirty(x,y,x+6,y+11);
+        return true;
+    }
+
     // Opaque 6x12 editing cells, including a two-column insertion caret.
     // The odd-x Calc row shares both end bytes with its neighbours, unlike
     // the even-x function row. This entry point never paints a partial cell.
@@ -1084,6 +1137,8 @@ public:
     __attribute__((target("arm"),optimize("O2")))
 #endif
     bool drawEditorCell(int x,int y,char ch,bool caret,int mark=0,bool temporary=false) {
+        if (ch==MathInfinity && (mark&MathCell))
+            return drawEditorInfinity(x,y,caret,mark&~MathCell,temporary);
         if (!disp_buf || x<clip_x0 || x>clip_x1-5 || y<clip_y0 || y>clip_y1-11)
             return false;
         // Share the 6-bit glyph expansion table with text runs. One row
@@ -1095,13 +1150,16 @@ public:
         constexpr PixelWord dim=(UI_COL_MUTED>>4)*UINT32_C(0x11111111);
         constexpr PixelWord wash=(UI_COL_EDIT_MARK>>4)*UINT32_C(0x11111111);
         constexpr PixelWord ghost=(UI_COL_EDIT_GHOST>>4)*UINT32_C(0x11111111);
+        const bool math=mark&MathCell;
+        mark&=~MathCell;
         const PixelWord paper=mark==2 ? ink : mark ? wash : white;
         const PixelWord fg=mark==2 ? white : temporary ? (mark ? ghost : dim) : ink;
         const PixelWord bar=caret ? table[48] : 0; // two leading pixels
         const PixelWord base=paper^((paper^(mark==2 ? white : ink))&bar);
         const PixelWord mask=(paper^fg)&~bar;
         const unsigned index=(unsigned char)ch;
-        const uint8_t *glyph=orp_Ascii_6x12+((index>=32 && index<=126) ? index-32 : 0)*12;
+        const uint8_t *glyph=math ? mathCellGlyph(index) : nullptr;
+        if (!glyph) glyph=orp_Ascii_6x12+((index>=32 && index<=126) ? index-32 : 0)*12;
         uint8_t *row=disp_buf+y*disp_stride+(x>>1);
         for (int i=0; i<12; ++i) {
             PixelWord pixels=(mark==1 && i==11) ? ink : base^(mask&table[glyph[i]>>2]);

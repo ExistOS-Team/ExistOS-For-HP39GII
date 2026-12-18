@@ -37,7 +37,7 @@ typedef struct {
     bool mem_swap;          // Runtime memory swap status
     uint8_t calc_digits;    // 0 follows Giac (default 12), or a fixed display cap
     bool calc_scientific;   // Force scientific notation for scalar decimal results
-    bool calc_alpha_once;   // Opt in to one lowercase letter, never persist a lock
+    bool calc_alpha_once;   // Opt in to one letter (lower or upper case); never persist a lock
     int auto_start;         // Boot auto-start mode (AUTO_START_OFF / AUTO_START_CALC)
     int contrast;           // LCD contrast (20..110)
     int auto_off_min;       // Auto power-off timeout in minutes (0=Off, 5, 10, 15)

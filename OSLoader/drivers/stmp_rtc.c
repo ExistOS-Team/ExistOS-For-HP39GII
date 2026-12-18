@@ -28,6 +28,7 @@ static volatile uint32_t probe_us RAM;
 enum { FAILED, LATE_COPY, SETTLING, TESTING, RUNNING };
 static volatile uint8_t state RAM;
 static bool refreshing RAM;
+static bool panel_retry RAM; /* never armed after a refresh has been issued */
 
 static bool ready(uint32_t timeout)
 {
@@ -97,7 +98,13 @@ void portRTC_init(void)
     state = FAILED;
     bool issued = refreshing;
     refreshing = false;
-    if (!issued && !issue_refresh()) return;
+    panel_retry = false;
+    if (!issued && !issue_refresh()) {
+        /* A pre-existing write, gate or suppress can outlast our bootstrap
+         * budget. Never give it a second deadline on the boot path. */
+        panel_retry = true;
+        return;
+    }
     if (!ready(RTC_COPY_US)) {
         /* The master-to-shadow copy can complete during panel setup. Do not
          * reset the copy engine, overwrite its destination, or spin longer. */
@@ -130,10 +137,25 @@ void portRTC_init(void)
  * No new task/timer, no spinning through a fixed crystal startup delay. */
 void rtc_after_panel(void)
 {
+    if (panel_retry) {
+        /* One opportunity after LCD settling, before DISP_READY/System.
+         * No busy wait, no persistent writes, never restart an in-flight
+         * NEW/STALE. No repeated runtime FORCE_UPDATE for a stuck chip. */
+        panel_retry = false;
+        /* A keyboard power chord may preempt even before DISP_READY.
+         * Reuse the existing board primitives; no wait with IRQ masked. */
+        uint32_t saved = board_disable_irqs();
+        if (rtc_cut_ready()) {
+            HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
+            state = LATE_COPY;
+        }
+        board_restore_irqs(saved);
+        return; /* consume the fresh shadow on the next scheduled check */
+    }
     if (state == LATE_COPY) {
         /* Read only: finish an outstanding copy, verify an already
          * configured low-power source, then test actual seconds. */
-        if (!rtc_cut_ready() || (HW_RTC_CTRL_RD() & BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) return;
+        if (!rtc_cut_ready()) return;
         state = FAILED;
         if (HW_RTC_PERSISTENT0_RD() & BM_RTC_PERSISTENT0_LOWERBIAS) return;
     } else {
@@ -183,7 +205,22 @@ void rtc_check_seconds(void)
 
 bool rtc_cut_ready(void)
 {
-    return !(HW_RTC_CTRL_RD() & OFF) && !(HW_RTC_STAT_RD() & BUSY);
+    return !(HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) &&
+           !(HW_RTC_STAT_RD() & BUSY);
+}
+
+/* STMP3770 §19.1/Table 838: P0 is first to copy and has its own STALE
+ * bit; seconds is last. Accept only an isolated stale SECONDS field.
+ * Verify low-power wake policy using the valid P0, with no software writes. */
+bool rtc_clockless_ready(void)
+{
+    const uint32_t sec_stale = 0x80U << BP_RTC_STAT_STALE_REGS;
+    const uint32_t ctrl_block = OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG;
+    if ((HW_RTC_CTRL_RD() & ctrl_block) || (HW_RTC_STAT_RD() & BUSY) != sec_stale)
+        return false;
+    if (HW_RTC_PERSISTENT0_RD() & (WAKE | X24 | BM_RTC_PERSISTENT0_ALARM_EN |
+                                 BM_RTC_PERSISTENT0_ALARM_WAKE_EN)) return false;
+    return (HW_RTC_STAT_RD() & BUSY) == sec_stale && !(HW_RTC_CTRL_RD() & ctrl_block);
 }
 
 bool rtc_sync_before_poweroff(bool user)

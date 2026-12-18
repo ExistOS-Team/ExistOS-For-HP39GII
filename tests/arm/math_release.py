@@ -292,6 +292,11 @@ def main(path, output=None):
     listed = {r[0] for r in rows}
     templates = {n:(t,b) for n,t,_,b,_,_ in rows}
     assert templates['taylor']==('taylor(,x=0,5)',7)
+    assert templates['solve']==('solve(,x)',3)
+    assert templates['csolve']==('csolve(,x)',3)
+    assert templates['fsolve']==('fsolve(,x,0)',5)
+    assert answer(c,'csolve(x^2+1,x)')==answer(c,'csolve(x^2=-1,x)')=='list[i,-i]'
+    assert answer(c,'fsolve(x-2,x,0)')==answer(c,'fsolve(x=2,x,0)')=='2'
     assert templates['list2mat']==('list2mat([],2)',4)
     assert len(listed)==312==len(rows) and len({n.lower() for n in listed})==len(rows)
     verified = {a.split('(',1)[0] for a in CASES | CONTROLS}

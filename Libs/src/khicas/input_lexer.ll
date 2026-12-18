@@ -272,7 +272,11 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
 "<<="                    index_status(yyextra)=0; (*yylval)=gen("rotatesto",0); return T_UNION; 
 ">>="                    index_status(yyextra)=0; (*yylval)=gen("shiftsto",0); return T_UNION; 
 ","                     index_status(yyextra)=0; return T_VIRGULE;
-",,"                     index_status(yyextra)=0; return T_VIRGULE;
+",,"                    {
+  // Do not turn a missing argument into a shorter overload.
+  giac_yyset_column(giac_yyget_column(yyscanner)-1,yyscanner); yyless(1);
+  index_status(yyextra)=0; return T_VIRGULE;
+}
 "("                     index_status(yyextra)=0; *yylval = 0; return T_BEGIN_PAR;
 ")"                     index_status(yyextra)=1; return T_END_PAR;
 \[			if (index_status(yyextra)) { index_status(yyextra)=0; return T_INDEX_BEGIN; } else { (*yylval) = 0; return T_VECT_DISPATCH; } ;

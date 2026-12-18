@@ -6,6 +6,8 @@
 #include "CalcResultRows.h"
 #include "CalcHistory.h"
 #include "CalcPairs.h"
+#include "CalcFields.h"
+#include "CalcConstantTokens.h"
 #include "CalcRecurrence.h"
 #include "CalcPretty.h"
 #include "CalcPlotProjection.h"
@@ -105,6 +107,7 @@ static const uint8_t CALC_DIRTY_TRACE_MODE = CALC_DIRTY_TABLE | CALC_DIRTY_TRACE
 static const uint8_t CALC_DIRTY_PAN       = 0x80U;
 // No history pan while a catalog is open. Mixed damage implies HIST.
 static const uint8_t CALC_DIRTY_QUERY     = CALC_DIRTY_PAN;
+static const uint8_t CALC_DIRTY_SYMB_EDIT = CALC_DIRTY_PAN; // mode-local
 static const uint8_t CALC_DIRTY_FULL      = 0x0FU;
 
 /* Calc Mode vertical layout */
@@ -260,7 +263,7 @@ static const int CAS_TEMPLATE_COUNT = 10;
 static const CalcTemplateItem kCasTemplates[CAS_TEMPLATE_COUNT] = {
     { "diff(,x)",       "diff(,x)",       3 },
     { "int(,x)",        "int(,x)",        3 },
-    { "solve(=0,x)",    "solve(=0,x)",    5 },
+    { "solve(,x)",      "solve(,x)",      3 },
     { "factor()",       "factor()",       1 },
     { "expand()",       "expand()",       1 },
     { "simplify()",     "simplify()",     1 },
@@ -272,16 +275,16 @@ static const CalcTemplateItem kCasTemplates[CAS_TEMPLATE_COUNT] = {
 
 static const int FUNC_TEMPLATE_COUNT = 10;
 static const CalcTemplateItem kFuncTemplates[FUNC_TEMPLATE_COUNT] = {
-    { "sqrt()",      "sqrt()",      1 },
-    { "abs()",       "abs()",       1 },
-    { "pi",          "pi",          0 },
-    { "e",           "e",           0 },
-    { "i",           "i",           0 },
-    { "infinity",    "infinity",    0 },
-    { "sum(,x,1,10)", "sum(,x,1,10)", 8 },
+    { "approx()",    "approx()",    1 },
+    { "round()",     "round()",     1 },
+    { "floor()",     "floor()",     1 },
+    { "ceil()",      "ceil()",      1 },
+    { "lcm(,)",      "lcm(,)",      2 },
+    { "median([])",  "median([])",  2 },
     { "det()",       "det()",       1 },
     { "rref()",      "rref()",      1 },
-    { "approx()",    "approx()",    1 }
+    { "rank()",      "rank()",      1 },
+    { "infinity",   "infinity",    0 }
 };
 
 static const int MENU_ITEM_COUNT = 9;
@@ -428,13 +431,14 @@ static CALC_DRAW_FAST EditorMarks editorMarks(CalcEditor *ed,int width) {
 // Mirror of the last visible *row*, not a second expression buffer.
 // This is advanced only after painting, so multiple keys per tick are safe.
 struct EditorInk {
-    // ASCII glyph in the low seven bits, temporary closer in the high
+    // Display glyph in the low seven bits, temporary closer in the high
     // bit. Keep this a render cache: clipboard/history use only ed.buf.
     uint8_t cells[CALC_ED_VIS_CHARS];
     EditorMarks marks;
     int8_t caret;
     uint8_t offset;
     uint8_t count, hints;
+    bool symbols = false; // whether the last painted source contains candidate constants
     uint8_t width = 0; // zero = unknown; 40/30 + high bit for a Wrap range
 };
 
@@ -444,9 +448,151 @@ static inline uint8_t editorCell(const CalcEditor *ed,int at) {
     return ed->generated.has(at) ? ch|128 : ch;
 }
 
+// Glyph substitution never writes the source, clipboard or history.
+static_assert(CalcPi==UI_Display::MathPi && CalcInfinity==UI_Display::MathInfinity,
+              "renderer and editor constant IDs");
+static inline bool calcHasDisplaySymbols(const char *s) {
+    // The common ASCII path need not walk the quote lexer or project
+    // every byte just because "floor", "root" or "infiniteVar" occurs.
+    auto contains=[s](const char *word,int n) {
+        for (const char *at=s;(at=strstr(at,word));++at) {
+            if (at!=s && calcSymbolByte(at[-1])) continue;
+            const int len=n==3 && !strncmp(at+3,"inity",5) ? 8 : n;
+            if (!calcSymbolByte(at[len]) && !calcConstQuoteBefore(s,int(at-s))) return true;
+        }
+        return false;
+    };
+    return contains("pi",2) || contains("inf",3) || contains("oo",2);
+}
+struct CalcSymbolScan {
+    const char *s;
+    int pos=0;
+    char quote=0;
+    bool escaped=false;
+
+    uint8_t next(int &count) {
+        const uint8_t c=s[pos];
+        count=1;
+        uint8_t ch=c;
+        if (escaped) escaped=false;
+        else if (quote) {
+            if (c==quote) quote=0;
+            else if (quote=='"') escaped=c=='\\';
+        } else if (c=='"' || c=='`') quote=c;
+        else if (const auto token=calcConstantAt(s,pos);token.bytes) {
+            count=token.bytes;
+            ch=token.kind;
+        }
+        pos+=count;
+        return ch;
+    }
+};
+
+static constexpr uint8_t CalcGlyphTail=3;
+static inline int calcGlyphWidth(uint8_t glyph) {
+    return glyph==UI_Display::MathInfinity ? ui_math_ink::InfinityWidth : ui_math_ink::Width;
+}
+static void calcEditorSymbols(const CalcEditor *ed,int count,uint8_t *cell) {
+    CalcSymbolScan scan{ed->buf};
+    const int start=ed->scroll, end=start+count, cols=ui_math_ink::Width;
+    int pixels=0;
+    while (scan.pos<end) {
+        const int at=scan.pos;
+        int n;
+        const uint8_t glyph=scan.next(n);
+        if (n==1) {
+            if (at>=start) pixels+=cols;
+            continue;
+        }
+        // Atomic even at either raw byte viewport edge. Only mark tails
+        // inside the viewport, and never paint a glyph into the padding
+        // reserved for the insertion bar or past the editor's clip edge.
+        for (int i=at<start ? start : at;i<end && i<at+n;++i)
+            cell[i-start]=CalcGlyphTail;
+        if (at<start) continue;
+        const int advance=calcGlyphWidth(glyph);
+        if (pixels+advance<=count*cols) {
+            cell[at-start]=glyph;
+            pixels+=advance;
+        } else {
+            cell[at-start]=' ';
+            pixels+=cols;
+        }
+    }
+}
+static inline int calcDisplayAdvance(CalcSymbolScan &scan) {
+    int n;
+    const uint8_t glyph=scan.next(n);
+    return n>1 ? calcGlyphWidth(glyph) : ui_math_ink::Width;
+}
+static int calcDisplayWidth(CalcSymbolScan scan) {
+    int pixels=0;
+    while (scan.s[scan.pos]) pixels+=calcDisplayAdvance(scan);
+    return pixels;
+}
+struct CalcTextFit { int pixels, pan; };
+static CalcTextFit calcFitSymbols(const char *s,int width,int prefix=0) {
+    CalcSymbolScan scan{s};
+    const int pixels=prefix*ui_math_ink::Width+calcDisplayWidth(scan);
+    int rest=pixels, pan=0;
+    while (rest>width && pan<prefix) { rest-=ui_math_ink::Width; ++pan; }
+    while (rest>width && s[scan.pos]) { rest-=calcDisplayAdvance(scan); ++pan; }
+    return {pixels,pan};
+}
+
+// Unlike the editor, static history pans by painted columns. Never
+// enter the middle of a constant's ASCII spelling on a history scroll.
+static void calcTextSymbols(UI_Display *d,int x,int y,int width,int size,
+                            int fg,const char *s,int start=0) {
+    if (!calcHasDisplaySymbols(s)) {
+        d->draw_text_clipped(x,y,width,size,fg,-1,s+start);
+        return;
+    }
+    const int cols=ui_math_ink::Width;
+    CalcSymbolScan scan{s};
+    while (start>0 && s[scan.pos]) { calcDisplayAdvance(scan); --start; }
+    const bool truncated=width>=3*cols && calcDisplayWidth(scan)>width;
+    const int end=x+width-(truncated ? 3*cols : 0);
+    // Buffer at most one LCD row of ordinary letters, then use the
+    // packed text renderer for that run instead of one call per glyph.
+    char ascii[LCD_PIX_W/ui_math_ink::Width+1];
+    int run=0;
+    auto flush=[&] {
+        if (!run) return;
+        ascii[run]='\0';
+        d->draw_text_raw(x-run*cols,y,size,fg,-1,ascii);
+        run=0;
+    };
+    d->beginFrame();
+    while (s[scan.pos] && x+cols<=end) {
+        int n;
+        const uint8_t ch=scan.next(n);
+        const int advance=n>1 ? calcGlyphWidth(ch) : cols;
+        if (x+advance>end) break;
+        if (n==1 && ch>=32 && ch<=126) {
+            ascii[run++]=ch;
+            x+=cols;
+            if (run==int(sizeof(ascii))-1) flush();
+            continue;
+        }
+        flush();
+        if (n>1) {
+            const uint8_t *rows=UI_Display::mathCellGlyph(ch);
+            d->draw_math_glyph(x,y+(size==12 ? 2 : 0),rows+2,advance,8,fg);
+        }
+        x+=advance;
+    }
+    flush();
+    if (truncated) d->draw_text_raw(end,y,size,fg,-1,"...");
+    d->endFrame();
+}
+
 // Lowercase for exactly one editor key. Never a persisted setting or a
 // replacement for the original lower/upper locks (2 and 1 respectively).
-static constexpr int ALPHA_ONCE=3;
+static constexpr int ALPHA_ONCE=3, ALPHA_UPPER_ONCE=4;
+static bool alphaOnce(int alpha) {
+    return alpha==ALPHA_ONCE || alpha==ALPHA_UPPER_ONCE;
+}
 
 struct CalcState {
     CalcEngine engine;
@@ -747,7 +893,7 @@ static void refreshIndicators(CalcState *st, bool force) {
     if (st == NULL) return;
     int ind = 0;
     if (st->shift != 0) ind |= INDICATE_LEFT;
-    if (st->alpha == 1) ind |= INDICATE_A__Z;
+    if (st->alpha == 1 || st->alpha == ALPHA_UPPER_ONCE) ind |= INDICATE_A__Z;
     else if (st->alpha == 2 || st->alpha == ALPHA_ONCE) ind |= INDICATE_a__z;
     if (st->engine.isBusy()) ind |= INDICATE_BUSY;
 
@@ -904,10 +1050,16 @@ static void plotReadout(char (&out)[256], const char *name, double x, double y,
  * Expression Editor Helpers
  * ============================================================================ */
 
-static void editorUpdateScroll(CalcEditor *ed, int vis_chars) {
+static void editorUpdateScroll(CalcEditor *ed, int vis_chars, bool leading=false) {
     if (ed == NULL || vis_chars <= 1) return;
     if (ed->cursor < 0) ed->cursor = 0;
     if (ed->cursor > ed->len) ed->cursor = ed->len;
+    // Even a mutation that joins text into a newly valid constant must
+    // not leave the caret in its middle (e.g. deleting '+' from p+i).
+    int bytes;
+    const int atom=calcConstantAcross(ed->buf,ed->len,ed->cursor,&bytes);
+    if (atom>=0) ed->cursor=leading ? atom : atom+bytes;
+    const int start_before=ed->scroll;
     if (ed->scroll < 0) ed->scroll = 0;
     if (ed->cursor < ed->scroll) {
         ed->scroll = ed->cursor;
@@ -925,6 +1077,21 @@ static void editorUpdateScroll(CalcEditor *ed, int vis_chars) {
     if (max_scroll < 0) max_scroll = 0;
     if (ed->scroll > max_scroll) {
         ed->scroll = max_scroll;
+    }
+    // A caret immediately before an atomic constant should not face a
+    // blank at the right edge. The seven-pixel infinity needs more than
+    // one six-pixel slot; pan before painting rather than clip it.
+    const int room=ed->scroll+vis_chars-ed->cursor;
+    if (room<2 && ed->cursor<ed->len) {
+        const auto next=calcConstantAt(ed->buf,ed->cursor);
+        const int slots=next.kind==CalcInfinity ? 2 : next.kind==CalcPi ? 1 : 0;
+        if (slots && slots>room && !calcConstQuoteBefore(ed->buf,ed->cursor))
+            ed->scroll+=slots-room;
+    }
+    if (ed->scroll!=start_before || ed->changed_from!=255) {
+        const int start=calcConstantAcross(ed->buf,ed->len,ed->scroll,&bytes);
+        if (start>=0)
+            ed->scroll=ed->cursor<=start+vis_chars ? start : start+bytes;
     }
 }
 
@@ -946,6 +1113,21 @@ static bool editorJumpPair(CalcEditor *ed,int width) {
         ed->scroll=at==l ? r-width+4 : l-3;
     }
     editorUpdateScroll(ed,width);
+    return true;
+}
+
+// Leave a missing field in the draft instead of sending a parser error
+// to history or replacing a plotted formula. Syntax and arity still belong
+// to Giac; this is only a caret hint for visible, empty comma fields.
+static bool rejectEmptyMathField(CalcState *st, CalcEditor &ed, int width) {
+    const int at=calcEmptyMathField(ed.buf,ed.len);
+    if (at<0) return false;
+    ed.cursor=at;
+    ed.fresh.added=0;
+    editorUpdateScroll(&ed,width);
+    resetCursorBlink(st);
+    st->dirty_mask|=CALC_DIRTY_ED;
+    setToast(st,"Fill the empty field");
     return true;
 }
 
@@ -1086,6 +1268,14 @@ static void editorErase(CalcEditor *ed,int at,int count) {
 
 static bool editorBackspace(CalcEditor *ed, int vis_chars) {
     if (ed == NULL || ed->cursor <= 0 || ed->len <= 0) return false;
+    const int atom=calcConstantBefore(ed->buf,ed->cursor);
+    if (atom) {
+        const int first=ed->cursor-atom;
+        editorErase(ed,first,atom);
+        ed->cursor=first;
+        editorUpdateScroll(ed,vis_chars);
+        return true;
+    }
     const int at=ed->cursor-1;
     const bool pair=ed->generated.has(ed->cursor) &&
         editorClose(ed->buf[at])==ed->buf[ed->cursor] && !editorInString(ed->buf,at);
@@ -1108,7 +1298,7 @@ static void editorMoveCursor(CalcEditor *ed, int delta, int vis_chars) {
     ed->cursor += delta;
     if (ed->cursor < 0) ed->cursor = 0;
     if (ed->cursor > ed->len) ed->cursor = ed->len;
-    editorUpdateScroll(ed, vis_chars);
+    editorUpdateScroll(ed, vis_chars, delta<0);
 }
 
 // Wrap uses an explicit, half-open selection. It may not grow the range,
@@ -1127,8 +1317,9 @@ static const char *editorRange(const CalcEditor *ed,int &a,int &b,int extra) {
 }
 
 // Copy accepts any non-empty explicit selection [a, b). Unlike Wrap,
-// copying never mutates the buffer, so partial tokens, strings and
-// unbalanced fragments are allowed. Never copy ownership bits.
+// copying never mutates the buffer, so ordinary partial names, strings
+// and unbalanced fragments are allowed. Atomic constants are selected at
+// whole-token edges. Never copy ownership bits.
 static const char *editorCopyRange(CalcEditor *ed,char *dst,size_t cap,int width) {
     const int anchor=int(ed->wrap)-1, pos=ed->cursor;
     const int a=anchor<pos ? anchor : pos;
@@ -3320,8 +3511,8 @@ static int drawEditStatus(UI_Display *disp,const CalcState *st,int x,int end) {
     if (st->editor.wrap)
         return drawTopPill(disp,x,end,st->shift ? "SH Wrap" : "Wrap",true);
     if (!st->shift) {
-        if (st->alpha==ALPHA_ONCE)
-            return drawTopPill(disp,x,end,"a-z 1x",true);
+        if (alphaOnce(st->alpha))
+            return drawTopPill(disp,x,end,st->alpha==ALPHA_ONCE ? "a-z 1x" : "A-Z 1x",true);
         if (st->guide_mode==1 && st->guide_hint && !st->alpha && !st->popup &&
             st->hist_focus<0 && end>=x+40) {
             char label[16];
@@ -3381,8 +3572,8 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
 
         const bool available=st->engine.isReady() && !st->engine.isBusy() &&
             !st->engine.varsReadFailed() && !st->history_read_failed;
-        if (max_left-px>=94 && (!st->alpha || st->alpha==ALPHA_ONCE) && available) st->edit_hint_x=px;
-        if (st->editor.wrap || st->shift || st->alpha==ALPHA_ONCE ||
+        if (max_left-px>=94 && (!st->alpha || alphaOnce(st->alpha)) && available) st->edit_hint_x=px;
+        if (st->editor.wrap || st->shift || alphaOnce(st->alpha) ||
             ((st->copy_hint || ((st->quick_alpha || (st->guide_mode==1 && st->guide_hint && !st->popup && st->hist_focus<0)) && !st->alpha)) && available))
             px=drawEditStatus(disp,st,px,max_left);
         if (st->alpha == 1) {
@@ -3422,7 +3613,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
         if (!st->shift && (st->alpha || (st->quick_alpha && st->plot_editing_fx &&
             !st->plot_edit.wrap && !st->popup && !st->copy_hint))) {
             const char *al = st->alpha==1 ? "A-Z" : st->alpha==2 ? "a-z" :
-                             st->alpha==ALPHA_ONCE ? "a-z 1x" : "A:1x";
+                             st->alpha==ALPHA_ONCE ? "a-z 1x" : st->alpha==ALPHA_UPPER_ONCE ? "A-Z 1x" : "A:1x";
             int aw = disp->measure_text_px(al, 8) + 4;
             rx -= (aw + 2);
             UI_Chrome::topBadge(disp,rx,aw,al);
@@ -3699,7 +3890,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[0] = "";
         labels[1] = "";
         labels[2] = "";
-        labels[3] = "";
+        labels[3] = "Alpha";
         labels[4] = "Change";
         labels[5] = "Back";
 
@@ -3754,7 +3945,7 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
                     st->popup==POPUP_MENU && st->mode==MODE_CALC && st->editor.cursor>0 ?
                     "Find" : "";
         labels[3] = st->popup==POPUP_MENU && st->mode==MODE_CALC ?
-                    (st->quick_alpha ? "A:Lock" : "A:1x") : "";
+                    "Alpha" : "";
         labels[4] = st->popup==POPUP_MENU ? "Open" :
                     st->shift && !st->plot_editing_fx ? "Menu" : "Insert";
         labels[5] = "Back";
@@ -3870,6 +4061,59 @@ static inline int editorStyle(EditorMarks m,int i,bool range) {
     return 4; // continuous Wrap highlight with no corner strokes
 }
 
+static inline bool calcEditorGlyph(uint8_t cell) {
+    return cell==UI_Display::MathPi || cell==UI_Display::MathInfinity;
+}
+
+struct EditorProjection {
+    uint8_t glyph[CALC_ED_VIS_CHARS], mark[CALC_ED_VIS_CHARS];
+    int count=0, caret=-1, pixels=0;
+
+    EditorProjection(const uint8_t *source,int len,int at,EditorMarks marks,bool range) {
+        for (int i=0;i<len;++i) {
+            if (i==at) caret=pixels;
+            if (source[i]==CalcGlyphTail) continue;
+            glyph[count]=source[i];
+            mark[count++]=editorStyle(marks,i,range);
+            pixels+=calcGlyphWidth(source[i]);
+        }
+        if (at==len) caret=pixels;
+    }
+};
+
+// Compare visual columns, not source offsets, because pi and infinity
+// hide multiple ASCII bytes and infinity is one pixel wider.
+static __attribute__((noinline)) bool paintCompactEditor(UI_Display *d,CalcEditor *ed,
+                    EditorInk &ink,int x,int y,int count,int caret,
+                    EditorMarks marks,bool range,bool oldRange,int hints,bool symbols) {
+    const EditorProjection old(ink.cells,ink.count,ink.caret,ink.marks,oldRange);
+    uint8_t rendered[CALC_ED_VIS_CHARS];
+    for (int i=0;i<count;++i) rendered[i]=editorCell(ed,ed->scroll+i);
+    if (symbols) calcEditorSymbols(ed,count,rendered);
+    const EditorProjection next(rendered,count,caret,marks,range);
+    int oldX=0, nextX=0;
+    for (int i=0;i<next.count;++i) {
+        const uint8_t cell=next.glyph[i];
+        const int mark=next.mark[i];
+        const int col=nextX+(nextX>=next.caret ? 2 : 0);
+        const bool same=i<old.count && cell==old.glyph[i] && mark==old.mark[i] &&
+                        col==oldX+(oldX>=old.caret ? 2 : 0);
+        if (i<old.count) oldX+=calcGlyphWidth(old.glyph[i]);
+        nextX+=calcGlyphWidth(cell);
+        if (same) continue;
+        const int style=calcEditorGlyph(cell) ? mark|UI_Display::MathCell : mark;
+        if (!d->drawEditorCell(x+col,y,cell&127,false,style,cell&128)) return false;
+    }
+    if (old.pixels>next.pixels)
+        d->fillBand(x+next.pixels+2,y,old.pixels-next.pixels,12,UI_COL_WHITE);
+    const int bar=x+next.caret;
+    if (old.caret!=next.caret) d->draw_rect(bar,y,2,12,-1,UI_COL_WHITE);
+    if (old.caret!=next.caret || ((ink.hints^hints)&EditorBar))
+        d->draw_vline(bar,y+1,y+10,(hints&EditorBar) ? UI_COL_INK : UI_COL_WHITE);
+    memcpy(ink.cells,rendered,count);
+    return true;
+}
+
 // A clean editor keeps its border, margins and unmodified cells. Redraw
 // conservatively on any change of focus or view. A caret one past the last
 // visible column uses two pixels of padding, not a 41st glyph.
@@ -3887,6 +4131,20 @@ static CALC_DRAW_FAST bool paintEditorDelta(UI_Display *d, CalcEditor *ed,
     const int hints=editorHints(ed,width,marks)|(visible ? EditorBar : 0);
     if ((hints^ink.hints)&5) editorSide(d,symb ? 58 : CALC_ED_BOX_X+2,y,hints,1);
     if ((hints^ink.hints)&10) editorSide(d,symb ? 243 : CALC_ED_BOX_X+CALC_ED_BOX_W-3,y,hints,2);
+    const bool symbols=ed->changed_from==255 ? ink.symbols : calcHasDisplaySymbols(ed->buf);
+    if (symbols || ink.symbols) {
+        if (!paintCompactEditor(d,ed,ink,x,y,count,caret,marks,range,oldRange,hints,symbols))
+            return false;
+        ink.symbols=symbols;
+        ink.marks=marks;
+        if (wrap) ink.width=width|(range ? 128 : 0);
+        ink.offset=ed->scroll;
+        ed->changed_from=255;
+        ink.count=count;
+        ink.caret=caret;
+        ink.hints=hints;
+        return true;
+    }
     int n = count>ink.count ? count : ink.count;
     // Text edits damage a suffix; pure cursor moves usually change two
     // cells. A viewport shift can change the entire row. Preserve the
@@ -3955,18 +4213,31 @@ static void drawEditorBox(UI_Display *disp, CalcEditor *ed, EditorInk &ink,
     ink.hints=editorHints(ed,vis_chars,ink.marks)|(focused && cursor_vis ? EditorBar : 0);
     if (ink.hints&1) editorSide(disp,box_x+2,text_y,ink.hints,1);
     if (ink.hints&2) editorSide(disp,box_x+box_w-3,text_y,ink.hints,2);
+    ink.symbols=calcHasDisplaySymbols(ed->buf);
+    for (int i=ed->scroll;i<end_idx;++i) ink.cells[i-ed->scroll]=editorCell(ed,i);
+    if (ink.symbols) calcEditorSymbols(ed,end_idx-ed->scroll,ink.cells);
+    int caret_x=-1;
     for (int i=ed->scroll;i<end_idx;++i) {
-        if (focused && i==ed->cursor) x+=2;
+        const uint8_t cell=ink.cells[i-ed->scroll];
+        if (focused && i==ed->cursor) {
+            caret_x=x;
+            x+=2;
+        }
+        if (cell==CalcGlyphTail) continue;
         const int mark=editorStyle(ink.marks,i-ed->scroll,range);
-        const uint8_t cell=ink.cells[i-ed->scroll]=editorCell(ed,i);
-        if ((!mark && !(cell&128)) ||
-            !disp->drawEditorCell(x,text_y,cell&127,false,mark,cell&128))
-            disp->draw_char_ascii(x,text_y,ed->buf[i],12,UI_COL_INK,-1);
-        x+=6;
+        const bool symbol=calcEditorGlyph(cell);
+        if ((!mark && !(cell&128) && !symbol) ||
+            !disp->drawEditorCell(x,text_y,cell&127,false,symbol ? mark|UI_Display::MathCell : mark,cell&128)) {
+            if (symbol)
+                disp->draw_math_glyph(x,text_y+2,UI_Display::mathCellGlyph(cell)+2,calcGlyphWidth(cell),8,UI_COL_INK);
+            else
+                disp->draw_char_ascii(x,text_y,cell&127,12,UI_COL_INK,-1);
+        }
+        x+=calcGlyphWidth(cell);
     }
 
     if (focused && cursor_vis)
-        disp->draw_vline(text_x+(ed->cursor-ed->scroll)*6,text_y+1,text_y+10,UI_COL_INK);
+        disp->draw_vline(caret_x>=0 ? caret_x : x,text_y+1,text_y+10,UI_COL_INK);
 
     disp->resetClip();
     ink.width = focused ? vis_chars|(range ? 128 : 0) : 0;
@@ -4036,7 +4307,9 @@ static int histPan(CalcState *st, int end) {
 
 static void drawHistInput(UI_Display *disp, CalcState *st, const char *expr,
                           bool focused, int x, int y, int w, bool pan_only, bool flip_only) {
-    const int end = (int)strlen(expr) + 2 - w/6;
+    const int width=w-12;
+    const int end=calcHasDisplaySymbols(expr) ? calcFitSymbols(expr,width).pan :
+                  (int)strlen(expr)-width/ui_math_ink::Width;
     const int pan = focused && end > 0 ? histPan(st, end) : 0;
     if (flip_only) return; // preserve the input limit even when not painting
     if (pan_only) {
@@ -4044,7 +4317,7 @@ static void drawHistInput(UI_Display *disp, CalcState *st, const char *expr,
         disp->fillBand(x,y,w,8,UI_COL_SURFACE);
     }
     disp->draw_char_ascii(x, y, pan ? '<' : '>', 8, UI_COL_MUTED, -1);
-    disp->draw_text_clipped(x+12, y, w-12, 8, UI_COL_SECONDARY, -1, expr+pan);
+    calcTextSymbols(disp,x+12,y,width,8,UI_COL_SECONDARY,expr,pan);
 }
 
 static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistEntry &entry,
@@ -4063,9 +4336,12 @@ static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistE
         body = st->scratch;
     }
     const int pfx = entry.displayError() ? 4 : 2;
-    const int len = pfx + (int)strlen(body);
-    const int cap = inner_w / 6;
-    const int end = len > cap ? len - cap : 0;
+    const bool symbols=!entry.displayError() && calcHasDisplaySymbols(body);
+    const int cap=inner_w/ui_math_ink::Width;
+    const int len=symbols ? 0 : pfx+(int)strlen(body);
+    const CalcTextFit fit=symbols ? calcFitSymbols(body,inner_w,pfx) :
+        CalcTextFit{len*ui_math_ink::Width,len>cap ? len-cap : 0};
+    const int end=fit.pan;
     if (pan_only) {
         if (!end) return;
         // The left arrow starts just beyond the two-column stripe.
@@ -4073,12 +4349,14 @@ static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistE
     }
     const int scroll = focused ? histPan(st, end) : 0;
     const int right = card_x + card_w - 5;
-    int x = end ? inner_x : right - len*6;
+    int x = end ? inner_x : right - fit.pixels;
     if (scroll < pfx) {
         disp->draw_text_raw(x, y, 12, fg, -1, prefix + scroll);
         x += 6*(pfx - scroll);
-    } else body += scroll - pfx;
-    disp->draw_text_clipped(x, y, right-x, 12, fg, -1, body);
+    }
+    const int start=scroll>pfx ? scroll-pfx : 0;
+    if (symbols) calcTextSymbols(disp,x,y,right-x,12,fg,body,start);
+    else disp->draw_text_clipped(x,y,right-x,12,fg,-1,body+start);
     if (focused && scroll > 0) {
         disp->draw_char_ascii(card_x + 2, y + 3, '<', 8, UI_COL_MUTED, UI_COL_SURFACE);
     }
@@ -4631,7 +4909,7 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
             UI_Chrome::sheet(disp,mx,my,mw,mh);
 
             disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1,
-                st->mode!=MODE_CALC ? "Menu" : st->quick_alpha ? "Menu   ALPHA:1x" : "Menu   ALPHA:Lock");
+                st->mode!=MODE_CALC ? "Menu" : st->quick_alpha ? "Menu   Alpha: Once" : "Menu   Alpha: Lock");
             disp->draw_text_raw(mx + mw - 66, my + 4, 8, UI_COL_MUTED, -1, st->mode==MODE_CALC ? "1-9 0:Lab" : "1-9 / OK");
         }
 
@@ -5087,7 +5365,8 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
         if (!moving) {
             UI_Chrome::sheet(disp,mx,my,mw,mh);
             disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, "Modes (SH+HOME)");
-            disp->draw_text_raw(mx + mw - 90, my + 4, 8, UI_COL_MUTED, -1, "ENTER: Change");
+            disp->draw_text_raw(mx + mw - 90, my + 4, 8, UI_COL_MUTED, -1,
+                                st->quick_alpha ? "Alpha: Once" : "Alpha: Lock");
         }
 
         char contrast_row[28];
@@ -5129,7 +5408,7 @@ static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) 
             "Plot: 1-4 Trace f1-4  UP/DN: curve",
             "SYMB: SYMB=Param/Polar  M/L+MATH:Ops",
             "Plot: MATH=Analysis  +/-=Zoom  BS=1:1",
-            "SH+1: :=   SH+(-): abs()  SH++: sum()",
+            "SH++: sum(expr,x,lo,hi)",
             "SH+a b/c: *pi/180   SH+,: Free RAM",
             "ALPHA twice: A-Z    ON: Cancel/Clear"
         };
@@ -5880,7 +6159,7 @@ static void drawSymbRow(UI_Display *d, CalcState *st, int s, bool partial) {
         d->draw_text_raw(right,y+5,8,UI_COL_SECONDARY,-1,badge);
         right-=4;
     }
-    d->draw_text_clipped(60,y+3,right-60,12,UI_COL_TEXT,-1,expr);
+    calcTextSymbols(d,60,y+3,right-60,12,UI_COL_TEXT,expr);
 }
 
 static void drawSymbView(UI_Display *disp, CalcState *st) {
@@ -6239,7 +6518,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     if (st->mode==MODE_CALC && (mask&CALC_DIRTY_HINT)) {
         mask&=~CALC_DIRTY_HINT;
         if (!(mask&~(CALC_DIRTY_ED|CALC_DIRTY_SOFT)) && st->edit_hint_x &&
-            (!st->alpha || st->alpha==ALPHA_ONCE) && st->popup==POPUP_NONE && st->hist_focus<0 && st->engine.isReady() &&
+            (!st->alpha || alphaOnce(st->alpha)) && st->popup==POPUP_NONE && st->hist_focus<0 && st->engine.isReady() &&
             !st->engine.isBusy() && !st->engine.varsReadFailed() && !st->history_read_failed) {
             const int x=st->edit_hint_x;
             disp->beginFrame();
@@ -6314,6 +6593,21 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
             drawSoftkeyBar(disp, st);
             disp->endFrame();
         }
+        return;
+    }
+    if (mask==(CALC_DIRTY_SYMB_EDIT|CALC_DIRTY_TOP|CALC_DIRTY_SOFT) &&
+        st->mode==MODE_SYMB && st->popup==POPUP_NONE && !st->toast_until_ms &&
+        st->plot_edit_slot==st->symb_sel) {
+        drawTopBar(disp,st);
+        disp->endFrame();
+        disp->beginFrame();
+        drawSymbRow(disp,st,st->symb_sel,true);
+        disp->endFrame();
+        disp->beginFrame();
+        if (st->plot_editing_fx) drawSymbEditHint(disp,st);
+        else UI_Chrome::ribbon(disp,"ENTER:Edit F2:Chk SYMB:Param PLOT:Draw");
+        drawSoftkeyBar(disp,st);
+        disp->endFrame();
         return;
     }
     if ((mask & CALC_DIRTY_PAN) || (st->mode==MODE_CALC && (mask & CALC_DIRTY_RESULT)))
@@ -6697,7 +6991,7 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
         case KEY_ABC:            ins = "*pi/180";     break;
         case KEY_NEGATIVE:       ins = "abs()";       back = 1; break;
         case KEY_DOT:            ins = "=";           break;
-        case KEY_PLUS:           ins = kFuncTemplates[6].text; back = kFuncTemplates[6].cursor_back; break;
+        case KEY_PLUS:           ins = kSumTemplate; back = kSumCursorBack; break;
         case KEY_SUBTRACTION:    ins = "|_";          break;
         case KEY_MULTIPLICATION: ins = "!";           break;
         case KEY_DIVISION:       ins = "^(-1)";       break;
@@ -6714,6 +7008,7 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
         if (ins != NULL) {
             st->shift = 0;
             if (!editorType(ed, ins, back, vis_chars)) setToast(st, "Editor full");
+            else if (key == KEY_PLUS) setToast(st, "sum(expr,x,lower,upper)");
             return true;
         }
         return false;
@@ -7474,6 +7769,14 @@ static void findHistoryInput(CalcState *st) {
     st->dirty_mask|=previous<0 ? CALC_DIRTY_FULL : CALC_DIRTY_HIST | CALC_DIRTY_SOFT;
 }
 
+static void toggleAlphaPreference(CalcState *st) {
+    st->quick_alpha=!st->quick_alpha;
+    config_set_calc_alpha_once(st->quick_alpha);
+    st->alpha=0;
+    refreshIndicators(st,false);
+    st->dirty_mask=CALC_DIRTY_FULL;
+}
+
 static void handlePopupKey(CalcState *st, uint32_t key) {
     if (gridPopup(st->popup)) {
         gridKey(st, key);
@@ -7514,10 +7817,9 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
         return;
     }
     if (st->popup==POPUP_MENU && st->mode==MODE_CALC && key==KEY_F4 && !st->shift) {
-        st->quick_alpha=!st->quick_alpha;
-        config_set_calc_alpha_once(st->quick_alpha);
-        st->alpha=0;
+        toggleAlphaPreference(st);
         closePopup(st);
+        setToast(st,st->quick_alpha ? "Alpha: Once" : "Alpha: Lock");
         return;
     }
     if (st->popup==POPUP_CAS && st->mode==MODE_CALC && key==KEY_F3) {
@@ -7733,7 +8035,9 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
     }
 
     if (st->popup == POPUP_MODES) {
-        if (key == KEY_UP) {
+        if (key == KEY_F4 && !st->shift) {
+            toggleAlphaPreference(st);
+        } else if (key == KEY_UP) {
             movePicker(st,st->shift ? 0 : (st->popup_sel + MODE_ROWS - 1) % MODE_ROWS);
         } else if (key == KEY_DOWN) {
             movePicker(st,st->shift ? MODE_ROWS-1 : (st->popup_sel + 1) % MODE_ROWS);
@@ -8067,6 +8371,14 @@ static void switchSymbToPlot(CalcState *st) {
     if (requirePlotSlot(st)) resamplePlot(st);
 }
 
+// Only one isolated transition can reuse the previously painted view.
+static void markSymbEdit(CalcState *st) {
+    const uint8_t chrome=CALC_DIRTY_TOP|CALC_DIRTY_SOFT;
+    st->dirty_mask = !st->toast_until_ms && st->mode==MODE_SYMB &&
+        st->symb_sel==st->plot_edit_slot && !(st->dirty_mask&~chrome)
+        ? chrome|CALC_DIRTY_SYMB_EDIT : CALC_DIRTY_FULL;
+}
+
 static void handleSymbKey(CalcState *st, uint32_t key) {
     if (st->popup != POPUP_NONE) {
         handlePopupKey(st, key);
@@ -8076,7 +8388,7 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
     if (st->plot_editing_fx) {
         if (key == KEY_F6) {
             st->plot_editing_fx = false;
-            st->dirty_mask = CALC_DIRTY_FULL;
+            markSymbEdit(st);
             return;
         }
         if (key == KEY_F1) {
@@ -8115,6 +8427,7 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
             }
         }
         if ((key == KEY_ENTER && st->shift == 0) || key == KEY_F5) {
+            if (rejectEmptyMathField(st,st->plot_edit,SYMB_VIS)) return;
             int slot = st->plot_edit_slot;
             const char *s = st->plot_edit.buf;
             while (*s == ' ') s++;
@@ -8124,7 +8437,8 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
             const bool starter = st->plot_starter;
             if (slot == 0) st->plot_starter = false;
             else if (*s && st->plot_starter) clearPlotSlot(st, 0);
-            if (strcmp(st->plot_expr[slot], s) != 0 || (*s != '\0' && !st->plot_enabled[slot])) {
+            const bool changed=strcmp(st->plot_expr[slot],s)!=0 || (*s && !st->plot_enabled[slot]);
+            if (changed) {
                 copyStrSafe(st->plot_expr[slot], sizeof(st->plot_expr[slot]), s);
                 bool non_empty = (*s != '\0');
                 st->plot_enabled[slot] = non_empty;
@@ -8141,7 +8455,8 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
                     }
                 }
             }
-            st->dirty_mask = CALC_DIRTY_FULL;
+            if (changed || (slot!=0 && *s && starter)) st->dirty_mask = CALC_DIRTY_FULL;
+            else markSymbEdit(st);
             return;
         }
         if (handleEditorKey(st, &st->plot_edit, SYMB_VIS, key, false)) {
@@ -8176,7 +8491,7 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
         editorSetText(&st->plot_edit, st->plot_expr[st->symb_sel], SYMB_VIS);
         st->plot_editing_fx = true;
         resetCursorBlink(st);
-        st->dirty_mask = CALC_DIRTY_FULL;
+        markSymbEdit(st);
         return;
     case KEY_F2: {
         int s = st->symb_sel;
@@ -8226,7 +8541,7 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
         if (handleEditorKey(st, &st->plot_edit, SYMB_VIS, key, false)) {
             st->plot_editing_fx = true;
             resetCursorBlink(st);
-            st->dirty_mask = CALC_DIRTY_FULL;
+            markSymbEdit(st);
         } else {
             st->shift = 0;
             st->dirty_mask |= CALC_DIRTY_TOP;
@@ -8916,7 +9231,10 @@ static void handleCalcKey(CalcState *st, uint32_t key) {
     }
 
     if (key == KEY_ENTER && st->shift == 0) {
-        if (st->editor.len > 0 && autoCloseParens(st)) {
+        const int before=st->editor.len;
+        if (before>0 && !rejectEmptyMathField(st,st->editor,CALC_ED_VIS_CHARS) &&
+            autoCloseParens(st) && (st->editor.len==before ||
+                !rejectEmptyMathField(st,st->editor,CALC_ED_VIS_CHARS))) {
             startEval(st, st->editor.buf, st->approx_mode);
         }
         return;
@@ -9108,11 +9426,12 @@ static bool alphaEditor(const CalcState *st) {
 // shortcut should never carry it into another editor, menu or history.
 // A quote deliberately starts the ordinary lower lock for continuous text.
 static bool takeAlphaOnce(CalcState *st,uint32_t key) {
+    const bool upper=st->alpha==ALPHA_UPPER_ONCE;
     st->alpha=0;
     st->dirty_mask|=st->mode==MODE_CALC ? CALC_DIRTY_HINT : CALC_DIRTY_TOP;
     bool handled=false;
     if (alphaEditor(st)) {
-        const char ch=mapAlphaChar(key,false);
+        const char ch=mapAlphaChar(key,upper);
         if (ch) {
             int width;
             CalcEditor *ed=activeEditor(st,&width);
@@ -9256,7 +9575,7 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
         st->shift=0;refreshIndicators(st,false);st->dirty_mask=CALC_DIRTY_FULL;return;
     }
     /* Modifiers */
-    if (st->alpha==ALPHA_ONCE && key!=KEY_ALPHA && takeAlphaOnce(st,key)) return;
+    if (alphaOnce(st->alpha) && key!=KEY_ALPHA && takeAlphaOnce(st,key)) return;
     if (!is_repeat && key == KEY_SHIFT) {
         st->shift = (st->shift == 0) ? 1 : 0;
         if (softbarHasShift(st)) st->dirty_mask |= CALC_DIRTY_SOFT;
@@ -9273,24 +9592,30 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
             recurrenceKey(st,key);
             return;
         }
+        const int oldAlpha=st->alpha;
         if (st->shift != 0) {
             /* SHIFT+ALPHA = lowercase alpha toggle */
             if (softbarHasShift(st)) st->dirty_mask |= CALC_DIRTY_SOFT;
             st->shift = 0;
             st->alpha = (st->alpha == 2) ? 0 : 2;
         } else {
-            /* From numbers: ALPHA twice still locks uppercase. */
+            /* One-shot cycles lower → upper → off; locked mode keeps its original cycle. */
             if (!st->alpha) {
                 st->alpha=2;
                 if (st->quick_alpha && alphaEditor(st)) {
                     const CalcEditor *ed=activeEditor(st,nullptr);
                     if (!editorInString(ed->buf,ed->cursor)) st->alpha=ALPHA_ONCE;
                 }
-            } else st->alpha=st->alpha==1 ? 0 : 1;
+            } else if (st->alpha==ALPHA_ONCE) {
+                st->alpha=ALPHA_UPPER_ONCE;
+            } else {
+                st->alpha=st->alpha==1 || st->alpha==ALPHA_UPPER_ONCE ? 0 : 1;
+            }
         }
         refreshIndicators(st, false);
-        st->dirty_mask |= st->alpha==ALPHA_ONCE && st->mode==MODE_CALC ?
-                          CALC_DIRTY_HINT : CALC_DIRTY_TOP;
+        const bool partial=st->mode==MODE_CALC &&
+            (!oldAlpha || alphaOnce(oldAlpha)) && (!st->alpha || alphaOnce(st->alpha));
+        st->dirty_mask |= partial ? CALC_DIRTY_HINT : CALC_DIRTY_TOP;
         if (st->plot_edit.wrap) st->dirty_mask |= CALC_DIRTY_ED | CALC_DIRTY_SOFT;
         return;
     }
@@ -9364,7 +9689,7 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
             closePopup(st);
         } else if (st->plot_editing_fx) {
             st->plot_editing_fx = false;
-            st->dirty_mask = CALC_DIRTY_FULL;
+            markSymbEdit(st);
         } else if (st->mode == MODE_CALC && st->hist_focus >= 0) {
             st->hist_focus = -1;
             st->hist_hscroll = 0;
@@ -9708,7 +10033,7 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
                 bool prev_plot_ed = st->plot_editing_fx;
                 // A held w/space must not turn into -/+ after the one-shot;
                 // a held BS used to cancel it must not erase the draft.
-                bool once = st->alpha==ALPHA_ONCE;
+                bool once = alphaOnce(st->alpha);
 
                 // Analysis, NUM, switching tools and new presses in the
                 // same FIFO burst always observe full-precision samples.

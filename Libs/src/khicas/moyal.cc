@@ -2523,6 +2523,43 @@ namespace giac {
   static define_unary_function_eval (__betad,&_betad,_betad_s);
   define_unary_function_ptr5( at_betad ,alias_at_betad,&__betad,0,true);
 
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+  // On the right tail, subtract the two small survival probabilities,
+  // not two independently packed CDF values that may both round to 1.
+  static __attribute__((noinline)) bool hpBetaRightInterval(const vecteur &v,gen &out,GIAC_CONTEXT){
+    if (!approx_mode(contextptr) && v[0].type!=_DOUBLE_ && v[1].type!=_DOUBLE_ &&
+        v[2].type!=_DOUBLE_ && v[3].type!=_DOUBLE_) return false;
+    double a,b,lo,hi;
+    if (!hpBetaLiteral(v[0],a) || !hpBetaLiteral(v[1],b) ||
+        !hpBetaLiteral(v[2],lo) || !hpBetaLiteral(v[3],hi) ||
+        !hp39beta::supported(a,b) || !(lo>=.5 && lo<hi && hi<=1.) ||
+        !(lo>(a+1.)/(a+b+2.))) return false;
+    const auto complement=[](const gen &g,double x){
+      // 1-x is exact for represented doubles in [1/2,1]. For a rational
+      // compute its complementary numerator before rounding either side.
+      if (g.type==_FRAC){
+        const int d=g._FRACptr->den.val,n=g._FRACptr->num.val;
+        if (n>=0 && n<=d) return double(d-n)/d;
+      }
+      return 1.-x;
+    };
+    const double x=complement(v[2],lo),y=complement(v[3],hi);
+    if (!(x>y) || ctrl_c || interrupted) return false;
+    const double lb=(a<16. || b<16.) ? hpLogPositiveBeta(b,a) : 0.;
+    double left,right=0.;
+    if (!hp39beta::pairCdf(b,a,x,lo,hp39beta::pairWeight(b,a,x,lo,lb),left) ||
+        !(left>0. && left<=.25)) return false;
+    if (y>0. && !hp39beta::pairCdf(b,a,y,hi,hp39beta::pairWeight(b,a,y,hi,lb),right))
+      return false;
+    const double delta=left-right;
+    // Leave ill-conditioned nearly identical survival probabilities to
+    // the established path; this is not a general interval quadrature.
+    if (!(delta>=left/16.) || ctrl_c || interrupted) return false;
+    out=hpSpecialNumber(delta,contextptr);
+    return true;
+  }
+#endif
+
   // beta_cdf=Beta regularized
   gen _betad_cdf(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
@@ -2532,8 +2569,13 @@ namespace giac {
     int s=int(v.size());
     if (s==3)
       return _Beta(makesequence(v[0],v[1],v[2],1),contextptr);
-    if (s==4)
+    if (s==4){
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT)
+      gen interval;
+      if (hpBetaRightInterval(v,interval,contextptr)) return interval;
+#endif
       return _Beta(makesequence(v[0],v[1],v[3],1),contextptr)-_Beta(makesequence(v[0],v[1],v[2],1),contextptr);
+    }
     return gensizeerr(contextptr);
   }
   static const char _betad_cdf_s []="betad_cdf";

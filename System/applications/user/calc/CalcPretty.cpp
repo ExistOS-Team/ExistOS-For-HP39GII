@@ -1,4 +1,5 @@
 #include "CalcPretty.h"
+#include "../../../graphics/UIMathGlyph.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -89,12 +90,11 @@ static const char *const kLits[LIT_COUNT] = {
     "e", "d", "lim", "log", "10", "+", "-"
 };
 
-// Left aligned, MSB first. The two loops of infinity need seven columns.
-// This is both the draw width and the advance: no hidden overhang.
-static constexpr int symbolWidth(uint8_t sym) { return sym==SYM_INF ? 7 : 6; }
-static const uint8_t kSymGlyphs[SYM_COUNT][10] = {
-    /* pi */     { 0x00, 0x00, 0xFC, 0x48, 0x48, 0x48, 0x48, 0x48, 0x84, 0x00 },
-    /* inf */    { 0x00, 0x00, 0x00, 0x6C, 0x92, 0x92, 0x92, 0x6C, 0x00, 0x00 },
+// The draw width equals the advance: no hidden overhang.
+static constexpr int symbolWidth(uint8_t sym) {
+    return sym==SYM_INF ? ui_math_ink::InfinityWidth : ui_math_ink::Width;
+}
+static const uint8_t kOtherSymGlyphs[SYM_COUNT-SYM_THETA][10] = {
     /* theta */  { 0x00, 0x70, 0x88, 0x88, 0xF8, 0x88, 0x88, 0x70, 0x00, 0x00 },
     /* alpha */  { 0x00, 0x00, 0x64, 0x98, 0x88, 0x88, 0x98, 0x64, 0x00, 0x00 },
     /* beta */   { 0x00, 0x70, 0x88, 0x88, 0xF0, 0x88, 0x88, 0xF0, 0x80, 0x80 },
@@ -114,6 +114,14 @@ static const uint8_t kSymGlyphs[SYM_COUNT][10] = {
     /* times */  { 0x00, 0x00, 0x88, 0x50, 0x20, 0x50, 0x88, 0x00, 0x00, 0x00 },
     /* angle */  { 0x00, 0x00, 0x08, 0x10, 0x20, 0x40, 0x80, 0xFC, 0x00, 0x00 }
 };
+
+// The shared masters retain the original Pretty baseline. Start after
+// one blank row for the full mask, and two more for the small mask.
+static const uint8_t *symbolRows(uint8_t sym) {
+    if (sym==SYM_PI) return ui_math_ink::pi()+1;
+    if (sym==SYM_INF) return ui_math_ink::infinity()+1;
+    return kOtherSymGlyphs[sym-SYM_THETA];
+}
 
 // An eight-row cell cannot hold both loops and a two-pixel descender
 // of the nine-row beta. Retain the two bowls and one row below the line.
@@ -1469,7 +1477,7 @@ struct PrettyCtx {
 
     void drawSymGlyph(UI_Display *disp, int x, int baseline, uint8_t sym, bool small, uint8_t col) const {
         if (sym >= SYM_COUNT) return;
-        const uint8_t *g = kSymGlyphs[sym];
+        const uint8_t *g = symbolRows(sym);
         // The small cell starts at baseline-6, not baseline-7. Keep row 1
         // when it has ink (theta, delta, ...); otherwise take rows 2..9
         // so that pi stays put and mu retains its descender.

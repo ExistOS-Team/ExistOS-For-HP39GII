@@ -6,8 +6,10 @@ struct Item { std::string text; bool folder; };
 static std::map<std::string,Item> files;
 static std::map<FIL *,std::string> open;
 static bool shortWrite=false, badSync=false, badCleanup=false, badClose=false;
+static bool badStat=false, vanishedAfterStat=false;
 extern "C" {
 FRESULT f_stat(const TCHAR *p,FILINFO *i) {
+    if (badStat) return FR_DISK_ERR;
     if (!files.count(p)) return FR_NO_FILE;
     i->fattrib=files[p].folder?AM_DIR:0; return FR_OK;
 }
@@ -15,7 +17,7 @@ FRESULT f_open(FIL *f,const TCHAR *p,BYTE mode) {
     if (mode==(FA_CREATE_NEW|FA_WRITE)) {
         if (files.count(p)) return FR_EXIST;
         files.emplace(p,Item{"",false});
-    } else if (!files.count(p)) return FR_NO_FILE;
+    } else if (vanishedAfterStat || !files.count(p)) return FR_NO_FILE;
     f->fptr=0; f->obj.objsize=files[p].text.size(); open[f]=p; return FR_OK;
 }
 FRESULT f_read(FIL *f,void *p,UINT n,UINT *got) {
@@ -59,8 +61,18 @@ int main() {
     assert(files["/source.txt"].text==files["/notes/source.txt"].text);
     files["/notes/blank.txt"]={"existing",false};
     assert(copy("/source.txt","/notes/blank.txt")==Result::Exists);
-    assert(copy("/notes","/new")==Result::IsFolder);
-    assert(move("/notes","/new")==Result::IsFolder);
+    assert(copy("/notes","/new")==Result::SourceChanged);
+    assert(move("/notes","/new")==Result::SourceChanged);
+    assert(copy("/missing.txt","/new")==Result::SourceChanged);
+    assert(move("/missing.txt","/new")==Result::SourceChanged);
+    badStat=true;
+    assert(copy("/source.txt","/new")==Result::Failed);
+    assert(move("/source.txt","/new")==Result::Failed);
+    badStat=false;
+    vanishedAfterStat=true;
+    assert(copy("/source.txt","/new")==Result::SourceChanged);
+    vanishedAfterStat=false;
+    assert(!files.count("/new") && files.count("/source.txt"));
     assert(fileops::rename("/notes","/other/notes")==Result::InvalidName);
     assert(fileops::rename("/notes","/renamed")==Result::Ok);
     assert(move("/source.txt","/notes/blank.txt")==Result::Exists);

@@ -1,6 +1,6 @@
 # ExistOS-For-HP39GII 深度重构、安全加固与 Loader 管线指南
 
-> **当前版本：`v3.7 EN Datum`（2026-12-18）** —— 已合并通过 HP 39gII 真机核验的 `rtc-field-11/followup-gcc10` 更新（`System` `--:--` 时钟显示 & `F5 Clock` 同样本防撕裂、`OSLoader` 无复位 `LATE_COPY` RTC 恢复、`SUPPRESS_COPY2ANALOG` 忙诊断及 `pager-next` `IDLE_PTE_KIB=32` / `ABT_SOFT` / `MTD_READCOPY132`），USB 充电默认编译关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）。完整发布参数与真机校验哈希见 [README.md](../README.md) 与 [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md)。
+> **当前版本：`v3.7.1 EN Datum`（2026-12-18）** —— 在真机核验的 `v3.7`（`rtc-field-11/followup-gcc10`）基线上继续合入 `OSLoader` 面板后 `panel_retry` RTC 补救、`rtc_cut_ready()` `SUPPRESS_COPY2ANALOG` 断电前复核、桌面 `SHIFT + ON` 无时钟 `QuickOff`（`LL_SWI_PWR_CLOCKLESS` `0xee36`）及启动进度条合并，以及 `System` `Alpha Once`、词法/积分/Beta 修复、7 列 `∞` 字形与 `Files` 提速（USB 充电默认 `OFF`）。完整参数与 SHA-256 见 [README.md](../README.md) 与 [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md#v371-device)。
 
 本文档整合原项目《深度重构与安全加固说明》《OSLoader 加速架构与阶段记录》及《CAS 升级与裁剪边界》，记录 `refactor/hardening`（由 **Gemini + GPT** 协同基于上游 `af62335` / `build-125` 审计重构）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）固件与宿主机工具链的架构加固、内存布局、Loader 加速开关、Giac 裁剪原则以及 RAM 冒烟测试 / NAND Flash 安全刷写流程。
 
@@ -125,9 +125,9 @@ PYTHONPATH=build/arm-sim python3 -B tools/check_loader_pipeline.py \
 ### 7.1 编译与验证基线
 完整宿主机工具编译与推荐 GCC 10.3.1 Release 参数见 [README.md §6](../README.md#6-从源码编译linux--windows)。最新 `v3.7`（及 GCC 14.2.1 兼容对照、历史 `v3.6` R2–R8 哈希与实机验收清单）见 [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md)。
 
-- **`v3.7` 主线洁净重建尺寸（USB 充电 `OFF`）**：
-  - **GCC 10.3.1（`HP39_TEXT6=ON`）**：`OSLoader.sb` **`101,520 B`**（ELF `100,947 / 344 / 382,032`）；`ExistOS.sys` **`3,785,004 B`**（ELF `3,783,157 / 1,840 / 63,968`，`__HEAP_START = 0x02016fc0`）。
-  - **GCC 14.2.1（`HP39_TEXT6=OFF`）**：`OSLoader.sb` **`99,536 B`**（ELF `98,978 / 328 / 384,016`）；`ExistOS.sys` **`3,836,488 B`**（ELF `3,834,929 / 1,552 / 64,152`，`__HEAP_START = 0x02017050`）。
+- **`v3.7.1` 主线洁净重建尺寸（USB 充电 `OFF`）**：
+  - **GCC 10.3.1（`HP39_TEXT6=ON`）**：`OSLoader.sb` **`101,456 B`**（ELF `100,875 / 344 / 382,104`，`__HEAP_START = 0x00076000`）；`ExistOS.sys` **`3,795,396 B`**（ELF `3,793,549 / 1,840 / 63,968`，`__HEAP_START = 0x02016fc0`）。
+  - **GCC 14.2.1（`HP39_TEXT6=OFF`）**：`OSLoader.sb` **`99,456 B`**（ELF `98,894 / 328 / 384,104`，`__HEAP_START = 0x00076000`）；`ExistOS.sys` **`3,849,952 B`**（ELF `3,848,397 / 1,552 / 64,152`，`__HEAP_START = 0x02017050`）。
 
 ### 7.2 真机验证与刷写标准步骤
 1. **udev 与备份**：Linux 复制 [99-hp39gii.rules](../99-hp39gii.rules) 至 `/etc/udev/rules.d/` 并重载；已有系统先按住 **`F2`** 进入 `USB MSC Mode` 备份用户数据并安全弹出。

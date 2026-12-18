@@ -44,11 +44,12 @@ def navigation(path):
     frames=[]
     # Page and row in the real command list, insert into the Calc editor,
     # evaluate, then check the worker's recovered text. No CAS shortcuts.
-    for chord, expected in [
-        ('RIGHT DOWN DOWN DOWN DOWN', b'E\tsum(x^2,x,1,10)\t385\n'),
-        ('RIGHT F4 SH F4', b'E\tdiff(x^2,x)\t2*x\n'),
-        ('RIGHT SH DOWN SH UP', b'E\tdiff(x^2,x)\t2*x\n')]:
-        t,h=replay(path,'MATH '+chord+' F5 X X2 ENTER . .',True)
+    for chord, fill, expected in [
+        ('RIGHT DOWN DOWN DOWN DOWN', ' SH DOWN SH DOWN 1 SH DOWN 1 0',
+         b'E\tsum(x^2,x,1,10)\t385\n'),
+        ('RIGHT F4 SH F4', '', b'E\tdiff(x^2,x)\t2*x\n'),
+        ('RIGHT SH DOWN SH UP', '', b'E\tdiff(x^2,x)\t2*x\n')]:
+        t,h=replay(path,'MATH '+chord+' F5 X X2'+fill+' ENTER . .',True)
         assert h==snapshot(1,expected), (chord,h)
         frames.extend(x.frame for x in t)
     # Both directions at the ends and an empty filter survive SHIFT.

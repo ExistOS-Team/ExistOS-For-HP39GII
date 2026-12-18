@@ -62,6 +62,8 @@
 | `orp 6×12` | `6 px` | 41 字符（`128 px` 排 21 字） | 列表标签、表达式、常规答案、软键标签 |
 | `VGA 8×16` | `8 px` | `157 px` 排 19 字 | Study Lab（Units/Constants 等）独立大读数 |
 
+Calc/SYMB 的 π 和 ∞ 共用 [UIMathGlyph.h](../System/graphics/UIMathGlyph.h) 的单一字形来源。π 保持六列；∞ 恢复旧自然结果的七列点阵，各视图不拉伸笔画。8/10/12 行容器只裁去空白行。布局使用实际字形宽度，光标只落在完整常量前或后；Wrap、复制及横向滚动也保留整符号。屏幕显示不改变存档、复制或 CAS 使用的 ASCII token。
+
 ---
 
 <a id="topbar"></a>

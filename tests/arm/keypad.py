@@ -238,8 +238,8 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
 
 def numeric_keys(path):
     v = FatFs()
-    run(path, v, 'SH PLUS X ENTER . . F2 7 X X2 ENTER . . '
-        'MATH F2 DOWN DOWN DOWN DOWN ENTER X DOWN LEFT BS BS 1 0 0 1 ENTER . . '
+    run(path, v, 'SH PLUS X SH DOWN SH DOWN 1 SH DOWN 1 0 ENTER . . SH PLUS X X2 SH DOWN SH DOWN 1 SH DOWN 1 0 ENTER . . '
+        'MATH F2 DOWN DOWN DOWN DOWN ENTER X SH DOWN SH DOWN 1 SH DOWN 1 0 0 1 ENTER . . '
         'SH HOME DOWN RIGHT UP UP RIGHT UP RIGHT F6 1 SLASH 7 ENTER . . HOME', settings=True)
     history = (b'E\tsum(x,x,1,10)\t55\nE\tsum(x^2,x,1,10)\t385\n'
                b'E\tsum(x,x,1,1001)\t501501\nA\t1/7\t1.42857e-1\t1/7\n')
@@ -267,7 +267,7 @@ def numeric_keys(path):
 
 def running_home(path):
     # Enter a ten-thousand-term real expression using only physical keys.
-    expr = 'SH HOME DOWN RIGHT F6 F2 7 SIN X DOWN LEFT BS BS 1 0 0 0 0 ENTER '
+    expr = 'SH HOME DOWN RIGHT F6 SH PLUS SIN X SH DOWN SH DOWN 1 SH DOWN 1 0 0 0 0 ENTER '
     expected = b'A\tsum(sin(x),x,1,10000)\t1.63389102179\n'
     hp = '/calc_history.txt'
     v = FatFs()

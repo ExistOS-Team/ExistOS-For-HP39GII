@@ -205,7 +205,7 @@ static void freeFileManager(void);
 static void closeFileViewer(void);
 static void openFileManager(void);
 static void switchPage(int newPage, bool redraw = true);
-static void performShutdown(void);
+static void performShutdown(bool permitClockless = false);
 static void clearDesktopModifiers(void);
 static void UI_keyScanner(void *arg);
 
@@ -322,22 +322,23 @@ static void formatHumanSize(uint32_t bytes, char (&out)[12]) {
     *p = '\0';
 }
 
+static int foldDirByte(unsigned c) {
+    if (c<128U) return c-'A'<=25U ? c|32U : c;
+    return tolower(c);
+}
+
 static int ciStrCmp(const char *a, const char *b) {
-    if (a == NULL) return (b == NULL) ? 0 : -1;
-    if (b == NULL) return 1;
-    while (*a != '\0' && *b != '\0') {
-        if (*a == *b) {
-            ++a;
-            ++b;
+    if (a == nullptr) return b == nullptr ? 0 : -1;
+    if (b == nullptr) return 1;
+    for (;;) {
+        const unsigned x=(unsigned char)*a++, y=(unsigned char)*b++;
+        if (x==y) {
+            if (!x) return 0;
             continue;
         }
-        int ca = tolower((unsigned char)*a);
-        int cb = tolower((unsigned char)*b);
-        if (ca != cb) return ca - cb;
-        a++;
-        b++;
+        const int diff=foldDirByte(x)-foldDirByte(y);
+        if (diff) return diff;
     }
-    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
 }
 
 int exf_getfree(uint8_t *drv, uint32_t *total, uint32_t *free_kb) {
@@ -827,6 +828,19 @@ static void sortDirEntries(void) {
     uint32_t i = 1U;
     while (i < fm_count && !fmLess(fm_entries[i], fm_entries[i - 1U])) ++i;
     if (i >= fm_count) return;
+    // Strict comparison rejects equal-fold neighbors, preserving stable ties.
+    if (i==1U && fm_count>=16U) {
+        uint32_t end=2U; // the first pair was already strictly descending
+        while (end<fm_count && fmLess(fm_entries[end],fm_entries[end-1U])) ++end;
+        if (end==fm_count) {
+            for (uint32_t l=0,r=fm_count-1U;l<r;++l,--r) {
+                const FmEntry one=fm_entries[l];
+                fm_entries[l]=fm_entries[r];
+                fm_entries[r]=one;
+            }
+            return;
+        }
+    }
     const bool longFirstRun=i>=8U;
     // Many directories accumulate already sorted batches. Only attempt run
     // discovery after a substantial prefix; cap space and failed scan work.
@@ -1247,13 +1261,21 @@ static void drawFinder(int previous = -1, unsigned first = 0) {
     } else if(!search.count()) {
         uidisp->draw_text_centered(4,55,248,12,UI_COL_TEXT,-1,"No matches");
         uidisp->draw_text_centered(4,72,248,8,UI_COL_MUTED,-1,"BS to edit or F4 to reset");
-    } else for(unsigned i=0,at=search.first();i<filefind::Search::Rows;++i,++at) {
-        unsigned id=search.id(at);
-        if(id>=fm_count)break;
-        const FmEntry &e=fm_entries[id];
-        const int y=34+int(i)*16;
+    } else for(unsigned i=0,at=search.first(),id=filefind::Search::Capacity,last=0;
+               i<filefind::Search::Rows && at<search.count();++i,++at) {
         const bool focus=at==search.rank();
         if (!full && first==search.first() && !focus && at!=unsigned(previous)) continue;
+        // The four visible ranks are consecutive. Resolve only the first
+        // changed row from rank zero, then advance through the same bitmap.
+        if (id==filefind::Search::Capacity) id=search.id(at);
+        else while (last<at && id<filefind::Search::Capacity) {
+            id=search.nextId(id);
+            ++last;
+        }
+        if(id>=fm_count)break;
+        last=at;
+        const FmEntry &e=fm_entries[id];
+        const int y=34+int(i)*16;
         UI_Chrome::rowFocus(uidisp,4,y,248,15,focus);
         uidisp->draw_text_raw(10,y+4,8,UI_COL_MUTED,-1,
                                e.is_dir?"DIR":"  >");
@@ -1421,6 +1443,32 @@ static void fmReturnToList(char *child, bool directory, uint32_t fallback, uint3
         }
     }
     fmEnsureVisible();
+}
+
+// Reselecting Files refreshes this folder, not the root. Preserve exact
+// FAT spelling when restoring focus; only the independent path/clipboard
+// allocations survive refreshDir().
+[[gnu::noinline]] static void fmReloadCurrent(void) {
+    char name[sizeof(FILINFO::fname)] = {};
+    bool directory = false;
+    const uint32_t selection = fm_sel, scroll = fm_scroll;
+    if (fm_entries && fm_sel < fm_count) {
+        const FmEntry &entry = fm_entries[fm_sel];
+        strcpy(name, entry.name);
+        directory = entry.is_dir;
+    }
+    refreshDir();
+    fm_sel = selection;
+    fm_scroll = scroll;
+    for (uint32_t i = 0U; name[0] && i < fm_count; ++i) {
+        const FmEntry &entry = fm_entries[i];
+        if (entry.is_dir == directory && strcmp(entry.name,name)==0) {
+            fm_sel = i;
+            break;
+        }
+    }
+    fmEnsureVisible();
+    renderFullUI();
 }
 
 static bool fmGoParent(void) {
@@ -1607,6 +1655,9 @@ static void fmActionCommit(){
     // partial filesystem changes or mean that the source has disappeared.
     if(rename && strcmp(src,dst) && result!=fileops::Result::Exists &&
        result!=fileops::Result::InvalidName)fmForgetSource(src,e->is_dir);
+    // Do not rebind a clipboard after Paste has observed that its file
+    // no longer exists. A destination failure still permits user retry.
+    if(paste && result==fileops::Result::SourceChanged)fmClearSource(m);
     if(result==fileops::Result::Ok){
         sys_disk_valid=false;
         refreshDir();
@@ -2471,7 +2522,14 @@ static void switchPage(int newPage, bool redraw) {
  * Shutdown Flow with Flash Sync Retry/Error Handling
  * ============================================================================ */
 
-static void performShutdown(void) {
+// Only an explicit desktop power-off request can invoke the extra SWI. Avoid adding a
+// routine to the boot-hot libllapi section for a shutdown-only operation.
+static uint32_t __attribute__((naked, noinline, target("arm"))) ll_power_off_clockless(void)
+{
+    __asm volatile("swi %0\n\tbx lr" :: "i"(LL_SWI_PWR_CLOCKLESS));
+}
+
+static void performShutdown(bool permitClockless) {
     for (;;) {
         if (uidisp != NULL && uidisp->hasBuffer()) {
             uidisp->beginFrame();
@@ -2489,11 +2547,26 @@ static void performShutdown(void) {
         if (ll_flash_sync() == 0) {
             vTaskDelay(pdMS_TO_TICKS(250));
             uint32_t err = ll_power_off();
+            if (err == LL_PWR_CLOCKLESS_AVAILABLE && permitClockless) {
+                clearDesktopModifiers();
+                UI_Modal::drawCard(uidisp, "Power Off", "Clock unavailable.",
+                                   "Turning off...");
+                // Yield briefly so the display service can show the notice.
+                // The loader rechecks every safety condition before cutting.
+                vTaskDelay(pdMS_TO_TICKS(600));
+                err = ll_power_off_clockless();
+            }
             if (err != 0U) {
                 clearDesktopModifiers();
-                const char *why = err == UINT32_MAX - 1U ? "RTC busy. Try again." : "Release ON, then try again.";
-                UI_Modal::drawCard(uidisp, "Power Off", why, "Any key");
-                (void)waitModalKey();
+                const char *why = err == LL_PWR_CLOCKLESS_FTL_ERROR ? UI_SYNC_FAIL_MSG :
+                    err == UINT32_MAX ? "Release ON, then try again." : "RTC busy. Try again.";
+                if (permitClockless && err == UINT32_MAX - 1U) {
+                    UI_Modal::drawCard(uidisp, "Power Off", "RTC check failed.", "Still on");
+                    vTaskDelay(pdMS_TO_TICKS(900));
+                } else {
+                    UI_Modal::drawCard(uidisp, "Power Off", why, "Any key");
+                    (void)waitModalKey();
+                }
             }
             renderFullUI();
             return;
@@ -2727,7 +2800,7 @@ static void keyMsg(uint32_t key, int state) {
 
     /* Global SHIFT + ON: safe shutdown */
     if (is_trig && key == KEY_ON && shift != 0) {
-        performShutdown();
+        performShutdown(true);
         return;
     }
 
@@ -2950,7 +3023,16 @@ static void keyMsg(uint32_t key, int state) {
     if (is_trig) {
         switch (key) {
         case KEY_F1: switchPage(PAGE_APPS);  return;
-        case KEY_F2: switchPage(PAGE_FILES); return;
+        case KEY_F2:
+            // The already-active Files tab is not a request to reopen
+            // the root or throw away a staged Copy/Cut.
+            if (curPage == PAGE_FILES && fm_path_buf && SystemFSIsMounted()) {
+                clearDesktopModifiers();
+                fmReloadCurrent();
+            } else {
+                switchPage(PAGE_FILES);
+            }
+            return;
         case KEY_F3: switchPage(PAGE_TERM);  return;
         case KEY_F4: switchPage(PAGE_SYS);   return;
         case KEY_F5: switchPage(PAGE_SET);   return;

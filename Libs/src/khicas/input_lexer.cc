@@ -2369,11 +2369,6 @@ YY_RULE_SETUP
 #line 407 "input_lexer.ll"
 index_status(yyextra)=0; (*yylval)=gen(at_superieur_egal,2); return T_TEST_EQUAL;
 	YY_BREAK
-case 97:
-YY_RULE_SETUP
-#line 409 "input_lexer.ll"
-index_status(yyextra)=0; return T_VIRGULE;
-	YY_BREAK
 case 102:
 YY_RULE_SETUP
 #line 414 "input_lexer.ll"
@@ -4109,6 +4104,16 @@ case 96:
 YY_RULE_SETUP
 #line 408 "input_lexer.ll"
 index_status(yyextra)=0; return T_VIRGULE;
+	YY_BREAK
+case 97:
+YY_RULE_SETUP
+#line 409 "input_lexer.ll"
+{
+// Do not turn a missing argument into a shorter overload. YY_USER_ACTION
+// advanced both bytes; return the second comma to the lexer and fix the column.
+giac_yyset_column(giac_yyget_column(yyscanner)-1,yyscanner); yyless(1);
+index_status(yyextra)=0; return T_VIRGULE;
+}
 	YY_BREAK
 case 98:
 YY_RULE_SETUP

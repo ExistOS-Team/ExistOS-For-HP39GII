@@ -572,7 +572,7 @@ struct App {
         return (promptKeys&bit)!=0;
     }
     void afterPaint() {
-        const bool opening=draft && draft->pending!=Scratch::None && !draft->armed && !job.task;
+        const bool opening=draft && draft->pending!=Scratch::None && !draft->armed;
         if (!opening && promptKeys!=Returning) return;
         // The full question (or page we returned to) has passed endFrame.
         // Discard its in-flight FIFO tail. Only keys held across this
@@ -585,7 +585,7 @@ struct App {
         if (opening) draft->armed=true;
     }
     void confirm(int k) {
-        if (job.task || !draft->armed) return;
+        if (!draft->armed) return;
         if (k!=KEY_F5 && k!=KEY_F6 && k!=KEY_ON) return;
         const int action=draft->pending;
         promptKeys=Returning; // do not send the rest of this burst to the restored page
@@ -651,8 +651,9 @@ struct App {
         if (draft && draft->pending!=Scratch::None) { confirm(k); return; }
         if (draft && draft->dirty && (k==KEY_HOME || k==KEY_APPS || (k==KEY_ON && sh))) {
             draft->ask(k==KEY_HOME ? PY_HOME : k==KEY_APPS ? PY_CALC : PY_SHUTDOWN);
-            // Never offer to free or change source before complete retirement.
-            if (job.task) { asking=false; job.respond(); }
+            // Keep the job (including a parked input prompt) alive until
+            // Drop is accepted. quit() stops it; retirement owns the draft.
+            shown=false;
             refresh();
             return;
         }
@@ -719,6 +720,11 @@ struct App {
             redraw=true;
             return;
         }
+        // Help is a read-only sheet. Stray keys must not dismiss it and
+        // leave the rest of the same key sequence acting on the library.
+        if (page==Help && k!=KEY_SHIFT && k!=KEY_HOME && k!=KEY_APPS &&
+            k!=KEY_ON && k!=KEY_F6 && k!=KEY_F4 && k!=KEY_VIEWS && k!=KEY_MATH)
+            return;
         const bool single=!redraw;
         refresh();
         if (k==KEY_SHIFT) {
@@ -841,7 +847,8 @@ struct App {
                 input={};
                 refresh();
             }
-        } else if (uint32_t(ll_get_time_ms()-lastTick)>=250U) {
+        } else if ((!draft || draft->pending==Scratch::None) &&
+                   uint32_t(ll_get_time_ms()-lastTick)>=250U) {
             uint32_t secNow=(ll_get_time_ms()-job.start)/1000U;
             lastTick=ll_get_time_ms();
             if (secNow!=shownSec) {
@@ -1251,7 +1258,7 @@ struct App {
             return;
         }
         d->beginFrame();
-        if (draft && (page==Editor || (!job.task && draft->pending!=Scratch::None))) {
+        if (draft && (page==Editor || draft->pending!=Scratch::None)) {
             drawDraft(d);
             d->endFrame();
             return;
@@ -1401,7 +1408,9 @@ int RunPythonApp(UI_Display *display,const char *path) {
         }
         if (a->redraw) {
             a->draw(display);
-            if (a->asking && !a->shown && display->hasBuffer()) a->armInput(held,next);
+            if (a->asking && !a->shown && display->hasBuffer() &&
+                (!a->draft || a->draft->pending==pyapp::Scratch::None))
+                a->armInput(held,next);
             if (display->hasBuffer()) a->afterPaint();
         }
         uint32_t now=ll_rtc_get_sec();
