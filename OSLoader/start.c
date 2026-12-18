@@ -516,7 +516,7 @@ uint32_t cdcBlockCnt = 0U;
 
 void MscSetCmd(char *cmd);
 
-static bool parse_u32_decimal(const char *s, const char **endp, uint32_t *out)
+static bool __attribute__((target("thumb"))) parse_u32_decimal(const char *s, const char **endp, uint32_t *out)
 {
     if (s == NULL || out == NULL || *s < '0' || *s > '9') {
         return false;
@@ -537,13 +537,13 @@ static bool parse_u32_decimal(const char *s, const char **endp, uint32_t *out)
     return true;
 }
 
-static bool parse_one_u32_arg(const char *s, uint32_t *a)
+static bool __attribute__((target("thumb"))) parse_one_u32_arg(const char *s, uint32_t *a)
 {
     const char *p = NULL;
     return parse_u32_decimal(s, &p, a) && (*p == '\0');
 }
 
-static bool parse_two_u32_args(const char *s, uint32_t *a, uint32_t *b)
+static bool __attribute__((target("thumb"))) parse_two_u32_args(const char *s, uint32_t *a, uint32_t *b)
 {
     const char *p = NULL;
     if (!parse_u32_decimal(s, &p, a) || *p != ',') {

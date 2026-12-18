@@ -1,13 +1,15 @@
-# ExistOS for HP 39gII `v3.6.1` (Gemini + GPT Refactored Edition)
+# ExistOS for HP 39gII `v3.7` (Gemini + GPT Refactored Edition)
 
-> **Current Release: `v3.6.1 EN Datum` (2026-12-17)** — built on the hardware-verified `v3.6` (R8 GCC10) baseline, integrating the **`OSLoader` RTC BUSY recovery fix** and **system-wide performance optimizations** (zero static RAM growth, USB charging OFF by default; `v3.6.1` delta passed dual-GCC & offline regression gates and awaits on-device check). [v3.6.1 Release Notes](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [RTC Recovery Details](./docs/RTC_RECOVERY.md) · [Hardware Validation](./DEVICE_VALIDATION.md#r8-device)
+> **Current Release: `v3.7 EN Datum` (2026-12-18)** — integrates the hardware-verified `rtc-field-11/followup-gcc10` delivery onto mainline: **`System` invalid-time `--:--` clock & `F5 Clock` same-sample fixes**, **`v3.6.1` CAS/2D/3D/Files/VROM performance optimizations**, **`OSLoader` non-resetting `LATE_COPY` RTC recovery**, and the **`pager-next` memory/MTD acceleration pipeline** (USB charging OFF by default). [v3.7 & Cumulative Release Notes](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [RTC Recovery Details](./docs/RTC_RECOVERY.md) · [Hardware Validation](./DEVICE_VALIDATION.md#v37-device)
 
-[中文文档 (`README.md`)](./README.md) | [v3.6.1 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Hardening & Audit Guide (`HARDENING_GUIDE.md`)](./HARDENING_GUIDE.md) | [Architecture Handoff (`HANDOFF.md`)](./HANDOFF.md) | [License (GPL-3.0)](./LICENSE)
+[中文文档 (`README.md`)](./README.md) | [v3.7 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Hardening & Audit Guide (`HARDENING_GUIDE.md`)](./HARDENING_GUIDE.md) | [Architecture Handoff (`HANDOFF.md`)](./HANDOFF.md) | [License (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-`v3.6.1` builds on the complete `v3.6` suite (`Datum` 16-level grayscale UI, 312-entry `MATH` catalog + 91 native Giac units, 64-entry Calc history, `Files` manager `VARS → 1–6`, Apps `SHIFT + 7/4/1/0`, universal `SHIFT + (` / `SHIFT + )` Copy/Paste, dual-slot config recovery, Study Lab, 2D 3-mode plotting, 3D Surface Plotter, and MicroPython 1.28.0) with **`OSLoader` RTC BUSY recovery** and **CAS determinant / big-int radix / 2D / 3D / Files sorting & retrained VROM optimizations**. [v3.6.1 Release Notes](./RELEASE_NOTES.md) · [Datum UI Design](docs/ui/folio/README.md) · [v3.5 Legacy Layout](Image/showcase_v35.png)
+![ExistOS v3.7 EN Datum Feature Showcase](Image/showcase_v37.png)
+
+`v3.7` preserves the complete `Datum` 16-level grayscale suite (312-entry `MATH` catalog + 91 native Giac units, 64-entry Calc history, `Files` manager `VARS → 1–6`, Apps `SHIFT + 7/4/1/0`, universal `SHIFT + (` / `SHIFT + )` Copy/Paste, dual-slot config recovery, Study Lab, 2D 3-mode plotting, 3D Surface Plotter, and MicroPython 1.28.0), while delivering **consistent `--:--` invalid-RTC rendering & single-sample `F5 Clock` redraws**, **non-resetting `LATE_COPY` RTC recovery & `SUPPRESS_COPY2ANALOG` busy diagnostics**, **`pager-next` (`32 KiB` idle VRAM PTE shadow lease, user-mode L2 ABT hit, `132 B` word-aligned MTD copy)**, and the full `v3.6.1` CAS/2D/3D/Files speedup suite. [v3.7 & Cumulative Notes since v3.0](./RELEASE_NOTES.md) · [Datum UI Design](docs/ui/folio/README.md) · [Release Ledger](./RELEASE_CANDIDATE.md)
 
 Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **Gemini + GPT** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
 
@@ -94,18 +96,18 @@ Default exact `rref` uses a bounded elimination routine for matrices up to 5×6 
 
 - **English-only UI**: 16 gray levels, a 16,256-byte 4bpp framebuffer and dirty rectangles. No language selector or Chinese glyph tables. Legacy settings open in English without losing other preferences. Files displays non-ASCII name bytes as `\xHH`; FatFs receives the original paths without renaming.
 - **`Datum` Launcher & `Files` Manager**: The left column opens Calc (`1`) and 3D Plot (`3`), the right grid holds Files, Term, Python (`2`), and Set, the bottom rail launches Study Lab (`4`–`9`), `0` opens Keys, and **`SHIFT + 7 / 4 / 1 / 0`** jump directly to **List / Matrix / Python / Files**. `Files` adds in-app `VARS → 1–6` (Rename, Copy, Cut, Paste, New folder, New file), `SHIFT + (` / `SHIFT + )` path clipboard, 128 B bookmark text previews (`→` pages forward), and Python subfolder return. [Launcher & Files controls](USER_GUIDE_en.md#launcher)
-- **Power & VRAM Efficiency**: TopBar updates only on minute or `0.1V` battery changes; `Calc` and `SYMB` update changed cells and scroll marks, repainting just one cell when the cursor blinks; fixed double-WFI idle sleep bug in `OSLoader`.
+- **Power, Clock UI Fix & VRAM Efficiency**: TopBar updates only on minute or `0.1V` battery changes; `v3.7` renders `--:--` consistently across Apps, Calc, and Study Lab whenever RTC seconds are unavailable (`UINT32_MAX`, eliminating bogus `06:28`) and repaints `F5 Clock` from a single sampled `cur_sec`; `Calc` and `SYMB` update changed cells and scroll marks; fixed double-WFI idle sleep bug in `OSLoader`.
 
 ### 2.5 OSLoader Kernel Optimization & Security Hardening
 
-- **Massive Memory Reclamation**:
-  - `OSLoader` uses **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` exclusive LRU L2 victim/read-ahead cache** paired with **`68 KB` physical VRAM + `112 KB` ZRAM = `336 KB` on-chip logical RAM**, plus the 2026-12-16 hardware-verified optional **`d-wide`** pipeline (`HP39_VROM_ARM_COPY=ON`, `HP39_VROM_BORROW_KIB=64` revocable borrow, `HP39_VROM_PTE=SHADOW` zero-copy PTE ownership swap, `HP39_ZRAM_BURST=ALL` ARM burst RAM/MiniLZO zeroing, `HP39_LCD_STRIPS=WIDE` dual-strip batched LCD DMA cutting full-screen DMA starts from 127 to 64 without touching PIX clock; see [LOADER_STAGE_NOTES.md](./LOADER_STAGE_NOTES.md)).
-  - `System` enables the retrained `tail` VROM profile (`HP39_PROFILE_VROM=ON`, `Script/vrom-gcc{10,14}.ld`), `HP39_SCRIPT_CORE=ON`, and explicit `-z noexecstack`, alongside zero-SWI `vTaskResumeAllFast()`, ARM `-O2` `tommath_hp39` and hot micro-kernels, and first-16 KiB pinned clustering; `v3.6.1` adds CAS determinant / big-int decimal / 2D / 3D / Files sorting optimizations on top of the hardware-verified `v3.6` baseline (`3,783,172 B`) with zero static RAM growth (GCC 10.3.1 `.data = 1,832 B / .bss = 63,960 B / __HEAP_START = 0x02016fb0`).
+- **Memory Reclamation & `pager-next` Acceleration**:
+  - `OSLoader` uses **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` exclusive LRU L2 victim/read-ahead cache** paired with **`68 KB` physical VRAM + `112 KB` ZRAM = `336 KB` on-chip logical RAM**, enabling the hardware-verified **`d-wide`** pipeline (`HP39_VROM_ARM_COPY=ON`, `HP39_VROM_BORROW_KIB=64`, `HP39_VROM_PTE=SHADOW`, `HP39_ZRAM_BURST=ALL`, `HP39_LCD_STRIPS=WIDE`, `HP39_MMU_LINES=ON`, `HP39_FTL_META=ON`) plus `v3.7` **`pager-next`** (`HP39_IDLE_PTE_KIB=32` idle VRAM zero-copy PTE shadow reuse, `HP39_ABT_SOFT=ON` bounded user-mode L2 ABT hit, `HP39_MTD_READCOPY132=ON` word-aligned 132 B MTD read copy, PIX clock unchanged; see [LOADER_STAGE_NOTES.md](./LOADER_STAGE_NOTES.md)).
+  - `System` enables the retrained `tail` VROM profile (`Script/vrom-gcc{10,14}.ld`), `HP39_SCRIPT_CORE=ON`, `-z noexecstack`, `vTaskResumeAllFast()`, ARM `-O2` `tommath_hp39` and hot micro-kernels, `v3.6.1` CAS/determinant/big-int/2D/3D/Files speedups, and `v3.7` RTC clock UI fixes with minimal static footprint (GCC 10.3.1 `.data = 1,840 B / .bss = 63,968 B / __HEAP_START = 0x02016fc0`).
 - **Storage, Flashing & Config Reliability**:
   - Fixed NAND/GPMI/ECC/Dhara error propagation; added per-page readback verification after flash writes, backup-first dual-copy boot metadata writes, and FTL/FatFs/USB MSC flush error propagation;
   - EDB MSC volume stays `RO=1` on normal boot unless **`F3`** is held at startup (`USB EDB Maintenance`);
   - Dual-slot atomic JSON config (`/existos_config.json` & `.bak`) refuses to overwrite a newer unreadable slot after transient boot read faults, merging only edited fields into the alternate slot upon recovery; includes non-fatal OOM fallbacks and zero-heap `UI_CrashScreen()`.
-- **Low-Battery Adaptive DVFS, Brownout & RTC BUSY Recovery**: Keeps `DIV_CPU >= 2` (`216/144 MHz`) across FTL, LCD charge-pump startup, and System init; applies 3-tier battery-voltage DVFS (`432/288/144 MHz`, `1475/1375/1300 mV`) with `<2 µs` brownout ISR throttling & `FTL_Sync()` safe power-off; `v3.6.1` `OSLoader` adds healthy-boot `FORCE_UPDATE` parallel readback, a single protected pre-scheduler RTC digital reset on boot `STALE` timeout with zero pending writes (preserving analog seconds & `PRE`), safe shutdown/reboot retry, and CDC `CTRL`/`EARLY` diagnostics (see [docs/RTC_RECOVERY.md](./docs/RTC_RECOVERY.md)).
+- **Low-Battery Adaptive DVFS, Brownout & Non-Resetting `LATE_COPY` RTC Recovery**: Keeps `DIV_CPU >= 2` (`216/144 MHz`) across FTL, LCD charge-pump startup, and System init; applies 3-tier battery-voltage DVFS (`432/288/144 MHz`, `1475/1375/1300 mV`) with `<2 µs` brownout ISR throttling & `FTL_Sync()` safe power-off; `v3.7` `OSLoader` replaces boot `SFTRST` resets with non-resetting `LATE_COPY` recovery (preserving hardware milliseconds and analog seconds), adds bit-7 `rtc_seconds_available()` reads when unrelated `P0` writes settle, reports `SUPPRESS_COPY2ANALOG` as `RTC:BUSY` in `F6`, and allows up to `300 ms` on manual power-off readback sync (see [docs/RTC_RECOVERY.md](./docs/RTC_RECOVERY.md)).
 - **USB Charging Disabled by Default**: `EXISTOS_ENABLE_USB_CHARGING=OFF` (`CONFIG_ENABLE_USB_CHARGING=0`) prevents accidental charging if alkaline cells are installed, while keeping hardware fault detection and VBUS checks intact when explicitly built `ON`.
 
 ---
@@ -121,7 +123,7 @@ ExistOS-For-HP39GII/
 ├── toolchain.cmake               # arm-none-eabi cross-toolchain file
 ├── 99-hp39gii.rules              # Linux udev permissions (066f:3770, 03f0:d507, cafe:*)
 ├── llapi_code.h                  # OSLoader <-> System SWI / Fast-SWI ABI definitions
-├── RELEASE_NOTES.md                   # v3.6 bilingual release notes & quick start (attached to GitHub Releases)
+├── RELEASE_NOTES.md                   # v3.7 (+ cumulative v3.0→v3.6.1) bilingual release notes & quick start
 ├── USER_GUIDE.md / USER_GUIDE_en.md   # Chinese & English user operation manuals (attached to GitHub Releases)
 ├── RELEASE_CANDIDATE.md               # Current release sizes, SHA-256 & hardware verification status
 ├── DEVICE_VALIDATION.md / PERFORMANCE_RESULTS.md / LOADER_STAGE_NOTES.md
@@ -162,13 +164,13 @@ ExistOS-For-HP39GII/
 
 ### 4.1 Safety Prerequisites
 
-1. **Choose the installation route first**: For a first-time install or cross-version upgrade, download a matched `v3.6` **`OSLoader.sb`** and **`ExistOS.sys`** pair from [Releases](../../releases) and flash `OSLoader.sb` first. Devices already running the matching GCC 10.3.1 `v3.5`/`v3.6` Loader can follow [Section 4.3](#43-upgrading-an-existing-existos-install) for a System-only update.
+1. **Choose the installation route first**: For a first-time install or cross-version upgrade, download a matched `v3.7` **`OSLoader.sb`** and **`ExistOS.sys`** pair from [Releases](../../releases) and flash `OSLoader.sb` first. Devices already running a matching GCC 10.3.1 `v3.5`–`v3.7` Loader can follow [Section 4.3](#43-upgrading-an-existing-existos-install) for a System-only update.
 2. **Use the hardened Linux host tools**: Build `tools/edb`, `tools/sbtools/sbloader`, and `tools/sysigner` from this repo (or download them from the [Releases](../../releases) page).
 3. **Read-Only Boot Protection**: Normal boot mounts the EDB volume read-only (`RO=1`). Hold **`F3`** at boot until `USB EDB Maintenance` (`RO=0`) appears before flashing.
 
 ### 4.2 First-Time Install from Stock HP Firmware (Linux / Windows)
 
-1. Download the matched `OSLoader.sb`, `ExistOS.sys`, and accompanying `RELEASE_NOTES.md` / `USER_GUIDE_en.md` from the latest `v3.6` [Releases](../../releases) (Windows users can use `tools/sbtools_win/sb_loader.exe` and `tools/edb.exe`).
+1. Download the matched `OSLoader.sb`, `ExistOS.sys`, and accompanying `RELEASE_NOTES.md` / `USER_GUIDE_en.md` from the latest `v3.7` [Releases](../../releases) (Windows users can use `tools/sbtools_win/sb_loader.exe` and `tools/edb.exe`).
 2. **Enter STMP3770 HID Recovery Mode**:
    - Remove all batteries from the calculator.
    - **Hold `ON/C`** and plug in the USB cable, then release `ON/C`.
@@ -197,15 +199,15 @@ ExistOS-For-HP39GII/
 
 ### 4.3 Upgrading an Existing ExistOS Install
 
-- **System-only update (device already runs matching GCC 10.3.1 `v3.5`/`v3.6` Loader)**:
+- **System-only update (device already runs matching GCC 10.3.1 `v3.5`–`v3.7` Loader)**:
   1. Back up user files (`/calc_vars.txt`, `/calc_history.txt`, `/history5.txt`, `/existos_config.json`, and `.bak` copies) in `F2` USB MSC mode, safely eject, and keep the previous `ExistOS.sys` for rollback.
-  2. Verify the `ExistOS.sys` SHA-256 against the [v3.6 release ledger](docs/RELEASE36_R8.md).
+  2. Verify the `ExistOS.sys` SHA-256 against [RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md) / the [R8 ledger](docs/RELEASE36_R8.md).
   3. Hold `F3` while pressing `ON + F6`. Wait for `USB EDB Maintenance` (`RO=0`) and run:
      ```bash
      ./tools/edb -r -s -f ExistOS.sys 1984
      ```
      The calculator verifies each written page and reboots automatically.
-- **Uncertain Loader version or upgrading from an older generation**: Follow Step 4 in [Section 4.2](#42-first-time-install-from-stock-hp-firmware-linux--windows) to flash `OSLoader.sb` first, then `ExistOS.sys`.
+- **Full `v3.7` upgrade (recommended) or uncertain Loader version**: Follow Step 4 in [Section 4.2](#42-first-time-install-from-stock-hp-firmware-linux--windows) to flash `OSLoader.sb` first, then `ExistOS.sys`.
 
 ### 4.4 Accessing Internal Storage (USB MSC Data Mode)
 
@@ -246,8 +248,8 @@ ExistOS-For-HP39GII/
 | `SHIFT + ON` / `ON + [+]/[-]` | Persist config/history/vars & safe power-off / live LCD contrast |
 | Boot + `F2` / `F3` | `USB MSC` data drive (copy `.py` or backups) / `USB EDB` writable flash mode (`RO=0`) |
 
-For complete keybinding tables, examples, and limits, see the **[v3.6 User Guide (`USER_GUIDE_en.md`)](USER_GUIDE_en.md)**:
-[Quick start](USER_GUIDE_en.md#quick-start) · [v3.6 Highlights](USER_GUIDE_en.md#v36-highlights) · [Global & Boot Keys](USER_GUIDE_en.md#keys) · [Launcher, 3D Plot & Files](USER_GUIDE_en.md#launcher) · [Study Lab](USER_GUIDE_en.md#study-lab) · [Calc, Matrix/List, Stats & 2D Plot](USER_GUIDE_en.md#calc) · [MicroPython](USER_GUIDE_en.md#python) · [Precision, Limits & Recovery](USER_GUIDE_en.md#limits)
+For complete keybinding tables, examples, and limits, see the **[v3.7 User Guide (`USER_GUIDE_en.md`)](USER_GUIDE_en.md)**:
+[Quick start](USER_GUIDE_en.md#quick-start) · [v3.7 & v3.6 Highlights](USER_GUIDE_en.md#v36-highlights) · [Global & Boot Keys](USER_GUIDE_en.md#keys) · [Launcher, 3D Plot & Files](USER_GUIDE_en.md#launcher) · [Study Lab](USER_GUIDE_en.md#study-lab) · [Calc, Matrix/List, Stats & 2D Plot](USER_GUIDE_en.md#calc) · [MicroPython](USER_GUIDE_en.md#python) · [Precision, Limits & Recovery](USER_GUIDE_en.md#limits)
 
 [File manager](USER_GUIDE_en.md#files-workflows) · [Copy and paste](USER_GUIDE_en.md#clipboard) · [USB backup and recovery](USER_GUIDE_en.md#usb-archive)
 
@@ -291,18 +293,21 @@ cmake -S . -B build -DEXISTOS_ENABLE_USB_CHARGING=OFF \
   -DHP39_VROM_ARM_COPY=ON -DHP39_VROM_BORROW_KIB=64 -DHP39_ZRAM_CLEAN_RETRY=ON \
   -DHP39_PAGER_DIAGNOSTICS=ON -DHP39_VROM_INDEXED=OFF \
   -DHP39_VROM_PTE=SHADOW -DHP39_ZRAM_BURST=ALL -DHP39_LCD_STRIPS=WIDE \
-  -DHP39_MMU_LINES=ON -DHP39_FTL_META=ON
+  -DHP39_MMU_LINES=ON -DHP39_FTL_META=ON \
+  -DHP39_IDLE_PTE_KIB=32 -DHP39_ABT_SOFT=ON -DHP39_ABT_ENABLE_BYTE=1 \
+  -DHP39_MTD_READCOPY132=ON -DHP39_MTD_COPY_BYTE=1
 cmake --build build -j"$(nproc)"
 ```
 
 ### 6.4 Binary Verification & Telemetry
 
-`v3.6.1` builds on the hardware-verified `v3.6` (R8) baseline (`3,783,172 B` GCC 10.3.1 / `3,835,688 B` GCC 14.2.1) with performance optimizations and the `OSLoader` RTC recovery fix (reference GCC 10.3.1 `ExistOS.sys` ~`3,785,220 B`, `OSLoader.sb` ~`101,344 B`). Compiler flags, build paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v3.6.1 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md)
+Mainline `v3.7` GCC 10.3.1 reference sizes: `OSLoader.sb` **`101,520 B`**, `ExistOS.sys` **`3,785,004 B`** (`rtc-field-11/followup-gcc10` `01-System-only` verified build `3,785,220 B`, `02-Loader-optional` `101,520 B`); GCC 14.2.1 reference: `OSLoader.sb` **`99,536 B`**, `ExistOS.sys` **`3,836,488 B`**. Compiler flags, build paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v3.7 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release Ledger](RELEASE_CANDIDATE.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh
+PYTHONPATH=build/arm-sim python3 tests/arm/rtc.py build/OSLoader/rom.elf --system build/System/sys.elf
 ./tools/sbtools/sbtoelf -n -z -d build/OSLoader/OSLoader.sb
-arm-none-eabi-size build/System/sys.elf
+arm-none-eabi-size build/OSLoader/rom.elf build/System/sys.elf
 arm-none-eabi-nm -n build/System/sys.elf | grep -E ' (_sys_entry|__HEAP_START|mp_div)$'
 sha256sum build/OSLoader/OSLoader.sb build/System/ExistOS.sys
 ```

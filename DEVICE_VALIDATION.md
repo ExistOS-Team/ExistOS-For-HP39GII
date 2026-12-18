@@ -1,8 +1,15 @@
 # HP39gII 真机验收：计算、绘图与系统
 
-> 实机另报 `--:--`、`RTC:BUSY` 和 `PRE:?????`。照片未确定 Loader 哈希。已在旧版故障模型复现，[RTC Loader 候选及专项验收](docs/RTC_RECOVERY.md) 尚待实机检查。
+> **当前最新实机核验：`v3.7`（`rtc-field-11/followup-gcc10`，2026-12-18）** —— 用户确认 `rtc-field-11/followup-gcc10` 已通过 HP 39gII 真机核验，相关 System 时钟显示/防撕裂补丁（`rtc-clock-ui.patch` + `f5-same-sample.patch`）与 OSLoader 无复位 `LATE_COPY` 恢复 + `SUPPRESS_COPY2ANALOG` 忙诊断 + `pager-next` 已统一合入主线 **`v3.7 EN Datum`**。[RTC 技术详单](docs/RTC_RECOVERY.md) · [版本发布台账](RELEASE_CANDIDATE.md) · [R8 基线记录](#r8-device)
 
-> **当前实机基线：`v3.6 EN Datum`（`hw-test-v36-r8/system-gcc10`）已于 2026-12-17 通过 HP 39gII 真机实测。** [发布核对与回退表](docs/RELEASE36_R8.md)
+<a id="v37-device"></a>
+## 2026-12-18 · `v3.7` (`rtc-field-11/followup-gcc10`) 真机核验记录
+
+- **实机验证包**：`rtc-field-11/followup-gcc10`（`01-System-only/ExistOS.sys` `3,785,220 B` SHA-256 `e5f9b4e3cdee67e07667760344155975048a99f2dd69776716ca0f3d4fe9b6bd`；`02-Loader-optional/OSLoader.sb` `101,520 B` SHA-256 `29689f5ab694ac01d5661b6966a93bb3672d9e7667bf76a97f978fe1ab813532`，GCC 10.3.1，USB 充电 `OFF`）。
+- **验证内容**：
+  1. **System 显示与 F5 Clock 同步**：失效 RTC 时间（`UINT32_MAX`）在桌面、Calc 与 Study Lab 统一渲染 `--:--`，修复 `Calc` / `DeskPaint` 误显示 `06:28` 的问题；`F5 Set → Clock` 改为同样本 `&cur_sec` 判定与绘制，防止仅秒位撕裂；并包含 `v3.6.1` CAS/行列式/大整数/2D/3D/Files/VROM 性能优化。
+  2. **OSLoader 无复位恢复与 `pager-next`**：取消会重启硬件毫秒器的启动期 `SFTRST`，改为渐进 `LATE_COPY`；按寄存器 bit-7 提供 `rtc_seconds_available()`；`BM_RTC_CTRL_SUPPRESS_COPY2ANALOG` 统一报 `LL_RTC_BUSY`；手动 `SHIFT+ON` / `ON+F6` 保留 300 ms 同步预算；`OSLoader` 启用 `HP39_IDLE_PTE_KIB=32` / `HP39_ABT_SOFT=ON` / `HP39_MTD_READCOPY132=ON`。
+  3. **主线合并校验**：合入 `ExistOS-For-HP39GII` 主线（`VERSION 3.7`）后完成 GCC 10.3.1 & GCC 14.2.1 双工具链洁净编译、宿主机 ASan/UBSan 回归及 `tests/arm/rtc.py` 全量 ARM 模拟校验。
 
 <a id="r8-device"></a>
 ## 2026-12-17 · v3.6 R8 EN Datum 实机记录

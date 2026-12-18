@@ -1,10 +1,26 @@
 # HP 39gII · 当前实机基线与发布记录 / Current Hardware Baseline & Releases
 
-> **当前发布：`v3.6.1 EN Datum`（2026-12-17，离线全门禁通过，待真机复验）** —— 在已通过实机验证的 `v3.6`（`hw-test-v36-r8/system-gcc10`）之上，整合 **`OSLoader` RTC BUSY 恢复修复**（[docs/RTC_RECOVERY.md](docs/RTC_RECOVERY.md)）与 **全系统性能优化**（`hw-test-v37-perf` 合入，零静态 RAM 增长）。USB 充电默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）。[v3.6.1 更新说明](RELEASE_NOTES.md) · [使用手册](USER_GUIDE.md) · [User Guide](USER_GUIDE_en.md) · [实机验收记录](DEVICE_VALIDATION.md#r8-device)
+> **当前发布：`v3.7 EN Datum`（2026-12-18）** —— 基于已通过 HP 39gII 真机核验的 `/home/zzy/Documents/HP39gII/rtc-field-11/followup-gcc10` 交付包统一整合至主线源码：**`System`** 合入 RTC `--:--` 失效时间统一显示与 `F5 Clock` 同样本防撕裂修复（含 `v3.6.1` CAS/2D/3D/Files/VROM 性能优化）；**`OSLoader`** 合入无复位 `LATE_COPY` RTC 恢复、按寄存器秒读可用性、`SUPPRESS_COPY2ANALOG` 忙诊断与 `pager-next`（`IDLE_PTE_KIB=32` / `ABT_SOFT` / `MTD_READCOPY132`），USB 充电默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）。[v3.7 更新说明](RELEASE_NOTES.md) · [使用手册](USER_GUIDE.md) · [User Guide](USER_GUIDE_en.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [实机验收记录](DEVICE_VALIDATION.md#v37-device)
 
 ---
 
-## 2026-12-17 · `v3.6.1 EN Datum`（性能优化 + OSLoader RTC 修复）
+## 2026-12-18 · `v3.7 EN Datum`（真机核验合入 + 双工具链主线发布）
+
+- **真机核验来源包（`rtc-field-11/followup-gcc10`，GCC 10.3.1）**：
+  - `01-System-only/ExistOS.sys`（`3,785,220 B`，`e5f9b4e3...`）：System 时钟显示与 `F5 Clock` 同样本补丁；
+  - `02-Loader-optional/OSLoader.sb`（`101,520 B`，`29689f5a...`）：无复位 `LATE_COPY` RTC 恢复 + `SUPPRESS_COPY2ANALOG` 忙诊断 + `pager-next`（`IDLE_PTE_KIB=32`, `ABT_SOFT`, `MTD_READCOPY132`）。
+- **主线 `v3.7` 洁净重建产物（GCC 10.3.1 主推发布 / GCC 14.2.1 兼容对照，USB 充电 `OFF`）**：
+
+| 镜像（`v3.7` 主线洁净构建） | 字节 | `text / data / bss`（ELF） | SHA-256 | 状态 |
+| --- | ---: | :--- | --- | --- |
+| **GCC 10.3.1 `OSLoader.sb`** | 101,520 | `100947 / 344 / 382032` | `2574656e788029fecf92225cf12e7cbb4ae0b789f1739870942f224bbe8dd069` | 与真机核验 Loader 源码完全一致，离线全门禁通过 |
+| **GCC 10.3.1 `ExistOS.sys`** | 3,785,004 | `3783157 / 1840 / 63968` | `31acd811913c9ad920e1646486acc027659c8a157abb4eb4e16808acd7f24c41` | 合并真机核验补丁并重训堆边界 `0x02016fc0` |
+| GCC 14.2.1 `OSLoader.sb` | 99,536 | `98978 / 328 / 384016` | `5bc235d92b12eabfe7a802dfd164dd7a5c12b7ab866e6926d380e34035685996` | 双工具链离线全门禁对照 |
+| GCC 14.2.1 `ExistOS.sys` | 3,836,488 | `3834929 / 1552 / 64152` | `a9f43ae357bcdb2b93596dd84ae8ef864c8c03227c2b366ff064b29a5ec31e3a` | 双工具链离线全门禁对照（`__HEAP_START = 0x02017050`） |
+
+---
+
+## 2026-12-17 · `v3.6.1 EN Datum`（性能优化 + 早期 RTC 恢复）
 
 - **OSLoader 变更**（对应独立参考包 `hw-test-v36-rtc-recovery`）：健康路径 `FORCE_UPDATE` 与外设初始化并行回读；启动超时且 `STALE` 持续/零待写时允许调度前单次受保护 RTC 数字侧复位（保模拟域秒数与原始 `PRE`）；运行时不复位，关机/重启允许一次额外回读重试；CDC `getstatus` 新增 `CTRL`/`EARLY`。参考 `OSLoader.sb`：GCC 10.3.1 `101,344 B`（`f861e291...`）、GCC 14.2.1 `99,392 B`（`d2e5f63c...`）。
 - **System 变更**（对应独立参考包 `hw-test-v37-perf`）：整数±最简分数快路、2–4 阶整数/分数/混合行列式优化（−12.85% / −24.83% / −28.90%）、大整数 `bn_mp_toradix` 分块加速（−11.39%）、四曲线 2D Auto-Y 排序键复用、3D 点按/长按旋转优化、Files 近有序排序快路、双工具链 VROM 重排（GCC10 主模型总指令 −3.25%、读页 −1.83%）、`-z noexecstack` 与默认关闭的 `HP39_TIMING_CARD`。静态 RAM 零增长（GCC 10 `.data = 1,832 B / .bss = 63,960 B / __HEAP_START = 0x02016fb0`；GCC 14 `.data = 1,552 B / .bss = 64,152 B / __HEAP_START = 0x02017050`）。

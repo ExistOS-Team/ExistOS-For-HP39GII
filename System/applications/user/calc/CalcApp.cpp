@@ -3345,11 +3345,12 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
     if (st->mode == MODE_CALC) {
         /* Right cluster: HH:MM + battery/USB */
         int rx = LCD_PIX_W - 5;
-        uint32_t sec = ll_rtc_get_sec();
-        char hm[8];
-        snprintf(hm, sizeof(hm), "%02lu:%02lu",
-                 (unsigned long)((sec / 3600U) % 24U),
-                 (unsigned long)((sec / 60U) % 60U));
+        const uint32_t minute = st->last_hm;
+        char hm[8] = "--:--";
+        if (minute != UINT32_MAX)
+            snprintf(hm, sizeof(hm), "%02lu:%02lu",
+                     (unsigned long)(minute / 60U),
+                     (unsigned long)(minute % 60U));
         int hm_w = disp->measure_text_px(hm, 8);
         rx -= hm_w;
         disp->draw_text_raw(rx, 3, 8, UI_COL_INK, -1, hm);
@@ -9647,7 +9648,7 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
     drainKeyFifo();
 
     st->last_sec = ll_rtc_get_sec();
-    st->last_hm = (st->last_sec / 60U) % 1440U;
+    st->last_hm = st->last_sec == UINT32_MAX ? UINT32_MAX : (st->last_sec / 60U) % 1440U;
     {
         uint32_t mv = ll_get_bat_voltage();
         st->last_batt_dv = (mv < 400U) ? 0U : (mv / 100U);
@@ -9806,14 +9807,16 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
                 st->running = false;
                 break;
             }
-            if (st->mode == MODE_CALC) {
-                uint32_t cur_hm = (cur_sec / 60U) % 1440U;
+            {
+                const uint32_t cur_hm = cur_sec == UINT32_MAX ? UINT32_MAX : (cur_sec / 60U) % 1440U;
                 uint32_t mv = ll_get_bat_voltage();
                 uint32_t cur_dv = (mv < 400U) ? 0U : (mv / 100U);
                 if (cur_hm != st->last_hm || cur_dv != st->last_batt_dv) {
                     st->last_hm = cur_hm;
                     st->last_batt_dv = cur_dv;
-                    st->dirty_mask |= CALC_DIRTY_TOP;
+                    if (st->mode == MODE_CALC) st->dirty_mask |= CALC_DIRTY_TOP;
+                    if (st->popup == POPUP_GUIDE || st->popup == POPUP_DESK || st->popup == POPUP_PATHS)
+                        st->dirty_mask |= CALC_DIRTY_FULL;
                 }
             }
         }

@@ -176,8 +176,7 @@ void arm_do_swi(uint32_t *pRegFram)
             break;
 
         case LL_FAST_SWI_RTC_GET_SEC:
-            if (((HW_RTC_CTRL_RD() & (BM_RTC_CTRL_SFTRST | BM_RTC_CTRL_CLKGATE)) == 0U) &&
-                ((HW_RTC_STAT_RD() & (BM_RTC_STAT_NEW_REGS | BM_RTC_STAT_STALE_REGS)) == 0U)) {
+            if (rtc_seconds_available()) {
                 pRegFram[0 + 2] = HW_RTC_SECONDS_RD();
             } else {
                 enqueue_llapi_from_swi(SWINum, pRegFram);
@@ -295,6 +294,16 @@ void arm_do_dab(uint32_t *pRegFram)
     }
 
     if (FaultInfo.FaultTask == pSysTask) {
+#if defined(HP39_ABT_SOFT)
+        /* Only a normal System user instruction may take the bounded path.
+         * The assembly entry has already saved its register frame; returning
+         * retries through the ordinary arm_restore_context. */
+        if (pSysTask && pRegFram[0]==0U && (pRegFram[1]&0x9fU)==0x10U) {
+            uint32_t status=fsr_val;
+            if ((status&15U)==7U && vm_try_abt_vrom(FaultInfo.FaultMemAddr))
+                return;
+        }
+#endif
         g_vm_in_pagefault = true;
     }
 
@@ -323,6 +332,17 @@ void arm_do_pab(uint32_t *pRegFram)
     FaultInfo.FSR = FSR_DATA_ACCESS_UNMAP_PAB;
 
     if (FaultInfo.FaultTask == pSysTask) {
+#if defined(HP39_ABT_SOFT)
+        /* Only a normal System user instruction may take the bounded path.
+         * The assembly entry has already saved its register frame; returning
+         * retries through the ordinary arm_restore_context. */
+        if (pSysTask && pRegFram[0]==0U && (pRegFram[1]&0x9fU)==0x10U) {
+            uint32_t status;
+            __asm__ volatile("mrc p15,0,%0,c5,c0,1" : "=r"(status));
+            if ((status&15U)==7U && vm_try_abt_vrom(FaultInfo.FaultMemAddr))
+                return;
+        }
+#endif
         g_vm_in_pagefault = true;
     }
 

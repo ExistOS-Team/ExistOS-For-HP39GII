@@ -25,7 +25,7 @@ uint32_t rtc_boot_diag RAM;
 uint32_t rtc_early_stat RAM;
 static volatile uint32_t probe_sec RAM;
 static volatile uint32_t probe_us RAM;
-enum { FAILED, SETTLING, TESTING, RUNNING };
+enum { FAILED, LATE_COPY, SETTLING, TESTING, RUNNING };
 static volatile uint8_t state RAM;
 static bool refreshing RAM;
 
@@ -58,14 +58,19 @@ void rtc_boot_sample(void)
 
 /* Ask the master, not the shadow we just wrote. FORCE_UPDATE reloads
  * all eight shadows, so never issue it with a pending write. */
-static bool refresh(void)
+static bool issue_refresh(void)
 {
     if (!ready(RTC_COPY_US) && (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS) &&
         !ready(RTC_WRITE_US)) return false;
     if ((HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) ||
         (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS)) return false;
     HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
-    return ready(RTC_COPY_US);
+    return true;
+}
+
+static bool refresh_for(uint32_t timeout)
+{
+    return issue_refresh() && ready(timeout);
 }
 
 /* Boot only, after power and clock setup. A failed PRE still needs the
@@ -76,38 +81,6 @@ void rtc_begin_refresh(void)
         !(HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) &&
         !(HW_RTC_STAT_RD() & BUSY);
     if (refreshing) HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
-}
-
-/* STMP3770 §§19.3-4, 34.4.10. A stale shadow that survived an explicit
- * reload can leave both the clock and manual shutdown permanently blocked.
- * Reset only the digital copy controller, once, before the scheduler starts.
- * A reset also restarts MILLISECONDS, so never do this on a live system.
- * Never discard a pending write or disrupt a watchdog/interrupt owner. */
-static bool boot_reload(void)
-{
-    bool overlap = refreshing;
-    refreshing = false;
-    if (overlap ? ready(RTC_COPY_US) : refresh()) return true;
-    if (HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_WATCHDOGEN |
-        BM_RTC_CTRL_SUPPRESS_COPY2ANALOG | BM_RTC_CTRL_ALARM_IRQ_EN |
-        BM_RTC_CTRL_ONEMSEC_IRQ_EN)) return false;
-    uint32_t stat = HW_RTC_STAT_RD();
-    if ((stat & BM_RTC_STAT_NEW_REGS) || !(stat & BM_RTC_STAT_STALE_REGS))
-        return false;
-
-    /* Both SFTRST and CLKGATE are already clear. Hardware gates the clock
-     * on acknowledgement. Release both even if the handshake times out. */
-    HW_RTC_CTRL_SET(BM_RTC_CTRL_SFTRST);
-    uint32_t start = portBoardGetTime_us();
-    while (!(HW_RTC_CTRL_RD() & BM_RTC_CTRL_CLKGATE)) {
-        if (portBoardGetTime_us() - start >= RTC_COPY_US) {
-            portBoardRTCInit();
-            return false;
-        }
-    }
-    portBoardRTCInit();
-    /* SFTRST requests a full analog -> digital reload automatically. */
-    return ready(RTC_COPY_US);
 }
 
 uint32_t rtc_get_persistent0(void)
@@ -122,7 +95,15 @@ uint32_t rtc_get_persistent0(void)
 void portRTC_init(void)
 {
     state = FAILED;
-    if (!boot_reload()) return;
+    bool issued = refreshing;
+    refreshing = false;
+    if (!issued && !issue_refresh()) return;
+    if (!ready(RTC_COPY_US)) {
+        /* The master-to-shadow copy can complete during panel setup. Do not
+         * reset the copy engine, overwrite its destination, or spin longer. */
+        state = LATE_COPY;
+        return;
+    }
     uint32_t p = HW_RTC_PERSISTENT0_RD();
     if ((rtc_boot_diag & LL_RTC_PRE_VALID) &&
         (((rtc_boot_diag ^ p) & (SRC | X24 | X32 | RATE)) ||
@@ -149,19 +130,26 @@ void portRTC_init(void)
  * No new task/timer, no spinning through a fixed crystal startup delay. */
 void rtc_after_panel(void)
 {
-    if (state != SETTLING) return;
-    state = FAILED;
-    if (!ready(RTC_WRITE_US)) return;
-    if (!(HW_RTC_PERSISTENT0_RD() & X32)) {
-        rtc_boot_diag |= LL_RTC_PRE_CHANGED;
-        return;
+    if (state == LATE_COPY) {
+        /* Read only: finish an outstanding copy, verify an already
+         * configured low-power source, then test actual seconds. */
+        if (!rtc_cut_ready() || (HW_RTC_CTRL_RD() & BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) return;
+        state = FAILED;
+        if (HW_RTC_PERSISTENT0_RD() & BM_RTC_PERSISTENT0_LOWERBIAS) return;
+    } else {
+        if (state != SETTLING) return;
+        state = FAILED;
+        if (!ready(RTC_WRITE_US)) return;
+        if (!(HW_RTC_PERSISTENT0_RD() & X32)) {
+            rtc_boot_diag |= LL_RTC_PRE_CHANGED;
+            return;
+        }
+        if (rtc_boot_diag & LL_RTC_PRE_COLD) {
+            HW_RTC_PERSISTENT0_SET(SRC);
+            if (!ready(RTC_START_US) || !refresh_for(RTC_COPY_US)) return;
+        }
     }
-    if (rtc_boot_diag & LL_RTC_PRE_COLD) {
-        HW_RTC_PERSISTENT0_SET(SRC);
-        if (!ready(RTC_START_US) || !refresh()) return;
-    }
-    if ((HW_RTC_PERSISTENT0_RD() & (SRC | X32 | RATE | X24 | WAKE)) != (SRC | X32))
-        return;
+    if ((HW_RTC_PERSISTENT0_RD() & (SRC | X32 | RATE | X24 | WAKE)) != (SRC | X32)) return;
     probe_sec = HW_RTC_SECONDS_RD();
     probe_us = portBoardGetTime_us();
     state = TESTING;
@@ -172,6 +160,7 @@ void rtc_after_panel(void)
  * Don't let a user's Set Clock operation masquerade as a running clock. */
 void rtc_check_seconds(void)
 {
+    if (state == LATE_COPY) { rtc_after_panel(); return; }
     if (state != TESTING || !ready(RTC_COPY_US)) return;
     uint32_t elapsed = portBoardGetTime_us() - probe_us;
     if (elapsed < 2200000U) return;
@@ -204,25 +193,41 @@ bool rtc_sync_before_poweroff(bool user)
     /* A stale read can be retried without resetting the live ms counter.
      * refresh() still rejects NEW, reset/gate and suppressed transfers.
      * Keep the second independent readback below before authorizing cut. */
+    /* A user-initiated barrier can wait a bounded time for its own copy.
+     * The emergency brownout path keeps its short original copy deadline. */
+    uint32_t budget = user ? RTC_WRITE_US : RTC_COPY_US;
     if (!ready(RTC_WRITE_US) &&
-        (!user || (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS) || !refresh())) return false;
+        (!user || (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS) || !refresh_for(budget))) return false;
     uint32_t sec = HW_RTC_SECONDS_RD();
-    if (!refresh() || (sec && HW_RTC_SECONDS_RD() - sec > 1U)) return false;
+    if (!refresh_for(budget) || (sec && HW_RTC_SECONDS_RD() - sec > 1U)) return false;
     if (state >= TESTING &&
         (HW_RTC_PERSISTENT0_RD() & (SRC | X32 | RATE)) != (SRC | X32)) return false;
     if (HW_RTC_PERSISTENT0_RD() & (WAKE | X24)) {
         HW_RTC_PERSISTENT0_CLR(WAKE | X24);
-        if (!refresh()) return false;
+        if (!refresh_for(budget)) return false;
     }
     return !(HW_RTC_PERSISTENT0_RD() & (WAKE | X24));
 }
 
+/* STAT.NEW/STALE assign bit 7 of each field to SECONDS. A pending
+ * alarm or other persistent register does not invalidate the seconds
+ * shadow. This predicate never authorizes a write or a power cut. */
+bool rtc_seconds_available(void)
+{
+    const uint32_t mask = (0x80U << BP_RTC_STAT_NEW_REGS) |
+                          (0x80U << BP_RTC_STAT_STALE_REGS);
+    return !(HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG))
+        && !(HW_RTC_STAT_RD() & mask);
+}
+
 uint32_t rtc_get_seconds(void)
 {
-    /* Do not spin for 10 ms on every desktop tick after a failed boot.
-     * A late completion remains visible as soon as the hardware is idle. */
-    if (state == FAILED && !rtc_cut_ready()) return UINT32_MAX;
-    return ready(RTC_COPY_US) ? HW_RTC_SECONDS_RD() : UINT32_MAX;
+    if (!rtc_seconds_available()) {
+        if (state == FAILED || state == LATE_COPY) return UINT32_MAX;
+        (void)ready(RTC_COPY_US);
+        if (!rtc_seconds_available()) return UINT32_MAX;
+    }
+    return HW_RTC_SECONDS_RD();
 }
 
 void rtc_set_seconds(uint32_t s)
@@ -233,7 +238,7 @@ void rtc_set_seconds(uint32_t s)
     probe_us = portBoardGetTime_us();
     probe_sec = s;
     HW_RTC_SECONDS_WR(s);
-    (void)refresh();
+    (void)refresh_for(RTC_COPY_US);
 }
 
 uint32_t rtc_get_milliseconds(void)
@@ -249,7 +254,7 @@ uint32_t rtc_diag(void)
 {
     uint32_t stat = HW_RTC_STAT_RD();
     uint32_t result = stat & (BM_RTC_STAT_XTAL32768_PRESENT | BM_RTC_STAT_XTAL32000_PRESENT);
-    if ((HW_RTC_CTRL_RD() & OFF) || (stat & BUSY) ||
-        state == SETTLING || state == TESTING) return result | LL_RTC_BUSY;
+    if ((HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) || (stat & BUSY) ||
+        state == LATE_COPY || state == SETTLING || state == TESTING) return result | LL_RTC_BUSY;
     return result | (HW_RTC_PERSISTENT0_RD() & LL_RTC_P0) | (state == RUNNING ? 0U : LL_RTC_ERROR);
 }

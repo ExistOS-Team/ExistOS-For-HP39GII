@@ -102,8 +102,12 @@ class Board:
         elif addr == MS:
             self.put(MS, 0xfffffffe + self.msec // 1000)
             self.samples.append((self.now, self.get(MS), self.get(P0)))
-        elif addr in (SEC, P0):
-            assert not self.get(STATUS) & 0xffff00, ('busy read', hex(addr), self.now)
+        elif addr == SEC:
+            assert not self.get(STATUS) & (NEW | STALE) and not self.get(CTRL) & (GATE | RESET_RTC), (
+                'busy seconds read', hex(addr), self.now)
+        elif addr == P0:
+            assert not self.get(STATUS) & 0xffff00 and not self.get(CTRL) & (GATE | RESET_RTC), (
+                'busy P0 read', hex(addr), self.now)
 
     def write(self, u, access, addr, size, val, data):
         assert size == 4
@@ -318,7 +322,7 @@ def check(loader):
     assert b.swi(0xef32)==PRE_VALID|0x121
     b.setup(0x121,ctrl=64)
     b.call('portRTC_init')
-    assert not b.writes and b.swi(0xef30)==ERR|0x121
+    assert not b.writes and b.swi(0xef30) == (BUSY if 'rtc_seconds_available' in b.sym else ERR | 0x121)
 
     for name in ('portRTC_init', 'rtc_sync_before_poweroff', 'rtc_set_seconds'):
         for ctrl, st in ((1 << 31, 0), (1 << 30, 0), (0, NEW)):
@@ -349,11 +353,12 @@ def check(loader):
 
 
 def recovery(loader):
-    """Reproduce unreadable PRE, --:-- and rejected user shutdown together."""
+    """Verify non-resetting LATE_COPY recovery, fail-closed guards, and per-register seconds read."""
     b = Board(loader)
+    no_reset = 'rtc_seconds_available' in b.sym
     fixed = 'rtc_begin_refresh' in b.sym
     for mask in (STALE, 0xff0000, 1 << 16):
-        b.setup(0, mask, sec=0, master=(GOOD, INITIAL), copy_delay=None)
+        b.setup(0, mask, sec=0, master=(GOOD, INITIAL), copy_delay=25000 if no_reset else None)
         b.reset_copy_delay = 3000
         b.call('rtc_boot_sample')
         assert b.swi(0xef32) == 0
@@ -370,9 +375,10 @@ def recovery(loader):
             assert b.swi(0xef30) == BUSY and b.call('rtc_get_seconds') == U32
             assert b.call('portBoardPowerOffUser') == U32-1 and not b.cut
             continue
-        assert b.resets == 1 and b.swi(0xef30) == GOOD
+        expected_resets = 0 if no_reset else 1
+        assert b.resets == expected_resets and b.swi(0xef30) == GOOD
         assert b.swi(0xef2e) == b.seconds == INITIAL+3
-        assert b.ops() == [(CTRL+4, FORCE)] and b.swi(0xef32) == 0
+        assert b.ops()[0] == (CTRL+4, FORCE) and b.swi(0xef32) == 0
         b.copy_delay = 3000
         stub(b, 'portOnKeyPressed', lambda _: 0)
         stub(b, 'vTaskDelay', lambda n: b.advance(n*1000))
@@ -381,20 +387,21 @@ def recovery(loader):
     if not fixed:
         print('BASE reproduced missing PRE, BUSY, failed seconds and cancelled off')
         return
-    print('PASS stale boot reset only once, true master seconds preserved, off without standby 24M')
+    print('PASS slow/stale boot preserves master seconds without spurious reset; off without standby 24M')
 
-    for status, ctrl, ack, resets in (
-            (STALE, 0, False, 1), (STALE, 0, True, 1),
-            (STALE, 16, True, 0), (STALE, 64, True, 0),
-            (STALE, 1, True, 0), (STALE, 2, True, 0),
-            (STALE | NEW, 0, True, 0), (STALE | 0x100, 0, True, 0)):
+    cases = ((STALE, 0, False), (STALE, 0, True),
+             (STALE, 16, True), (STALE, 64, True), (0, 64, True),
+             (STALE, 1, True), (STALE, 2, True),
+             (STALE | NEW, 0, True), (STALE | 0x100, 0, True))
+    for status, ctrl, ack in cases:
         b = Board(loader)
         b.setup(GOOD, status, ctrl=ctrl, copy_delay=None)
         b.reset_ack = ack
         b.call('rtc_boot_sample')
         b.call('rtc_begin_refresh')
         b.call('portRTC_init')
-        assert b.resets == resets and b.now < 350000 and b.get(CTRL) == ctrl
+        expected_resets = 0 if (no_reset or ctrl or (status & 0xff00) or (status & 0xff0000 != status)) else 1
+        assert b.resets == expected_resets and b.now < 350000 and b.get(CTRL) == ctrl
         assert b.swi(0xef30) == BUSY
         before = b.now
         for _ in range(10):
@@ -402,10 +409,42 @@ def recovery(loader):
         assert b.now == before
         assert b.call('portBoardPowerOffUser') == U32-1 and not b.cut
         assert b.call('portBoardResetUser') == U32-1 and not b.cut
-        assert b.resets == resets and b.seconds == INITIAL and b.analog == GOOD
+        assert b.resets == expected_resets and b.seconds == INITIAL + b.now // 1000000 and b.analog == GOOD
         if status & 0xff00:
             assert not b.ops()
-    print('PASS stuck reload, reset timeout, watchdog, IRQ, suppress and pending writes fail closed')
+    print('PASS stuck reload, gate, irq, suppress_copy2analog and pending writes fail closed')
+
+    if no_reset:
+        # Unrelated P0 NEW/STALE still allows seconds reads via bit 7, while power barrier waits.
+        for m in (0x100, 0x10000, 0x10100):
+            b = Board(loader)
+            b.setup(GOOD, m, copy_delay=None)
+            queued = []
+            stub(b, 'enqueue_llapi_from_swi', lambda n: queued.append(n) or 0)
+            b.u.ctl_flush_tb()
+            assert b.swi(0xef2e) == INITIAL and not queued
+            assert b.call('rtc_get_seconds') == INITIAL
+            assert b.swi(0xef30) == BUSY and not b.ops()
+            assert b.call('portBoardPowerOffUser') == U32-1 and not b.cut
+        # Late completion after first display and bounded 300ms user shutdown copy wait.
+        for good in (True, False):
+            b = Board(loader)
+            b.setup(GOOD if good else X24, STALE, copy_delay=500000)
+            b.call('rtc_boot_sample'); b.call('rtc_begin_refresh'); b.call('portRTC_init')
+            b.advance(260000); b.call('rtc_after_panel')
+            assert b.swi(0xef30) == BUSY and b.call('rtc_get_seconds') == U32
+            b.advance(1000000); b.call('rtc_check_seconds')
+            b.advance(3000000); b.call('rtc_check_seconds')
+            assert b.swi(0xef30) == (GOOD if good else ERR | X24) and not b.resets
+        for delay, passed in ((3000, True), (95000, True), (325000, False)):
+            b = Board(loader)
+            b.boot(GOOD); b.advance(3000000); b.call('rtc_check_seconds')
+            b.copy_delay = delay
+            stub(b, 'portOnKeyPressed', lambda _: 0)
+            stub(b, 'vTaskDelay', lambda n: b.advance(n*1000))
+            b.call('portBoardPowerOffUser')
+            assert (b.cut == PWD) == passed and not b.resets
+        print('PASS per-register seconds read, late post-panel arrival, and 300ms user shutdown budget')
 
     b = Board(loader)
     b.boot(GOOD)

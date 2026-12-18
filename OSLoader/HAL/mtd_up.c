@@ -91,6 +91,28 @@ bool MTD_upOpaFin(uint32_t eccResult)
     return (xHigherPriorityTaskWoken != pdFALSE);
 }
 
+#if defined(HP39_MTD_READCOPY132)
+/* Ordinary memory only; caller preserves memcpy non-overlap contract.
+ * Word type may alias bytes; ARMv5 must see actual word alignment. */
+typedef uint32_t mtd_alias_word __attribute__((may_alias));
+static volatile uint8_t mtd_copy_enabled __attribute__((section(".data.mtd_copy_enabled"),used)) = HP39_MTD_COPY_BYTE;
+static __attribute__((noinline)) void mtd_read_copy132(
+    void *dst,const void *src,uint32_t length) {
+    if(mtd_copy_enabled==1U && length==132U && (((uintptr_t)dst | (uintptr_t)src)&3U)==0U) {
+        mtd_alias_word *d=dst;
+        const mtd_alias_word *s=src;
+        for(unsigned i=0;i<33U;i++)d[i]=s[i];
+    } else {
+        memcpy(dst,src,length);
+    }
+}
+#define MTD_CACHE_COPY(d,s,n) mtd_read_copy132((d),(s),(n))
+#define MTD_CLEAN_COPY(d,s,n,status) do { if((status)==0U) mtd_read_copy132((d),(s),(n)); else memcpy((d),(s),(n)); } while(0)
+#else
+#define MTD_CACHE_COPY(d,s,n) memcpy((d),(s),(n))
+#define MTD_CLEAN_COPY(d,s,n,status) memcpy((d),(s),(n))
+#endif
+
 uint32_t retry_cnt;
 void MTD_Task()
 {
@@ -122,7 +144,9 @@ void MTD_Task()
                         copy_len = mtdinfo.PageSize_B - curOpa.offset;
                     }
                     if (copy_len > 0U) {
-                        memcpy(curOpa.buf, MTD_PageBuffer + curOpa.offset, copy_len);
+                        /* Last-page uses completed cached bytes; ECCResult can
+                         * describe a different direct read. Do not use it here. */
+                        MTD_CACHE_COPY(curOpa.buf,MTD_PageBuffer+curOpa.offset,copy_len);
                     }
                 }
                 xTaskNotify(curOpa.task, (uint32_t)last_read_status, eSetValueWithOverwrite);
@@ -135,7 +159,7 @@ void MTD_Task()
                 for (i = 0; i < META_SLOTS; ++i)
                     if (ftl_meta.keys[i] == key) break;
                 if (i != META_SLOTS) {
-                    memcpy(curOpa.buf, ftl_meta.bytes[i], DHARA_META_SIZE);
+                    MTD_CACHE_COPY(curOpa.buf,ftl_meta.bytes[i],DHARA_META_SIZE);
                     xTaskNotify(curOpa.task, 0, eSetValueWithOverwrite);
                     continue;
                 }
@@ -262,7 +286,7 @@ retry:
                 forget_meta();
             } else if (key) {
                 unsigned slot = ftl_meta.next;
-                memcpy(ftl_meta.bytes[slot], MTD_PageBuffer + curOpa.offset, DHARA_META_SIZE);
+                MTD_CACHE_COPY(ftl_meta.bytes[slot],MTD_PageBuffer+curOpa.offset,DHARA_META_SIZE);
                 ftl_meta.keys[slot] = key;
                 ftl_meta.next = slot + 1U == META_SLOTS ? 0U : slot + 1U;
             }
@@ -294,7 +318,7 @@ retry:
                         if (curOpa.len > 0) {
                             MTD_INFO("Read Move Data,dst:%p,src:%p,len:%lu\n",
                                      curOpa.buf, MTD_PageBuffer + curOpa.offset, (unsigned long)curOpa.len);
-                            memcpy(curOpa.buf, MTD_PageBuffer + curOpa.offset, curOpa.len);
+                            MTD_CLEAN_COPY(curOpa.buf,MTD_PageBuffer+curOpa.offset,curOpa.len,eccRes);
                         }
                     }
                 }

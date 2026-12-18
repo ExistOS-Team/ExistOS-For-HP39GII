@@ -37,3 +37,12 @@ endif()
 ADD_LIBRARY(input ${DIR_input_SRCS})
 ADD_LIBRARY(timer ${DIR_timer_SRCS})
 
+
+option(HP39_MTD_READCOPY132 "Offline research: fast aligned 132-byte read-side ordinary memory copy" OFF)
+if(HP39_MTD_READCOPY132)
+    set(HP39_MTD_COPY_BYTE "0" CACHE STRING "Offline research single read-copy byte (0 or 1)")
+    if(NOT HP39_MTD_COPY_BYTE MATCHES "^[01]$")
+        message(FATAL_ERROR "HP39_MTD_COPY_BYTE must be 0 or 1")
+    endif()
+    target_compile_definitions(hal PRIVATE HP39_MTD_READCOPY132=1 HP39_MTD_COPY_BYTE=${HP39_MTD_COPY_BYTE})
+endif()

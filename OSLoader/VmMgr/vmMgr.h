@@ -43,6 +43,9 @@ extern void VM_Unconscious(TaskHandle_t task, const char *res, uint32_t address,
 
 void vmMgr_init(void);
 void vmMgr_task(void);
+#ifdef HP39_ABT_SOFT
+bool vm_try_abt_vrom(uint32_t address);
+#endif
 bool vmMgrInited(void);
 void vmMgr_mapSwap(void);
 

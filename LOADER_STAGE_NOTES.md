@@ -1,6 +1,6 @@
-# HP 39gII · 可选 Loader 加速与复验
+# HP 39gII · OSLoader 加速架构与阶段记录
 
-> [RTC BUSY 修复候选](docs/RTC_RECOVERY.md) 仅限 Loader，首次引入受保护的启动期 RTC 数字侧复位。仅离线验证，未替换机内版本。
+> **`v3.7`（2026-12-18）主线默认配置更新**：在实机验证的 `d-wide-1a`（`VROM_ARM_COPY=ON`, `VROM_BORROW_KIB=64`, `ZRAM_CLEAN_RETRY=ON`, `PAGER_DIAGNOSTICS=ON`, `VROM_PTE=SHADOW`, `ZRAM_BURST=ALL`, `LCD_STRIPS=WIDE`, `MMU_LINES=ON`, `FTL_META=ON`）基础上，发布工作流已同步开启 **`pager-next`**（`HP39_IDLE_PTE_KIB=32`, `HP39_ABT_SOFT=ON`, `HP39_MTD_READCOPY132=ON`）及无复位 `LATE_COPY` RTC 恢复与 `SUPPRESS_COPY2ANALOG` 忙诊断（详见 [docs/RTC_RECOVERY.md](docs/RTC_RECOVERY.md) 与 [RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md)）。下文保留 R2–R7 及 `d-wide` 分步实验记录以供溯源。
 
 ## 2026-12-17 · R7 保留机内 Loader
 

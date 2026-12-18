@@ -57,14 +57,14 @@ jobs:
         run: |
           STAMP="${GITHUB_REF_NAME}"
           if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            STAMP="Gemini+GPT v3.6.1 b${GITHUB_RUN_NUMBER}"
+            STAMP="Gemini+GPT v3.7 b${GITHUB_RUN_NUMBER}"
           fi
           {
             echo "#pragma once"
             echo "#define BUILD_STAMP \"${STAMP}\""
           } > System/graphics/UI_build_stamp.h
 
-      - name: Configure and build firmware (v3.6.1 GCC 10.3.1 release, USB charging OFF)
+      - name: Configure and build firmware (v3.7 GCC 10.3.1 release, USB charging OFF)
         run: |
           cmake -S . -B build \
             -DEXISTOS_ENABLE_USB_CHARGING=OFF \
@@ -79,7 +79,12 @@ jobs:
             -DHP39_ZRAM_BURST=ALL \
             -DHP39_LCD_STRIPS=WIDE \
             -DHP39_MMU_LINES=ON \
-            -DHP39_FTL_META=ON
+            -DHP39_FTL_META=ON \
+            -DHP39_IDLE_PTE_KIB=32 \
+            -DHP39_ABT_SOFT=ON \
+            -DHP39_ABT_ENABLE_BYTE=1 \
+            -DHP39_MTD_READCOPY132=ON \
+            -DHP39_MTD_COPY_BYTE=1
           cmake --build build -j"$(nproc)"
 
       - name: Verify firmware outputs
@@ -108,8 +113,8 @@ jobs:
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v3.6.1-build.{0}', github.run_number) }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ExistOS HP 39gII (Gemini+GPT Refactored) {0}', github.ref_name) || format('ExistOS HP 39gII (Gemini+GPT Refactored) v3.6.1-b{0}', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v3.7-build.{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ExistOS HP 39gII (Gemini+GPT Refactored) {0}', github.ref_name) || format('ExistOS HP 39gII (Gemini+GPT Refactored) v3.7-b{0}', github.run_number) }}
           body_path: RELEASE_NOTES.md
           files: |
             build/OSLoader/OSLoader.sb

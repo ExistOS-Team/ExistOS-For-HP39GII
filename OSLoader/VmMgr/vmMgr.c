@@ -74,14 +74,27 @@
     #ifndef HP39_VROM_BORROW_KIB
         #define HP39_VROM_BORROW_KIB 0U
     #endif
-    #define VROM_L2_CAPACITY (VROM_L2_SLOTS + HP39_VROM_BORROW_KIB)
+    #ifndef HP39_IDLE_PTE_KIB
+        #define HP39_IDLE_PTE_KIB 0U
+    #endif
+    #define VROM_L2_BASE_CAP (VROM_L2_SLOTS + HP39_VROM_BORROW_KIB)
+    #define VROM_L2_CAPACITY (VROM_L2_BASE_CAP + HP39_IDLE_PTE_KIB)
+    #if HP39_IDLE_PTE_KIB
+    _Static_assert(HP39_IDLE_PTE_KIB <= NUM_CACHEPAGE_VRAM && VROM_PAGE_SIZE == VRAM_PAGE_SIZE,
+                   "extra owners only use currently idle VRAM frames");
+    static uint8_t vrom_slots;
+    #endif
     #if HP39_VROM_BORROW_KIB
         #if !defined(HP39_VROM_INDEXED) || VROM_PAGE_SIZE != 1024U || (HP39_VROM_BORROW_KIB != 32U && HP39_VROM_BORROW_KIB != 64U)
             #error Invalid elastic VROM configuration
         #endif
         // Discardable scratch at a free block tail. No TLSF allocation.
         static uint8_t *vrom_loan;
-        #define VROM_L2_ACTIVE (vrom_loan != NULL ? VROM_L2_CAPACITY : VROM_L2_SLOTS)
+        #if HP39_IDLE_PTE_KIB
+            #define VROM_L2_ACTIVE vrom_slots
+        #else
+            #define VROM_L2_ACTIVE (vrom_loan != NULL ? VROM_L2_CAPACITY : VROM_L2_SLOTS)
+        #endif
     #else
         #define VROM_L2_ACTIVE VROM_L2_SLOTS
     #endif
@@ -143,7 +156,17 @@
     static uint32_t vrom_l2_data[VROM_L2_SLOTS][VROM_PAGE_SIZE / sizeof(uint32_t)]
         __attribute__((section(".cached_bss"), aligned(32)));
 #endif
+    #if HP39_IDLE_PTE_KIB
+    /* VROM VAs are aligned and always within the fixed 4-MiB map. */
+    static uint16_t vrom_l2_va[VROM_L2_CAPACITY] __attribute__((section(".cached_bss")));
+    _Static_assert(VROM_VA_SLOTS < 65535, "16 bit page id plus one");
+    static inline uint32_t l2_va(unsigned i) {
+        return vrom_l2_va[i] ? VM_ROM_BASE + ((uint32_t)vrom_l2_va[i]-1U)*VROM_PAGE_SIZE : 0U;
+    }
+    #else
     static uint32_t vrom_l2_va[VROM_L2_CAPACITY] __attribute__((section(".cached_bss")));
+    #define l2_va(i) (vrom_l2_va[(i)])
+    #endif
     static uint8_t vrom_l2_prev[VROM_L2_CAPACITY] __attribute__((section(".cached_bss")));
     static uint8_t vrom_l2_next[VROM_L2_CAPACITY] __attribute__((section(".cached_bss")));
     static uint8_t vrom_l2_head = CACHE_IDX_NONE;
@@ -221,6 +244,12 @@
 #endif
 
 static bool vmMgrInit = false;
+#ifdef HP39_ABT_SOFT
+static volatile uint8_t vm_abt_idle;
+/* Same link and code on both sides of the AB comparison. Force .data
+ * also for zero: the flat ROMs must differ in this single byte only. */
+static volatile uint8_t vm_abt_enable __attribute__((section(".data.vm_abt_enable"),used))=HP39_ABT_ENABLE_BYTE;
+#endif
 
 uint32_t g_page_vram_fault_cnt = 0U;
 uint32_t g_page_vrom_fault_cnt = 0U;
@@ -239,6 +268,9 @@ uint8_t *VMMGR_GetCacheAddress(void)
 #endif
 }
 
+#if defined(HP39_ABT_SOFT)
+__attribute__((target("thumb"),noinline))
+#endif
 PAGER_COLD static void taskAccessFaultAddr(pageFaultInfo_t *info, const char *res)
 {
     VM_ERR("Access Invalid Address:%08lx\n", (unsigned long)info->FaultMemAddr);
@@ -302,6 +334,9 @@ bool vmMgr_CheckAddrVaild(uint32_t addr)
     return ((addr - L->VMemStartAddr) < L->memSize);
 }
 
+#ifdef HP39_ABT_SOFT
+__attribute__((target("thumb"),noinline))
+#endif
 bool vmMgr_checkUserRangeValid(uint32_t addr, uint32_t len, uint32_t perm)
 {
     if ((len == 0U) || (addr < (uint32_t)MEMORY_SIZE)) {
@@ -449,6 +484,9 @@ PAGER_FIT static uint8_t vram_select_evict_idx(void)
  * VRAM frame with an existing ZRAM backing if possible. This is not a
  * second compression attempt, a free of the incoming page, or a swap IO.
  * Skip unbacked, unmapped, dirty and non-ZRAM pages. One bounded pass. */
+#if defined(HP39_ABT_SOFT)
+__attribute__((target("thumb"),noinline))
+#endif
 PAGER_COLD static uint8_t vram_backed_victim(void)
 {
     uint8_t i = CachePageVRAMHead;
@@ -467,6 +505,9 @@ PAGER_COLD static uint8_t vram_backed_victim(void)
 }
 #endif
 
+#if defined(HP39_ABT_SOFT)
+__attribute__((target("thumb"),noinline))
+#endif
 PAGER_COLD static void vrom_l2_init(void)
 {
     memset(vrom_l2_va, 0, sizeof(vrom_l2_va));
@@ -490,7 +531,7 @@ static uint8_t VROM_SMALL vrom_l2_find(uint32_t va)
     // The L1 and L2 are exclusive. The upper tag range is not mapped.
     if (va >= VM_ROM_BASE && va - VM_ROM_BASE < VM_ROM_SIZE) {
         unsigned s = VromVaToCache[(va - VM_ROM_BASE) / VROM_PAGE_SIZE] - NUM_CACHEPAGE_VROM;
-        if (s < VROM_L2_ACTIVE && vrom_l2_va[s] == va) return (uint8_t)s;
+        if (s < VROM_L2_ACTIVE && l2_va(s) == va) return (uint8_t)s;
     }
 #else
     for (uint32_t i = 0U; i < VROM_L2_SLOTS; i++) {
@@ -507,8 +548,12 @@ static uint8_t VROM_SMALL vrom_l2_find(uint32_t va)
 #if defined(HP39_VROM_INDEXED)
 static inline void VROM_SMALL vrom_l2_retag(uint8_t s, uint32_t va)
 {
-    vrom_set_idx(vrom_l2_va[s], CACHE_IDX_NONE);
+    vrom_set_idx(l2_va(s), CACHE_IDX_NONE);
+#if HP39_IDLE_PTE_KIB
+    vrom_l2_va[s] = va ? (uint16_t)(1U+(va-VM_ROM_BASE)/VROM_PAGE_SIZE) : 0U;
+#else
     vrom_l2_va[s] = va;
+#endif
     vrom_set_idx(va, (uint8_t)(NUM_CACHEPAGE_VROM + s));
 }
 #else
@@ -518,6 +563,10 @@ static inline void VROM_SMALL vrom_l2_retag(uint8_t s, uint32_t va)
 #if HP39_VROM_BORROW_KIB
 static inline void *vrom_l2_at(uint8_t s)
 {
+    #if HP39_IDLE_PTE_KIB
+    if(s >= VROM_L2_BASE_CAP)
+        return (void *)(uintptr_t)CACHEVRAM_PAGEn_BASE(NUM_CACHEPAGE_VRAM-1U-(s-VROM_L2_BASE_CAP));
+#endif
     return s < VROM_L2_SLOTS ? (void *)vrom_l2_data[s] :
            (void *)(vrom_loan + ((uint32_t)s - VROM_L2_SLOTS) * VROM_PAGE_SIZE);
 }
@@ -548,10 +597,17 @@ static void VROM_SMALL vrom_l2_unlink(uint8_t s)
 // backing for mutable data. Keep L1 and the fixed ten slots intact. No loan
 // lookup or copy is in flight. No allocation/free is done for scratch.
 #if defined(HP39_VROM_PTE)
+#if HP39_IDLE_PTE_KIB
+static void VROM_INIT vrom_shrink(uint8_t keep);
+#else
 static void VROM_INIT vrom_rehome(void);
+#endif
 #endif
 static void VROM_INIT VROM_SMALL vrom_drop_loan(void)
 {
+#if HP39_IDLE_PTE_KIB
+    vrom_shrink(VROM_L2_SLOTS);
+#else
 #if defined(HP39_VROM_PTE)
     vrom_rehome();
 #endif
@@ -559,6 +615,7 @@ static void VROM_INIT VROM_SMALL vrom_drop_loan(void)
         vrom_l2_retag(s, 0U);
         vrom_l2_unlink(s);
     }
+    #endif
     vrom_loan = NULL;
     PG_SET(1, 0U);
     PG_EVENT(2);
@@ -635,6 +692,16 @@ static __attribute__((noinline)) void vrom_copy_page(void *dst, const void *src)
     __asm__ volatile(
         "1: ldmia %[p]!, {r2-r8,r12}\n\t"
         "   stmia %[d]!, {r2-r8,r12}\n\t"
+#if HP39_IDLE_PTE_KIB
+        /* Four 32-byte bursts per backwards branch. Same alignment, private
+         * buffers, byte order, span and CP15 protocol as the original. */
+        "   ldmia %[p]!, {r2-r8,r12}\n\t"
+        "   stmia %[d]!, {r2-r8,r12}\n\t"
+        "   ldmia %[p]!, {r2-r8,r12}\n\t"
+        "   stmia %[d]!, {r2-r8,r12}\n\t"
+        "   ldmia %[p]!, {r2-r8,r12}\n\t"
+        "   stmia %[d]!, {r2-r8,r12}\n\t"
+#endif
         "   cmp %[p], %[end]\n\t"
         "   bne 1b"
         : [p] "+&r"(p), [d] "+&r"(d)
@@ -823,7 +890,11 @@ static void vrom_fill(uint8_t frame, const void *src)
 {
     uint32_t addr = vrom_physical(frame);
     vrom_copy_page((void *)(uintptr_t)addr, src);
-    if (frame >= NUM_CACHEPAGE_VROM) {
+    if (frame >= NUM_CACHEPAGE_VROM
+#if HP39_IDLE_PTE_KIB
+            && frame < NUM_CACHEPAGE_VROM+VROM_L2_BASE_CAP /* Idle VRAM alias is uncached */
+#endif
+       ) {
         mmu_clean_invalidated_dcache(addr, VROM_PAGE_SIZE);
         mmu_drain_buffer();
     }
@@ -842,6 +913,39 @@ static void vrom_publish(uint32_t va, uint8_t frame)
  * exactly one retired permanent slot per retained borrowed slot. No
  * allocation, extra memory, MTD, speculative DMA or pinned-page move.
  * The serialized pager owns both queues throughout the operation. */
+#if HP39_IDLE_PTE_KIB
+static void VROM_INIT vrom_shrink(uint8_t keep)
+{
+    /* All logical/physical owners below 128+old form one permutation. A
+     * suffix shrink must retire outgoing VAs before moving their last copy.
+     * The donor PA belongs to an unmapped L2 slot, never another mapped VA.
+     * No RAM allocation, IRQ fast path, peripheral, or lock acquisition. */
+    if (keep >= vrom_slots) return;
+    unsigned i=0U, limit=NUM_CACHEPAGE_VROM+keep;
+    for (unsigned spare=keep; spare<vrom_slots; ++spare) {
+        uint8_t to=vrom_l2_frame[spare];
+        if (to < limit) {
+            for (;i<limit;++i) {
+                bool mapped=i<NUM_CACHEPAGE_VROM;
+                unsigned j=i-NUM_CACHEPAGE_VROM;
+                uint8_t *f=mapped ? &CachePageInfoVROM[i].pad : &vrom_l2_frame[j];
+                if (*f < limit) continue;
+                uint32_t va=mapped?CachePageInfoVROM[i].mapToVirtAddr:l2_va(j);
+                if (va) {
+                    if (mapped) vm_evict_unmap_va(va,true,false,true);
+                    vrom_fill(to,(const void *)(uintptr_t)vrom_physical(*f));
+                    if (mapped) vrom_publish(va,to);
+                }
+                *f=to;
+                ++i;break;
+            }
+        }
+        vrom_l2_retag(spare,0U);
+        vrom_l2_unlink(spare);
+    }
+    vrom_slots=keep;
+}
+#else
 static void VROM_INIT vrom_rehome(void)
 {
     unsigned i = 0U;
@@ -866,6 +970,8 @@ static void VROM_INIT vrom_rehome(void)
 }
 #endif
 
+#endif /* HP39_IDLE_PTE_KIB */
+
 /* Preserve the exact logical FIFO, even if a pinned page arrives late.
  * A/B owners are a permutation and only 128 can be active. At least
  * ten permanent PAs must be held by shadow slots; move a single such
@@ -877,7 +983,7 @@ static void VROM_INIT vrom_pin_frame(uint8_t idx, bool hit)
 #if HP39_VROM_BORROW_KIB
     uint8_t *a = &CachePageInfoVROM[idx].pad;
     if (*a < VROM_PERMANENT) return;
-    for (unsigned s=0; s<VROM_L2_CAPACITY; ++s) {
+    for (unsigned s=0; s<VROM_L2_ACTIVE; ++s) {
         uint8_t to = vrom_l2_frame[s];
         if (to >= VROM_PERMANENT) continue;
         if (hit)
@@ -1036,7 +1142,10 @@ static void zram_unlock(void)
     }
 }
 
-PAGER_COLD void zram_info(uint32_t *free, uint32_t *total)
+#ifdef HP39_ABT_SOFT
+__attribute__((target("thumb"),noinline))
+#endif
+void zram_info(uint32_t *free, uint32_t *total)
 {
     uint32_t used = ZRAM_SIZE;
 
@@ -1091,6 +1200,9 @@ static bool page_is_all_zero(const void *buf)
     return true;
 }
 
+#if defined(HP39_ABT_SOFT)
+__attribute__((target("thumb"),noinline))
+#endif
 static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
 {
     if (dcache_cleaned_out != NULL) {
@@ -1235,6 +1347,11 @@ static int save_cache_page(uint8_t idx, bool *dcache_cleaned_out)
 
 void VROM_INIT VROM_SMALL vmMgr_ReleaseAllPage(void)
 {
+#ifdef HP39_ABT_SOFT
+    uint8_t was_idle=vm_abt_idle;
+    vm_abt_idle=0U;
+    __asm__ volatile("" ::: "memory");
+#endif
     /* Flush all dirty lines and invalidate VIVT caches BEFORE unmapping and zeroing SRAM */
     mmu_clean_invalidate_dcache_all();
     mmu_invalidate_icache();
@@ -1292,6 +1409,9 @@ void VROM_INIT VROM_SMALL vmMgr_ReleaseAllPage(void)
 #else
     if ((uintptr_t)vrom_loan & 3U) vrom_loan = NULL;
 #endif
+    #if HP39_IDLE_PTE_KIB
+    vrom_slots = vrom_loan ? VROM_L2_CAPACITY : VROM_L2_SLOTS;
+    #endif
     PG_SET(1, vrom_loan ? HP39_VROM_BORROW_KIB : 0U);
     vrom_l2_init();
 #endif
@@ -1302,10 +1422,17 @@ void VROM_INIT VROM_SMALL vmMgr_ReleaseAllPage(void)
     if (!zram_pool_inited) {
         VM_ERR("FATAL: ZRAM TLSF init_memory_pool failed!\n");
     }
+#ifdef HP39_ABT_SOFT
+    __asm__ volatile("" ::: "memory");
+    vm_abt_idle=was_idle;
+#endif
 }
 
 #else
 
+#ifdef HP39_ABT_SOFT
+__attribute__((target("thumb"),noinline))
+#endif
 void zram_info(uint32_t *free, uint32_t *total)
 {
     if (free != NULL) {
@@ -1381,13 +1508,50 @@ void vmMgr_ReleaseAllPage(void)
 
 #endif
 
+#ifdef HP39_ABT_SOFT
+/* Only called in ABT with IRQ masked from a USR task frame, after an L2
+ * translation fault (not a permission/section/alignment/external abort).
+ * No DMA, NAND, TLSF, allocation, queue, lock, or virtual memory access.
+ * Decline late pins: pin relocation can copy pages and is a task operation. */
+bool VROM_INIT vm_try_abt_vrom(uint32_t address)
+{
+    const uint32_t off=address-VM_ROM_BASE;
+    if (!vm_abt_enable || !vm_abt_idle || g_vm_in_pagefault || !vmMgrInit || off>=VM_ROM_SIZE ||
+        off<VROM_PINNED_PAGES*VROM_PAGE_SIZE) return false;
+    const uint32_t va=address&~(VROM_PAGE_SIZE-1U);
+    uint8_t slot=vrom_l2_find(va);
+    if (slot==CACHE_IDX_NONE) return false;
+    uint8_t idx=vrom_select_evict_idx();
+    uint32_t old=CachePageInfoVROM[idx].mapToVirtAddr;
+    if(old) vrom_set_idx(old,CACHE_IDX_NONE);
+    vm_evict_unmap_va(old,true,false,true);
+    vrom_rotate_owner(idx,slot,old);
+    CachePageInfoVROM[idx].mapToVirtAddr=va;
+    CachePageInfoVROM[idx].flags=0U;
+    vrom_set_idx(va,idx);
+    vrom_publish(va,CachePageInfoVROM[idx].pad);
+    ++g_page_vrom_fault_cnt;
+    ++g_page_vrom_l2_hit_cnt;
+    return true;
+}
+#endif
 PAGER_FIT void vmMgr_task(void)
 {
     pageFaultInfo_t currentFault;
     MapList_t *mapinfo;
 
     for (;;) {
+        #ifdef HP39_ABT_SOFT
+        for (;;) {
+            vm_abt_idle = 1U;
+            __asm__ volatile("" ::: "memory");
+            BaseType_t got = xQueueReceive(PageFaultQueue,&currentFault,portMAX_DELAY);
+            vm_abt_idle = 0U;
+            __asm__ volatile("" ::: "memory");
+            if (got != pdTRUE) break;
+        #else
         while (xQueueReceive(PageFaultQueue, &currentFault, portMAX_DELAY) == pdTRUE) {
+        #endif
             if (currentFault.FaultTask != NULL) {
                 vTaskSuspend(currentFault.FaultTask);
             }
@@ -1657,6 +1821,10 @@ PAGER_FIT void vmMgr_task(void)
                     CachePageInfoVRAM[idx].mapToVirtAddr = 0U;
                     CachePageInfoVRAM[idx].flags = 0U;
 
+#if HP39_IDLE_PTE_KIB
+                    if (idx >= NUM_CACHEPAGE_VRAM - HP39_IDLE_PTE_KIB)
+                        vrom_shrink((uint8_t)(VROM_L2_BASE_CAP+NUM_CACHEPAGE_VRAM-1U-idx));
+#endif
                     uint32_t phy_addr = CACHEVRAM_PAGEn_BASE(idx);
                     uint32_t zram_ind = rel_offset / VRAM_PAGE_SIZE;
                     bool map_rw = false;

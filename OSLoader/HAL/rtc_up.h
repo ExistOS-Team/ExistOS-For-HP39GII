@@ -13,6 +13,7 @@ bool rtc_cut_ready(void);
 void rtc_boot_sample(void);
 extern uint32_t rtc_boot_diag;
 extern uint32_t rtc_early_stat;
+bool rtc_seconds_available(void);
 uint32_t rtc_get_seconds(void);
 void rtc_set_seconds(uint32_t s);
 uint32_t rtc_get_milliseconds(void);

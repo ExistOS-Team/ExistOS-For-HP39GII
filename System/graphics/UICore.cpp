@@ -191,7 +191,8 @@ void UI_Resume(void);
 void UI_Refrush(void);
 static void renderFullUI(void);
 static void renderContent(void);
-static void drawTopBar(void);
+static uint32_t paintedClockMinute = UINT32_MAX;
+static void drawTopBar(const uint32_t *sample = nullptr);
 static void drawSoftkeyBar(void);
 static void drawPageApps(int previous = -1);
 static void drawPageFiles(void);
@@ -254,8 +255,8 @@ static void twoDigits(char *p, uint32_t n) {
     p[2] = '\0';
 }
 
-static void formatClock(char (&out)[9], bool seconds) {
-    const uint32_t sec = ll_rtc_get_sec();
+static void formatClock(char (&out)[9], bool seconds, const uint32_t *sample = nullptr) {
+    const uint32_t sec = sample ? *sample : ll_rtc_get_sec();
     if (sec == UINT32_MAX) {
         memcpy(out, "--:--:--", sizeof(out));
         if (!seconds) out[5] = '\0';
@@ -553,7 +554,7 @@ static const char *activeTopTitle(char (&escaped)[48], unsigned budget) {
     return desktopTitle(curPage);
 }
 
-static void drawTopBar(void) {
+static void drawTopBar(const uint32_t *sample) {
     if (uidisp == NULL || !uidisp->hasBuffer()) return;
 
     uidisp->beginFrame();
@@ -564,7 +565,9 @@ static void drawTopBar(void) {
     int rx = LCD_PIX_W - 5;
 
     char hm[9];
-    formatClock(hm, false);
+    const uint32_t sec = sample ? *sample : ll_rtc_get_sec();
+    paintedClockMinute = sec == UINT32_MAX ? UINT32_MAX : (sec / 60U) % 1440U;
+    formatClock(hm, false, &sec);
     int hm_w = uidisp->measure_text_px(hm, 8);
     rx -= hm_w;
     uidisp->draw_text_raw(rx, UI_TOPBAR_Y + 3, 8, UI_COL_INK, -1, hm);
@@ -2118,9 +2121,10 @@ static void setEnsureVisible(void) {
 
 // Paint just the clock value on RTC ticks. The three fixed fields use
 // opaque glyphs; neither the label nor the browse marker is touched.
-static void drawSetClock(int y, bool selected, unsigned tick_mask=0) {
+static void drawSetClock(int y, bool selected, unsigned tick_mask=0,
+                         const uint32_t *sample=nullptr) {
     char clock[9];
-    formatClock(clock,true);
+    formatClock(clock,true,sample);
     clock[2] = clock[5] = '\0';
     const bool editing = clock_edit_mode && selected;
     const uint8_t paper = selected && !editing ? UI_COL_FOCUS_BG : UI_COL_WHITE;
@@ -3288,7 +3292,6 @@ static void UI_keyScanner(void *arg) {
     uint32_t held_key = 0xFFFFU;
     uint32_t next_repeat_ms = 0U;
     uint32_t last_sec = ll_rtc_get_sec();
-    uint32_t last_hm = (last_sec / 60U) % 1440U;
     uint32_t init_mv = ll_get_bat_voltage();
     uint32_t last_batt_dv = (init_mv < 400U) ? 0U : (init_mv / 100U);
     uint32_t last_blink_ms = ll_get_time_ms();
@@ -3348,20 +3351,19 @@ static void UI_keyScanner(void *arg) {
 
         /* 1 Hz check: Auto-Power-Off + only redraw TopBar when HH:MM or 0.1V battery changes */
         uint32_t cur_sec = ll_rtc_get_sec();
-        if (cur_sec != last_sec) {
+        const uint32_t cur_hm = cur_sec == UINT32_MAX ? UINT32_MAX : (cur_sec / 60U) % 1440U;
+        if (cur_sec != last_sec || cur_hm != paintedClockMinute) {
             const uint32_t previous_sec = last_sec;
             last_sec = cur_sec;
-            if (SystemCheckAutoPowerOff()) {
+            if (cur_sec != previous_sec && SystemCheckAutoPowerOff()) {
                 performShutdown();
                 continue;
             }
 
-            uint32_t cur_hm = (cur_sec / 60U) % 1440U;
             uint32_t mv = ll_get_bat_voltage();
             uint32_t cur_dv = (mv < 400U) ? 0U : (mv / 100U);
-            bool top_dirty = (cur_hm != last_hm || cur_dv != last_batt_dv);
+            bool top_dirty = (cur_hm != paintedClockMinute || cur_dv != last_batt_dv);
             if (top_dirty) {
-                last_hm = cur_hm;
                 last_batt_dv = cur_dv;
             }
 
@@ -3377,7 +3379,7 @@ static void UI_keyScanner(void *arg) {
                 uidisp != NULL && uidisp->hasBuffer()) {
                 uidisp->beginFrame();
                 if (top_dirty) {
-                    drawTopBar();
+                    drawTopBar(&cur_sec);
                 }
                 if (curPage == PAGE_SYS) {
                     drawPageSys(false);
@@ -3390,7 +3392,7 @@ static void UI_keyScanner(void *arg) {
                                           cur_sec != UINT32_MAX &&
                                           cur_sec%60U != 0 ? 4U : 7U;
                         drawSetClock(16 + (SET_CLOCK-set_scroll)*UI_Chrome::row,
-                                     set_sel == SET_CLOCK,digits);
+                                     set_sel == SET_CLOCK,digits,&cur_sec);
                     }
                     if (swap_expired)
                         drawPageSet(1U << SET_MEM_SWAP);

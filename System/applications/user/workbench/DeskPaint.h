@@ -29,13 +29,18 @@ struct Paint {
     }
     void title(const char *name,uint32_t hm,uint32_t dv,bool shift) const {
         char status[28];
-        if (hm>=1440) hm=0;
         if (dv>99) dv=0;
         // Same left-to-right order and time anchor as Calc and Apps.
-        if (dv) snprintf(status,sizeof(status),"%u.%uV %02u:%02u",
-                         unsigned(dv/10),unsigned(dv%10),unsigned(hm/60),unsigned(hm%60));
-        else snprintf(status,sizeof(status),"USB %02u:%02u",
-                      unsigned(hm/60),unsigned(hm%60));
+        char time[6] = "--:--";
+        if (hm < 1440U) {
+            time[0] = char('0' + hm/600U);
+            time[1] = char('0' + hm/60U%10U);
+            time[3] = char('0' + hm/10U%6U);
+            time[4] = char('0' + hm%10U);
+        }
+        if (dv) snprintf(status,sizeof(status),"%u.%uV %s",
+                         unsigned(dv/10),unsigned(dv%10),time);
+        else snprintf(status,sizeof(status),"USB %s",time);
         UI_Chrome::topBar(d);
         label(5,0,144,name,UI_COL_INK,12);
         const int x=UI_Chrome::right-6*int(strlen(status));

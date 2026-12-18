@@ -1,6 +1,10 @@
 # ExistOS for HP 39gII — 项目交接文档 (`refactor/hardening`)
 
-> [R8 GCC10 已有实机记录](DEVICE_VALIDATION.md#r8-device)。[RTC Loader 修复候选](docs/RTC_RECOVERY.md) 在独立目录 `../hw-test-v36-rtc-recovery/`，不改 System。复查持续 BUSY 时需区分 NEW 和 STALE。
+> **2026-12-18 · `v3.7 EN Datum` 主线同步（基于真机核验 `rtc-field-11/followup-gcc10`）**
+> - **System**：合入 `rtc-clock-ui.patch`（`UICore.cpp` / `CalcApp.cpp` / `DeskPaint.h` 统一 `--:--` 失效时钟显示，消除 `06:28` 误导并同步 `Guide`/`Desk`/`Paths` 弹窗刷新）与 `f5-same-sample.patch`（`F5 Clock` 同样本 `&cur_sec` 绘制防撕裂），包含 `v3.6.1` CAS/2D/3D/Files/VROM 性能优化。
+> - **OSLoader**：合入 **`pager-next`**（`HP39_IDLE_PTE_KIB=32` 闲置 VRAM 零拷贝 L2 VROM 影子槽及 `vrom_shrink()`、`HP39_ABT_SOFT=ON` 用户态 L2 ABT 直命中、`HP39_MTD_READCOPY132=ON` 字对齐 132 B 读拷）、**`rtc-11-noreset.patch`**（移除 `boot_reload` `SFTRST` 改用 `LATE_COPY`、`rtc_seconds_available()` bit-7 按寄存器读秒、`300 ms` 手动关机等待、`start.c` Thumb 辅助保持 `< 0x76000` 堆边界）与 **`rtc-suppress-diag.patch`**（`SUPPRESS_COPY2ANALOG` 诊断为 `LL_RTC_BUSY`）。[RTC 恢复详单](docs/RTC_RECOVERY.md) · [版本发布台账](RELEASE_CANDIDATE.md)
+
+> [R8 GCC10 已有实机记录](DEVICE_VALIDATION.md#r8-device)。[RTC Loader 恢复详单](docs/RTC_RECOVERY.md)。复查持续 BUSY 时需区分 NEW 和 STALE。
 
 ## 2026-12-17 · v3.6 R7 EN Datum
 

@@ -1,14 +1,10 @@
 # ExistOS-For-HP39GII 深度重构与安全加固说明（`refactor/hardening`）
 
-> **R8 是离线 System 候选，R7 仍是实机基线。** [Files 剪贴板、双槽配置与 Wrap、对照和原样回退](docs/RELEASE36_R8.md)。
+> **当前版本：`v3.7 EN Datum`（2026-12-18）** —— 已合并真机核验通过的 `rtc-field-11/followup-gcc10` 更新（System `--:--` 时钟显示 & `F5 Clock` 同样本刷新、OSLoader 无复位 `LATE_COPY` RTC 恢复、`SUPPRESS_COPY2ANALOG` 忙诊断及 `pager-next` `IDLE_PTE_KIB=32` / `ABT_SOFT` / `MTD_READCOPY132`），完整发布参数与 SHA-256 见 [README.md](./README.md) 与 [RELEASE_CANDIDATE.md](./RELEASE_CANDIDATE.md)。
 
 本文档记录 `refactor/hardening` 分支（基于上游 `main` @ `af62335` / `build-125`，由 **Gemini + GPT** 协同完成代码审计、重构与复核）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）核心固件与宿主机刷机工具链的系统性代码审计、架构重构、安全加固、工具链验证以及真机 RAM 冒烟测试 / Flash 刷写操作指南。
 
-> **v3.6 R7 EN Datum 已通过 HP 39gII 实机验证。** 仅更新 System，保留机内配套 Loader。[实机记录](DEVICE_VALIDATION.md#r7-device) · [快捷键、镜像和回退](docs/RELEASE36_R7.md) · [已知问题与复现](docs/REVIEW36_R7.md)
-
-> **Files 提醒**　Cut 后若复制文件夹被拒，下一次粘贴仍会移动旧文件。先退出 Files 再重新复制。改名冲突后也请重新复制。 若开机设置意外回退，先备份配置双槽，避免修改设置覆盖较新一代。
-
-下文的 opt37、opt38 等记录按当时的构建和测试条件保留。旧地址、固件大小及哈希仅用于辨认对应版本。
+> **历史基线档案提示**：下文的早期 R1–R8、`opt4..opt38` 及 `52`–`56` 组里程碑记录按当时的构建与实验条件原样保留用于历史溯源；当前最新配置请以 [README.md](./README.md#63-编译宿主机工具与固件) 与 [RELEASE_CANDIDATE.md](./RELEASE_CANDIDATE.md) 为准。
 
 ---
 

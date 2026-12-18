@@ -1,58 +1,53 @@
-# HP 39gII · RTC BUSY 恢复候选（2026-12-17）
+# HP 39gII · RTC BUSY 恢复与时钟显示修复（`v3.7` / `followup-gcc10`）
 
-**仅改 Loader，尚未上机。** 当前有实机记录的是 v3.6 R8 GCC10 System。单独的 `hw-test-v36-rtc-recovery/` 不含 SYS。只更换 System 无法得到本次修复。保留现有系统、原配 Loader 和数据备份，不要同时更换其他固件。
+> **当前状态（`v3.7 EN Datum` · 2026-12-18）**：`/home/zzy/Documents/HP39gII/rtc-field-11/followup-gcc10`（`01-System-only/ExistOS.sys` 与 `02-Loader-optional/OSLoader.sb`）已通过真机核验，并在主线 `v3.7` 中合入 **System 时钟显示 / `F5 Clock` 同样本刷新修复** 与 **OSLoader 无复位 `LATE_COPY` RTC 恢复及诊断改进**。升级完整 `v3.7` 时建议成对刷写 `OSLoader.sb` 与 `ExistOS.sys`（USB 充电保持 `OFF`）。
 
-## 现场与判断
+---
 
-实机照片中桌面时间为 `--:--`，Save 模式约 1.4 V，关机报告 RTC busy。F6 显示
+## 一、现场症状与根因定位
 
-```text
-RTC:BUSY S27/28:0/0 P0:-----
-PRE:????? Z:? B:0 L:0 W
-```
+早期版本中，部分设备偶发出现三个并存现象：
+1. 桌面顶栏时间显示 `--:--`、`F6 Info` 显示 `RTC:BUSY S27/28:0/0 P0:-----`、`PRE:?????`，且 `SHIFT + ON` 拒绝断电；
+2. `Calc` 顶栏与 `Study Lab` 工作台却在同样失效的 `UINT32_MAX`（`0xFFFFFFFF`）读数上直接格式化取模，误显示为 **`06:28`**，造成"时间似乎已恢复"的假象；
+3. `F5 Set → Clock` 在轮询与重绘之间若恰好跨过一次瞬态 `BUSY`，可能出现只把秒数重绘为 `--` 的局部撕裂。
 
-PRE 和 Z 无效说明调压前没读到可信的启动快照。B:0 只表示采样时未见欠压。L:0 和 W 是未置位的默认值，不能据此判定时钟正常。S27/28 是硬件标志，不能测出实际起振情况。顶栏横线表示读秒失败，单纯校时无法处理。开机头几秒的 BUSY 也可能来自后台秒数检测，需等 5 秒后离开再进入 F6 查看。
+依据 [STMP3770 数据手册第 19 章](https://www.rockbox.org/wiki/pub/Main/DataSheets/STMP3770-ds-1-04.pdf#page=618) 与 [§34.4.10](https://www.rockbox.org/wiki/pub/Main/DataSheets/STMP3770-ds-1-04.pdf#page=1013)，模拟域保存秒数与持久配置，数字影子寄存器通过 `FORCE_UPDATE` / 硬件同步周期更新。
 
-已在旧 Loader 的 ARM 模型中通过影子寄存器持续过期复现这组症状。待写事务卡住也可出现相同界面。照片没有给出原始 STAT 和 CTRL，不能唯一定位原因。若设备目前无法正常关机或重启，不要通过拔电池或绕过检查来强制更新。可先在已有 USB CDC 连接上采集 Loader 状态，保留供电和操作记录。
+---
 
-## 实现和边界
+## 二、`v3.7` 实现方案与安全边界
 
-依据 [STMP3770 v1.04 第 19 章](https://www.rockbox.org/wiki/pub/Main/DataSheets/STMP3770-ds-1-04.pdf#page=618) 和 [§34.4.10](https://www.rockbox.org/wiki/pub/Main/DataSheets/STMP3770-ds-1-04.pdf#page=1013)。模拟域保存秒数和持久配置。RTC 数字侧复位会重启毫秒计数并触发主寄存器到影子寄存器的全量复制。待写未完成时复位可能丢失更新。
+### 1. System 侧修复（`UICore.cpp` / `CalcApp.cpp` / `DeskPaint.h`）
+- **统一 `--:--` 占位**：在 `CalcApp.cpp`（`Calc` 顶栏及 `Guide` / `Desk` / `Paths` 弹窗刷新触发）、`DeskPaint.h`（Study Lab 顶栏）与 `UICore.cpp`（桌面及 `F5 Clock`）统一识别 `sec == UINT32_MAX`，显示 `--:--`（`Clock` 整行 `--:--:--`），彻底消除假时间 `06:28`。
+- **`F5 Clock` 同样本防撕裂**：`drawSetClock()` 接收外层轮询取得的同一个 `cur_sec` 样本来同步决定刷新位掩码和绘制文本，避免判别为正常走秒后绘制时才重采样到 `BUSY` 导致局部变横线；无效秒数期间禁止误写入 `SECONDS`。
 
-- 健康路径在电源和 PLL 初始化后发出 FORCE_UPDATE，让 DMA、串口等外设初始化与回读并行。必须有有效 PRE，控制器可用且没有在途事务。消费结果前仍检查状态。
-- 启动回读超时后，仅当 STALE 持续、所有 NEW 位为零、未门控且没有看门狗、RTC 中断使能或写回抑制时，允许在调度器启动前复位一次 RTC 数字侧。等待硬件自行门控，再释放复位和门控，检查自动回读。门控确认和回读各限 10 ms。保留原始 PRE，不向秒寄存器写入推算值。失败时保持异常状态。启动失败后的持续忙读不再每次轮询 10 ms。
-- 已运行时不复位 RTC。手动关机或重启遇到过期状态且无待写时，允许一次额外回读，成功后仍做原本的独立同步验证、最终空闲及按键检查。持续待写、回读失败仍拒绝手动断电。紧急低电路径不增加重试。
-- 仅启动画面及两个 CDC 回调改用 Thumb，以省去跨指令集跳转并保留原 SRAM 边界。未改电压、频率、面板等待值、充电、按键窗口或 System 接口。未增加后台任务，未开启关机 24 MHz 保时。若模拟域本身失电或晶振停摆，无法由本补丁找回时间。
+### 2. OSLoader 侧无复位恢复与诊断一致性（`stmp_rtc.c` / `rtc_up.h` / `vectors.c` / `start.c`）
+- **取消启动期 `SFTRST` 复位，改用无复位 `LATE_COPY` 状态**（相对早期 `v3.6.1` `boot_reload()` 方案）：
+  - 启动期（`boardInit()` 中 `rtc_begin_refresh()` 与 `portRTC_init()`）若主/影回读在 10 ms 内尚未完成且未门控/无待写，不触发 `BM_RTC_CTRL_SFTRST`（避免重启硬件毫秒计数器 `MILLISECONDS` 或干扰缓慢中的正常硬件传输），而是进入只读 `LATE_COPY` 等待状态；
+  - 在 `rtc_after_panel()` 及后续 `rtc_check_seconds()` 中非阻塞检查复制完成，确认已有合法 `SRC | X32` 保留源后平滑过渡至秒数进度校验（3 s 内递增正常则恢复 `RUNNING`，否则保持 `ERR` / `BUSY`）；既保留真实模拟域秒数，也不写入推算值。
+- **按寄存器 `SECONDS` 可用性（`rtc_seconds_available()`）**：
+  - 仅检查 `HW_RTC_STAT` 中 `SECONDS` 对应的 bit 7（`0x80 << BP_RTC_STAT_NEW_REGS` 与 `0x80 << BP_RTC_STAT_STALE_REGS`）以及 `OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG`；
+  - 当无关的 `PERSISTENT0..5` 等字段存在待写 `NEW` 时，只读快速 SWI `LL_FAST_SWI_RTC_GET_SEC` 与 `rtc_get_seconds()` 仍可立即无阻塞返回秒数；**写秒数及手动关机/重启屏障仍保留全寄存器同步检查**，不跳过未完成事务。
+- **`SUPPRESS_COPY2ANALOG` 诊断一致**：`F6 Info`（`LL_RTC_DIAG`）在检测到 `BM_RTC_CTRL_SUPPRESS_COPY2ANALOG` 时与秒读、关机屏障一致报告 `LL_RTC_BUSY`。
+- **手动关机 300 ms 同步预算**：`SHIFT + ON` / `ON + F6` 的 `rtc_sync_before_poweroff(true)` 允许最高 `RTC_WRITE_US`（300 ms）完成慢速回读与独立二次校验，紧急低电掉电路径保持短超时 `RTC_COPY_US`。
 
-## 如何进一步区分故障
+---
 
-在已有 Loader CDC 文本模式（14400、DTR=1、RTS=0）读取状态。发送单独的 `getstatus`，不附换行。旧版已有 STAT，新候选在同一行增加 CTRL 与 EARLY。记录完整行，运行时各字段为依次采样。
+## 三、CDC 现场排查参考
 
-| 字段 | 判读 |
-|---|---|
-| EARLY | 启动采样循环最后一次读取的 RTC_STAT。若时钟门未打开而未进入循环，则默认 0，结合 PRE 判断 |
-| STAT | 位 23–16 为 STALE，位 15–8 为 NEW。各字节从低到高是 P0–P5、Alarm、Seconds。例：0x00800000 为秒影子未更新，0x00000100 为 P0 有待写 |
-| CTRL | 位 31 为复位，位 30 为时钟门，位 6 为写回抑制 |
-| PRE | 仍记录恢复前快照。恢复后即使 PRE 无效，也可能读到正常时间并通过秒数检测 |
+在已有 Loader CDC 文本模式（14400 bps、DTR=1、RTS=0）发送单独 `getstatus`（不附换行）可读取 `STAT` / `CTRL` / `EARLY` 与 `PRE`：
 
-若 STAT 的 NEW 连续不清，不可强制清位或复位。保留日志，停止反复尝试刷写。若日志仍显示全部 STALE，需继续排查时钟源、供电与硬件。
+| 字段 | 判读要点 |
+| --- | --- |
+| `EARLY` | 启动采样循环最后一次读取的 `RTC_STAT`；若时钟门未开未进循环则为 `0` |
+| `STAT` | 位 `23–16` 为 `STALE`，位 `15–8` 为 `NEW`；各字节低至高为 `P0–P5`、`Alarm`、`Seconds`（如 `0x00800000` 为秒影子过期，`0x00000100` 为 `P0` 待写） |
+| `CTRL` | 位 `31` 复位（`SFTRST`）、位 `30` 时钟门（`CLKGATE`）、位 `6` 写回抑制（`SUPPRESS_COPY2ANALOG`） |
+| `PRE` | 记录调压前启动快照；有效恢复后即使早期 `PRE` 为问号，也可恢复正常读秒 |
 
-## 镜像与验证
+---
 
-| 工具链 | 候选 OSLoader.sb 字节 | SHA-256 |
-|---|---:|---|
-| GCC 10.3.1 | 101344 | `f861e291580d87bbedab08561d4fb44ed4968a5be9b8142dfcb0ed663ee9d76a` |
-| GCC 14.2.1 | 99392 | `d2e5f63cc2b9e4194e585e708a43c6a090c2ccb276191ef5bf1ed3a8da6b4638` |
+## 四、验证与构建记录
 
-仓库基于 71ee355。两套原始 rom.bin 均与 RTC-overlap 原包解出的载荷逐字节相同，两套候选 SB 解包也与对应构建匹配。USB 充电 OFF，USB 表 0x1c800，缓存区 0x54000，堆 0x76000。完整记录见候选包 validation 目录。
-
-两套 GCC 均通过启动快照、数字侧复位成功及无应答、持续 NEW、持续 STALE、手动断电拒绝、恢复后保时模型、正常和紧急路径、RTC 32 种组合、F2/F3 及按键回放。R8 及独立 v3.7 候选的桌面接口均做了模拟检查。MMU 5760 组区间、FTL 32 轮保存和重挂载通过。电源回放覆盖 0–1296 mV 的 163 个电池编码、USB、负载掉压、欠压和 ADC 失败。弱电及 USB 面板仍走 832 tick，健康高档仍为 260 tick。
-
-**时间仅为模拟。** 设回读 3 ms、DIGCTL 每读前进 250 µs，向 boardInit 注入 1 ms 外设工作时，局部模型 4.50 → 3.25 ms，注入 3 ms 时 6.50 → 3.50 ms。无重叠工作时的 0.25 ms 差异源于模拟步长。未测真实外设耗时，不能把差量作为整机提速。故障路径可能因恢复额外等待。
-
-## 实机检查
-
-1. 确认机内工具链和原 Loader 来源。先备份，稳定供电下按候选包 FLASH_GUIDE.md 核对。若当前设备无法安全进入维护模式，停止写入。
-2. 先用正常电池开机，5 秒后重新打开 F6，记录两行和 F5 Clock 是否逐秒变化。若仍为横线，先取日志，不要连续校时。检查 F2、F3、正常启动和 ON+F6。
-3. 确认能正常读秒后设非零时间。在 Normal、Save、Low 分别测试 SHIFT+ON 松手，静置 15 秒、5 分钟和一夜再开。对比走时、误唤醒及同等条件下的关机电流。
-4. 健康电池和原先能稳定启动的低电电池分别重复启动，对比按 ON 到首键可用的中位数与最慢值。不要在低电环境下刷写。离线结果无法证明最低启动电压、关机功耗和实际保时。
+- **`rtc-field-11/followup-gcc10`**：用户已于 2026-12-18 完成 HP 39gII 真机核验；附带的 `clock_ui_full_replay`、`f5_clock_replay`、`field` 与 192 组 `mode_rtc_matrix` ARM 模拟套全通过。
+- **主线 `v3.7` 离线门禁**：已通过 GCC 10.3.1 与 GCC 14.2.1 双工具链洁净编译、`sh tests/run.sh`（Host ASan/UBSan + `x86-64-v3`）及 `tests/arm/rtc.py`（含 `LATE_COPY` 零复位恢复、24 组按寄存器 `NEW`/`STALE` 屏蔽、`SUPPRESS_COPY2ANALOG` BUSY、300 ms 关机同步预算及桌面交互测试）。
+- **历史对照存档**：早期 `boot_reload` `v3.6.1` 参考包尺寸为 GCC 10.3.1 `OSLoader.sb` `101,344 B`（`f861e291...`）/ GCC 14.2.1 `99,392 B`（`d2e5f63c...`）；`v3.7` 统一发布版最新校验值见 [RELEASE_CANDIDATE.md](../RELEASE_CANDIDATE.md)。

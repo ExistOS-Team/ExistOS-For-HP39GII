@@ -1,18 +1,18 @@
-# ExistOS for HP 39gII `v3.6.1 EN Datum` 完整使用手册
+# ExistOS for HP 39gII `v3.7 EN Datum` 完整使用手册
 
-> **版本状态：`v3.6.1 EN Datum`（2026-12-17）** —— 在已通过 HP 39gII 真机实测的 `v3.6`（R8 GCC10）基础上，整合 **`OSLoader` RTC BUSY 恢复修复**与**全系统性能优化**（USB 充电默认关闭；`v3.6.1` 新增改动待真机复验）。[v3.6.1 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [实机验收记录](DEVICE_VALIDATION.md#r8-device)
+> **版本状态：`v3.7 EN Datum`（2026-12-18）** —— 在已通过真机核验的 `v3.7`（`rtc-field-11/followup-gcc10`）基础上整合进主线源码：**System** 修复 RTC 无效时间显示 `--:--`、`F5 Clock` 同样本同步防撕裂，并包含全系统 CAS/2D/3D/Files/VROM 性能优化；**OSLoader** 合入无复位 `LATE_COPY` RTC 恢复、按寄存器秒可见性、`SUPPRESS_COPY2ANALOG` 忙诊断与 `pager-next`（32 KiB 闲置 VRAM 借用、用户态 L2 ABT 直命中、132 B 字对齐 MTD 读拷，USB 充电默认关闭）。[v3.7 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [实机验收记录](DEVICE_VALIDATION.md#v37-device)
 
-> 证据范围：R8 GCC10 已有实机验证；`v3.6.1` 新增的 `OSLoader` RTC 恢复修复与 CAS/2D/3D/Files/VROM 性能优化已完成双工具链与离线回归验证，按键和操作逻辑与 `v3.6` 完全一致。
+> 证据范围：`rtc-field-11/followup-gcc10` 已通过真机核验；主线 `v3.7` 已完成 GCC 10.3.1 / 14.2.1 双工具链构建、全量宿主机 ASan/UBSan 及 ARM926 离线回归，按键与操作逻辑完整延续并细化自 `v3.6`。
 
-[English](USER_GUIDE_en.md) · [v3.6.1 更新说明](RELEASE_NOTES.md) · [安装与编译](README.md) · [MATH 目录核对](docs/MATH_RELEASE.md) · [实机验收记录](DEVICE_VALIDATION.md)
+[English](USER_GUIDE_en.md) · [v3.7 更新说明](RELEASE_NOTES.md) · [安装与编译](README.md) · [MATH 目录核对](docs/MATH_RELEASE.md) · [实机验收记录](DEVICE_VALIDATION.md)
 
-本手册覆盖 **ExistOS `v3.6 EN Datum`** 的完整操作与按键约定。为释放宝贵的片上 SRAM 与 Flash，**界面保持精简英文**（可正常读取的旧配置仍沿用原偏好；菜单保持英文）。文中箭头（`→`）分隔的按键按顺序按下；`F1`–`F6` 统一遵循当前屏幕底部 `UI_SoftBar` 6 格软键标签（当前页或持续模式有短下划线，一次性命令不常亮，动态 `SHIFT` 层以深色顶线提示）。
+本手册覆盖 **ExistOS `v3.7 EN Datum`** 的完整操作与按键约定。为释放宝贵的片上 SRAM 与 Flash，**界面保持精简英文**（可正常读取的旧配置仍沿用原偏好；菜单保持英文）。文中箭头（`→`）分隔的按键按顺序按下；`F1`–`F6` 统一遵循当前屏幕底部 `UI_SoftBar` 6 格软键标签（当前页或持续模式有短下划线，一次性命令不常亮，动态 `SHIFT` 层以深色顶线提示）。
 
 > **界面与目录要点**：[Datum 灰阶界面](tests/arm/PAPER_UI.md)采用浅色无框顶栏显示持续模式、浅灰底加左侧短线标出焦点行，网格与时钟编辑仅框选当前格/当前两位数；Calc/SYMB 选区（`Wrap`）为清爽灰底（已去除四角短横线）。`Modes` 与 CAS/Func 模板按 **SHIFT + ↑/↓** 跳首尾；`VARS` 中 **←/→** 翻 5 行，**F4 / BS** 先显示完整名称再确认删除；Files 文本阅读器支持 **→** 翻页，**←** 返回。
 >
-> **[v3.6 MATH（312 项）](docs/MATH_RELEASE.md)**：`taylor(exp(x),x=0,5)` 明确指定展开中心；`_ton` 为 2,000 lb 短吨，`_tonUK` 为 2,240 lb 长吨（此前存档的单位结果请重新计算）；角频率 rad/s 与 Hz 换算用 Frequency（MKSA 按无量纲弧度处理）。
+> **[MATH（312 项）](docs/MATH_RELEASE.md)**：`taylor(exp(x),x=0,5)` 明确指定展开中心；`_ton` 为 2,000 lb 短吨，`_tonUK` 为 2,240 lb 长吨（此前存档的单位结果请重新计算）；角频率 rad/s 与 Hz 换算用 Frequency（MKSA 按无量纲弧度处理）。
 
-- [五分钟上手](#quick-start) · [v3.6 核心新功能速览](#v36-highlights) · [常用功能验证示例](#candidate-checks)
+- [五分钟上手](#quick-start) · [v3.7 与 v3.6 核心亮点](#v36-highlights) · [常用功能验证示例](#candidate-checks)
 - [1. 全局 49 键统一约定与开机快捷键](#keys)
 - [2. 主菜单、3D Plot 与桌面模块（含 Files 管理）](#launcher)
 - [3. 学习工作台 (`Study Lab` · `Apps 4–9` / `SHIFT+F5`)](#study-lab)
@@ -39,7 +39,9 @@
 <a id="v36-highlights"></a>
 <a id="v35-highlights"></a>
 
-### v3.6 核心新功能与行为边界速览
+### v3.7 与 v3.6 核心新功能与行为边界速览
+
+- **`v3.7` RTC 时钟显示修复、无复位 `LATE_COPY` 恢复与全系统/Loader 提速**：当 RTC 秒暂不可用（`UINT32_MAX`）时，Apps、Calc 顶栏及 Study Lab 工作台统一显示 `--:--`（彻底消除 `06:28` 假时间）；`F5 Clock` 使用同一次采样绘制秒/分/时与清除提示，避免瞬态忙读造成的局部双横线；`OSLoader` 移除启动期强制 `SFTRST` 复位并改为渐进 `LATE_COPY` 完结（保留硬件毫秒计数器），允许无关 `P0` 写等待期间快速读秒，将写回抑制准确报告为 `RTC:BUSY`，并将手动关机回读同步限时提升至 300 ms；同时整合 `v3.6.1` CAS/行列式/大整数/2D/3D/Files/VROM 优化与 `OSLoader` `pager-next` 加速管线。
 
 - **`Datum` 灰阶界面、桌面快捷入口与页面键帽复制粘贴**：全新纸感浅色顶栏与左侧短线焦点行；Apps 桌面新增 **`SHIFT + 7/4/1/0`** 直达 List/Matrix/Python/Files；**`SHIFT + (` / `SHIFT + )`** 在支持的页面生效：Calc 草稿/Wrap/历史选中结果、Study Lab（Units/Constants/Solver/Probability/Algebra）、`NUM` 数表（`[x,y]`）、List 统计/单元格与 Files 路径剪贴板。
 - **Calc 64 条扩容历史、`Files` 内置文件管理与双槽配置容错**：Calc 历史改为 8,960 B 紧凑字符环，容量由 20 条扩至**最多 64 条**（超 20 条时自动启用双代 CRC `/history5.txt/.bak`）；`Files` 新增 `VARS → 1–6`（改名/复制/剪切/粘贴/新建目录/新建文件）、同名不覆盖、128 B 书签索引高速文本预览与 Python 子目录原路返回；双槽配置（`/existos_config.json`/`.bak`）支持开机单槽读错保护与恢复合并。
@@ -263,8 +265,8 @@
 - **`F5: Set`**：统一滚动设置项（`SHIFT + ↑/↓` 翻 5 行；修改后标记脏标志并延时/关机双槽安全落盘）：
   `Power`（`Normal` 自动调节；`Save` CPU 至少二分频，`Low` 至少三分频；不手动降低电源轨电压，低电与欠压保护仍优先） · `LCD Contrast`（`20`–`110` 实时生效） · `Auto Off`（`Off` / `5m` / `10m` / `15m`） · `Memory Swap`（Flash 交换，虚拟 RAM 上限 1 MiB，重启生效） · `Auto Start`（`Calc` / `Off`） · `Clock`（`ENTER` 内联编辑 `HH:MM:SS`，`F1`/`F2` 或上下调节，**`ENTER`/`F5` 完成**，**`ON`/`VIEWS`/`F6` 退出**；时钟即改即生效） · `USB Charge`（默认编译锁定关闭，仅显式开启编译宏时显示开关）。
 
-  **关机与重启：** `SHIFT+ON` 后松开 ON 才断电；一直按住或 RTC 同步超时会取消手动关机。按 `ON+F6` 后松开这两键才软重启；要进入 EDB 时可以继续按住 F3。F6 Info 可查看 RTC 当前时源与本次改写前的 PRE/秒数是否为零；这不是掉电发生时刻。
-- **`F6: Info`**：版本标记（`Gemini+GPT v3.6 EN`）、构建 UTC 时间与常用快捷键速查卡。
+  **关机与重启：** `SHIFT+ON` 后松开 ON 才断电；一直按住或 RTC 同步超时（手动关机最多等待约 300 ms）会取消手动关机。按 `ON+F6` 后松开这两键才软重启；要进入 EDB 时可以继续按住 F3。F6 Info 可查看 RTC 当前时源（含写回抑制时的 `RTC:BUSY` 状态）与本次改写前的 PRE/秒数是否为零；这不是掉电发生时刻。
+- **`F6: Info`**：版本标记（`Gemini+GPT v3.7`）、构建 UTC 时间与常用快捷键速查卡。
 
 **只查看状态时不要误进维护。** 桌面 `F4 Sys` 显示系统情况，`F6 Info` 显示版本、构建时间及 RTC 诊断。终端中 `help` 看命令，`df` 查空间、`ls` 列文件；查看文本可用 Files，没必要用 `rm`，它会删除文件。
 
@@ -699,7 +701,7 @@ F3 预览不改精确 Ans、原变量、历史或模式。DEC 后续运算仍使
 
 - **怎么保存设置**：在 Apps 按 `F5 Set`，用上下选项、左右改值，退出该页会尝试保存。Calc 的角度、求值模式、自然排版、显示位数等在 Calc 的 `SHIFT+HOME`，不是桌面的 Set。对比度和电源模式可先在本次会话生效，正常退出并重进/重启后再确认是否已保存。
 - **设置忽然变旧或丢失**：R8 在启动时若有槽暂不可完整读取，会先用读得到的值（两个都不可读则用默认值），**仍读不全时不写盘**。恢复读取后才将你实际改动的项目合到最新一代并写另一槽，不把其余旧值写回；其余恢复值在下次成功启动生效。读错持续时退出/关机不保证保存；先备份两槽，不要反复修改来碰碰运气。
-- **关机与 RTC**　按 `SHIFT+ON` 后松手。若提示 RTC busy，等 5 秒再打开 F6 Info，记录 RTC、PRE 两行和电源模式。若时间持续显示 `--:--`，说明读秒失败，先不要校时或拔电池。恢复正常走秒后才在 F5 Set → Clock 校时。详见 [RTC 诊断与候选修复](docs/RTC_RECOVERY.md)。
+- **关机与 RTC**　按 `SHIFT+ON` 后松手（`v3.7` 在不触发数字侧复位的 `LATE_COPY` 机制下为手动关机预留最高 300 ms 回读窗口）。若提示 RTC busy，等 5 秒再打开 F6 Info，记录 RTC、PRE 两行和电源模式。`v3.7` 中桌面、Calc 和 Study Lab 顶栏在读秒无效时均统一显示 `--:--`（不会再出现 `06:28` 误导），`F5 Set → Clock` 亦同步刷新整行，读秒异常时切勿强行拔电池或连续校时；恢复正常走秒后才校时。详见 [RTC 恢复技术详单](docs/RTC_RECOVERY.md)。
 - **不要把不同存档混成一个**：历史不是变量，L/M 槽随变量快照保存；Python Scratchpad、Calc 草稿、剪贴板、临时 `Ans` 不是可从盘恢复的项目。重要数据先落实到可持久化的变量/槽或电脑文件，再备份。
 
 <a id="usb-archive"></a>
@@ -717,7 +719,7 @@ F3 预览不改精确 Ans、原变量、历史或模式。DEC 后续运算仍使
    | 用户文件 | 自建目录、脚本及其他文件，保留其原有路径 |
 
 3. 需要传脚本/文本时正常复制到用户盘。**从电脑安全弹出或卸载后，再按计算器 `VIEWS` 退出**；如果屏幕显示 `Sync err: [Views]`，先松开再按 `VIEWS` 重试。不要在电脑仍在写入时拔线或关机。
-4. 如果要回退固件，先备份再按 [安装与升级](README.md#43-已有-existos-升级刷写) 和 [R8 镜像与回退表](docs/RELEASE36_R8.md) 核对**匹配工具链的 System**及哈希；同工具链且现有 Loader 工作正常的 System 更新，不替换 Loader。无法确认就先停下，勿用另一工具链试写。R8 已验证的是 GCC 10.3.1 对应 System；GCC 14.2.1 的证据是离线回放，不是同一次实机验证。回退 System 不撤销移动、删除或改名，也不自动合并旧版期间的历史。勿随意格式化来恢复历史或设置。
+4. 如果要回退固件，先备份再按 [安装与升级](README.md#43-已有-existos-升级刷写)、[版本汇总](RELEASE_CANDIDATE.md) 和 [R8 镜像与回退表](docs/RELEASE36_R8.md) 核对**匹配工具链的固件**及哈希；同工具链且现有 Loader 工作正常的 System 更新，不替换 Loader（升级 `v3.7` 完整特性推荐按顺序成对刷入 `OSLoader.sb` 与 `ExistOS.sys`）。无法确认就先停下，勿用另一工具链试写。回退 System 不撤销移动、删除或改名，也不自动合并旧版期间的历史。勿随意格式化来恢复历史或设置。
 
 <a id="troubleshooting"></a>
 

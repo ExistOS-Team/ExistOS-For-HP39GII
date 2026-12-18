@@ -1,18 +1,18 @@
-# ExistOS for HP 39gII `v3.6.1 EN Datum` Complete User Guide
+# ExistOS for HP 39gII `v3.7 EN Datum` Complete User Guide
 
-> **Release Status: `v3.6.1 EN Datum` (2026-12-17)** — built on the hardware-verified `v3.6` (R8 GCC10) baseline, integrating the **`OSLoader` RTC BUSY recovery fix** and **system-wide performance optimizations** (USB charging OFF by default; `v3.6.1` delta awaits on-device check). [v3.6.1 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Hardware Validation](DEVICE_VALIDATION.md#r8-device)
+> **Release Status: `v3.7 EN Datum` (2026-12-18)** — integrates the hardware-verified `rtc-field-11/followup-gcc10` release onto mainline: **System** fixes invalid-time `--:--` clock placeholders, `F5 Clock` same-sample redraw, and bundles full `v3.6.1` CAS/2D/3D/Files/VROM speedups; **OSLoader** adds non-resetting `LATE_COPY` RTC recovery, per-register seconds reads, `SUPPRESS_COPY2ANALOG` busy reporting, and the `pager-next` pipeline (32 KiB idle VRAM shadow lease, user-mode L2 ABT hit, 132 B aligned MTD read copy; USB charging OFF by default). [v3.7 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Hardware Validation](DEVICE_VALIDATION.md#v37-device)
 
-> Evidence scope: R8 GCC10 is device-verified; the `v3.6.1` `OSLoader` RTC recovery fix and CAS/2D/3D/Files/VROM optimizations passed dual-GCC and offline regressions with identical keybindings and UI behavior to `v3.6`.
+> Evidence scope: `rtc-field-11/followup-gcc10` is device-verified; mainline `v3.7` passes clean GCC 10.3.1 & 14.2.1 builds, full host ASan/UBSan tests, and ARM926 offline regressions while preserving all `v3.6` keybindings and workflows.
 
-[简体中文](USER_GUIDE.md) · [v3.6.1 Release Notes](RELEASE_NOTES.md) · [Installation & Build](README_en.md) · [MATH catalog](docs/MATH_RELEASE.md) · [Hardware Validation](DEVICE_VALIDATION.md)
+[简体中文](USER_GUIDE.md) · [v3.7 Release Notes](RELEASE_NOTES.md) · [Installation & Build](README_en.md) · [MATH catalog](docs/MATH_RELEASE.md) · [Hardware Validation](DEVICE_VALIDATION.md)
 
-This guide covers all operations and keybindings in **ExistOS `v3.6 EN Datum`**. To maximize on-chip SRAM and Flash headroom, the UI remains **English-only** (readable legacy settings keep their preferences; menus remain in English). Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (a short underline marks the current tab or mode, not a one-shot command; dynamic `SHIFT` layers darken the top border).
+This guide covers all operations and keybindings in **ExistOS `v3.7 EN Datum`**. To maximize on-chip SRAM and Flash headroom, the UI remains **English-only** (readable legacy settings keep their preferences; menus remain in English). Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (a short underline marks the current tab or mode, not a one-shot command; dynamic `SHIFT` layers darken the top border).
 
 > **UI & Navigation Highlights**: The [Datum grayscale UI](tests/arm/PAPER_UI.md) uses an unboxed light header for persistent modes, a light gray row with a short left bar for focus, single-cell/two-digit outlines, and clean gray-shaded `Wrap` selections (corner ticks removed). In `Modes` and CAS/Func templates, **SHIFT + ↑/↓** jumps to the first/last row without changing columns. In `VARS`, **←/→** pages by five and **F4 / BS** displays the full name before confirming delete. In the Files text viewer, **→** advances a page and **←** exits.
 >
-> **[v3.6 MATH (312 entries)](docs/MATH_RELEASE.md)**: `taylor(exp(x),x=0,5)` explicitly selects the center. `_ton` means 2,000 lb and `_tonUK` means 2,240 lb (re-evaluate older unit calculations). Use the Frequency tool for rad/s ↔ Hz since MKSA treats radians as dimensionless.
+> **[MATH (312 entries)](docs/MATH_RELEASE.md)**: `taylor(exp(x),x=0,5)` explicitly selects the center. `_ton` means 2,000 lb and `_tonUK` means 2,240 lb (re-evaluate older unit calculations). Use the Frequency tool for rad/s ↔ Hz since MKSA treats radians as dimensionless.
 
-- [Quick start](#quick-start) · [v3.6 Highlights](#v36-highlights) · [Feature Walkthrough Checks](#candidate-checks)
+- [Quick start](#quick-start) · [v3.7 & v3.6 Highlights](#v36-highlights) · [Feature Walkthrough Checks](#candidate-checks)
 - [1. Global 49-Key Conventions & Boot Shortcuts](#keys)
 - [2. Launcher, 3D Plot & Desktop Pages (incl. Files Manager)](#launcher)
 - [3. Study Lab (`Apps 4–9` / `SHIFT + F5`)](#study-lab)
@@ -39,7 +39,9 @@ For your first calculation, press the physical `APPS` key to open Calc. For prog
 <a id="v36-highlights"></a>
 <a id="v35-highlights"></a>
 
-### v3.6 Highlights & Boundaries
+### v3.7 & v3.6 Highlights & Boundaries
+
+- **`v3.7` Clock UI Fix, Non-Resetting `LATE_COPY` RTC Recovery & System/Loader Speedups**: Unavailable RTC timestamps (`UINT32_MAX`) now display `--:--` consistently across Apps, Calc, and Study Lab instead of bogus `06:28`; `F5 Clock` repaints from a single sampled `cur_sec` to avoid partial split-read dashes; `OSLoader` replaces `SFTRST` digital reset with non-resetting `LATE_COPY` recovery (preserving hardware `MILLISECONDS`), enables bit-7 read-only `SECONDS` availability while unrelated `P0` writes settle, reports `SUPPRESS_COPY2ANALOG` as `RTC:BUSY` in `F6`, widens the manual power-off sync budget to 300 ms, and bundles `v3.6.1` CAS/2D/3D/Files/VROM optimizations alongside `pager-next` (32 KiB idle VRAM shadow reuse, user-mode L2 ABT hit, 132 B word-aligned MTD copy).
 
 - **`Datum` Grayscale UI, Launcher Shortcuts & Keycap Copy/Paste**: Light unboxed header with clean focus bars; `Apps` adds **`SHIFT + 7 / 4 / 1 / 0`** for List / Matrix / Python / Files; context-sensitive **`SHIFT + (` / `SHIFT + )`** works across Calc editor, Wrap selection, selected Calc history results, Study Lab (Units, Constants, Solver, Probability, Algebra), `NUM` tables (`[x,y]`), List stats/cells, and the `Files` path clipboard.
 - **64-Entry Expanded Calc History, In-App `Files` Manager & Dual-Slot Config Recovery**: Compact 8,960 B circular history pool stores up to **64 short entries** (automatically switching to dual-slot CRC `/history5.txt/.bak` past 20 entries); `Files` adds `VARS → 1–6` (Rename, Copy, Cut, Paste, New folder, New file) with safe collision protection, a 128 B bookmark text viewer, and Python subfolder return; dual-slot settings (`/existos_config.json`/`.bak`) protect newer unreadable slots on transient boot faults and merge edits safely on recovery.
@@ -263,8 +265,8 @@ Open via `HOME` → `3` (or select `3D Plot` and press `ENTER`). Starts with `si
 - **`F5: Set`**: Scrollable settings (`SHIFT + ↑/↓` pages 5 rows; dirty-tracked and persisted atomically to dual slots):
   `Power` (`Normal` adapts to power conditions; `Save` divides the CPU clock by at least two, `Low` by at least three. Both leave voltage to the battery governor and retain brownout protection) · `LCD Contrast` (`20`–`110`, live) · `Auto Off` (`Off` / `5m` / `10m` / `15m`) · `Memory Swap` (Flash swap, 1 MiB virtual RAM cap, effective after reboot) · `Auto Start` (`Calc` / `Off`) · `Clock` (`ENTER` for inline `HH:MM:SS` edit via `F1`/`F2` or arrows; **`ENTER`/`F5` Done**, **`ON`/`VIEWS`/`F6` exit**; edits take effect immediately) · `USB Charge` (compile-locked off by default).
 
-  **Shutdown and reboot:** Release ON after `SHIFT+ON`; the request is canceled if ON stays pressed or RTC synchronization times out. Release both `ON+F6` keys for a soft reset, keeping F3 held if you want EDB. F6 Info shows the current RTC source and an early snapshot, not the moment when power may have been lost.
-- **`F6: Info`**: Version stamp (`Gemini+GPT v3.6 EN`), UTC build timestamp, and quick shortcut reference.
+  **Shutdown and reboot:** Release ON after `SHIFT+ON`; the request is canceled if ON stays pressed or RTC synchronization times out (manual power-off waits boundedly up to ~300 ms). Release both `ON+F6` keys for a soft reset, keeping F3 held if you want EDB. F6 Info shows the current RTC source (including `RTC:BUSY` under write-suppress) and an early snapshot, not the moment when power may have been lost.
+- **`F6: Info`**: Version stamp (`Gemini+GPT v3.7`), UTC build timestamp, and quick shortcut reference.
 
 **Check status without entering maintenance.** Desktop `F4 Sys` shows system readings and `F6 Info` shows the version, build time and RTC diagnostics. In Term, `help` shows commands, `df` shows space and `ls` lists files. Use Files for text previews; `rm` deletes files and is not a viewing command.
 
@@ -696,7 +698,7 @@ A primary DEC list or matrix may still use Giac’s own formatting. With `Digits
 
 - **Changing preferences:** On Apps press `F5 Set`. Choose a row with up/down and adjust with left/right; leaving Set attempts to save. Calc's angle, evaluation mode, natural display and digits are under Calc's `SHIFT+HOME`. Contrast and power mode can change live; leave normally and reopen or reboot to check persistence.
 - **Settings look older than expected:** If a slot was unreadable at boot, R8 uses what it could read, or defaults if neither was readable. **It will not write while a slot is still unreadable.** When reads recover it merges only what you actually changed into the newest known settings and writes the other slot. Recovered settings you did not change take effect on the next successful boot. If the read failure persists, recent edits may not survive shutdown. Back up both slots before experimenting.
-- **Shutdown and clock** — Release ON after `SHIFT+ON`. If RTC busy appears, wait five seconds and reopen F6 Info. Record both RTC and PRE lines and the power mode. Persistent `--:--` means the clock could not be read. Keep the battery installed. Only set the time in F5 Set → Clock once the seconds advance again. [RTC diagnostics and candidate Loader](docs/RTC_RECOVERY.md)
+- **Shutdown and clock** — Release ON after `SHIFT+ON` (`v3.7` waits boundedly up to 300 ms for shadow sync without forcing a digital RTC reset). If RTC busy appears, wait five seconds and reopen F6 Info. Record both RTC and PRE lines and the power mode. Unavailable seconds display `--:--` consistently across Apps, Calc, and Study Lab (`06:28` artifact fixed), and `F5 Set → Clock` repaints consistently from one sample; only adjust the clock after seconds advance normally. [RTC recovery details](docs/RTC_RECOVERY.md)
 - **Keep storage separate:** History is not variables; L/M slots are part of the variable snapshot. The Python Scratchpad, an unsubmitted Calc draft, clipboard and live `Ans` are not recoverable disk files. Save important values to a persistable variable/slot or record them on a computer before relying on a backup.
 
 <a id="usb-archive"></a>
@@ -714,7 +716,7 @@ A primary DEC list or matrix may still use Giac’s own formatting. With `Digits
    | User files | Your directories, programs and notes at their original paths |
 
 3. Copy scripts/text to the user drive if needed. **Eject or unmount it on the computer before pressing `VIEWS` on the calculator.** If the calculator displays `Sync err: [Views]`, release the key and press `VIEWS` again to retry. Do not unplug or remove power while the computer is still writing.
-4. For firmware rollback, back up first and check the toolchain and image hash in the [installation instructions](README_en.md#43-upgrading-an-existing-existos-install) and [R8 image and rollback ledger](docs/RELEASE36_R8.md). Keep a working matched Loader when only replacing System. If the toolchain is unknown, stop rather than trying the other toolchain. The R8 System verified on hardware is GCC 10.3.1; GCC 14.2.1 has offline replay evidence, not that same hardware verification. System rollback cannot undo file operations or merge old history. Do not format a drive just to recover settings or history.
+4. For firmware rollback, back up first and check the toolchain and image hash in the [installation instructions](README_en.md#43-upgrading-an-existing-existos-install), [release status ledger](RELEASE_CANDIDATE.md), and [R8 rollback ledger](docs/RELEASE36_R8.md). Keep a working matched Loader when only replacing System (for all `v3.7` OSLoader improvements, flash `OSLoader.sb` first and then `ExistOS.sys`). If the toolchain is unknown, stop rather than trying the other toolchain. System rollback cannot undo file operations or merge old history. Do not format a drive just to recover settings or history.
 
 <a id="troubleshooting"></a>
 
