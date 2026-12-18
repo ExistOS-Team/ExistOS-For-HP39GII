@@ -1,15 +1,15 @@
 # ExistOS for HP 39gII `v3.7`（Gemini + GPT 重构版）
 
-> **当前版本：`v3.7 EN Datum`（2026-12-18）** —— 在已通过真机核验的 `rtc-field-11/followup-gcc10` 交付基础上，统一整合 **`System` RTC `--:--` 显示与 `F5 Clock` 同样本防撕裂修复**、`v3.6.1` **全系统 CAS / 2D / 3D / Files / VROM 性能优化**、**`OSLoader` 无复位 `LATE_COPY` RTC 恢复**以及 **`pager-next` 内存/读页加速管线**（USB 充电默认关闭）。[v3.7 更新与累计变更说明](./RELEASE_NOTES.md) · [完整使用手册](./USER_GUIDE.md) · [RTC 恢复技术详单](./docs/RTC_RECOVERY.md) · [实机验收记录](./DEVICE_VALIDATION.md#v37-device)
+> **当前版本：`v3.7 EN Datum`（2026-12-18）** —— 在已通过真机核验的 `rtc-field-11/followup-gcc10` 交付基础上，统一整合 **`System` RTC `--:--` 显示与 `F5 Clock` 同样本防撕裂修复**、`v3.6.1` **全系统 CAS / 2D / 3D / Files / VROM 性能优化**、**`OSLoader` 无复位 `LATE_COPY` RTC 恢复**以及 **`pager-next` 内存/读页加速管线**（USB 充电默认关闭）。[v3.7 更新与累计变更说明](./RELEASE_NOTES.md) · [完整使用手册](./USER_GUIDE.md) · [RTC 恢复技术详单](./docs/RTC_RECOVERY.md) · [实机验收记录](./docs/DEVICE_VALIDATION.md#v37-device)
 
-[English README](./README_en.md) | [v3.7 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [深度重构与安全加固说明](./HARDENING_GUIDE.md) | [项目交接与架构文档](./HANDOFF.md) | [开源协议 (GPL-3.0)](./LICENSE)
+[English README](./README_en.md) | [v3.7 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [界面设计规范](./docs/UI_DESIGN.md) | [重构与加固指南](./docs/HARDENING_GUIDE.md) | [发布校验与实机台账](./docs/DEVICE_VALIDATION.md) | [开源协议 (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
 ![ExistOS v3.7 EN Datum Feature Showcase](Image/showcase_v37.png)
 
-`v3.7` 在完整保留 `Datum` 16 级灰阶界面、312 项 `MATH` 目录与 91 个原生 Giac 单位、64 条 Calc 历史、`Files` 文件管理 `VARS → 1–6`、Apps `SHIFT + 7/4/1/0`、全系统 `SHIFT + (` / `SHIFT + )` 复制粘贴、双槽配置恢复、Study Lab、2D 三态绘图、3D 曲面与 MicroPython 1.28.0 之上，进一步完成 **RTC 无效时间全界面 `--:--` 统一 & `F5 Clock` 同样本刷新修复**、**无复位 `LATE_COPY` RTC 恢复与 `SUPPRESS_COPY2ANALOG` 忙诊断**、**`OSLoader` 32 KiB 闲置 VRAM PTE 借页 / 用户态 L2 ABT 直命中 / 132 B 字对齐 MTD 读拷**，并内置 `v3.6.1` 全系统性能加速。[v3.7 更新与从 v3.0 起的累计说明](./RELEASE_NOTES.md) · [Datum 界面设计资料](docs/ui/folio/README.md) · [真机校验与版本台账](./RELEASE_CANDIDATE.md)
+`v3.7` 在完整保留 `Datum` 16 级灰阶界面、312 项 `MATH` 目录与 91 个原生 Giac 单位、64 条 Calc 历史、`Files` 文件管理 `VARS → 1–6`、Apps `SHIFT + 7/4/1/0`、全系统 `SHIFT + (` / `SHIFT + )` 复制粘贴、双槽配置恢复、Study Lab、2D 三态绘图、3D 曲面与 MicroPython 1.28.0 之上，进一步完成 **RTC 无效时间全界面 `--:--` 统一 & `F5 Clock` 同样本刷新修复**、**无复位 `LATE_COPY` RTC 恢复与 `SUPPRESS_COPY2ANALOG` 忙诊断**、**`OSLoader` 32 KiB 闲置 VRAM PTE 借页 / 用户态 L2 ABT 直命中 / 132 B 字对齐 MTD 读拷**，并内置 `v3.6.1` 全系统性能加速。[v3.7 更新与从 v3.0 起的累计说明](./RELEASE_NOTES.md) · [Datum 界面设计规范](./docs/UI_DESIGN.md) · [发布校验与版本台账](./docs/DEVICE_VALIDATION.md)
 
 项目基于 [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII)（`main` @ `af62335`），由 **Gemini + GPT** 协同重构与加固，采用 **GNU GPL v3.0** 协议独立开源；内置 MicroPython 1.28.0 采用 MIT 协议。
 
@@ -71,7 +71,7 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 - **命令向导 (`SHIFT + F6`)、学习工作台 (`SHIFT + F5`) 与 CAS 五层加速**：支持上下文命令补全/参数跳转/演示的 `Guide`（`SHIFT + F6`）、内置 `Study Lab`（单位与 CODATA 2022 常数、91 个 Giac 原生单位标签、Base-N 进制位运算、方程求解器、概率分布与阴影图、复数运算），以及双工具链验证的 CAS 加速与数学精度修复（均匀/指数 CDF 支持域、负二项/Weibull 边界、高偏移线性拟合截距、单样本 t 检验 95% 区间提速与对称奇点定积分拒算）。
 - **64 条扩容历史、变量持久化与进制/显示控制 (`VARS`)**：Calc 历史升级为 8,960 B 紧凑字符环，日常短记录由 20 条扩至**最多 64 条**（超 20 条时自动双代 CRC 写入 `/history5.txt`/`.bak`，不覆盖旧 `/calc_history.txt`）；`M1..M9` 和 `L1..L9` 为 Giac 持久化槽位，目录保存或清除时立即提交变量快照；支持实时临时 **`F3 F<>D`** 分数/小数预览（覆盖标量与刚求值的实数矩阵（至 8×8）与一维列表（至 24 项），不改 `ans` 与默认求值模式）、可配置有效位数与 `Auto`/`SCI` 显示、`0b`/`0o`/`0x` 进制输出、`([{}])` 即时配对与 `SHIFT + F2` 对跳、`ON/C` 异步中断与当前会话 `ans` 续算。
 
-默认精确 `rref` 对至多 5×6 的整数、分数和带有理系数的简单平方根矩阵尝试专用消元，遇到不支持的项或中间值超界自动回退至 Giac。隐式曲线在后台重绘，可按 `ON/C` 取消。更多性能与边界说明见 [交接与架构文档](HANDOFF.md) 与 [性能台账](PERFORMANCE_RESULTS.md)。
+默认精确 `rref` 对至多 5×6 的整数、分数和带有理系数的简单平方根矩阵尝试专用消元，遇到不支持的项或中间值超界自动回退至 Giac。隐式曲线在后台重绘，可按 `ON/C` 取消。更多架构边界与验证基准见 [重构与加固指南](docs/HARDENING_GUIDE.md) 与 [发布校验台账](docs/DEVICE_VALIDATION.md)。
 
 <a id="calc-views"></a>
 
@@ -101,7 +101,7 @@ ExistOS 是面向 **HP 39gII** 图形计算器的开源第三代自制固件（B
 ### 2.5 OSLoader 内核内存压榨与安全加固
 
 - **内存空间释放与 `pager-next` 读页加速**：
-  - `OSLoader` 采用 **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` 独占 LRU L2 Victim/预取缓存**，搭配 **`68 KB` 物理 VRAM + `112 KB` ZRAM = `336 KB` 片上逻辑 RAM**；默认启用已实机验证的 **`d-wide`** 管线（`HP39_VROM_ARM_COPY=ON`、`HP39_VROM_BORROW_KIB=64`、`HP39_VROM_PTE=SHADOW`、`HP39_ZRAM_BURST=ALL`、`HP39_LCD_STRIPS=WIDE`、`HP39_MMU_LINES=ON`、`HP39_FTL_META=ON`），并合入 `v3.7` **`pager-next` 加速**（`HP39_IDLE_PTE_KIB=32` 闲置 VRAM 零拷贝 PTE 影子池、`HP39_ABT_SOFT=ON` 用户态 L2 常驻页 ABT 异常直命中、`HP39_MTD_READCOPY132=ON` 132 字节字对齐 MTD 读端拷贝，PIX 时钟保持原值，详见 [LOADER_STAGE_NOTES.md](./LOADER_STAGE_NOTES.md)）。
+  - `OSLoader` 采用 **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` 独占 LRU L2 Victim/预取缓存**，搭配 **`68 KB` 物理 VRAM + `112 KB` ZRAM = `336 KB` 片上逻辑 RAM**；默认启用已实机验证的 **`d-wide`** 管线（`HP39_VROM_ARM_COPY=ON`、`HP39_VROM_BORROW_KIB=64`、`HP39_VROM_PTE=SHADOW`、`HP39_ZRAM_BURST=ALL`、`HP39_LCD_STRIPS=WIDE`、`HP39_MMU_LINES=ON`、`HP39_FTL_META=ON`），并合入 `v3.7` **`pager-next` 加速**（`HP39_IDLE_PTE_KIB=32` 闲置 VRAM 零拷贝 PTE 影子池、`HP39_ABT_SOFT=ON` 用户态 L2 常驻页 ABT 异常直命中、`HP39_MTD_READCOPY132=ON` 132 字节字对齐 MTD 读端拷贝，PIX 时钟保持原值，详见 [docs/HARDENING_GUIDE.md](./docs/HARDENING_GUIDE.md#loader-pipeline)）。
   - `System` 启用重训 `tail` VROM 布局（`Script/vrom-gcc{10,14}.ld`）、`HP39_SCRIPT_CORE=ON`、`-z noexecstack` 与 `v3.6.1` CAS 行列式/大整数转十进制/2D/3D/Files 排序加速，配合 `v3.7` RTC UI 修复严格保持极低静态占用（GCC 10.3.1 `.data = 1,840 B / .bss = 63,968 B / __HEAP_START = 0x02016fc0`）。
 - **全链路存储与刷写保护**：
   - 修复 NAND/GPMI/ECC/Dhara 三层错误屏蔽与 DMA 同步问题；固件写入逐页回读比对，引导元数据先写备份再写主副本，并传播刷盘失败至 FatFs / USB MSC；
@@ -125,9 +125,13 @@ ExistOS-For-HP39GII/
 ├── llapi_code.h                  # OSLoader <-> System 软中断 ABI 定义
 ├── RELEASE_NOTES.md                   # v3.7（及 v3.0→v3.6.1 累计）中/英文更新说明与快速上手
 ├── USER_GUIDE.md / USER_GUIDE_en.md   # 中/英文完整按键与操作手册（同步附于 GitHub Release）
-├── RELEASE_CANDIDATE.md               # 当前版本、SHA-256 校验与实机验收状态
-├── DEVICE_VALIDATION.md / PERFORMANCE_RESULTS.md / LOADER_STAGE_NOTES.md
-├── HANDOFF.md / HARDENING_GUIDE.md / WORKFLOW_BENCHMARK.md
+├── docs/                              # 整合文档目录
+│   ├── UI_DESIGN.md                   # Datum 16 级灰阶界面设计规范（1.0 / Paper / Datum 整合）
+│   ├── HARDENING_GUIDE.md             # 深度重构、安全加固、内存 ABI 与 Loader 管线指南
+│   ├── DEVICE_VALIDATION.md           # 发布校验台账（SHA-256）、历史基线与真机验收清单
+│   ├── RTC_RECOVERY.md                # v3.7 无复位 LATE_COPY RTC 恢复与 CDC 诊断详单
+│   ├── MATH_RELEASE.md / .tsv         # 312 条 MATH 目录核对与概率边界
+│   └── HISTORY_AND_STORAGE_RECOVERY.md # 64 条 /history5 分流与 VARS! 歧义恢复说明
 ├── examples/python/                   # MicroPython 示例脚本（hello.py / scale.py / fit.py）
 ├── tests/                             # 宿主机 ASan/UBSan 回归与 ARM926 模拟测试套件
 ├── OSLoader/                     # 引导加载器与微内核（运行于 512 KB 物理 SRAM，支持 d-wide 可选加速）
@@ -206,7 +210,7 @@ ExistOS-For-HP39GII/
 
 - **已有同工具链（GCC 10.3.1）`v3.5`–`v3.7` Loader，仅更新 `ExistOS.sys`**：
   1. 通过开机按住 `F2` 进入 USB 数据盘备份用户文件（`/calc_vars.txt`、`/calc_history.txt`、`/history5.txt`、`/existos_config.json` 及 `.bak`）并安全卸载，保留升级前的 `ExistOS.sys` 以便回退。
-  2. 核对下载或构建的 `ExistOS.sys` 校验值（[版本台账](RELEASE_CANDIDATE.md) / [历史回退表](docs/RELEASE36_R8.md)）。
+  2. 核对下载或构建的 `ExistOS.sys` 校验值（[发布校验与历史回退表](docs/DEVICE_VALIDATION.md)）。
   3. 按住 `F3` 并按 `ON + F6` 重启，待屏幕显示 `USB EDB Maintenance` 且 128 KiB 维护卷为 `RO=0` 后，执行：
      ```bash
      ./tools/edb -r -s -f ExistOS.sys 1984
@@ -272,7 +276,7 @@ ExistOS-For-HP39GII/
 ### 6.1 安装交叉工具链与宿主机依赖
 
 - **推荐发布基线交叉编译器**：`gcc-arm-none-eabi` **10.3-2021.10**（默认发布基线，Giac 与 LibTomMath 自 Phase 6 起均从源码编译；[ARM 官方 Linux 下载](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2) · [Windows 下载](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-win32.exe?rev=29bb46cfa0434fbda93abb33c1d480e6&hash=B2C5AAE07841929A0D0BF460896D6E52)）。
-  - 本分支亦已完成 **GCC 14.2.1** 四组构建及镜像校验兼容验证（详见 [HARDENING_GUIDE.md](./HARDENING_GUIDE.md)）。
+  - 本分支亦已完成 **GCC 14.2.1** 四组构建及镜像校验兼容验证（详见 [docs/HARDENING_GUIDE.md](./docs/HARDENING_GUIDE.md)）。
 - **Linux (Debian / Ubuntu) 宿主机编译依赖**：
   ```bash
   sudo apt-get update
@@ -324,7 +328,7 @@ cmake --build build --target ExistOS.sys
 
 ### 6.4 构建校验与遥测调试
 
-`v3.7` 主线 GCC 10.3.1 参考产物大小：`OSLoader.sb` **`101,520 B`**、`ExistOS.sys` **`3,785,004 B`**（`rtc-field-11/followup-gcc10` `01-System-only` 真机包 `3,785,220 B`、`02-Loader-optional` `101,520 B`）；GCC 14.2.1 参考：`OSLoader.sb` **`99,536 B`**、`ExistOS.sys` **`3,836,488 B`**。本地重编时编译选项、路径与构建时间戳会影响产物哈希，刷写前请核对完整 SHA-256。[v3.7 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [发布台账](RELEASE_CANDIDATE.md)
+`v3.7` 主线 GCC 10.3.1 参考产物大小：`OSLoader.sb` **`101,520 B`**、`ExistOS.sys` **`3,785,004 B`**（`rtc-field-11/followup-gcc10` `01-System-only` 真机包 `3,785,220 B`、`02-Loader-optional` `101,520 B`）；GCC 14.2.1 参考：`OSLoader.sb` **`99,536 B`**、`ExistOS.sys` **`3,836,488 B`**。本地重编时编译选项、路径与构建时间戳会影响产物哈希，刷写前请核对完整 SHA-256。[v3.7 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [发布校验台账](docs/DEVICE_VALIDATION.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh

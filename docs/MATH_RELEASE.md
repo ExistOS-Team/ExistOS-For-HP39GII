@@ -2,7 +2,7 @@
 
 ## R4 offline: CDF support and numeric tails
 
-Direct integer, rational and finite binary64 parameters in uniform and exponential CDFs use the distribution support (thresholds also accept signed infinity). Unevaluated exact symbolic constants, including pi and radicals, still use the formal Giac expressions. For example, exact uniform_cdf(0,1,pi) still returns pi; use a numerical evaluation for a probability. For example, `uniform_cdf(2,6,-3,3)=1/4`, `uniform_cdf(0,1,2)=1`, and `exponential_cdf(2,-3)=0`. Empty/reversed numeric intervals return zero; invalid real parameters are rejected. For a finite numeric rate and small positive probability interval, an explicitly approximate call may use expm1; exact and symbolic formulas are not forced to binary64. Extreme finite uniform intervals use a scaled ratio where the width would overflow. Upstream decimal input precision is unchanged. See [R4 scope and evidence](RELEASE36_R4.md).
+Direct integer, rational and finite binary64 parameters in uniform and exponential CDFs use the distribution support (thresholds also accept signed infinity). Unevaluated exact symbolic constants, including pi and radicals, still use the formal Giac expressions. For example, exact uniform_cdf(0,1,pi) still returns pi; use a numerical evaluation for a probability. For example, `uniform_cdf(2,6,-3,3)=1/4`, `uniform_cdf(0,1,2)=1`, and `exponential_cdf(2,-3)=0`. Empty/reversed numeric intervals return zero; invalid real parameters are rejected. For a finite numeric rate and small positive probability interval, an explicitly approximate call may use expm1; exact and symbolic formulas are not forced to binary64. Extreme finite uniform intervals use a scaled ratio where the width would overflow. Upstream decimal input precision is unchanged. See [R4 baseline notes](DEVICE_VALIDATION.md#r8-device).
 
 <a id="r3-math"></a>
 ## R3 candidate relative to R2
@@ -73,7 +73,7 @@ infinity for 0<k<1. In particular, `weibull(1,1,0)=1`. Explicit inverse
 probabilities outside [0,1] are rejected. This does not turn general
 symbolic expressions into piecewise functions.
 
-[Builds, on-device checks and rollback](RELEASE36_R3.md)
+[Builds, on-device checks and rollback](DEVICE_VALIDATION.md#r8-device)
 
 ## Historical R2 inventory
 
@@ -255,8 +255,7 @@ The 312-entry release does not increase static RAM or allocate a search buffer.
 Adding templates still requires checking the physical display and all
 matched results, not just the bitmap limit.
 
-See [R2](RELEASE36_R2.md) for matched open and navigation results and
-[R3](RELEASE36_R3.md) for typed queries. Only modal rows are reused; neither the scrollbar nor the
+See [Hardware Validation & Historical Checksums](DEVICE_VALIDATION.md#r8-device) for R2/R3 build hashes and regression notes. Only modal rows are reused; neither the scrollbar nor the
 underlying image is copied. `picker_release.py` compares the transferred
 LCD callbacks with an independent build using the same contents and
 the original row paint. `picker_repaint.py` also checks a full repaint.

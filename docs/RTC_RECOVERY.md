@@ -50,4 +50,4 @@
 
 - **`rtc-field-11/followup-gcc10`**：用户已于 2026-12-18 完成 HP 39gII 真机核验；附带的 `clock_ui_full_replay`、`f5_clock_replay`、`field` 与 192 组 `mode_rtc_matrix` ARM 模拟套全通过。
 - **主线 `v3.7` 离线门禁**：已通过 GCC 10.3.1 与 GCC 14.2.1 双工具链洁净编译、`sh tests/run.sh`（Host ASan/UBSan + `x86-64-v3`）及 `tests/arm/rtc.py`（含 `LATE_COPY` 零复位恢复、24 组按寄存器 `NEW`/`STALE` 屏蔽、`SUPPRESS_COPY2ANALOG` BUSY、300 ms 关机同步预算及桌面交互测试）。
-- **历史对照存档**：早期 `boot_reload` `v3.6.1` 参考包尺寸为 GCC 10.3.1 `OSLoader.sb` `101,344 B`（`f861e291...`）/ GCC 14.2.1 `99,392 B`（`d2e5f63c...`）；`v3.7` 统一发布版最新校验值见 [RELEASE_CANDIDATE.md](../RELEASE_CANDIDATE.md)。
+- **历史对照存档**：早期 `boot_reload` `v3.6.1` 参考包尺寸为 GCC 10.3.1 `OSLoader.sb` `101,344 B`（`f861e291...`）/ GCC 14.2.1 `99,392 B`（`d2e5f63c...`）；`v3.7` 统一发布版最新校验值见 [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md#v37-device)。

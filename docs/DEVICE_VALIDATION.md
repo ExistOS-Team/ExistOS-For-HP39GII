@@ -1,0 +1,115 @@
+# HP 39gII · 发布校验台账、历史基线与真机验收清单
+
+> **当前最新实机核验：`v3.7 EN Datum`（2026-12-18）** —— 基于已在 HP 39gII 上通过真机核验的 `rtc-field-11/followup-gcc10` 交付包统一合入主线：**`System`** 修复无效 RTC 时间统一渲染 `--:--`（消除 `06:28` 误显）、`F5 Clock` 同样本防撕裂重绘，并内置 `v3.6.1` 全系统性能加速；**`OSLoader`** 合入无复位 `LATE_COPY` RTC 恢复、按寄存器 `SECONDS` 读可用性、`SUPPRESS_COPY2ANALOG` 忙诊断、300 ms 手动关机回读与 `pager-next` 管线，USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）。
+>
+> [v3.7 更新说明](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [RTC 技术详单](RTC_RECOVERY.md) · [架构与加固指南](HARDENING_GUIDE.md)
+
+---
+
+<a id="v37-device"></a>
+## 1. 当前版本：`v3.7 EN Datum`（2026-12-18）
+
+### 1.1 真机核验来源包（`rtc-field-11/followup-gcc10`，GCC 10.3.1，USB 充电 `OFF`）
+- `01-System-only/ExistOS.sys`：**`3,785,220 B`**（SHA-256 `e5f9b4e3cdee67e07667760344155975048a99f2dd69776716ca0f3d4fe9b6bd`）—— 合入 `rtc-clock-ui.patch` + `f5-same-sample.patch` + `v3.6.1` 性能优化。
+- `02-Loader-optional/OSLoader.sb`：**`101,520 B`**（SHA-256 `29689f5ab694ac01d5661b6966a93bb3672d9e7667bf76a97f978fe1ab813532`）—— 合入无复位 `LATE_COPY` RTC 恢复 + `SUPPRESS_COPY2ANALOG` 忙诊断 + `pager-next`（`HP39_IDLE_PTE_KIB=32` / `HP39_ABT_SOFT=ON` / `HP39_MTD_READCOPY132=ON`）。
+
+### 1.2 主线 `v3.7` 洁净构建产物与校验（USB 充电 `OFF`）
+
+| 镜像（`v3.7` 主线洁净构建） | 字节 | ELF `text / data / bss` | SHA-256 | 说明 |
+| --- | ---: | :--- | --- | --- |
+| **GCC 10.3.1 `OSLoader.sb`** | 101,520 | `100947 / 344 / 382032` | `2574656e788029fecf92225cf12e7cbb4ae0b789f1739870942f224bbe8dd069` | 与真机核验 Loader 源码一致，`HP39_TEXT6=ON` |
+| **GCC 10.3.1 `ExistOS.sys`** | 3,785,004 | `3783157 / 1840 / 63968` | `31acd811913c9ad920e1646486acc027659c8a157abb4eb4e16808acd7f24c41` | 合并真机补丁，堆起点 `0x02016fc0`，`mp_div 0x001e0000` |
+| GCC 14.2.1 `OSLoader.sb` | 99,536 | `98978 / 328 / 384016` | `5bc235d92b12eabfe7a802dfd164dd7a5c12b7ab866e6926d380e34035685996` | 双工具链离线全门禁对照 |
+| GCC 14.2.1 `ExistOS.sys` | 3,836,488 | `3834929 / 1552 / 64152` | `a9f43ae357bcdb2b93596dd84ae8ef864c8c03227c2b366ff064b29a5ec31e3a` | 双工具链离线对照（`HP39_TEXT6=OFF`，堆起点 `0x02017050`，`mp_div 0x001dc400`） |
+
+- **主线合并校验**：已通过双工具链洁净编译、`ASAN_OPTIONS=detect_leaks=0 sh tests/run.sh`（默认及 `x86-64-v3`）、`sbtoelf`、`readelf -lW`（5 个 `LOAD` 段、零 `RWE`）、`tests/arm/rtc.py`、`tests/arm/ui_design.py` 及 `tests/arm/vrom.py --check`（35 式 Calc 一致通过）。
+
+> **提示**：`F6 Info` 版本字样由同代多个构建共用，请务必以完整 **SHA-256** 区分镜像；仅更新 System 时必须匹配机内已刷入的 Loader 工具链，升级完整 `v3.7` 建议从 [GitHub Releases](../../releases) 成对刷写 `OSLoader.sb` 与 `ExistOS.sys`。
+
+---
+
+<a id="v36-and-history"></a>
+## 2. 历史实机验证基线与 `v3.6.1` / `v3.6` R1–R8 档案
+
+### 2.1 累计重要里程碑与性能优化摘要
+- **2026-12-17 · `v3.6.1` 性能优化与早期 RTC 恢复**：
+  - **System 性能优化**（静态 `.data/.bss` 零膨胀）：整数±最简分数快路、2–4 阶整数/分数/混合矩阵行列式快路（ARM 模拟指令 `−12.85% / −24.83% / −28.90%`）、大整数 `bn_mp_toradix` 分块加速（30 组作业 `−11.39%`）、四曲线 2D Auto-Y 排序键复用、3D 曲面旋转加速、Files 近有序目录排序、双工具链 VROM 重排（GCC10 主模型总指令 `−3.25%`、读页 `−1.83%`）与 `-z noexecstack`。
+  - **早期 `boot_reload` RTC 恢复参考 Loader**：GCC 10.3.1 `101,344 B`（`f861e291...`）、GCC 14.2.1 `99,392 B`（`d2e5f63c...`）；在 `v3.7` 中已全面演进为不重置硬件毫秒计数器的无复位 `LATE_COPY` 方案（[RTC_RECOVERY.md](RTC_RECOVERY.md)）。
+- **2026-12-16 · `v3.5`（Phase 1A–5 + `d-wide-1a` 真机验收）**：
+  - 实机包：`d-wide-1a` `OSLoader.sb`（GCC10 `100,864 B`，SHA-256 `ce807f809983b2c05a3375ee3b5a29dd723ef6257e71f561b4e6f6ff4c0aabbb`）+ `ExistOS.sys`（`3,745,812 B`，SHA-256 `59ac71f33136ce3c0a6fb7deccf11718f024c1ae87dde6af9511639500aebb7a`）。
+  - 相比合并前基准（ARM926 离线模拟计数，不直接折算壁钟秒数）：`solve(tan(x)*tan(5*x)=1,x)` 指令 `68.62M → 486.6k`、矩阵 145 题 `88.20M → 43.91M`、区间 `fsolve` 138 题 `147.47M → 90.33M`；`d-wide-1a` VROM L2 交换指令 `338,482 → 244,458`、FatFs 直读+扫描读命令 `275 → 190`；Lab 24 步提交像素 `−76.8%`；78 场景 `tail` VROM（35 式 `vrom.py --check`）GCC10 2 KiB 读页降幅 `36.9%–38.4%`、GCC14 `38.1%–41.1%`。
+
+### 2.2 `v3.6 EN Datum`（R1–R8）迭代演进与实机验收
+
+<a id="r8-device"></a>
+- **R8（2026-12-17，真机实测基线）**：`hw-test-v36-r8/system-gcc10/ExistOS.sys`（`3,783,172 B`，SHA-256 `9713e30999240c9a0faa253d98ce6a3fed264e7d89975f9cc6d2a38070d3a79c`）在 HP 39gII 真机通过。修复 R7 审查发现的三项问题：① Files Copy 被拒/改名重名后彻底清旧或按规则处理 Cut 剪贴板；② 双槽配置单槽暂读错误时不覆写较新槽，恢复后合并当前编辑字段写另一槽；③ Calc/SYMB `Wrap` 选区去除四角短横线。双工具链 ARM926 **366/366** 与宿主 ASan/UBSan 全通过。
+<a id="r7-device"></a>
+- **R7（2026-12-17，实机验证）**：合入全系统键帽复制/粘贴（`SHIFT + (` / `SHIFT + )` 覆盖 Files/Calc/Units/Constants/Solver/Prob/Algebra/NUM/List）与桌面 **`SHIFT + 7 / 4 / 1 / 0`** 直达捷径，ARM **360/360** 通过。
+- **R6**：引入内置 `Files` 文件管理（`VARS → 1–6`：重命名/复制/剪切/粘贴/新建目录/文件）、从子目录打开脚本按 `F2` 返回原目录、近有序目录归并快路。
+- **R5**：将 Calc 历史扩展为 8,960 B 紧凑字符环（最多 64 条短记录 / 双代 CRC `/history5.txt/.bak`）及 MicroPython EOF 报错行 F1 Locate 定位修复（ARM **346/346**）。
+- **R4**：引入 128 B 书签索引优化 `Files` 4 KiB 文本预览、修复高偏移最小二乘截距与均匀/指数 CDF 支持域（含 `expm1`/宽区间缩放）。
+<a id="r3-device"></a>
+- **R3（Datum / MATH R3 校准）**：Calc/SYMB `6×12` 局部底纹由 `D → B`、未确认右括号由 `6 → 4`；`MATH` 扩展至 **312 条**、前缀优先与跨下划线/数字搜索（如 `negbinomialicdf`），并修复离散概率（负二项分位数 324 例、Weibull 右极限 `weibull(1,1,0)=1`）边界（[MATH_RELEASE.md](MATH_RELEASE.md)）。
+<a id="r2-device"></a>
+- **R1–R2（2026-12-17，实机验证）**：`hw-test-v36-r2` 通过真机实测；整合 `Datum` UI、91 原生 Giac 单位、短吨/英长吨与英制单位一致性修正。
+
+| 里程碑（历史档案） | 版本 / 说明 | GCC 10.3.1 `ExistOS.sys` 字节 / SHA-256 | GCC 14.2.1 `ExistOS.sys` 字节 / SHA-256 |
+| --- | --- | --- | --- |
+| **`v3.6` R8（实机）** | Files 剪贴板/配置恢复/Wrap 修正 | `3,783,172` · `9713e30999240c9a0faa253d98ce6a3fed264e7d89975f9cc6d2a38070d3a79c` | `3,835,688` · `31dd0eac46d5a7c04a108cb598f7e430bb192671e40866addfd27beb159fee24` |
+| `v3.6` R7（实机） | 全系统键帽复制粘贴 + `SHIFT+7/4/1/0` | `3,782,148` · `9ecaad14a566d7114aaf23e1ff3b4bf8a03c5bc05c8ac39055166b89035fd4f8` | `3,835,688` · `893530874283056a7894b08034beafab88a905ad4567b3989ce960cf88e949ed` |
+| `v3.6` R6 | Files `VARS → 1–6` 与排序快路 | `3,780,932` · `d4177d6e4dd668d0f93422c463acad01194eea29a1cebb59e810d075886b4dad` | `3,834,472` · `c06eb81255f361845c1c77ac7c69ac05e58644b805d6eeb4780239eef1a94354` |
+| `v3.6` R5 | 64 条 `/history5` + Python EOF | `3,777,308` · `3acb14806a7b53b2c2b7d3dae61a48b1d1eb34364f1ea1a88eff09cfd9225d8a` | `3,829,824` · `16092cf6af1bea9d391dfc7ff0def2948762ace4ea54d3d064419271a0d70175` |
+| `v3.6` R4 | 128 B 书签 + 高偏移拟合 + CDF | `3,776,204` · `7eee2fda77ef497b7fe5b050fae92dcf9a9b481825ca95ef3a81332099c8b150` | `3,828,712` · `fa99400d75e3daa25346122fd7bd3fb754a4fca8fdebd05890d78f2554fb0aa7` |
+| `v3.6` R3 | 选区校准 + 312 `MATH` + 离散分布 | `3,770,060` · `e19d71a76e8f98820c50956281daf3d3c9b9982978ce0c76cdcf3aeee868488a` | `3,824,616` · `0bf2f1773adaacf330ee68b0e414638b9fde17f219f28366ac395b15f3af2650` |
+| `v3.6` R2（实机） | Datum + 91 原生单位整合包 | `3,765,964` · `9d91ee028014c4ca1f444908f52682a3f401e136a1488876760cd4caeb2e38ba` | `3,821,552` · `d8ebd287dbb9b8323e27c528c6356967befa15231c009fda4063147367198d30` |
+
+<a id="v35-candidate-20261216"></a>
+<a id="hw-merged-20261216"></a>
+<a id="hw-merged-20261215"></a>
+| 更早实机基线 | `OSLoader.sb`（GCC 10.3.1） | `ExistOS.sys`（GCC 10.3.1） |
+| --- | --- | --- |
+| `2026-12-16` `v3.5`（Phase 1A–5 + `d-wide-1a`） | `100,864 B` · `ce807f809983b2c0...` | `3,745,812 B` · `59ac71f33136ce3c...` |
+| `2026-12-16` `v3.5`（`d-wide` + CAS 五层） | `100,144 B` · `c491218f5c369be3...` | `3,730,668 B` · `ed2d0a00c88972d0...` |
+| `2026-12-15` `full64` + 均衡 VROM | `100,544 B` · `31587509cfbaf91f...` | `3,599,556 B` · `2b6d838b398be316...` |
+
+---
+
+<a id="checklists"></a>
+## 3. 真机重点抽测与递推/大整数核对清单
+
+> 以下清单供刷机后实机复测与回归核对（实机测试前务必按 [../USER_GUIDE.md#usb-archive](../USER_GUIDE.md#usb-archive) 备份用户盘）。
+
+### 3.1 系统与 Loader 运行时核心抽检
+1. **安全与 USB 保护**：`F5 Set` 中 `USB Charge` 显示锁定关闭（`Locked OFF`）；正常开机 128 KiB EDB 卷为 `RO=1`，仅开机按住 `F3` 至 `USB EDB Maintenance` 才切为 `RO=0`；按住 `F2` 进入 `USB MSC Mode` 读写后安全卸载并按 `VIEWS` 退出，再次进入核对落盘一致。
+2. **RTC 时钟与关机恢复（`v3.7`）**：拔 USB 设时间后分别测试 `ON + F6` 重启与 `SHIFT + ON` 关机静置重启；若偶发总线忙，检查桌面/`Calc`/`Study Lab` 是否统一显示 `--:--`（不误显 `06:28`）、`F5 Clock` 秒位是否无局部撕裂，`F6 Info` 中 `RTC`/`PRE` 与 `SUPPRESS_COPY2ANALOG` 诊断是否一致（详情见 [RTC_RECOVERY.md](RTC_RECOVERY.md)）。
+3. **存储与配置双槽保护**：交替保存变量、历史与偏好；超 20 条历史确认生成 `/history5.txt/.bak`；遇到歧义旧变量文件时参考 [HISTORY_AND_STORAGE_RECOVERY.md](HISTORY_AND_STORAGE_RECOVERY.md)。
+
+### 3.2 数学、CAS 与边界复核项
+
+<a id="word-radical"></a>
+- **根式与实立方根**：`EXACT` 下 `sqrt(72) → 6*sqrt(2)`、`sqrt(-9) → 3*i`、`surd(-8,3) → -2`（`(-8)^(1/3)` 维持主值分支）；`simplify(sqrt(2+sqrt(2))*sqrt(2-sqrt(2))) → sqrt(2)`，按 `F3` 切换小数预览不改变 `Ans`。
+<a id="ratio-round"></a>
+- **分数小数转换与舍入**：`EXACT` 下 `Digits(2)` 计算 `23/20` 后按 `F3` 切换 `23/20 ↔ 1.2`（`20*Ans-23 → 0`）；`solve([20*x-23=0,3*y-1=0],[x,y])` 按 `F3` 查看 `list[[1.2,0.33]]` 后还原精确值。
+<a id="vars-status"></a>
+<a id="integer-roots"></a>
+<a id="integer-powers"></a>
+<a id="integer-safety"></a>
+<a id="saved-bindings"></a>
+- **大整数、幂、变量与中止保护**：
+  - `q:=2^375` 退出重开可无星号精确恢复，`q:=2^376` 超限标 `*q` 且部分遗漏提醒；
+  - `(-7)^3 → -343`、`irem(2^1024,97) → 61`、`powmod(2,9999999,97) → 79`；超限幂 `a:=2^32768` 拒绝并保留先前 `a` 与 `Ans`；
+  - `sqrt((2^70+3)^2) → 1180591620717411303427`；`gcd(2^1901+7,3^41+17) → 13`；`binomal` 等 `ON/C` 异步中断与未完成赋值不覆写已保存 `Ans` 或变量。
+<a id="harmonic-division"></a>
+- **长分式与 DEC 流式求和**：`DEC` 下 `sum(ln(x),x,1,5000) → 37591.1435089`、`sum(ln(x),x,1,1000000) → 12815518.3847`（专用公式）；`EXACT` 下 `harmonic(1000)` 提示结果过长时可通过 `F3` 预览 `7.48547086055` 或 `numer(ans)` 读取精确分子。
+- **高偏移拟合与概率边界**：`L1=[2^48+i/8]` 与 `L2=3*L1/2+1/8` 拟合截距精确得 `0.125`；`negbinomial_icdf(1,1/10,19/100)=1`、`weibull(1,1,0)=1`、`uniform_cdf(2,6,-3,3)=1/4`、`exponential_cdf(2,-3)=0`。
+- **2D / 3D / Python / UI 复查**：
+  - **2D 绘图**：四曲线（含隐式 `x^2+y^2=1`、`1/x=0`、三角隐式曲线中断后重绘）、`PLOT 5` 实时斜率、`7` 框选、`8` 阴影、`9` 定积分、`MATH → 2/3`（`max((x-0.123)^2,x-0.25)` → 极小点 `0.123` / 斜率 `0.254`）、`F4` Auto Y、`NUM` 跨零往返滚动；
+  - **3D Plot**：`13×13` 长按旋转、缩放、`F2` 示例、`F3` 线框/填色、`F5 Trace`/`X-Z`/`Y-Z` 截面后 `F6` 返回无残影；
+  - **Python**：预览/运行 `examples/python/{hello,scale,fit}.py`、`ON/C` 停止长循环、`F1 Locate` 定位异常行、从 Files 子目录打开返回不跳回根目录。
+
+### 3.3 线性递推 `rsolve` 真机按键核对序列（86 + 21 + 32 键）
+> 清空输入栏，设为 `EXACT`、实数、关闭 `ALPHA`，未赋值 `n`（`S`=SHIFT、`A`=ALPHA、`BS`=退格、`S .`=`=`、`S 5`/`S 6`=`[`/`]`）：
+
+1. **标准斐波那契（86 键）**：输入 `rsolve(u(n+2)=u(n+1)+u(n),u(n),[u(1)=1,u(2)=1])` → `ENTER`，得通式 `[(((1+sqrt(5))/2)^n-((1-sqrt(5))/2)^n)/sqrt(5)]`。
+2. **前缀求和（21 键）**：紧接按 `F2 7 S ENTER S 5 0 S 6 S ↓ BS A ÷ A A S ↓ BS 0 ENTER`（即 `sum(ans[0],n,0,10)`），应得 **`143`**。
+3. **常数项 + 反向等式（32 键）**：按 `↑ ↑ F1` 调回第 1 式，编辑为 `rsolve(u(n+2)=u(n+1)-u(n)+1,u(n),[u(1)=1,1=u(2)])`，预期得 **`[1]`**（旧版误报长复根式）；再试 `[u(1)=1,1=u(4)]` 得含 `rsolve_x0` 通式，改为 `[u(1)=1,2=u(4)]` 得 **`[]`**。

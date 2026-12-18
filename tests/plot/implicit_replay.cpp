@@ -1,5 +1,5 @@
 // Optional byte oracle: build this file twice with the old/new calculator
-// header directories. Redirect stdout to sha256sum (see HANDOFF.md).
+// header directories. Redirect stdout to sha256sum (see docs/DEVICE_VALIDATION.md).
 #include <CalcPlotRpn.h>
 #include <cassert>
 #include <cstdio>

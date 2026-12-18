@@ -1,14 +1,14 @@
 # ExistOS for HP 39gII `v3.7 EN Datum` 完整使用手册
 
-> **版本状态：`v3.7 EN Datum`（2026-12-18）** —— 在已通过真机核验的 `v3.7`（`rtc-field-11/followup-gcc10`）基础上整合进主线源码：**System** 修复 RTC 无效时间显示 `--:--`、`F5 Clock` 同样本同步防撕裂，并包含全系统 CAS/2D/3D/Files/VROM 性能优化；**OSLoader** 合入无复位 `LATE_COPY` RTC 恢复、按寄存器秒可见性、`SUPPRESS_COPY2ANALOG` 忙诊断与 `pager-next`（32 KiB 闲置 VRAM 借用、用户态 L2 ABT 直命中、132 B 字对齐 MTD 读拷，USB 充电默认关闭）。[v3.7 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [实机验收记录](DEVICE_VALIDATION.md#v37-device)
+> **版本状态：`v3.7 EN Datum`（2026-12-18）** —— 在已通过真机核验的 `v3.7`（`rtc-field-11/followup-gcc10`）基础上整合进主线源码：**System** 修复 RTC 无效时间显示 `--:--`、`F5 Clock` 同样本同步防撕裂，并包含全系统 CAS/2D/3D/Files/VROM 性能优化；**OSLoader** 合入无复位 `LATE_COPY` RTC 恢复、按寄存器秒可见性、`SUPPRESS_COPY2ANALOG` 忙诊断与 `pager-next`（32 KiB 闲置 VRAM 借用、用户态 L2 ABT 直命中、132 B 字对齐 MTD 读拷，USB 充电默认关闭）。[v3.7 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [实机验收记录](docs/DEVICE_VALIDATION.md#v37-device)
 
 > 证据范围：`rtc-field-11/followup-gcc10` 已通过真机核验；主线 `v3.7` 已完成 GCC 10.3.1 / 14.2.1 双工具链构建、全量宿主机 ASan/UBSan 及 ARM926 离线回归，按键与操作逻辑完整延续并细化自 `v3.6`。
 
-[English](USER_GUIDE_en.md) · [v3.7 更新说明](RELEASE_NOTES.md) · [安装与编译](README.md) · [MATH 目录核对](docs/MATH_RELEASE.md) · [实机验收记录](DEVICE_VALIDATION.md)
+[English](USER_GUIDE_en.md) · [v3.7 更新说明](RELEASE_NOTES.md) · [安装与编译](README.md) · [MATH 目录核对](docs/MATH_RELEASE.md) · [实机验收记录](docs/DEVICE_VALIDATION.md)
 
 本手册覆盖 **ExistOS `v3.7 EN Datum`** 的完整操作与按键约定。为释放宝贵的片上 SRAM 与 Flash，**界面保持精简英文**（可正常读取的旧配置仍沿用原偏好；菜单保持英文）。文中箭头（`→`）分隔的按键按顺序按下；`F1`–`F6` 统一遵循当前屏幕底部 `UI_SoftBar` 6 格软键标签（当前页或持续模式有短下划线，一次性命令不常亮，动态 `SHIFT` 层以深色顶线提示）。
 
-> **界面与目录要点**：[Datum 灰阶界面](tests/arm/PAPER_UI.md)采用浅色无框顶栏显示持续模式、浅灰底加左侧短线标出焦点行，网格与时钟编辑仅框选当前格/当前两位数；Calc/SYMB 选区（`Wrap`）为清爽灰底（已去除四角短横线）。`Modes` 与 CAS/Func 模板按 **SHIFT + ↑/↓** 跳首尾；`VARS` 中 **←/→** 翻 5 行，**F4 / BS** 先显示完整名称再确认删除；Files 文本阅读器支持 **→** 翻页，**←** 返回。
+> **界面与目录要点**：[Datum 灰阶界面](docs/UI_DESIGN.md)采用浅色无框顶栏显示持续模式、浅灰底加左侧短线标出焦点行，网格与时钟编辑仅框选当前格/当前两位数；Calc/SYMB 选区（`Wrap`）为清爽灰底（已去除四角短横线）。`Modes` 与 CAS/Func 模板按 **SHIFT + ↑/↓** 跳首尾；`VARS` 中 **←/→** 翻 5 行，**F4 / BS** 先显示完整名称再确认删除；Files 文本阅读器支持 **→** 翻页，**←** 返回。
 >
 > **[MATH（312 项）](docs/MATH_RELEASE.md)**：`taylor(exp(x),x=0,5)` 明确指定展开中心；`_ton` 为 2,000 lb 短吨，`_tonUK` 为 2,240 lb 长吨（此前存档的单位结果请重新计算）；角频率 rad/s 与 Hz 换算用 Frequency（MKSA 按无量纲弧度处理）。
 
@@ -61,7 +61,7 @@
 5. **负号提取与剪贴板**：自然显示、`Auto`、12 位下算 `rref([sqrt(3),sqrt(2),1],[1,2,3])`，再按 `F3 ↑ F2 ← S+↑ ← S+F1 , S+( ON/C S+) ENTER`，可完整复制含负号的值 **−1.09403081017**（`F3` 仅切换显示，复制的是预览文本；需精确值请用 `ans[0,2]`）。
 6. **共轭根式乘积化简**：在 `EXACT` 下输入 `simplify(sqrt(2+sqrt(2))*sqrt(2-sqrt(2)))` 得 `sqrt(2)`；若 `normal` 提示结果过长而保留 `Ans`，可用 `ratnormal(ans)` 取回较短精确式。
 
-更完整的递推、求和和取消实机验收见[HP39gII 真机验收清单](DEVICE_VALIDATION.md)。
+更完整的递推、求和和取消实机验收见[HP39gII 真机验收清单](docs/DEVICE_VALIDATION.md#checklists)。
 
 <a id="atan-checks"></a>
 
@@ -475,7 +475,7 @@
 | 回退 R4 或更早 | 旧固件只看、只写旧档。回到 R5 及以后会重新看到有效扩展档；回退期间在旧版写的新条目**不会自动合并**。升级或回退前，两组都备份。 |
 | `HIST!`、`Expanded history unavailable - session only` | 可能用上一份有效快照或只读显示旧档；会话中新条目不保证保存。先抄下重要内容、备份磁盘，再检查存储并正常退出、重开，勿以格式化排查。 |
 
-要清空用 Calc 的 `F5 Menu` 中清空历史，核对提示后确认；有效的空扩展档不会重导旧历史。备份仍可能留有上一份快照，这不是安全擦除。不要随意删两份 `history5.*`，否则可能重新导入旧档。需要从旧档重建时，先完整备份，再按 [R5 存档说明](docs/RELEASE36_R5.md) 处理。历史卡只是输入/显示结果的记录，**不等于恢复旧 `Ans`**；重开后要继续算，请找回原式重新执行，或使用已持久化的普通变量。
+要清空用 Calc 的 `F5 Menu` 中清空历史，核对提示后确认；有效的空扩展档不会重导旧历史。备份仍可能留有上一份快照，这不是安全擦除。不要随意删两份 `history5.*`，否则可能重新导入旧档。需要从旧档重建时，先完整备份，再按 [历史扩容与恢复说明](docs/HISTORY_AND_STORAGE_RECOVERY.md#history5) 处理。历史卡只是输入/显示结果的记录，**不等于恢复旧 `Ans`**；重开后要继续算，请找回原式重新执行，或使用已持久化的普通变量。
 
 <a id="history-find"></a>
 #### 按内容找回算式
@@ -693,7 +693,7 @@ F3 预览不改精确 Ans、原变量、历史或模式。DEC 后续运算仍使
 - **更长的对数求和（专用解析公式）**：在 DEC 单独输入 `sum(ln(x),x,1,1000000)`，默认显示 `12815518.3847`。正整数等差项也可尝试，如 `sum(ln(2*x+1),x,1,5000)` 得 `41061.2588655`。这是有条件的专用公式，不会让其他求和、列表都能遍历百万次。若舍入边界不稳仍退回有界求和或原 CAS。
 - **递推通项和前缀和是两件事**：在 `EXACT` 下输入 `rsolve(u(n+2)=u(n+1)+u(n),u(n),[u(0)=0,u(1)=1])`，得到通项列表，不是求和。紧接着输入 `sum(ans[0],n,0,10)` 得 `143`（包含第 0 至第 10 项）。只核对第 10 项，紧接原始 `rsolve` 输入 `normal(subst(ans[0],n,10))` 得 `55`。在计算页顶层执行 `rsolve` 即使处于 `DEC` 也会保留精确通项，不更改后续题的模式。两种操作任选其一；新的结果会更新 `ans`。对于这条斐波那契递推，`normal(subst(ans[0],n,12)-1)` 也得 `143`，利用的是斐波那契前缀和恒等式，不适用于任意递推。如果遇到与初值不符的显示，用历史卡片的 `CopyE` 和 `CopyR` 分别核对提交文本与结果，不必按自然显示的样子重写。
 - **有效数字与科学计数显示**：`SHIFT + HOME → ↑` 选有效位数（CAS 默认 `12`，或 `6`/`9`/`12`/`13`），再按 `↑` 选 `Auto`/`SCI`，左右切换、`F6` 返回。偏好可保存，仅影响新标量小数结果与 `F<>D` 的小数预览（含矩阵；`DEC` 矩阵原结果仍按 Giac 格式），不改变 `ans`、变量存储、绘图或旧历史。`1e-309` 可显示但次正规数会损失有效位；`1e-400` 超出浮点范围，请改用 `EXACT` 下的 `10^(-400)`。增加显示位数不会开启任意精度浮点计算。
-- **整数进制**：`integer_format(2)` / `integer_format(8)` / `integer_format(16)` 切换输出进制，`integer_format(10)` 恢复十进制；输入支持 `0b`/`0o`/`0x` 前缀。带前缀的 32 位字按补码解释（`0xFFFFFFFF` = `-1`），因此 `2147483648…4294967295` 等易反号大整数仍以十进制输出。M/L 编辑与变量快照优先存十进制，放不下时可用更短的显式 `0x`。若旧档含超出 64 位有符号范围、仅以 `0` 开头的歧义八进制，会触发 `VARS!` 并原地保护旧档，见[恢复说明](HANDOFF.md#integer-recovery)。
+- **整数进制**：`integer_format(2)` / `integer_format(8)` / `integer_format(16)` 切换输出进制，`integer_format(10)` 恢复十进制；输入支持 `0b`/`0o`/`0x` 前缀。带前缀的 32 位字按补码解释（`0xFFFFFFFF` = `-1`），因此 `2147483648…4294967295` 等易反号大整数仍以十进制输出。M/L 编辑与变量快照优先存十进制，放不下时可用更短的显式 `0x`。若旧档含超出 64 位有符号范围、仅以 `0` 开头的歧义八进制，会触发 `VARS!` 并原地保护旧档，见[恢复说明](docs/HISTORY_AND_STORAGE_RECOVERY.md#integer-recovery)。
 
 <a id="settings-recovery"></a>
 
@@ -719,7 +719,7 @@ F3 预览不改精确 Ans、原变量、历史或模式。DEC 后续运算仍使
    | 用户文件 | 自建目录、脚本及其他文件，保留其原有路径 |
 
 3. 需要传脚本/文本时正常复制到用户盘。**从电脑安全弹出或卸载后，再按计算器 `VIEWS` 退出**；如果屏幕显示 `Sync err: [Views]`，先松开再按 `VIEWS` 重试。不要在电脑仍在写入时拔线或关机。
-4. 如果要回退固件，先备份再按 [安装与升级](README.md#43-已有-existos-升级刷写)、[版本汇总](RELEASE_CANDIDATE.md) 和 [R8 镜像与回退表](docs/RELEASE36_R8.md) 核对**匹配工具链的固件**及哈希；同工具链且现有 Loader 工作正常的 System 更新，不替换 Loader（升级 `v3.7` 完整特性推荐按顺序成对刷入 `OSLoader.sb` 与 `ExistOS.sys`）。无法确认就先停下，勿用另一工具链试写。回退 System 不撤销移动、删除或改名，也不自动合并旧版期间的历史。勿随意格式化来恢复历史或设置。
+4. 如果要回退固件，先备份再按 [安装与升级](README.md#43-已有-existos-升级刷写) 与 [发布校验及历史回退表](docs/DEVICE_VALIDATION.md) 核对**匹配工具链的固件**及哈希；同工具链且现有 Loader 工作正常的 System 更新，不替换 Loader（升级 `v3.7` 完整特性推荐按顺序成对刷入 `OSLoader.sb` 与 `ExistOS.sys`）。无法确认就先停下，勿用另一工具链试写。回退 System 不撤销移动、删除或改名，也不自动合并旧版期间的历史。勿随意格式化来恢复历史或设置。
 
 <a id="troubleshooting"></a>
 

@@ -1,15 +1,15 @@
 # ExistOS for HP 39gII `v3.7` (Gemini + GPT Refactored Edition)
 
-> **Current Release: `v3.7 EN Datum` (2026-12-18)** — integrates the hardware-verified `rtc-field-11/followup-gcc10` delivery onto mainline: **`System` invalid-time `--:--` clock & `F5 Clock` same-sample fixes**, **`v3.6.1` CAS/2D/3D/Files/VROM performance optimizations**, **`OSLoader` non-resetting `LATE_COPY` RTC recovery**, and the **`pager-next` memory/MTD acceleration pipeline** (USB charging OFF by default). [v3.7 & Cumulative Release Notes](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [RTC Recovery Details](./docs/RTC_RECOVERY.md) · [Hardware Validation](./DEVICE_VALIDATION.md#v37-device)
+> **Current Release: `v3.7 EN Datum` (2026-12-18)** — integrates the hardware-verified `rtc-field-11/followup-gcc10` delivery onto mainline: **`System` invalid-time `--:--` clock & `F5 Clock` same-sample fixes**, **`v3.6.1` CAS/2D/3D/Files/VROM performance optimizations**, **`OSLoader` non-resetting `LATE_COPY` RTC recovery**, and the **`pager-next` memory/MTD acceleration pipeline** (USB charging OFF by default). [v3.7 & Cumulative Release Notes](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [RTC Recovery Details](./docs/RTC_RECOVERY.md) · [Hardware Validation](./docs/DEVICE_VALIDATION.md#v37-device)
 
-[中文文档 (`README.md`)](./README.md) | [v3.7 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Hardening & Audit Guide (`HARDENING_GUIDE.md`)](./HARDENING_GUIDE.md) | [Architecture Handoff (`HANDOFF.md`)](./HANDOFF.md) | [License (GPL-3.0)](./LICENSE)
+[中文文档 (`README.md`)](./README.md) | [v3.7 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Release & Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
 ![ExistOS v3.7 EN Datum Feature Showcase](Image/showcase_v37.png)
 
-`v3.7` preserves the complete `Datum` 16-level grayscale suite (312-entry `MATH` catalog + 91 native Giac units, 64-entry Calc history, `Files` manager `VARS → 1–6`, Apps `SHIFT + 7/4/1/0`, universal `SHIFT + (` / `SHIFT + )` Copy/Paste, dual-slot config recovery, Study Lab, 2D 3-mode plotting, 3D Surface Plotter, and MicroPython 1.28.0), while delivering **consistent `--:--` invalid-RTC rendering & single-sample `F5 Clock` redraws**, **non-resetting `LATE_COPY` RTC recovery & `SUPPRESS_COPY2ANALOG` busy diagnostics**, **`pager-next` (`32 KiB` idle VRAM PTE shadow lease, user-mode L2 ABT hit, `132 B` word-aligned MTD copy)**, and the full `v3.6.1` CAS/2D/3D/Files speedup suite. [v3.7 & Cumulative Notes since v3.0](./RELEASE_NOTES.md) · [Datum UI Design](docs/ui/folio/README.md) · [Release Ledger](./RELEASE_CANDIDATE.md)
+`v3.7` preserves the complete `Datum` 16-level grayscale suite (312-entry `MATH` catalog + 91 native Giac units, 64-entry Calc history, `Files` manager `VARS → 1–6`, Apps `SHIFT + 7/4/1/0`, universal `SHIFT + (` / `SHIFT + )` Copy/Paste, dual-slot config recovery, Study Lab, 2D 3-mode plotting, 3D Surface Plotter, and MicroPython 1.28.0), while delivering **consistent `--:--` invalid-RTC rendering & single-sample `F5 Clock` redraws**, **non-resetting `LATE_COPY` RTC recovery & `SUPPRESS_COPY2ANALOG` busy diagnostics**, **`pager-next` (`32 KiB` idle VRAM PTE shadow lease, user-mode L2 ABT hit, `132 B` word-aligned MTD copy)**, and the full `v3.6.1` CAS/2D/3D/Files speedup suite. [v3.7 & Cumulative Notes since v3.0](./RELEASE_NOTES.md) · [Datum UI Design Spec](./docs/UI_DESIGN.md) · [Release & Validation Ledger](./docs/DEVICE_VALIDATION.md)
 
 Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **Gemini + GPT** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
 
@@ -71,7 +71,7 @@ Replaces legacy `System/applications/user/khicas/` and `Libs/libkcasgui.libcpp` 
 - **Command Guide (`SHIFT + F6`), Study Lab (`SHIFT + F5`) & CAS Acceleration**: Context-aware completion/argument-jump/demo `Guide` (`SHIFT + F6`), built-in `Study Lab` (Units & CODATA 2022 Constants, 91 verified Giac unit tags, Base-N register, Equation Solver, Probability distributions with shaded charts, Complex ops), plus dual-GCC CAS acceleration and accuracy fixes (uniform/exponential CDF domain bounds, negative binomial/Weibull boundaries, high-offset linear-fit intercepts, faster one-sample t-test 95% intervals, and non-integrable symmetric pole rejection).
 - **64-Entry Expanded History, Persistent Variables & Number Formatting (`VARS`)**: Calc history uses an 8,960 B compact circular pool holding up to **64 short entries** (or 20 max-length entries), automatically migrating to dual-slot CRC `/history5.txt`/`.bak` beyond 20 entries without altering `/calc_history.txt`. `M1..M9` and `L1..L9` commit immediately on save/clear. Includes live-only **`F3 F<>D`** previews (scalars, real matrices up to 8×8, flat lists up to 24 entries), configurable significant digits & `Auto`/`SCI`, `0b`/`0o`/`0x` base output, live bracket pairing + `SHIFT + F2` jumps, and `ON/C` interrupt.
 
-Default exact `rref` uses a bounded elimination routine for matrices up to 5×6 with integers, fractions and simple square roots with rational coefficients. Unsupported inputs and arithmetic overflow fall back to Giac. Implicit plots redraw in the background and can be cancelled with `ON/C`. See [Architecture Handoff](HANDOFF.md) and [Performance Ledger](PERFORMANCE_RESULTS.md) for detailed test results and bounds.
+Default exact `rref` uses a bounded elimination routine for matrices up to 5×6 with integers, fractions and simple square roots with rational coefficients. Unsupported inputs and arithmetic overflow fall back to Giac. Implicit plots redraw in the background and can be cancelled with `ON/C`. See [Hardening & Architecture Guide](docs/HARDENING_GUIDE.md) and [Release & Validation Ledger](docs/DEVICE_VALIDATION.md) for bounds and benchmark baselines.
 
 <a id="calc-views"></a>
 
@@ -101,7 +101,7 @@ Default exact `rref` uses a bounded elimination routine for matrices up to 5×6 
 ### 2.5 OSLoader Kernel Optimization & Security Hardening
 
 - **Memory Reclamation & `pager-next` Acceleration**:
-  - `OSLoader` uses **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` exclusive LRU L2 victim/read-ahead cache** paired with **`68 KB` physical VRAM + `112 KB` ZRAM = `336 KB` on-chip logical RAM**, enabling the hardware-verified **`d-wide`** pipeline (`HP39_VROM_ARM_COPY=ON`, `HP39_VROM_BORROW_KIB=64`, `HP39_VROM_PTE=SHADOW`, `HP39_ZRAM_BURST=ALL`, `HP39_LCD_STRIPS=WIDE`, `HP39_MMU_LINES=ON`, `HP39_FTL_META=ON`) plus `v3.7` **`pager-next`** (`HP39_IDLE_PTE_KIB=32` idle VRAM zero-copy PTE shadow reuse, `HP39_ABT_SOFT=ON` bounded user-mode L2 ABT hit, `HP39_MTD_READCOPY132=ON` word-aligned 132 B MTD read copy, PIX clock unchanged; see [LOADER_STAGE_NOTES.md](./LOADER_STAGE_NOTES.md)).
+  - `OSLoader` uses **4 MB 1 KB Fine L2 VROM + 10 KB `.cached_bss` exclusive LRU L2 victim/read-ahead cache** paired with **`68 KB` physical VRAM + `112 KB` ZRAM = `336 KB` on-chip logical RAM**, enabling the hardware-verified **`d-wide`** pipeline (`HP39_VROM_ARM_COPY=ON`, `HP39_VROM_BORROW_KIB=64`, `HP39_VROM_PTE=SHADOW`, `HP39_ZRAM_BURST=ALL`, `HP39_LCD_STRIPS=WIDE`, `HP39_MMU_LINES=ON`, `HP39_FTL_META=ON`) plus `v3.7` **`pager-next`** (`HP39_IDLE_PTE_KIB=32` idle VRAM zero-copy PTE shadow reuse, `HP39_ABT_SOFT=ON` bounded user-mode L2 ABT hit, `HP39_MTD_READCOPY132=ON` word-aligned 132 B MTD read copy, PIX clock unchanged; see [docs/HARDENING_GUIDE.md](./docs/HARDENING_GUIDE.md#loader-pipeline)).
   - `System` enables the retrained `tail` VROM profile (`Script/vrom-gcc{10,14}.ld`), `HP39_SCRIPT_CORE=ON`, `-z noexecstack`, `vTaskResumeAllFast()`, ARM `-O2` `tommath_hp39` and hot micro-kernels, `v3.6.1` CAS/determinant/big-int/2D/3D/Files speedups, and `v3.7` RTC clock UI fixes with minimal static footprint (GCC 10.3.1 `.data = 1,840 B / .bss = 63,968 B / __HEAP_START = 0x02016fc0`).
 - **Storage, Flashing & Config Reliability**:
   - Fixed NAND/GPMI/ECC/Dhara error propagation; added per-page readback verification after flash writes, backup-first dual-copy boot metadata writes, and FTL/FatFs/USB MSC flush error propagation;
@@ -125,9 +125,13 @@ ExistOS-For-HP39GII/
 ├── llapi_code.h                  # OSLoader <-> System SWI / Fast-SWI ABI definitions
 ├── RELEASE_NOTES.md                   # v3.7 (+ cumulative v3.0→v3.6.1) bilingual release notes & quick start
 ├── USER_GUIDE.md / USER_GUIDE_en.md   # Chinese & English user operation manuals (attached to GitHub Releases)
-├── RELEASE_CANDIDATE.md               # Current release sizes, SHA-256 & hardware verification status
-├── DEVICE_VALIDATION.md / PERFORMANCE_RESULTS.md / LOADER_STAGE_NOTES.md
-├── HANDOFF.md / HARDENING_GUIDE.md / WORKFLOW_BENCHMARK.md
+├── docs/                              # Consolidated technical & reference docs
+│   ├── UI_DESIGN.md                   # Consolidated Datum 16-grayscale UI design specification
+│   ├── HARDENING_GUIDE.md             # Deep refactoring, hardening, memory ABI & Loader pipeline guide
+│   ├── DEVICE_VALIDATION.md           # Release SHA-256 ledger, historical baselines & hardware checklist
+│   ├── RTC_RECOVERY.md                # v3.7 non-resetting LATE_COPY RTC recovery & CDC diagnostics
+│   ├── MATH_RELEASE.md / .tsv         # 312-entry MATH catalog & probability bounds
+│   └── HISTORY_AND_STORAGE_RECOVERY.md # /history5 split & VARS! ambiguous-integer recovery guide
 ├── examples/python/                   # MicroPython examples (hello.py / scale.py / fit.py)
 ├── tests/                             # Host ASan/UBSan & ARM926 simulation test suites
 ├── OSLoader/                     # SRAM microkernel & bootloader (512 KB physical SRAM, optional d-wide pipeline)
@@ -201,7 +205,7 @@ ExistOS-For-HP39GII/
 
 - **System-only update (device already runs matching GCC 10.3.1 `v3.5`–`v3.7` Loader)**:
   1. Back up user files (`/calc_vars.txt`, `/calc_history.txt`, `/history5.txt`, `/existos_config.json`, and `.bak` copies) in `F2` USB MSC mode, safely eject, and keep the previous `ExistOS.sys` for rollback.
-  2. Verify the `ExistOS.sys` SHA-256 against [RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md) / the [R8 ledger](docs/RELEASE36_R8.md).
+  2. Verify the `ExistOS.sys` SHA-256 against the [Release & Rollback Ledger](docs/DEVICE_VALIDATION.md).
   3. Hold `F3` while pressing `ON + F6`. Wait for `USB EDB Maintenance` (`RO=0`) and run:
      ```bash
      ./tools/edb -r -s -f ExistOS.sys 1984
@@ -259,7 +263,7 @@ For complete keybinding tables, examples, and limits, see the **[v3.7 User Guide
 
 ### 6.1 Toolchain & Host Dependencies
 
-- **Recommended Release Toolchain**: `gcc-arm-none-eabi` **10.3-2021.10** ([Linux](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2) · [Windows](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-win32.exe?rev=29bb46cfa0434fbda93abb33c1d480e6&hash=B2C5AAE07841929A0D0BF460896D6E52)); Giac and LibTomMath are compiled from source since Phase 6. **GCC 14.2.1** is also verified ([HARDENING_GUIDE.md](./HARDENING_GUIDE.md)).
+- **Recommended Release Toolchain**: `gcc-arm-none-eabi` **10.3-2021.10** ([Linux](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2) · [Windows](https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-win32.exe?rev=29bb46cfa0434fbda93abb33c1d480e6&hash=B2C5AAE07841929A0D0BF460896D6E52)); Giac and LibTomMath are compiled from source since Phase 6. **GCC 14.2.1** is also verified ([docs/HARDENING_GUIDE.md](./docs/HARDENING_GUIDE.md)).
 - **Linux Host Packages (Debian / Ubuntu)**:
   ```bash
   sudo apt-get update
@@ -301,7 +305,7 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-Mainline `v3.7` GCC 10.3.1 reference sizes: `OSLoader.sb` **`101,520 B`**, `ExistOS.sys` **`3,785,004 B`** (`rtc-field-11/followup-gcc10` `01-System-only` verified build `3,785,220 B`, `02-Loader-optional` `101,520 B`); GCC 14.2.1 reference: `OSLoader.sb` **`99,536 B`**, `ExistOS.sys` **`3,836,488 B`**. Compiler flags, build paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v3.7 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release Ledger](RELEASE_CANDIDATE.md)
+Mainline `v3.7` GCC 10.3.1 reference sizes: `OSLoader.sb` **`101,520 B`**, `ExistOS.sys` **`3,785,004 B`** (`rtc-field-11/followup-gcc10` `01-System-only` verified build `3,785,220 B`, `02-Loader-optional` `101,520 B`); GCC 14.2.1 reference: `OSLoader.sb` **`99,536 B`**, `ExistOS.sys` **`3,836,488 B`**. Compiler flags, build paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v3.7 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release & Validation Ledger](docs/DEVICE_VALIDATION.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh
