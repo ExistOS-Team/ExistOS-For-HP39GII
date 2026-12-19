@@ -9,6 +9,7 @@ namespace plotregion {
 enum { W=256,H=98,Slots=4,Missing=99,Above=-1,Below=98 };
 enum Mode : uint8_t { Box, Axis, Over, Under, Gap };
 enum Result { Changed, Back, Zoom, Integral, Idle };
+enum Notice : uint8_t { NoNotice, NeedSample, BoxTooSmall, UseCalcIntegral, WidenInterval };
 enum Stroke : uint8_t { Blank, Hatch, Rail, Strong, Ends, North, South, Wall, Tip };
 
 struct Band {
@@ -57,7 +58,7 @@ struct Tool {
     uint8_t available=0;
     int8_t zero=Missing;
     bool painted=false;
-    const char *message=nullptr;
+    Notice message=NoNotice;
     int8_t level[Slots][W];
     bool has(int i)const{return unsigned(i)<Slots && (available&(1U<<i));}
     unsigned next(unsigned from,int direction)const {
@@ -107,7 +108,7 @@ struct Tool {
         const int dx=key==KEY_LEFT?-1:key==KEY_RIGHT?1:0;
         const int dy=key==KEY_UP?-1:key==KEY_DOWN?1:0;
         if(repeat && !dx && !dy)return Idle;
-        message=nullptr;
+        message=NoNotice;
         if(key==KEY_F6 || key==KEY_ON)return Back;
         if(key==KEY_F5 || key==KEY_ENTER) {
             if(box)return Zoom;
@@ -130,7 +131,7 @@ struct Tool {
             if(box)w.span(w.t,w.b,H-1,dy*(w.fine||shift?1:4));
             else choose(int(next(w.slot,dy)));
         } else if(!box && (key==KEY_1 || key==KEY_2 || key==KEY_3 || key==KEY_4)) {
-            if(!choose(key==KEY_1?0:key==KEY_2?1:key==KEY_3?2:3))message="Need sampled y=f(x)";
+            if(!choose(key==KEY_1?0:key==KEY_2?1:key==KEY_3?2:3))message=NeedSample;
         } else return Idle;
         return Changed;
     }

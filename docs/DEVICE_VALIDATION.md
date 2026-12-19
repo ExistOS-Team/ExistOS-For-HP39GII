@@ -1,20 +1,37 @@
 # HP 39gII · 发布校验台账、历史基线与真机验收清单
 
-> **当前版本：`v4.0 Datum`（2026-12-19，System 更新 · 沿用 `v3.7.1` `OSLoader`）** —— 相对 `v3.7` / `v3.7.1` 新增简体中文/英文双语界面（内置核心点阵 + 可选 `/DATUM12.FNT`）、自然输入与方程直解、**339 项 `MATH`** 连续拼音检索、**`SHIFT + F6` 统一参数模板补全**、`VIEWS` 下一项跳格 / `SHIFT + VIEWS` 双草稿、`NUM → VARS` 插 X 与 `Files` 删除对象确认；**USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）**。
+> **当前版本：`v4.1 Datum`（2026-12-20，System + OSLoader 成对里程碑）** —— 在 `v4.0` 基础上合入自然输入自动增高/滚动（`36→82→97 px`）、历史 `F2` 精确分数回贴原生分式、富算式光标批绘优化、参数/极坐标中文与 `DEG` 负半径修复、`UI_SoftBar` 分隔线像素对齐、`UIFont` 12 px 对齐快路径，以及 **`OSLoader R3` 全屏清屏 + 横向 USB-A 插头图标**；**USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）**。
 >
-> **实机验证状态**：`existos-v40-templates-candidate`（GCC 10.3.1，System-only，沿用同工具链 `v3.7.1` `OSLoader.sb`）**已通过 HP 39gII 实机验证**；GCC 14.2.1 已通过双工具链离线全门禁对照。
+> **实机验证状态**：`existos-v40-natural-r3-candidate`（System，GCC 10.3.1）与 `existos-daily-loader-r3`（OSLoader，GCC 10.3.1）**均已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照。
 >
-> [v4.0 更新与 v3.7 对比](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [自然输入详单](NATURAL_INPUT.zh.md) · [RTC 技术详单](RTC_RECOVERY.md) · [架构与加固指南](HARDENING_GUIDE.md)
+> [v4.1 更新说明](../RELEASE_NOTES.md) · [新版使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [自然输入详单](NATURAL_INPUT.zh.md) · [RTC 技术详单](RTC_RECOVERY.md) · [架构与加固指南](HARDENING_GUIDE.md)
+
+<a id="v41-milestone"></a>
+## 0. 当前里程碑：`v4.1 Datum`（`natural-r3` + `loader-r3`，GCC 10.3.1 已实机验证）
+
+| 镜像（来源候选包） | 字节 | 较 `v4.0` | SHA-256 | 说明 |
+| --- | ---: | ---: | --- | --- |
+| **GCC 10.3.1 `ExistOS.sys`** (`existos-v40-natural-r3-candidate`) | **3,915,392** | `+6,384 B` | `f3194c78642e8defea65e09c662449d396afa901e178cd534754e7c1220bb0df` | **实机验证通过** |
+| **GCC 10.3.1 `OSLoader.sb`** (`existos-daily-loader-r3`) | **101,552** | `+96 B` | `b4eb0a2eaca6909f5f67e1af4c104f84408b87f43c3049fdd78cf9b59e8a2378` | **实机验证通过**（横向 USB-A 插头） |
+| GCC 14.2.1 `ExistOS.sys` (`existos-v40-natural-r3-candidate`) | 3,966,732 | `+5,368 B` | `de8a29d01b8451ac3245747e9b09c5ecae0e6a4377561eef7b3b6086ea4dad18` | 仅离线双工具链对照（`HP39_TEXT6=OFF`） |
+| GCC 14.2.1 `OSLoader.sb` (`existos-daily-loader-r3`) | 99,552 | `+96 B` | `b59b343f3c3e5122234aa5e368358d1ba76578fa74fcaf5a1bac221e0dad5397` | 仅离线双工具链对照 |
+
+> 注：本仓库已将 `UI_build_stamp.h` 更新为 `GPT+Gemini v4.1 Datum`；重新编译生成的本地/CI 镜像 SHA-256 会随版本戳与构建时间变化，请以对应 GitHub Release 或构建日志中的哈希为准。
+
+- **双候选包完整性**：`existos-v40-natural-r3-candidate/SHA256SUMS` 与 `existos-daily-loader-r3/package/SHA256SUMS` 均复核通过。
+- **关键核对点**：三层嵌套分式自动增高至 82/97 px 并随光标滚动（删短/撤销自动恢复，`SH+F4` 固定/自适应）；历史 `F2` 复制 `1/2` 插入原生分式；中文参数/极坐标及 `R(t)=-2, t=45° (DEG)`；`USB EDB Maintenance` 横向 USB-A 插头图标。
+
+---
 
 <a id="v40-candidate"></a>
-## 0. 当前版本：`v4.0 Datum`（339 项统一模板，GCC 10.3.1 已实机验证，System-only）
+## 1. 历史版本：`v4.0 Datum`（339 项统一模板，GCC 10.3.1 已实机验证，System-only）
 
 | 镜像（`existos-v40-templates-candidate`） | 字节 | 较 326 项包 | 较 `v3.7.1` | SHA-256 | 说明 |
 | --- | ---: | ---: | ---: | --- | --- |
 | **GCC 10.3.1 `ExistOS.sys`** | **3,909,008** | `+2,188 B` | `+113,612 B` | `62eae4f4a0b5f3b4905f54bd46848fb7041520f520d5293ee6bdc0f41a6317e9` | **实机验证通过**（保留同链 `v3.7.1` `OSLoader.sb`） |
 | GCC 14.2.1 `ExistOS.sys` | 3,961,364 | `+2,188 B` | `+111,412 B` | `9d5efab9c5f38c92491d5f5a65e22ca179d4312571067bd04018f63ab285e08d` | 仅离线双工具链对照（`HP39_TEXT6=OFF`） |
 
-> 注：本仓库已将 `UI_build_stamp.h` 统一更新为 `GPT+Gemini v4.0 Datum`（同为 21 字符）；重新编译生成的本地/CI 镜像 SHA-256 会随版本戳与构建时间变化，请以对应 GitHub Release 或构建日志中的哈希为准。
+> 注：`v4.0` 归档当时本仓库 `UI_build_stamp.h` 为 `GPT+Gemini v4.0 Datum`；当前 `v4.1` 主线见上方第 0 节。
 
 - **沿用的 `OSLoader.sb`（本轮零源码改动）**：GCC 10.3.1 `v3.7.1` 里程碑基准（`101,456 B`，SHA-256 `cb819c42c8726ead7efbb79670155cd7720c97ddea7514a9b430f339636ff7f0`）；GCC 14.2.1 离线对照（`99,456 B`，SHA-256 `b6534ccdd0792611fa23588c3705b5f6b06b60473986721d80eeef9e8ea72a3e`）。
 - **相对 `v3.7` / `v3.7.1` 的离线与实机验证摘要**：双工具链洁净重编 ELF / System / 符号表逐字节一致；原 326 项逐项核查绑定/主槽/首光标 + 每链 74 个实值重载对照；新增 13 项（至 **339 项**）通过 45 个确定性/错误边界、32 次随机属性与 99 条物理键码回放；EN/Linear 与 ZH/Natural 每链 1,356 次 `MATH` / `SHIFT + F6` 插入对齐验证；每链 30 项宽门禁 + 47 项跨应用回放 + 93 题答案与 326 项一致。

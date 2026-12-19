@@ -44,7 +44,8 @@ inline XY polar(double radius,double phi,bool deg) {
     double c=radius,s=0;
     if (fabs(x)==45.) {
         c=radius*.70710678118654752440;
-        s=copysign(c,x);
+        // Preserve the radius sign too: paths permit r < 0.
+        s=x<0 ? -c : c;
     } else if (x!=0) {
         const double a=x*(pi/180.);
         c=radius*cos(a);s=radius*sin(a);

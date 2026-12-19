@@ -291,7 +291,7 @@ struct Paint {
         UI_Chrome::group(d,5,83,54,12,UI_COL_CARD);
         center(5,85,54,name,UI_COL_INK);
         label(68,83,130,*value ? value : "_",UI_COL_INK,12);
-        label(206,85,48,fresh?"replace":"typing",UI_COL_SECONDARY);
+        label(206,85,48,fresh?UI_TR("replace","重填"):UI_TR("typing","输入"),UI_COL_SECONDARY);
     }
     void poly(const Sheet &e) const {
         char sel[10]={0};
@@ -316,11 +316,11 @@ struct Paint {
         }
         if (e.degree<=3) {
             char caption[36];
-            snprintf(caption,sizeof(caption),"Degree %u   /   descending powers",unsigned(e.degree));
+            snprintf(caption,sizeof(caption),UI_TR("Degree %u   /   descending powers","%u 次 / 高次在前"),unsigned(e.degree));
             center(4,63,248,caption,UI_COL_SECONDARY);
         }
         eqTrim(sel,e.poly[e.degree-e.field],e.fresh);
-        hint("Arrows: move   Enter: next   x^y: exp");
+        hint(UI_TR("Arrows: move   Enter: next   x^y: exp","方向键移项 ENTER 下项 x^y 指数"));
     }
     void systemGrid(const Sheet &e) const {
         const int n=e.dim, cols=n+1, w=245/cols;
@@ -335,7 +335,7 @@ struct Paint {
         const int col=j==n?4:j;
         char sel[12];snprintf(sel,sizeof(sel),"R%d %s",i+1,names[col]);
         eqTrim(sel,e.system[i][col],e.fresh);
-        hint("Arrows: cell   Enter: next   F2: size");
+        hint(UI_TR("Arrows: cell   Enter: next   F2: size","方向键移格 ENTER 下项 F2 规模"));
     }
     void eqExpr(const Sheet &e,unsigned i) const {
         const bool active=e.field==i;
@@ -358,22 +358,30 @@ struct Paint {
     void numerical(const Sheet &e) const {
         eqExpr(e,0);
         if (e.two()) eqExpr(e,1);
-        else center(4,53,248,"Enter f(x) or a left=right equation",UI_COL_SECONDARY);
+        else center(4,53,248,UI_TR("Enter f(x) or a left=right equation","输入 f(x) 或等式"),UI_COL_SECONDARY);
         static const char *const names[]={"lo","hi","x0","y0"};
         for (unsigned i=0;i<3u+e.two();++i)
             eqCell(5+124*(i%2),67+(i/2)*16,122,14,e.parm[i],e.field==i+1+e.two(),names[i]);
-        if (!e.two()) center(129,86,122,e.degrees?"DEG  /  6 roots max":"RAD  /  6 roots max",UI_COL_SECONDARY);
-        hint(e.alpha?"ALPHA: type one letter":e.editingExpr()?
-             "X: x  Vars: y  comma: =  L/R: cursor":"lo,hi bound all variables; x0,y0 seed");
+        if (!e.two()) center(129,86,122,e.degrees?UI_TR("DEG  /  6 roots max","DEG 限 6 根"):
+                            UI_TR("RAD  /  6 roots max","RAD 限 6 根"),UI_COL_SECONDARY);
+        hint(e.alpha?UI_TR("ALPHA: type one letter","ALPHA 输入一个字母"):e.editingExpr()?
+             UI_TR("X: x  Vars: y  comma: =  L/R: cursor","X: x  VARS: y  ,: =  左右移位"):
+             UI_TR("lo,hi bound all variables; x0,y0 seed","lo,hi 为范围 x0,y0 为初值"));
     }
     void answer(const Sheet &e) const {
         const Answers &r=e.out;
         const int i=e.pick;
         char a[32],b[32],line[64];
         static const char tags[]="xyzt";
-        snprintf(line,sizeof(line),"%s  /  %s",e.modeName(),e.rowAnswers()?
-                 "components":e.mode==Mode::Single?(r.limited?"partial list":"roots found"):
-                 r.im[i]?"complex pair":"real roots");
+        if (ui_language_zh) {
+            const char *mode=e.mode==Mode::Poly ? "多项式" : e.mode==Mode::Lines ? "线性方程" :
+                e.two() ? "求 x,y" : "求 x";
+            const char *kind=e.rowAnswers() ? "分量" : e.mode==Mode::Single ?
+                (r.limited ? "部分根" : "已找到根") : r.im[i] ? "共轭复根" : "实根";
+            snprintf(line,sizeof(line),UI_UTF8_MARK "%s  /  %s",mode,kind);
+        } else snprintf(line,sizeof(line),"%s  /  %s",e.modeName(),e.rowAnswers()?
+                        "components":e.mode==Mode::Single?(r.limited?"partial list":"roots found"):
+                        r.im[i]?"complex pair":"real roots");
         progress(i,r.n,line);
         const int w=246/r.n;
         for (int j=0;j<r.n;++j) {
@@ -394,7 +402,9 @@ struct Paint {
             center(6,67,244,line,UI_COL_INK,12);
         } else center(6,56,244,a,UI_COL_INK,16);
         calc_decimal::format(b,r.error[i],6);
-        snprintf(line,sizeof(line),"%s: %s (internal)",e.rowAnswers()?"Max residual":"Residual",b);
+        if (ui_language_zh)
+            snprintf(line,sizeof(line),UI_UTF8_MARK "%s: %s",e.rowAnswers()?"最大代入差":"代入差",b);
+        else snprintf(line,sizeof(line),"%s: %s (internal)",e.rowAnswers()?"Max residual":"Residual",b);
         center(5,85,246,line,UI_COL_SECONDARY);
         hint(e.mode==Mode::Single ? UI_TR("May miss roots. Edit range or x0.","可能漏根，可调整范围或 x0") :
              e.two() ? UI_TR("One pair near seed. Change x0,y0.","仅找初值附近的解，可改 x0、y0") :
@@ -404,7 +414,7 @@ struct Paint {
     void solver(const Sheet &e,bool sh) const {
         if (e.display) {answer(e);return;}
         const char *const labels[]={UI_TR("Poly","多项式"),UI_TR("Linear","线性"),UI_TR("Find x","求 x"),UI_TR("Find xy","求 x y")};
-        const char *const issues[]={"","Complete the highlighted number",
+        const char *const issues[]={"",UI_TR("Complete the highlighted number","请输入完整数值"),
             UI_TR("Leading coefficient cannot be zero","首项系数不能为零"),UI_TR("Check scales or use CAS","检查数值量级，或使用 CAS"),
             UI_TR("Close or multiple roots: use CAS","有近似重合根，请用 CAS"),UI_TR("Singular or too close: try CAS","矩阵奇异或近似奇异，试用 CAS"),
             UI_TR("No real roots. Try CAS for complex.","无实根，请用 CAS 求复根"),UI_TR("No convergence. Try new seeds or CAS","未收敛，请换初值或用 CAS"),
@@ -685,7 +695,8 @@ struct Paint {
         static const char *const titles[]={"Study Lab","Units","Constants","Base-N","Formulas","Key map","Solver","Probability","Complex"};
         static const char *const titlesZh[]={"\x1f" "学习工具","\x1f" "单位","\x1f" "常数","\x1f" "进制","\x1f" "公式","\x1f" "按键说明","\x1f" "解题","\x1f" "概率","\x1f" "复数"};
         const char *const errors[]={
-            "", "Complete the number", "Below absolute zero", "Out of numeric range",
+            "", UI_TR("Complete the number","请输入完整数值"), UI_TR("Below absolute zero","温度低于绝对零度"),
+            UI_TR("Out of numeric range","数值超出范围"),
             UI_TR("Not enough room","空间不足"), UI_TR("Move outside the term first","请先移出当前项"), UI_TR("Digit not in this base","不是该进制的数字"),
             UI_TR("Value too large for this width","数值超出当前位宽"), UI_TR("Finish or cancel pending operation","请完成或取消当前运算"),
             UI_TR("Division by zero","不能除以零")};

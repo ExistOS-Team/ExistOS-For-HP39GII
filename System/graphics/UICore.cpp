@@ -1110,7 +1110,18 @@ static void openFileViewer(const char *full_path, const char *display_name) {
     if(ui_language_zh){
         const char *s=viewer_buf,*end=s+viewer_len;
         while(s<end){
-            if(!*s){++s;continue;}
+            // ASCII, including embedded NUL, never selects the UTF-8
+            // viewer. Skip whole aligned words only in the actual buffer.
+            if (!(reinterpret_cast<uintptr_t>(s)&3U)) {
+                while (end-s>=4) {
+                    uint32_t data;
+                    memcpy(&data,__builtin_assume_aligned(s,4),sizeof data);
+                    if (data&0x80808080U) break;
+                    s+=4;
+                }
+                if(s==end)break;
+            }
+            if(uint8_t(*s)<128){++s;continue;}
             auto cp=UIFontNext(s,end);
             if(cp>=128 && cp!=0xfffd){viewer_utf8=true;break;}
         }

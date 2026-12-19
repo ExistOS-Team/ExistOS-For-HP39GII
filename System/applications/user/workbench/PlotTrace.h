@@ -55,6 +55,7 @@ struct Node {
     Point point;
     unsigned i;
     bool ok;
+    uint8_t side; // classify an accepted sample once (reused at neighboring chords).
 };
 // User-provided source has eval(t,point), stop() and line(segment).
 // No recursion or sample-array allocation. A chain of right boundaries
@@ -87,19 +88,27 @@ template<class Source> struct Plot {
         return bounds.apply(v);
     }
     Node sample(const View &v,unsigned i,unsigned n) {
-        Node a={{0,0},i,false};Point z;
+        Node a={{0,0},i,false,0};Point z;
         if (!next(i,n,z)) return a;
         a.point=v.project(z);
         a.ok=fabs(a.point.x)<=1.e9 && fabs(a.point.y)<=1.e9;
         if (!a.ok) ++report.bad;
+        else a.side=uint8_t(v.side(a.point));
         return a;
     }
     void emit(const View &v,Point a,Point b) {
         Segment line;
         if (clip(v,a,b,line)) {src.line(line);++report.segments;}
     }
+    void emitKnown(const View &v,const Node &a,const Node &b) {
+        if (a.side|b.side) {emit(v,a.point,b.point);return;}
+        const unsigned xMax=v.width-1,yMax=v.height-1;
+        src.line(Segment{pixel(a.point.x,xMax),pixel(a.point.y,yMax),
+                         pixel(b.point.x,xMax),pixel(b.point.y,yMax)});
+        ++report.segments;
+    }
     void uncertain(const View &v,const Node &a) {
-        if (a.ok && !v.side(a.point)) emit(v,a.point,a.point);
+        if (a.ok && !a.side) emitKnown(v,a,a);
     }
     bool scan(const View &v,unsigned panels=53,unsigned depth=3) {
         report=Report{};
@@ -125,12 +134,12 @@ template<class Source> struct Plot {
                     const Point p=a.point,q=b.point,r=m.point;
                     const Point chord={(p.x+q.x)*.5,(p.y+q.y)*.5};
                     error=size(chord,r);
-                    if (v.side(p)&v.side(q)&v.side(r)) handled=true;
+                    if (a.side&b.side&m.side) handled=true;
                     else if (error<=.55 && (size(p,q)<=48 || error<.01)) {
-                        emit(v,p,q);handled=true;
+                        emitKnown(v,a,b);handled=true;
                     } else if (b.i-a.i==leaf && error<=1.65 &&
                                size(p,r)<=36 && size(r,q)<=36) {
-                        emit(v,p,r);emit(v,r,q);handled=true;
+                        emitKnown(v,a,m);emitKnown(v,m,b);handled=true;
                     }
                 } else if (!a.ok && !m.ok && !b.ok) handled=true;
                 if (!handled) {

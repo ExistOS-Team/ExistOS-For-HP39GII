@@ -771,7 +771,7 @@ void renderPlain(UI_Display *d, const char *s,int n,int cursor,int vx,int vy,int
 }
 static void renderRich(UI_Display *d, const char *s, int n,int cursor, int anchor,
                        int split,int vx,int vy,int vw,int vh,uint8_t fg,bool caret,
-                       CalcNaturalViewport *v,bool delta,bool strongSelection) {
+                       CalcNaturalViewport *v,bool delta,bool strongSelection, CalcNaturalFit fit,void *fitContext) {
     Panel panel(s,n,cursor,anchor);
     if (strongSelection) panel.selectionPaper=UI_COL_FOCUS_BG;
     const int firstEnd=split<0 ? n : split, left=split<0 ? 3 : 10;
@@ -784,6 +784,10 @@ static void renderRich(UI_Display *d, const char *s, int n,int cursor, int ancho
     const Box first=sameText ? box(0) : panel.row(0,firstEnd,0,false);
     const Box second=sameText ? box(1) : (split<0 ? Box{} : panel.row(split+1,n,0,false));
     const int contentH=first.up+first.down+(split<0 ? 0 : second.up+second.down+3);
+    if (fit) {
+        const int top=fit(fitContext,contentH);
+        vh+=vy-top; vy=top;
+    }
     const int contentW=left+maxI(first.w,second.w)+4;
     // Keep the one-line draft on the same axis as the plain fast path.
     // Move just enough for tall structures; keep the balanced equation
@@ -794,8 +798,10 @@ static void renderRich(UI_Display *d, const char *s, int n,int cursor, int ancho
         : first.up+maxI((vh-contentH)/2,0);
     const int y2=y1+first.down+3+second.up;
     panel.locate=true;
-    panel.row(0,firstEnd,0,true,left,y1);
-    if (split>=0) panel.row(split+1,n,0,true,left,y2);
+    // Only the row containing the cursor contributes a projection point.
+    // Selection and painting still visit both rows below.
+    if (split<0 || cursor<=split) panel.row(0,firstEnd,0,true,left,y1);
+    else panel.row(split+1,n,0,true,left,y2);
     const auto p=panel.place;
     const int lastPanX=v->x,lastPanY=v->y;
     v->x=clamp(v->x,contentW-vw); v->y=clamp(v->y,contentH-vh);
@@ -821,7 +827,12 @@ static void renderRich(UI_Display *d, const char *s, int n,int cursor, int ancho
         // changed pixels are the old and new carets, even across baselines.
         d->beginFrame();
         d->setClip(vx,vy,vx+vw-1,vy+vh-1);
-        for (int i=0;i<v->caret_h;++i) d->draw_point(v->caret_x,v->caret_y+i,v->paper[i]);
+        {
+            d->setClip(v->caret_x,v->caret_y,v->caret_x,v->caret_y+v->caret_h-1);
+            UI_Display::RasterBatch old(*d);
+            for (int i=0;i<v->caret_h;++i) old.point(v->caret_x,v->caret_y+i,v->paper[i]);
+        }
+        d->setClip(vx,vy,vx+vw-1,vy+vh-1);
         rememberPanel(v,vx,vy,vw,vh,newL,newT,newR,newB,false,n);
         finish(d,v,cx,cy,p.h,vx,vy,vw,vh,fg,caret);
         return;
@@ -895,7 +906,7 @@ int calcNaturalVerticalTarget(const char *s,int cursor,int split,int direction,i
 
 void calcNaturalRender(UI_Display *d,const char *s,int cursor,int anchor,int split,
                        int vx,int vy,int vw,int vh,uint8_t fg,bool caret,
-                       CalcNaturalViewport *v,bool delta,bool strongSelection) {
+                       CalcNaturalViewport *v,bool delta,bool strongSelection,CalcNaturalFit fit,void *fitContext,bool fitPlain) {
     if (vw<=0 || vh<=0) return;
     int n=0;
     bool simple=anchor<0 || anchor==cursor;
@@ -917,7 +928,14 @@ void calcNaturalRender(UI_Display *d,const char *s,int cursor,int anchor,int spl
     simple=simple && (split<0 || split>=n);
     cursor=CalcNaturalTokens::snap(s,n,clamp(cursor,n),false);
     if (anchor>=0) anchor=CalcNaturalTokens::snap(s,n,clamp(anchor,n),true);
-    if (simple) renderPlain(d,s,n,cursor,vx,vy,vw,vh,fg,caret,v,delta);
-    else renderRich(d,s,n,cursor,anchor,split>=0 && split<n ? split : -1,
-                    vx,vy,vw,vh,fg,caret,v,delta,strongSelection);
+    if (simple) {
+        if (fit && fitPlain) {
+            const int top=fit(fitContext,12);
+            vh+=vy-top; vy=top;
+        }
+        renderPlain(d,s,n,cursor,vx,vy,vw,vh,fg,caret,v,delta);
+    } else {
+        renderRich(d,s,n,cursor,anchor,split>=0 && split<n ? split : -1,
+                   vx,vy,vw,vh,fg,caret,v,delta,strongSelection,fit,fitContext);
+    }
 }

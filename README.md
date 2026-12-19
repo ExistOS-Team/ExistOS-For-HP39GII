@@ -1,29 +1,28 @@
-# ExistOS for HP 39gII `v4.0 Datum`（GPT + Gemini 重构版）
+# ExistOS for HP 39gII `v4.1 Datum`（GPT + Gemini 重构版）
 
-> **当前版本：`v4.0 Datum`（2026-12-19，已通过 HP 39gII 实机验证）** —— 相对 `v3.7` / `v3.7.1`，新增 **简体中文 / English 双语零重启切换**（内置核心点阵 + 可选 `/DATUM12.FNT`）、**`Calc` 自然输入与方程直解**、**339 项 `MATH` 目录与连续拼音首字母检索**、**`SHIFT + F6` 全目录统一参数模板补全**、**`VIEWS` 下一项跳格 / `SHIFT + VIEWS` A/B 双草稿**、**`NUM → VARS` 插 X** 与 **`Files` 删除对象确认**；完整沿用同工具链 `v3.7.1` `OSLoader.sb`（`QuickOff` 无时钟快速关机、`panel_retry` 一次性 RTC 补救、`LATE_COPY` 与 `pager-next` 加速；USB 充电保持默认关闭）。[v4.0 更新与 v3.7 对比](./RELEASE_NOTES.md) · [完整使用手册](./USER_GUIDE.md) · [自然输入与方程直解](./docs/NATURAL_INPUT.zh.md) · [发布校验台账](./docs/DEVICE_VALIDATION.md)
+> **当前版本：`v4.1 Datum`（2026-12-20，System + OSLoader 均已通过 HP 39gII 实机验证）** —— 作为新的稳定里程碑，在 `v4.0 Datum` 基础上合入 **自然输入自动增高与滚动（36→82→97 px）**、**历史 `F2` 精确分数回贴原生分式**、**富算式光标批绘优化**、**中文参数/极坐标绘图界面与 `DEG` 负半径修复**、**`UI_SoftBar` 分隔线像素对齐与 12 px 中文字库对齐快路径**，以及 **OSLoader R3 横向 USB-A 维护插头图标**（USB 充电默认关闭）。[v4.1 更新与对比](./RELEASE_NOTES.md) · [新版使用手册](./USER_GUIDE.md) · [自然输入与方程直解](./docs/NATURAL_INPUT.zh.md) · [发布校验台账](./docs/DEVICE_VALIDATION.md)
 
-[English README](./README_en.md) | [v4.0 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [自然输入](docs/NATURAL_INPUT.zh.md) | [界面设计规范](./docs/UI_DESIGN.md) | [重构与加固指南](./docs/HARDENING_GUIDE.md) | [发布校验台账](./docs/DEVICE_VALIDATION.md) | [开源协议 (GPL-3.0)](./LICENSE)
+[English README](./README_en.md) | [v4.1 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [自然输入](docs/NATURAL_INPUT.zh.md) | [界面设计规范](./docs/UI_DESIGN.md) | [重构与加固指南](./docs/HARDENING_GUIDE.md) | [发布校验台账](./docs/DEVICE_VALIDATION.md) | [开源协议 (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-![ExistOS v4.0 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
+![ExistOS v4.0/v4.1 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
 
-> **实机验证状态**：`v4.0 Datum`（`existos-v40-templates-candidate`，GCC 10.3.1，System-only，沿用同工具链 `v3.7.1` `OSLoader.sb`）**已通过 HP 39gII 实机验证**；GCC 14.2.1 通过双工具链离线全门禁对照。本版已清理仓库中未引用的旧预编译库与压缩包（释放约 14.6 MiB）。
+> **实机验证状态**：`v4.1 Datum` System（`existos-v40-natural-r3-candidate`，GCC 10.3.1）与 Loader（`existos-daily-loader-r3`，GCC 10.3.1）**均已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照。本版同步重写了结构更清晰的 [USER_GUIDE.md](USER_GUIDE.md)，并移除仓库内未引用的 `Image/42.png`（连同 `v4.0` 已清理的旧库，仓库已瘦身约 14.7 MiB）。
 
 项目基于 [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII)（`main` @ `af62335`），由 **GPT + Gemini** 协同重构与加固，采用 **GNU GPL v3.0** 协议独立开源；内置 MicroPython 1.28.0 采用 MIT 协议。
 
-### `v4.0 Datum` 对比 `v3.7` / `v3.7.1` 核心变化
+### `v4.1 Datum` 相对 `v4.0` / `v3.7` 核心变化
 
-| 维度 | `v3.7` / `v3.7.1 EN Datum` | **`v4.0 Datum`（当前版本）** |
-| :--- | :--- | :--- |
-| **界面语言** | 仅英文精简界面 | **英文 / 简体中文**零重启切换（默认英文，内置核心 12px 点阵 + 可选 `/DATUM12.FNT` 扩展 TXT 预览） |
-| **输入方式与方程** | 仅线性输入 | 新增 **`Natural` 自然输入**（堆叠分式 `a b/c`、根式、槽导航）、顶层方程直解（`求解 x`）、`F5 → F4 → 4` 双行方程组与定义域风险提示 |
-| **`MATH` 目录与搜索** | 312 项，英文名与前缀 | **339 项（+27 项）**，双语参数说明，支持中文名称**连续中段拼音首字母**检索（如 `ls`→`det`、`lmc`→`lname`、`ljgl`→14 分布） |
-| **`SHIFT + F6` 补全与模板** | 仅查 43 条独立示例 | 直接检索全部 **339 个命令**，与 `MATH` **共用完全相同的参数模板、括号、默认实参、光标与撤销标记**；`zip([],[])` 可跳第二空列表，`fourier_an/bn/cn` 改为 `(,x,,)`；空前缀保留 43 条示例 |
-| **草稿、数据与文件** | 单草稿、无 `NUM` 插 X | 新增 **`VIEWS` 下一项跳格**、**`SHIFT + VIEWS` 内存 A/B 双草稿**、**`NUM → VARS` 插 X**、**`Files` 删除对象类型与名称确认** |
-| **`OSLoader` 与硬件保护** | `v3.7` `LATE_COPY` + `pager-next`；`v3.7.1` 新增 `QuickOff` / `panel_retry` | **完全沿用 `v3.7.1` `OSLoader.sb`**（源码零改动，保留只读 `RO=1` EDB 与默认关闭 USB 充电） |
-| **参考体积（GCC 10.3.1）** | `v3.7`: `3,785,004 B`；`v3.7.1`: `3,795,396 B`（`OSLoader.sb`: `101,456 B`） | `ExistOS.sys`: **`3,909,008 B`**（较 `v3.7.1` 增约 `111 KiB`）；`OSLoader.sb`: `101,456 B`（不变） |
+| 维度 | `v3.7` / `v3.7.1` | `v4.0 Datum` | **`v4.1 Datum`（当前里程碑）** |
+| :--- | :--- | :--- | :--- |
+| **界面语言与字库** | 仅英文 | 中/英零重启切换（+可选 `/DATUM12.FNT`） | **延续双语**；`12 px` 字库 `(x&7)<=4` 直写快路径，文本阅读器按字跳过 ASCII |
+| **自然输入与回贴** | 线性输入 | `Natural` 自然输入、方程直解 | **编辑区自动长高（`36→82→97 px`）与随光标滚动**、`SH+F4` 固定/自适应、**历史 `F2` 精确分数回贴为原生分式**、富算式光标批绘优化 |
+| **2D / 参数 / 极坐标** | 英文界面 | 同 `v3.7` | **中文模式参数/极坐标全本地化**、框选第二点 `F3`/`F5` 均放大、直切极坐标按 `SYMB` 聚焦 `R(t)`、**修复 `DEG` 下负半径 `±45°` 符号** |
+| **`MATH` 与补全** | 312 项 / 43 示例 | 339 项 + 拼音检索 + 统一模板 | 同 `v4.0`（339 项 + 统一模板 + `VIEWS` 跳格 + A/B 草稿 + `NUM→VARS` 插 X） |
+| **底栏与 `OSLoader`** | `v3.7.1` 旧竖向插头 | 沿用 `v3.7.1` Loader | **`UI_SoftBar` 分隔线像素取整与按下隐藏**；**`OSLoader R3` 全屏清屏 + 横向 USB-A 插头图标**（USB 充电仍默认关闭） |
+| **参考体积（GCC 10.3.1）** | `Sys`: `3,795,396 B` / `Ldr`: `101,456 B` | `Sys`: `3,909,008 B` / `Ldr`: `101,456 B` | **`Sys`: `3,915,392 B`** / **`Ldr`: `101,552 B`** |
 
 ---
 
@@ -135,7 +134,7 @@ ExistOS-For-HP39GII/
 ├── toolchain.cmake               # arm-none-eabi 交叉工具链配置
 ├── 99-hp39gii.rules              # Linux udev 设备权限规则（066f:3770 / 03f0:d507 / cafe:*）
 ├── llapi_code.h                  # OSLoader <-> System 软中断 ABI 定义
-├── RELEASE_NOTES.md                   # v4.0（及 v3.0→v3.7.1 累计）中/英文更新说明与快速上手
+├── RELEASE_NOTES.md                   # v4.1（及 v4.0/v3.7 累计）中/英文更新说明与升级指引
 ├── USER_GUIDE.md / USER_GUIDE_en.md   # 中/英文完整按键与操作手册（同步附于 GitHub Release）
 ├── docs/                              # 整合文档目录
 │   ├── NATURAL_INPUT.zh.md / .en.md   # v4.0 自然输入与方程直解实体按键指南
@@ -181,7 +180,7 @@ ExistOS-For-HP39GII/
 
 ### 4.1 刷机安全须知
 
-1. **先确认安装方式**：`v4.0 Datum` **未修改 `OSLoader` 源码**，直接沿用 `v3.7.1` 同工具链 `OSLoader.sb`。已刷有 GCC 10.3.1 `v3.5`–`v3.7.1` 配套 Loader 的设备，可按 [4.3 节](#43-已有-existos-升级刷写) 仅升级 **`ExistOS.sys`**。首次从原厂固件安装或从更早版本跨代升级时，请先刷入同链 `OSLoader.sb`，再刷入 `ExistOS.sys`。
+1. **先确认安装方式**：`v4.1 Datum` 为 **`System + OSLoader R3` 成对里程碑**（均已通过实机验证）。首次从原厂固件安装或要同步更新横向 USB-A 维护插头界面时，请先刷入同链 `OSLoader.sb`（`1408 b`），再刷入 `ExistOS.sys`（`1984`）；已刷有同工具链 GCC 10.3.1 `v3.5`–`v4.0` Loader 且无需更换图标时，也可按 [4.3 节](#43-已有-existos-升级刷写) 仅升级 **`ExistOS.sys`**。
 2. **仅使用推荐刷机工具**：Linux 下请使用本仓库编译出的 `tools/edb` 与 `tools/sbtools/sbloader`（已修复擦写越界、未校验返回值直接重启等致命 Bug）。
 3. **默认只读保护**：新版 `OSLoader` 正常开机时 EDB 卷为只读（`RO=1`），必须开机按住 **`F3`** 进入 `USB EDB Maintenance`（`RO=0`）后才允许写 Flash。
 
@@ -221,7 +220,7 @@ ExistOS-For-HP39GII/
 
 ### 4.3 已有 ExistOS 升级刷写
 
-- **已有同工具链（GCC 10.3.1）`v3.5`–`v3.7.1` Loader，仅更新 `ExistOS.sys`（`v4.0` 推荐路径）**：
+- **已有同工具链（GCC 10.3.1）`v3.5`–`v4.0` Loader，仅更新 `ExistOS.sys`**：
   1. 通过开机按住 `F2` 进入 USB 数据盘备份用户文件（`/calc_vars.txt`、`/calc_history.txt`、`/history5.txt`、`/existos_config.json` 及 `.bak`）并安全卸载，保留升级前的 `ExistOS.sys` 以便回退。
   2. 核对下载或构建的 `ExistOS.sys` 校验值（[发布校验与历史回退表](docs/DEVICE_VALIDATION.md)）。
   3. 按住 `F3` 并按 `ON + F6` 重启，待屏幕显示 `USB EDB Maintenance` 且 128 KiB 维护卷为 `RO=0` 后，执行：
@@ -282,7 +281,7 @@ ExistOS-For-HP39GII/
 | `SHIFT + ON` / `ON + [+]/[-]` | 保存配置/历史/变量并安全关机（含 `QuickOff`）/ 实时调节 LCD 对比度 |
 | 开机按住 `F2` / `F3` | `USB MSC` 数据盘（拷 `.py`、`/DATUM12.FNT` 或备份）/ `USB EDB` 可写刷机模式（`RO=0`） |
 
-完整按键表、示例与限制请见 **[`v4.0` 完整使用手册 (`USER_GUIDE.md`)](USER_GUIDE.md)**：
+完整按键表、示例与限制请见 **[`v4.1` 使用手册 (`USER_GUIDE.md`)](USER_GUIDE.md)**：
 [五分钟上手](USER_GUIDE.md#quick-start) · [自然输入与方程直解](docs/NATURAL_INPUT.zh.md) · [全局 49 键约定](USER_GUIDE.md#keys) · [主菜单、3D Plot 与 Files](USER_GUIDE.md#launcher) · [Study Lab](USER_GUIDE.md#study-lab) · [Calc / 补全 / 数据互通 / 2D 绘图](USER_GUIDE.md#calc) · [MicroPython](USER_GUIDE.md#python) · [数学边界与存档恢复](USER_GUIDE.md#limits)
 
 [文件管理](USER_GUIDE.md#files-workflows) · [复制粘贴](USER_GUIDE.md#clipboard) · [USB 备份与恢复](USER_GUIDE.md#usb-archive)
@@ -346,7 +345,7 @@ cmake --build build --target ExistOS.sys
 
 ### 6.4 构建校验与遥测调试
 
-`v4.0 Datum` 实机验证参考产物大小（沿用 `v3.7.1` `OSLoader.sb`）：GCC 10.3.1 `ExistOS.sys` **`3,909,008 B`**（`OSLoader.sb` `101,456 B`）；GCC 14.2.1 `ExistOS.sys` **`3,961,364 B`**（`OSLoader.sb` `99,456 B`）。本地重编时版本戳（本仓库已设为 `GPT+Gemini v4.0 Datum`）、编译选项与时间戳会影响哈希，刷写前请核对完整 SHA-256。[v4.0 更新与 v3.7 对比](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [发布校验台账](docs/DEVICE_VALIDATION.md)
+`v4.1 Datum` 实机验证参考产物大小：GCC 10.3.1 `ExistOS.sys` **`3,915,392 B`**、`OSLoader.sb` **`101,552 B`**；GCC 14.2.1 `ExistOS.sys` **`3,966,732 B`**、`OSLoader.sb` **`99,552 B`**。本地重编时版本戳（本仓库已设为 `GPT+Gemini v4.1 Datum`）、编译选项与时间戳会影响哈希，刷写前请核对完整 SHA-256。[v4.1 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [发布校验台账](docs/DEVICE_VALIDATION.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh

@@ -1,29 +1,28 @@
-# ExistOS for HP 39gII `v4.0 Datum` (GPT + Gemini Refactored Edition)
+# ExistOS for HP 39gII `v4.1 Datum` (GPT + Gemini Refactored Edition)
 
-> **Current release: `v4.0 Datum` (2026-12-19, hardware-verified on HP 39gII)** — compared with `v3.7` / `v3.7.1`, adds **live English / Simplified Chinese switching** (built-in core glyphs + optional `/DATUM12.FNT`), **`Calc` Natural Input & Auto Solve**, **339-entry `MATH` catalog with contiguous mid-name pinyin-initial search**, **unified parameter-template completion on `SHIFT + F6`**, **`VIEWS` next-field jump / `SHIFT + VIEWS` A/B dual drafts**, **`NUM → VARS` insert X**, and **`Files` delete confirmation**; retains the matching `v3.7.1` `OSLoader.sb` (`QuickOff`, `panel_retry` RTC rescue, `LATE_COPY`, `pager-next`; USB charging remains OFF by default). [v4.0 Notes & v3.7 Comparison](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Natural Input Guide](./docs/NATURAL_INPUT.en.md) · [Validation Ledger](./docs/DEVICE_VALIDATION.md)
+> **Current release: `v4.1 Datum` (2026-12-20, System + OSLoader both hardware-verified on HP 39gII)** — a milestone polish release building on `v4.0 Datum`: **auto-growing Natural Input editor (`36→82→97 px`) with vertical scrolling**, **History `F2` exact-fraction recall as native stacked fractions**, **batched rich-expression caret erasure**, **localized Parametric/Polar plots & `DEG` negative-radius fix**, **`UI_SoftBar` divider rounding & 12 px glyph fast path**, and **`OSLoader R3` horizontal USB-A maintenance plug icon** (USB charging remains OFF by default). [v4.1 Notes & Comparison](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Natural Input Guide](./docs/NATURAL_INPUT.en.md) · [Validation Ledger](./docs/DEVICE_VALIDATION.md)
 
-[中文文档 (`README.md`)](./README.md) | [v4.0 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Natural Input](docs/NATURAL_INPUT.en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
+[中文文档 (`README.md`)](./README.md) | [v4.1 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Natural Input](docs/NATURAL_INPUT.en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-![ExistOS v4.0 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
+![ExistOS v4.0/v4.1 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
 
-> **Hardware verification**: `v4.0 Datum` (`existos-v40-templates-candidate`, GCC 10.3.1, System-only with matching `v3.7.1` `OSLoader.sb`) has **passed physical HP 39gII hardware verification**; GCC 14.2.1 passed offline dual-toolchain checks. Unreferenced legacy archives and superseded images (~14.6 MiB) have been removed from the repository.
+> **Hardware verification**: `v4.1 Datum` System (`existos-v40-natural-r3-candidate`, GCC 10.3.1) and Loader (`existos-daily-loader-r3`, GCC 10.3.1) have **both passed physical HP 39gII hardware verification**; GCC 14.2.1 passed offline dual-toolchain checks. Unreferenced `Image/42.png` has been removed alongside the earlier `v4.0` archive cleanup (~14.7 MiB total freed in the repo).
 
 Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **GPT + Gemini** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
 
-### `v4.0 Datum` vs. `v3.7` / `v3.7.1`
+### `v4.1 Datum` vs. `v4.0` / `v3.7`
 
-| Area | `v3.7` / `v3.7.1 EN Datum` | **`v4.0 Datum` (Current)** |
-| :--- | :--- | :--- |
-| **UI Language** | English only | **English / Simplified Chinese** live toggle (English default; built-in 12px core glyphs + optional `/DATUM12.FNT` for UTF-8 TXT) |
-| **Input & Equations** | Linear input only | Adds **`Natural` input** (stacked fractions, roots, slot navigation), direct top-level equation solving, `F5 → F4 → 4` 2-row systems & domain checks |
-| **`MATH` Catalog & Search** | 312 entries, English/prefix | **339 entries (+27)**, bilingual parameter notes, and contiguous mid-name **Chinese pinyin-initial** search (`ls`→`det`, `lmc`→`lname`, `ljgl`→14 CDFs) |
-| **`SHIFT + F6` Completion & Templates** | 43 standalone examples | Searches all **339 commands**, sharing **exact templates, commas, default args, bracket layers, caret & undo** with `MATH` (`zip([],[])` `VIEWS` jump, `fourier_an/bn/cn` `(,x,,)`, 43 examples when blank) |
-| **Drafts, Data & Files** | Single draft, no `NUM` Insert X | Adds **`VIEWS` next-field jump**, **`SHIFT + VIEWS` A/B RAM drafts**, **`NUM → VARS` Insert X**, and **`Files` delete type/name confirmation** |
-| **`OSLoader` & Safety** | `v3.7` `LATE_COPY` + `pager-next`; `v3.7.1` adds `QuickOff` / `panel_retry` | **Unchanged `v3.7.1` `OSLoader.sb`** (zero Loader diff; read-only `RO=1` EDB & USB charging OFF by default) |
-| **Reference Size (GCC 10.3.1)** | `v3.7`: `3,785,004 B`; `v3.7.1`: `3,795,396 B` (`OSLoader.sb`: `101,456 B`) | `ExistOS.sys`: **`3,909,008 B`** (`~+111 KiB` vs `v3.7.1`); `OSLoader.sb`: `101,456 B` (unchanged) |
+| Area | `v3.7` / `v3.7.1` | `v4.0 Datum` | **`v4.1 Datum` (Current Milestone)** |
+| :--- | :--- | :--- | :--- |
+| **Language & Font** | English only | Live EN / ZH toggle (+ optional `/DATUM12.FNT`) | **Bilingual** + 12 px aligned fast path & word-aligned viewer ASCII skip |
+| **Natural Input & Recall** | Linear only | `Natural` input & Auto Solve | **Auto-height (`36→82→97 px`) + scroll**, `SH+F4` pin/auto-fit, **History `F2` exact fractions → native stacked fractions**, batched caret erase |
+| **2D / Param / Polar Plots** | English labels | Same as `v3.7` | **Localized ZH labels/notices**, `F3`/`F5` both zoom at corner 2, Param→Polar `SYMB` focuses `R(t)`, **`DEG` negative-radius `±45°` fix** |
+| **`MATH` & Completion** | 312 / 43 examples | 339 + pinyin + unified templates | Same as `v4.0` (339 + unified templates + `VIEWS` jump + A/B drafts + `NUM→VARS`) |
+| **SoftBar & `OSLoader`** | `v3.7.1` vertical plug | Unchanged `v3.7.1` Loader | **`UI_SoftBar` rounded dividers & pressed hide**; **`OSLoader R3` full-screen clear + horizontal USB-A plug** (charging OFF) |
+| **Reference Size (GCC 10.3.1)** | `Sys`: `3,795,396 B` / `Ldr`: `101,456 B` | `Sys`: `3,909,008 B` / `Ldr`: `101,456 B` | **`Sys`: `3,915,392 B`** / **`Ldr`: `101,552 B`** |
 
 ---
 
@@ -135,7 +134,7 @@ ExistOS-For-HP39GII/
 ├── toolchain.cmake               # arm-none-eabi cross-toolchain file
 ├── 99-hp39gii.rules              # Linux udev permissions (066f:3770, 03f0:d507, cafe:*)
 ├── llapi_code.h                  # OSLoader <-> System SWI / Fast-SWI ABI definitions
-├── RELEASE_NOTES.md                   # v4.0 (+ cumulative v3.0→v3.7.1) bilingual release notes & quick start
+├── RELEASE_NOTES.md                   # v4.1 (+ cumulative v4.0/v3.7) bilingual release notes & upgrade guide
 ├── USER_GUIDE.md / USER_GUIDE_en.md   # Chinese & English user operation manuals (attached to GitHub Releases)
 ├── docs/                              # Consolidated technical & reference docs
 │   ├── NATURAL_INPUT.zh.md / .en.md   # v4.0 Natural Input & Auto Solve key-by-key guide
@@ -181,7 +180,7 @@ ExistOS-For-HP39GII/
 
 ### 4.1 Safety Prerequisites
 
-1. **Choose the installation route first**: `v4.0 Datum` **does not modify `OSLoader`** and retains the matching `v3.7.1` `OSLoader.sb`. Devices already running a matching GCC 10.3.1 `v3.5`–`v3.7.1` Loader can follow [Section 4.3](#43-upgrading-an-existing-existos-install) for a System-only update. For a first-time install or older upgrade, flash the matched `OSLoader.sb` first, then `ExistOS.sys`.
+1. **Choose the installation route first**: `v4.1 Datum` is a **paired `System + OSLoader R3` milestone** (both hardware-verified). For a first-time install or to get the horizontal USB-A maintenance plug UI, flash the matched `OSLoader.sb` (`1408 b`) first, then `ExistOS.sys` (`1984`). Devices already on a matching GCC 10.3.1 `v3.5`–`v4.0` Loader can follow [Section 4.3](#43-upgrading-an-existing-existos-install) for a System-only update.
 2. **Use the hardened Linux host tools**: Build `tools/edb`, `tools/sbtools/sbloader`, and `tools/sysigner` from this repo (or download them from the [Releases](../../releases) page).
 3. **Read-Only Boot Protection**: Normal boot mounts the EDB volume read-only (`RO=1`). Hold **`F3`** at boot until `USB EDB Maintenance` (`RO=0`) appears before flashing.
 
@@ -216,7 +215,7 @@ ExistOS-For-HP39GII/
 
 ### 4.3 Upgrading an Existing ExistOS Install
 
-- **System-only update (`v4.0` recommended route when already on GCC 10.3.1 `v3.5`–`v3.7.1` Loader)**:
+- **System-only update (when already on GCC 10.3.1 `v3.5`–`v4.0` Loader)**:
   1. Back up user files (`/calc_vars.txt`, `/calc_history.txt`, `/history5.txt`, `/existos_config.json`, and `.bak` copies) in `F2` USB MSC mode, safely eject, and keep the previous `ExistOS.sys` for rollback.
   2. Verify the `ExistOS.sys` SHA-256 against the [Release & Rollback Ledger](docs/DEVICE_VALIDATION.md).
   3. Hold `F3` while pressing `ON + F6`. Wait for `USB EDB Maintenance` (`RO=0`) and run:
@@ -270,7 +269,7 @@ ExistOS-For-HP39GII/
 | `SHIFT + ON` / `ON + [+]/[-]` | Persist config/history/vars & safe power-off (incl. `QuickOff`) / live LCD contrast |
 | Boot + `F2` / `F3` | `USB MSC` data drive (copy `.py`, `/DATUM12.FNT`, or backups) / `USB EDB` writable flash mode (`RO=0`) |
 
-For complete keybinding tables, examples, and limits, see the **[`v4.0` User Guide (`USER_GUIDE_en.md`)](USER_GUIDE_en.md)**:
+For complete keybinding tables, examples, and limits, see the **[`v4.1` User Guide (`USER_GUIDE_en.md`)](USER_GUIDE_en.md)**:
 [Quick start](USER_GUIDE_en.md#quick-start) · [Natural Input & Auto Solve](docs/NATURAL_INPUT.en.md) · [Global & Boot Keys](USER_GUIDE_en.md#keys) · [Launcher, 3D Plot & Files](USER_GUIDE_en.md#launcher) · [Study Lab](USER_GUIDE_en.md#study-lab) · [Calc, Completion, Matrix/List & 2D Plot](USER_GUIDE_en.md#calc) · [MicroPython](USER_GUIDE_en.md#python) · [Precision, Limits & Recovery](USER_GUIDE_en.md#limits)
 
 [File manager](USER_GUIDE_en.md#files-workflows) · [Copy and paste](USER_GUIDE_en.md#clipboard) · [USB backup and recovery](USER_GUIDE_en.md#usb-archive)
@@ -323,7 +322,7 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-Hardware-verified `v4.0 Datum` reference sizes (retaining `v3.7.1` `OSLoader.sb`): GCC 10.3.1 `ExistOS.sys` **`3,909,008 B`** (`OSLoader.sb` `101,456 B`); GCC 14.2.1 `ExistOS.sys` **`3,961,364 B`** (`OSLoader.sb` `99,456 B`). Build stamps (`GPT+Gemini v4.0 Datum` in this repo), flags, paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v4.0 Notes & v3.7 Comparison](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release & Validation Ledger](docs/DEVICE_VALIDATION.md)
+Hardware-verified `v4.1 Datum` reference sizes: GCC 10.3.1 `ExistOS.sys` **`3,915,392 B`**, `OSLoader.sb` **`101,552 B`**; GCC 14.2.1 `ExistOS.sys` **`3,966,732 B`**, `OSLoader.sb` **`99,552 B`**. Build stamps (`GPT+Gemini v4.1 Datum` in this repo), flags, paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v4.1 Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release & Validation Ledger](docs/DEVICE_VALIDATION.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh

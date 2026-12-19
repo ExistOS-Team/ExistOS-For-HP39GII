@@ -3729,12 +3729,12 @@ static void studyPathEntry(UI_Display &d) {
     keys(c,{KEY_F1,KEY_F2,KEY_F5,KEY_F5});
     assert(!s.replace && s.id[1]==1 && s.show);
     keys(c,{KEY_F1,KEY_F3,KEY_F5});
-    assert(!s.show && s.notice && !s.field);
+    assert(!s.show && s.notice==study::PathPanel::Notice::Formula && !s.field);
     keys(c,{KEY_XTPHIN,KEY_F5});
     assert(s.show && !strcmp(s.raw[2],"t"));
     keys(c,{KEY_F1,KEY_SHIFT,KEY_F1,KEY_SHIFT,KEY_F3});
     assert(!s.show && !s.polar && !strcmp(s.raw[0],"2+"));
-    keys(c,{KEY_F5});assert(s.notice && s.field==0);
+    keys(c,{KEY_F5});assert(s.notice==study::PathPanel::Notice::Formula && s.field==0);
     keys(c,{KEY_RIGHT,KEY_XTPHIN,KEY_F5});
     assert(!strcmp(s.raw[0],"2+t") && s.show);
     keys(c,{KEY_APPS});assert(!c.popup && !strcmp(c.editor.buf,"2+"));
@@ -3747,7 +3747,7 @@ static void studyPathEntry(UI_Display &d) {
     keys(c,{KEY_F1,KEY_1,KEY_F5,KEY_F2,KEY_UP,KEY_UP,KEY_F5});
     assert(!strcmp(c.clipboard,"[0,1]") && u.nav.plot.parameter()==90.);
     keys(c,{KEY_F1,KEY_UP,KEY_9,KEY_9,KEY_9,KEY_9,KEY_9,KEY_9,KEY_F5});
-    assert(!u.show && u.field==2 && u.notice);
+    assert(!u.show && u.field==2 && u.notice==study::PathPanel::Notice::TurnLimit);
     keys(c,{KEY_3,KEY_6,KEY_0});
     study::PathPanel::Source cancelled{u,nullptr,[](){return true;}};
     u.plot(cancelled);
@@ -3973,19 +3973,19 @@ static void chrome(UI_Display &d) {
             memset(framebuffer,0x77,sizeof(framebuffer));
             area=frames=0;
             UI_SoftBar::paint(&d,labels,active,shift,first,press);
-            const int width=first ? 42 : 256;
+            const int width=first ? UI_SoftBar::left(1) : 256;
             assert(frames==1 && area==15*width);
             for (int y=0;y<127;++y) for (int x=0;x<256;++x) {
                 int expected=7;
                 if (y>=112 && x<width) {
                     int i=0;
-                    while (x>=(i+1)*256/6) ++i;
+                    while (x>=UI_SoftBar::left(i+1)) ++i;
                     const bool has=labels[i] && *labels[i];
                     const bool on=i==press && has;
-                    const int l=i*256/6,r=(i+1)*256/6-1;
+                    const int l=UI_SoftBar::left(i),r=UI_SoftBar::left(i+1)-1;
                     expected=on ? 1 : y==112 ? (shift ? 1 : 10) : 14;
-                    if (!on && has && i!=5 && labels[i+1] && *labels[i+1] &&
-                        x==r && y>=115 && y<=124) expected=12;
+                    if (!on && i>0 && i-1!=press && has && labels[i-1] && *labels[i-1] &&
+                        x==l && y>=115 && y<=124) expected=10;
                     const int start=(l+r+1-20)/2;
                     if (i==active && has && y<=113 && x>=start && x<start+20) expected=on ? 15 : 1;
                     int w=has ? int(strlen(labels[i]))*6 : 0;

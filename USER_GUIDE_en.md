@@ -1,12 +1,14 @@
-# ExistOS for HP 39gII `v4.0 Datum` User Guide
+# ExistOS for HP 39gII `v4.1 Datum` User Guide
 
-[简体中文](USER_GUIDE.md) · [v4.0 Release Notes](RELEASE_NOTES.md) · [Natural Input Guide](docs/NATURAL_INPUT.en.md) · [Installation & Build](README_en.md) · [Validation Ledger](docs/DEVICE_VALIDATION.md)
+[简体中文](USER_GUIDE.md) · [v4.1 Release Notes](RELEASE_NOTES.md) · [Natural Input Guide](docs/NATURAL_INPUT.en.md) · [Installation & Build](README_en.md) · [Validation Ledger](docs/DEVICE_VALIDATION.md)
 
-> **Version & verification status**: This guide matches **`v4.0 Datum`** (bilingual **English / Simplified Chinese** System UI, English by default; retains the matching `v3.7.1` `OSLoader.sb`, USB charging OFF by default). `v4.0` (`existos-v40-templates-candidate`, GCC 10.3.1, **339 `MATH` entries + unified templates**) has **passed physical HP 39gII hardware verification**; GCC 14.2.1 passes offline dual-toolchain checks.
+> **Version & verification status**: This guide matches **`v4.1 Datum`** (bilingual **English / Simplified Chinese** System UI, English by default; System `existos-v40-natural-r3-candidate` + OSLoader `existos-daily-loader-r3`, GCC 10.3.1, **both hardware-verified on HP 39gII**; USB charging OFF by default; GCC 14.2.1 verified offline).
 
 Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (a short underline marks the current tab or mode, not a one-shot command; dynamic `SHIFT` layers darken the top border).
 
-## `v4.0` Quick Reference
+## `v4.1` Quick Reference
+
+- **`v4.1` Natural auto-height, fraction recall & Plot polish**: Ordinary Natural expressions stay at `36 px` (history visible), automatically growing to `82 px` / `97 px` and scrolling with the caret for nested formulas (`SHIFT + F4` toggles pin/auto-fit). History **`F2`** pastes simple exact fractions (`1/2`, `sqrt(2)/2`) as native stacked fractions. Parametric/Polar plots follow Chinese/English UI language, both `F3` and `F5` zoom at box corner 2, `SYMB` after Param→Polar focuses `R(t)`, and `DEG` negative radius `R(t)=-2, t=45°` yields `(-√2,-√2)`. `OSLoader R3` shows a horizontal USB-A plug silhouette in `USB EDB Maintenance`.
 
 - **Change the display language (English / Simplified Chinese)**: On the launcher press `F5` (`Set`), move to the last row **Language / 语言**, and press `ENTER`. To restore English without reading the labels, press **`HOME → F5 → SHIFT → 0`**. Inside `Calc`, use **`SHIFT → HOME → F3 System → Language → ENTER → F6`** to switch live without leaving your draft. Loader startup and USB recovery remain English.
 - **Natural Input & Auto Solve**: In `Calc`, open **`SHIFT → HOME → F2 Input`** and set **Layout** to **Natural**. `a b/c` builds stacked fractions, `SHIFT + x²` inserts roots, top-level equations (e.g. `2x+3=7`) solve directly on `ENTER`, and **`F5 Menu → F4 Eq opts → Add second equation`** adds row 2 (`F6` stays `Plot`). See the [Natural Input guide & practice](docs/NATURAL_INPUT.en.md).

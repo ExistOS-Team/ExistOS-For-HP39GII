@@ -90,6 +90,25 @@ void UI_Display::draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8
         const unsigned sh=unsigned(x&6)*4, back=32-sh;
         const auto fullInk=pack_pair(fg)*UINT32_C(0x01010101);
         auto *q=disp_buf+y*disp_stride+(x>>3)*4;
+        // A complete 12 px glyph beginning at word positions 0..4 covers
+        // exactly two backed words. Blend those directly, even when one mask
+        // is empty. No third word, per-row empty-mask branches or single-pixel
+        // clipping in this common case. Other alignments keep the guarded path.
+        if ((x&7)<=4) {
+            auto pair=[=](uint8_t *dst,unsigned bits) {
+                const PixelWord a=tab[bits>>6], b=tab[bits&63];
+                const PixelWord lo=a|(b<<24), hi=b>>8;
+                PixelWord *row=reinterpret_cast<PixelWord *>(dst);
+                row[0]^=(row[0]^fullInk)&(lo<<sh);
+                row[1]^=(row[1]^fullInk)&((hi<<sh)|((lo>>1)>>(back-1)));
+            };
+            for (unsigned i=0;i<6;++i,g+=3) {
+                pair(q,(unsigned(g[0])<<4)|(g[1]>>4)); q+=disp_stride;
+                pair(q,(unsigned(g[1]&15)<<8)|g[2]);
+                if (i!=5) q+=disp_stride;
+            }
+            mark_dirty(x,y,x+11,y+11);return;
+        }
         auto blend=[=](uint8_t *dst,unsigned bits) {
             const PixelWord a=tab[bits>>6], b=tab[bits&63];
             const PixelWord lo=a|(b<<24), hi=b>>8;

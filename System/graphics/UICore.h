@@ -1492,10 +1492,14 @@ struct UI_Chrome {
 // inside F6. Titles use the 6x12 face and fit six full characters, including
 // the side bearings. A call may be nested in a larger damage transaction.
 struct UI_SoftBar {
-    static constexpr int width=256, count=UI_SOFTKEY_COUNT;
-    static_assert(FUNCKEY_ITEM_MAX_CHAR*6 <= width/count-2,"6x12 softkey label");
+    static constexpr int width=LCD_PIX_W, count=UI_SOFTKEY_COUNT;
     static constexpr int line=UI_SOFTKEY_Y, bottom=line+UI_SOFTKEY_H-1;
-    static constexpr int left(int i) { return i*width/count; }
+    // Round to the nearest physical column, just as the plots round
+    // their y-axis at the center of a symmetric range. For 256 pixels:
+    // boundaries 0/43/85/128/171/213/256, widths 43/42/43/43/42/43.
+    static constexpr int left(int i) { return (i*width+count/2)/count; }
+    static_assert(width==256 && count==6,"panel softkey geometry");
+    static_assert(FUNCKEY_ITEM_MAX_CHAR*6 <= width/count-2,"6x12 softkey label");
 
     static void label(UI_Display *d,int i,const char *s,bool active) {
         if (!s || !*s) return;
@@ -1519,8 +1523,9 @@ struct UI_SoftBar {
             const bool on=i==pressed && labels[i] && *labels[i];
             const int last=left(i+1)-1;
             if (on) d->draw_box(left(i),line,last,bottom,-1,UI_COL_ACTION);
-            else if (i+1<count && labels[i] && *labels[i] && labels[i+1] && *labels[i+1])
-                d->draw_vline(last,line+3,bottom-2,UI_COL_RULE);
+            else if (i+1<n && i+1!=pressed &&
+                     labels[i] && *labels[i] && labels[i+1] && *labels[i+1])
+                d->draw_vline(left(i+1),line+3,bottom-2,UI_COL_BORDER);
             label(d,i,labels[i],on);
             if (i==current && labels[i] && *labels[i])
                 d->draw_rect((left(i)+last+1-20)/2,line,20,2,-1,on ? UI_COL_WHITE : UI_COL_INK);

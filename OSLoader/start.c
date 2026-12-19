@@ -239,6 +239,29 @@ static void __attribute__((target("thumb"))) osloaderDrawBootSplash(uint32_t bar
     }
 }
 
+/* This is a mode/status page, not a flash progress indicator. */
+static void __attribute__((target("thumb"))) osloaderDrawRecoveryText(bool maintenance)
+{
+    DisplayPutStr(52, 34, maintenance ? "USB EDB Maintenance" : "No System Installed", 17, 255, 16);
+    DisplayPutStr(68, 55,
+                  maintenance ? "Use PC EDB tool" : "Hold F3 for EDB", 17, 255, 16);
+    if (maintenance) {
+        DisplayPutStr(72, 107, "Progress on PC", 102, 255, 16);
+    }
+}
+
+static void __attribute__((target("thumb"))) osloaderDrawPlug(unsigned offset)
+{
+    /* USB-A silhouette: metal head, two square holes, molded grip, cable.
+     * Left-to-right; all six positions fit in a single cleared tile. */
+    DisplayFillBox(90, 75, 164, 105, 255);
+    DisplayFillBox(96, 89 + offset, 114, 91 + offset, 34);
+    DisplayFillBox(114, 80 + offset, 135, 100 + offset, 34);
+    DisplayFillBox(136, 83 + offset, 156, 97 + offset, 102);
+    DisplayFillBox(145, 86 + offset, 150, 88 + offset, 255);
+    DisplayFillBox(145, 92 + offset, 150, 94 + offset, 255);
+}
+
 /* Keep the privilege/stack handoff A32, but compact the cold boot UI. */
 static void __attribute__((target("arm"), noinline, noreturn))
 enterSystem(uint32_t *entry, uint32_t *atags)
@@ -333,18 +356,17 @@ void __attribute__((target("thumb"))) System(void *par)
     if (usb_maintenance || *bootAddr != 0xEF5AE0EFU || *(bootAddr + 1) != 0xFECDAFDEU) {
         slowDownEnable(false);
 
-        DisplayFillBox(32, 32, 224, 64, 17);
-        DisplayFillBox(48, 68, 208, 86, 255);
-        DisplayPutStr(52, 41, usb_maintenance ? "USB EDB Maintenance" : "No System Installed", 255, 17, 16);
-        if (!usb_maintenance) {
-            DisplayPutStr(60, 8, "Hold [F3] for EDB", 102, 255, 16);
-        }
+        /* Recovery owns the whole panel; discard every previous screen. */
+        DisplayClean();
+        DisplayPutStr(100, 9, "ExistOS", 17, 255, 16);
+        osloaderDrawRecoveryText(usb_maintenance);
 
+        /* Preserve the original wait sequence. The plug settles into place
+         * and deliberately does not indicate bytes written. */
         for (int i = 16; i >= 0; --i) {
-            DisplayFillBox(115, 76, 141, 126, 255);
-            DisplayFillBox(123, (uint32_t)(112 + i), 132, (uint32_t)((126 + i > 126) ? 126 : 126 + i), 128);
-            DisplayFillBox(120, (uint32_t)(76 + i), 136, (uint32_t)(80 + i), 192);
-            DisplayFillBox(115, (uint32_t)(80 + i), 141, (uint32_t)(112 + i), 0);
+            if (usb_maintenance && i >= 11) {
+                osloaderDrawPlug((unsigned)(i - 11));
+            }
             vTaskDelay(pdMS_TO_TICKS((uint32_t)(4 * (16 - i))));
         }
 
@@ -358,9 +380,8 @@ void __attribute__((target("thumb"))) System(void *par)
                 vTaskDelay(pdMS_TO_TICKS(50));
                 if (portIsKeyDown(KEY_F3) && !portIsKeyDown(KEY_ON)) {
                     usb_maintenance = true;
-                    DisplayFillBox(48, 8, 208, 24, 255);
-                    DisplayFillBox(32, 32, 224, 64, 17);
-                    DisplayPutStr(52, 41, "USB EDB Maintenance", 255, 17, 16);
+                    osloaderDrawRecoveryText(true);
+                    osloaderDrawPlug(0);
                     /* Re-enumerate USB so host re-reads MODE_SENSE_6 as writable */
                     tud_disconnect();
                     vTaskDelay(pdMS_TO_TICKS(200));

@@ -30,6 +30,7 @@ struct Ticks {
     double base,step;
     double next(unsigned i) const {return (base+i)*step;}
 };
+struct GridTicks { Ticks x,y; };
 struct View {
     double x,y,unit;
     unsigned width,height;
@@ -64,14 +65,23 @@ struct View {
         const double ratio=fmax(double(w)/(width-1),double(h)/(height-1));
         return adjust(p.x,p.y,unit*ratio);
     }
-    Ticks marks(bool vertical,unsigned minPixels) const {
-        if (!good()) return {0,1};
-        const Point corner=at(0,height-1);
+    double markStep(unsigned minPixels) const {
         double step=unit*(minPixels?minPixels:1),d=1.;
         while (d<step) d*=10;
         while (d*.1>=step) d*=.1;
-        step=d*.2>=step?d*.2:d*.5>=step?d*.5:d;
+        return d*.2>=step?d*.2:d*.5>=step?d*.5:d;
+    }
+    Ticks marks(bool vertical,unsigned minPixels) const {
+        if (!good()) return {0,1};
+        const Point corner=at(0,height-1);
+        const double step=markStep(minPixels);
         return {ceil((vertical?corner.y:corner.x)/step),step};
+    }
+    GridTicks gridTicks(unsigned minPixels) const {
+        if (!good()) return {{0,1},{0,1}};
+        const Point corner=at(0,height-1);
+        const double step=markStep(minPixels);
+        return {{ceil(corner.x/step),step},{ceil(corner.y/step),step}};
     }
     int side(Point a) const {
         return (a.x<0)|((a.x>width-1)<<1)|((a.y<0)<<2)|((a.y>height-1)<<3);

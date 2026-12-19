@@ -1390,12 +1390,47 @@ static __attribute__((noinline)) bool insertGroupedResult(CalcEditor &ed,const c
     return editorInsert(&ed,grouped,0,CALC_ED_VIS_CHARS);
 }
 
+// Natural's explicit fraction template keeps the recalled value editable
+// in two dimensions. Only lift a single outer slash with unambiguous
+// operands; do not reinterpret arbitrary flattened operators or strings.
+static __attribute__((noinline)) bool insertNaturalRecalledFraction(CalcEditor &ed,const char *text) {
+    const char *bar=nullptr, *operand=text, *p=text;
+    unsigned depth=0;
+    char closers[16];
+    for (; *p; ++p) {
+        const char c=*p;
+        if (c=='"' || c=='\\' || c=='\n' || c=='\r') return false;
+        if (const char closer=editorClose(c)) {
+            if (depth==sizeof(closers)) return false;
+            closers[depth++]=closer;
+        } else if (editorRight(c)) {
+            if (!depth || closers[--depth]!=c) return false;
+        }
+        else if (!depth && c=='/') {
+            if (bar || p==operand || (p==operand+1 && (*operand=='+' || *operand=='-'))) return false;
+            bar=p; operand=p+1;
+        } else if (!depth && c!='.' && !(static_cast<unsigned char>(c)<128 && calcSymbolByte(c)) &&
+                   !(p==operand && (c=='+' || c=='-'))) return false;
+    }
+    if (depth || !bar || p==operand || (p==operand+1 && (*operand=='+' || *operand=='-'))) return false;
+    const size_t n=p-text, numerator=bar-text, denominator=p-bar-1;
+    char out[CALC_EXPR_MAX];
+    if (ed.len+n+6>=sizeof(out)) return false;
+    out[0]='('; out[1]='('; memcpy(out+2,text,numerator);
+    memcpy(out+2+numerator,")/(",3);
+    memcpy(out+5+numerator,bar+1,denominator);
+    out[n+4]=')'; out[n+5]=')'; out[n+6]=0;
+    return editorInsert(&ed,out,0,CALC_ED_VIS_CHARS);
+}
+
 static bool insertEditorResult(CalcState *st,const char *text,bool literal=false) {
     const auto join=literal ? RecallJoin::Literal : recalledValueJoin(st->editor,text);
     if (join==RecallJoin::NeedOperator) {
         setToast(st,UI_TR("Add an operator first","请先输入运算符"));
         return false;
     }
+    if (!literal && st->natural && strchr(text,'/') && !editorInString(st->editor.buf,st->editor.cursor) &&
+        insertNaturalRecalledFraction(st->editor,text)) return true;
     if (join==RecallJoin::Group ? insertGroupedResult(st->editor,text) :
                 editorInsert(&st->editor,text,0,CALC_ED_VIS_CHARS)) return true;
     setToast(st,UI_TR("Editor full","编辑区已满"));
@@ -3288,6 +3323,9 @@ static void openPaths(CalcState *st,bool polar,bool show_chart,bool from_plot) {
 static void pathKey(CalcState *st,uint32_t key,bool repeat) {
     const bool shifted=st->shift!=0;
     st->shift=0;st->toast_until_ms=0;
+    const bool firstBoxMove=!shifted && st->paths.show &&
+        st->paths.nav.plot.page==track::Page::First &&
+        (key==KEY_UP || key==KEY_DOWN || key==KEY_LEFT || key==KEY_RIGHT);
     const int target=st->paths.key(key,shifted,repeat,st->editor.buf,st->clipboard,pathStop);
     if (target==1) {
         st->popup=POPUP_NONE;
@@ -3297,7 +3335,8 @@ static void pathKey(CalcState *st,uint32_t key,bool repeat) {
         st->popup=POPUP_NONE;
         if (st->mode!=MODE_PLOT) switchSymbToPlot(st);
         else { st->plot_editing_fx=false; st->dirty_mask=CALC_DIRTY_FULL; }
-    } else st->dirty_mask=CALC_DIRTY_FULL;
+    } else if (firstBoxMove && !(st->dirty_mask&~CALC_DIRTY_POPUP)) st->dirty_mask=CALC_DIRTY_POPUP;
+    else st->dirty_mask=CALC_DIRTY_FULL;
     refreshIndicators(st,false);
 }
 // Last always means the text on the latest card (including F<>D), never
@@ -4998,7 +5037,50 @@ static bool setNaturalInputMode(CalcState *st,bool enable) {
     st->dirty_mask=CALC_DIRTY_FULL;
     return true;
 }
-static void naturalPaint(UI_Display *d, CalcState *st,bool delta) {
+static constexpr int NATURAL_COMPACT_RULE=75, NATURAL_TALL_RULE=29;
+static bool naturalEditingWide(const CalcState *st) {
+    const auto *n=st->natural;
+    return n && st->hist_focus<0 &&
+        (n->expanded || (n->view.valid && n->view.panel_y<=NATURAL_TALL_RULE+1));
+}
+
+static void drawCalcHistory(UI_Display *,CalcState *,bool pan_only=false,bool flip_only=false);
+
+struct NaturalFitContext {
+    UI_Display *display;
+    CalcState *state;
+    bool delta, history;
+};
+
+static int fitNaturalPanel(void *opaque,int contentHeight) {
+    auto &f=*static_cast<NaturalFitContext *>(opaque);
+    auto &n=*f.state->natural;
+    const int y=f.state->hist_focus>=0 ? NATURAL_COMPACT_RULE :
+        contentHeight>CALC_ED_Y1-NATURAL_TALL_RULE ? UI_CONTENT_Y :
+        n.expanded || contentHeight>CALC_ED_Y1-NATURAL_COMPACT_RULE ? NATURAL_TALL_RULE :
+        NATURAL_COMPACT_RULE;
+    const bool move=n.view.valid && n.view.panel_y!=y+1;
+    // Do not render History while the Natural panel's tree is live on
+    // the UI stack. Its own rich-result drawing is another recursion.
+    f.history=y==NATURAL_COMPACT_RULE && (move || f.history);
+    if (y==NATURAL_TALL_RULE && (move || !f.delta)) {
+        f.display->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,y-UI_CONTENT_Y,UI_COL_WHITE);
+        if (n.expanded && contentHeight<=CALC_ED_Y1-NATURAL_COMPACT_RULE)
+            f.display->draw_text_raw(5,15,12,UI_COL_SECONDARY,-1,
+                UI_TR("Natural   SH+F4: shrink","自然输入  SH+F4 收起"));
+        else if (n.expanded)
+            f.display->draw_text_raw(5,15,12,UI_COL_SECONDARY,-1,
+                UI_TR("SH+F4: auto fit","SH+F4 自适应"));
+        else
+            f.display->draw_text_raw(5,15,12,UI_COL_SECONDARY,-1,
+                UI_TR("Expanded input","展开输入"));
+    }
+    if (move || !f.delta)
+        f.display->draw_hline(0,LCD_PIX_W-1,y,UI_COL_RULE);
+    return y+1;
+}
+
+static void naturalPaint(UI_Display *d, CalcState *st,bool delta,bool history=false) {
     auto &n=*st->natural;
     auto &e=st->editor;
     const bool focus=st->hist_focus<0;
@@ -5010,15 +5092,13 @@ static void naturalPaint(UI_Display *d, CalcState *st,bool delta) {
         calcNaturalBlink(d,n.view,UI_COL_INK,on);
         return;
     }
-    const int y=(n.expanded && focus) ? 29 : 75;
-    if (n.expanded && focus && !delta) {
-        d->fillBand(0,14,LCD_PIX_W,15,UI_COL_WHITE);
-        d->draw_text_raw(5,15,12,UI_COL_SECONDARY,-1,UI_TR("Natural   SH+F4: shrink","自然输入  SH+F4 收起"));
-    }
-    if (!delta) d->draw_hline(0,LCD_PIX_W-1,y,UI_COL_RULE);
     const char *at=strchr(e.buf,'\n');
-    calcNaturalRender(d,e.buf,e.cursor,anchor,at ? int(at-e.buf) : -1,0,y+1,
-                      LCD_PIX_W,CALC_ED_Y1-y,UI_COL_INK,on,&n.view,delta,!e.wrap && n.deleteStart>=0);
+    NaturalFitContext fit{d,st,delta,history};
+    calcNaturalRender(d,e.buf,e.cursor,anchor,at ? int(at-e.buf) : -1,0,NATURAL_COMPACT_RULE+1,
+                      LCD_PIX_W,CALC_ED_Y1-NATURAL_COMPACT_RULE,UI_COL_INK,on,&n.view,
+                      delta,!e.wrap && n.deleteStart>=0,fitNaturalPanel,&fit,
+                      !delta || n.expanded || !n.view.valid || n.view.panel_y!=NATURAL_COMPACT_RULE+1);
+    if (fit.history) drawCalcHistory(d,st);
     n.cursor=e.cursor;n.anchor=anchor;e.changed_from=255;
 }
 
@@ -5030,7 +5110,7 @@ static void drawCalcKeys(UI_Display *disp,const CalcState *st) {
         UI_TR("[F1] CAS  [F2] Func  [F6] Plot","F1 CAS   F2 常用   F6 绘图"));
 }
 
-static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false, bool flip_only=false) {
+static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only, bool flip_only) {
     const int shave=st->natural ? 18 : 0;
     const int last=CALC_HIST_Y1-shave;
     const int slots=st->natural ? 2 : CALC_HIST_VISIBLE;
@@ -6888,7 +6968,7 @@ static void regionKey(CalcState *st,unsigned key,bool repeated) {
         if(action==Zoom) {
             const double lo=regionY(st,w.b),hi=regionY(st,w.t);
             if(!usableAxis(a,b) || !usableAxis(lo,hi,CALC_PLOT_IMPL_H))
-                r.message="Box too small: widen";
+                r.message=BoxTooSmall;
             else {
                 st->plot_x_min=a;st->plot_x_max=b;
                 st->plot_y_min=lo;st->plot_y_max=hi;
@@ -6900,8 +6980,8 @@ static void regionKey(CalcState *st,unsigned key,bool repeated) {
                 return;
             }
         } else if(!plotRpnReady(st,w.slot) || st->engine.isImplicitPlot(w.slot))
-            r.message="Use Calc int(expr,x,a,b)";
-        else if(!(a<b) || !isfinite(b-a))r.message="Widen interval";
+            r.message=UseCalcIntegral;
+        else if(!(a<b) || !isfinite(b-a))r.message=WidenInterval;
         else {
             closePopup(st);
             openIntegral(st,w.slot);
@@ -6949,7 +7029,7 @@ static void drawRegion(UI_Display *d,CalcState *st,uint8_t mask) {
         char name[18],a[32],b[32];
         const char *tip=both?"AB":w.second?"B":"A";
         if(box) {
-            snprintf(name,sizeof(name),"Box %s",tip);
+            snprintf(name,sizeof(name),UI_TR("Box %s","取框 %s"),tip);
             calc_decimal::format(a,plotPixelToX(st,w.second?w.r:w.l),5);
             calc_decimal::format(b,regionY(st,w.second?w.b:w.t),5);
         } else {
@@ -6963,23 +7043,41 @@ static void drawRegion(UI_Display *d,CalcState *st,uint8_t mask) {
                 snprintf(b,sizeof(b),"px%d",int(w.r));
             }
         }
-        d->beginFrame();p.bg(0,0,256,14,17);
-        if(r.message)p.center(2,3,252,r.message,255);
-        else {
-            p.label(4,3,51,name,255);
-            p.label(59,3,10,box?"X":"a",204);p.label(68,3,76,a,255);
-            p.label(146,3,10,box?"Y":"b",204);p.label(155,3,76,b,255);
-            p.label(233,3,22,st->shift?"SH":w.fine?"1px":"4px",221);
+        d->beginFrame();
+        UI_Chrome::topBar(d);
+        if(r.message!=plotregion::NoNotice) {
+            const char *msg;
+            switch (r.message) {
+                case plotregion::NeedSample: msg=UI_TR("Need sampled y=f(x)","需要已绘出的 y=f(x)"); break;
+                case plotregion::BoxTooSmall: msg=UI_TR("Box too small: widen","选框太小，请扩大"); break;
+                case plotregion::UseCalcIntegral: msg=UI_TR("Use Calc int(expr,x,a,b)","请用 Calc 的 int(expr,x,a,b)"); break;
+                default: msg=UI_TR("Widen interval","请扩大区间"); break;
+            }
+            p.center(2,3,252,msg,UI_COL_INK);
+        } else {
+            p.label(4,3,51,name,UI_COL_INK);
+            p.label(59,3,10,box?"X":"a",UI_COL_SECONDARY);p.label(68,3,76,a,UI_COL_INK);
+            p.label(146,3,10,box?"Y":"b",UI_COL_SECONDARY);p.label(155,3,76,b,UI_COL_INK);
+            if(st->shift) UI_Chrome::topBadge(d,234,16,"SH");
+            else p.label(233,3,22,w.fine?"1px":"4px",UI_COL_SECONDARY);
         }
         d->endFrame();
     }
     if(full || (mask&CALC_DIRTY_SOFT)) {
         d->beginFrame();
-        p.softbar(w.second?"Tip A":"Tip B",both?"Point":"Move",
-            box?(w.fine?"4px":"1px"):"Style",box?"Reset":w.whole()?"Center":"Full",
-            box?"Zoom":w.mode==plotregion::Axis?"Int":"Axis","Back");
+        p.softbar(w.second?UI_TR("Tip A","点 A"):UI_TR("Tip B","点 B"),
+            both?UI_TR("Point","端点"):UI_TR("Move","移动"),
+            box?(w.fine?"4px":"1px"):UI_TR("Style","方式"),
+            box?UI_TR("Reset","复位"):w.whole()?UI_TR("Center","中间"):UI_TR("Full","全宽"),
+            box?UI_TR("Zoom","缩放"):w.mode==plotregion::Axis?UI_TR("Int","积分"):UI_TR("Axis","到零"),
+            UI_TR("Back","返回"));
         d->endFrame();
     }
+}
+
+static void drawSymbBrowseHint(UI_Display *disp) {
+    UI_Chrome::ribbon(disp,UI_TR("ENTER:Edit F2:Chk SYMB:Param PLOT:Draw",
+                                "ENTER 编辑 F2 选用 SYMB 参数 PLOT 绘图"));
 }
 
 static void drawSymbEditHint(UI_Display *disp,const CalcState *st) {
@@ -7010,7 +7108,8 @@ static void drawSymbRow(UI_Display *d, CalcState *st, int s, bool partial) {
     }
     const char *expr=st->plot_expr[s];
     if (!*expr) {
-        d->draw_text_raw(60,y+5,8,UI_COL_MUTED,-1,"(empty)");
+        if (ui_language_zh) d->draw_text_raw(60,y+3,12,UI_COL_MUTED,-1,UI_UTF8_MARK "空");
+        else d->draw_text_raw(60,y+5,8,UI_COL_MUTED,-1,"(empty)");
         return;
     }
     const auto &data=st->plot_data[s];
@@ -7030,7 +7129,7 @@ static void drawSymbView(UI_Display *disp, CalcState *st) {
     disp->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,UI_CONTENT_H,UI_COL_WHITE);
     for (int s=0; s<CALC_PLOT_SLOTS; ++s) drawSymbRow(disp,st,s,false);
     if (st->plot_editing_fx) drawSymbEditHint(disp,st);
-    else UI_Chrome::ribbon(disp,"ENTER:Edit F2:Chk SYMB:Param PLOT:Draw");
+    else drawSymbBrowseHint(disp);
 }
 
 // A narrow table still has room for more than three or four digits.
@@ -7337,7 +7436,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     if (disp == NULL || !disp->hasBuffer() || st == NULL || st->dirty_mask == 0U) return;
 
     uint8_t mask = st->dirty_mask;
-    if (st->natural && st->natural->expanded && st->hist_focus<0 && (mask&CALC_DIRTY_HIST)) mask|=CALC_DIRTY_ED;
+    if (naturalEditingWide(st) && (mask&CALC_DIRTY_HIST)) mask|=CALC_DIRTY_ED;
     if (st->natural && st->mode==MODE_CALC && !st->popup && st->hist_focus<0 &&
         (mask & CALC_DIRTY_ED) && (st->editor.changed_from!=255 || (mask&CALC_DIRTY_HIST))) {
         auto &n=*st->natural;
@@ -7380,7 +7479,9 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         drawRegion(disp,st,mask);return;
     }
     if (st->popup==POPUP_PATHS) {
-        study::PathPaint(disp).render(st->paths,st->shift,pathStop);
+        const study::PathPaint paint(disp);
+        if (mask!=CALC_DIRTY_POPUP || st->shift || !paint.moveFirstBoxPoint(st->paths,pathStop))
+            paint.render(st->paths,st->shift,pathStop);
         return;
     }
     if (gridPopup(st->popup) && st->grid.ops.active && !st->grid.editing &&
@@ -7430,13 +7531,13 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         const bool visible = st->cursor_visible && (st->mode==MODE_SYMB || !st->engine.isBusy());
         const bool wrap=ed->wrap || (st->ink.width&128);
         const bool nat=st->natural && st->mode==MODE_CALC;
-        const bool natural_key_guide=nat && !st->hist_count && !st->natural->expanded &&
+        const bool natural_key_guide=nat && !st->hist_count && !naturalEditingWide(st) &&
                                      bool(ed->wrap)!=st->natural->wrapPainted;
         if (nat) naturalPaint(disp,st,true);
         if (nat || (wrap ? paintEditorDelta<true>(disp,ed,st->ink,width,visible,st->plot_edit_slot) :
                    paintEditorDelta(disp,ed,st->ink,width,visible,st->plot_edit_slot))) {
             disp->endFrame();
-            if (natural_key_guide) {
+            if (natural_key_guide && !naturalEditingWide(st)) {
                 // Update the empty-history guide only where it is visible.
                 // Its last raster line is clipped above the Natural divider.
                 disp->beginFrame();
@@ -7480,7 +7581,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     const bool pan=(mask & ~(CALC_DIRTY_TOP | CALC_DIRTY_SOFT))==CALC_DIRTY_PAN;
     if (st->mode==MODE_CALC && st->popup==POPUP_NONE && !st->toast_until_ms &&
         ((pan && st->hist_focus>=0 && st->hist_focus<st->hist_count) ||
-         (flip && st->hist_count>0 && (st->hist_focus<0 || st->hist_focus==st->hist_count-1))) &&
+         (flip && !naturalEditingWide(st) && st->hist_count>0 && (st->hist_focus<0 || st->hist_focus==st->hist_count-1))) &&
         !st->engine.isBusy()) {
         drawCalcHistory(disp,st,pan,flip);
         disp->endFrame();
@@ -7506,7 +7607,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         disp->endFrame();
         disp->beginFrame();
         if (st->plot_editing_fx) drawSymbEditHint(disp,st);
-        else UI_Chrome::ribbon(disp,"ENTER:Edit F2:Chk SYMB:Param PLOT:Draw");
+        else drawSymbBrowseHint(disp);
         drawSoftkeyBar(disp,st);
         disp->endFrame();
         return;
@@ -7605,11 +7706,11 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         if (sheet && (mask & (CALC_DIRTY_HIST|CALC_DIRTY_ED)) &&
             !(mask==CALC_DIRTY_HIST && st->popup==POPUP_PRETTY))
             disp->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,UI_CONTENT_H,UI_COL_WHITE);
-        if (!sheet && (mask & CALC_DIRTY_HIST) && !(st->natural && st->natural->expanded && st->hist_focus<0)) {
-            drawCalcHistory(disp, st);
-        }
-        if (!sheet && st->natural && (mask & CALC_DIRTY_ED)) {
-            naturalPaint(disp,st,false);
+        const bool hist=mask&CALC_DIRTY_HIST;
+        const bool natural=st->natural && ((mask&CALC_DIRTY_ED) || (hist && naturalEditingWide(st)));
+        if (!sheet && hist && !natural) drawCalcHistory(disp,st);
+        if (!sheet && natural) {
+            naturalPaint(disp,st,false,hist);
         } else if (!sheet && (mask & CALC_DIRTY_ED)) {
             disp->draw_box(0, CALC_ED_Y0, LCD_PIX_W - 1, CALC_ED_Y1, -1, UI_COL_WHITE);
             bool ed_focused = (st->hist_focus < 0 && st->popup == POPUP_NONE);
@@ -7666,7 +7767,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     }
     if ((mask & CALC_DIRTY_HIST) && st->toast_until_ms &&
         (st->popup != POPUP_NONE || st->mode == MODE_SYMB || st->mode == MODE_TABLE ||
-         (st->natural && st->natural->expanded && st->hist_focus<0))) {
+         naturalEditingWide(st))) {
         drawModalToast(disp, st);
     }
     disp->endFrame();

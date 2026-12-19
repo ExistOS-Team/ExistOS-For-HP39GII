@@ -22,7 +22,12 @@ struct PathPanel {
     char raw[3][64],range[2][24];
     uint8_t field,cursor,id[2];
     bool alpha,fresh,polar,degrees,show,help,replace,backward,dirty[2],custom,from_plot;
-    const char *notice;
+    enum class Notice:uint32_t { None, Stopped, Domain, Unresolved, Formula, DecimalBound, TurnLimit, Range, Point, Copied, DraftSize, DraftAscii, FormulaFull, Decimal };
+    Notice notice;
+    // The first box point is a 13-pixel mouse cursor on a settled graph.
+    // Hold only pixels underneath that cross; no extra framebuffer.
+    uint8_t boxUnder[13], boxX, boxY;
+    bool boxValid;
 
     static constexpr unsigned width=256,height=98;
     static constexpr int xbase=0,ybase=14;
@@ -101,32 +106,32 @@ struct PathPanel {
             if (ink) ink->edge(xbase+s.x,ybase+s.y,xbase+s.u,ybase+s.v,UI_COL_BLACK);
         }
     };
-    static const char *message(track::Status why) {
+    static Notice message(track::Status why) {
         switch(why) {
-        case track::Status::Stopped:return "Stopped. Adjust values or try again";
-        case track::Status::Domain:return "Not defined over this interval";
-        case track::Status::Unresolved:return "Unresolved. Change range or view";
-        default:return nullptr;
+        case track::Status::Stopped:return Notice::Stopped;
+        case track::Status::Domain:return Notice::Domain;
+        case track::Status::Unresolved:return Notice::Unresolved;
+        default:return Notice::None;
         }
     }
     void plot(Source &source) {
         help=replace=false;focus(field);show=false;
         for (unsigned i=0;i<formulaCount();++i)
             if (!compile(code[i],raw[polar?2:i])) {
-                focus(i);notice="Use t or x, e.g. 2*cos(t)";return;
+                focus(i);notice=Notice::Formula;return;
             }
         track::Span span{};
         for (unsigned i=0;i<2;++i) {
             double z=0;
             if (!DecimalText::parse(range[i],z)) {
-                focus(formulaCount()+i);notice="Enter a decimal bound";return;
+                focus(formulaCount()+i);notice=Notice::DecimalBound;return;
             }
             if (polar && !(fabs(z)<=angleBound())) {
-                focus(formulaCount()+i);notice="Use at most 1000 turns from zero";return;
+                focus(formulaCount()+i);notice=Notice::TurnLimit;return;
             }
             (i?span.hi:span.lo)=z;
         }
-        if (!span.good()) {focus(formulaCount());notice="Check start < end and scale";return;}
+        if (!span.good()) {focus(formulaCount());notice=Notice::Range;return;}
         nav.init(width,height,span);
         nav.status=nav.plot.fit(source);
         show=nav.status==track::Status::OK;
@@ -140,12 +145,12 @@ struct PathPanel {
             DecimalText::format(a,nav.area?w.totals.area:w.totals.length);
             strcpy(clipboard,a);
         } else {
-            if (!w.hasPoint) {notice="No point here";return;}
+            if (!w.hasPoint) {notice=Notice::Point;return;}
             DecimalText::format(a,w.point.x==0.?0.:w.point.x);
             DecimalText::format(b,w.point.y==0.?0.:w.point.y);
             snprintf(clipboard,N,"[%s,%s]",a,b);
         }
-        notice="Copied. Calc: Shift + ) to paste";
+        notice=Notice::Copied;
     }
     void next(bool prior) {
         id[polar]=cycle(id[polar],prior?-1:1,4);
@@ -157,7 +162,7 @@ struct PathPanel {
         using workbook::Task;
         if (repeat && k!=KEY_LEFT && k!=KEY_RIGHT && k!=KEY_UP &&
             k!=KEY_DOWN && k!=KEY_BACKSPACE) return 0;
-        notice=nullptr;
+        notice=Notice::None;
         if (k==KEY_APPS) return 2;
         const bool back=k==KEY_ON || k==KEY_F6;
         if (replace) {
@@ -173,7 +178,7 @@ struct PathPanel {
         if (show) {
             if (k==KEY_SYMB && !shift) {show=false;focus(field);return 0;}
             if (k==KEY_PLOT && !shift && !repeat && nav.plot.page==track::Page::Chart) {
-                if (!polar) {polar=true;plot(s);return 0;}
+                if (!polar) {polar=true;focus(0);plot(s);return 0;}
                 return 3;
             }
             if (back && nav.plot.page==track::Page::Chart && from_plot) return 3;
@@ -181,7 +186,7 @@ struct PathPanel {
             notice=message(nav.status);
             if (action==Task::Input) {show=false;focus(field);}
             else if (action==Task::Copy) copyOut(clipboard);
-            else if (action==Task::Refused) notice="No point here";
+            else if (action==Task::Refused) notice=Notice::Point;
             return 0;
         }
         if (back) {if(alpha) {alpha=false;return 0;}return from_plot?3:1;}
@@ -201,10 +206,10 @@ struct PathPanel {
             if (formula()) {
                 if (shift) {
                     if (!*draft || strlen(draft)>=sizeof(expression())) {
-                        notice="Need a draft of 1 to 63 characters";return 0;
+                        notice=Notice::DraftSize;return 0;
                     }
                     for (const char *p=draft;*p;++p) if (*p<' ' || *p>'~') {
-                        notice="Use plain ASCII in the formula";return 0;
+                        notice=Notice::DraftAscii;return 0;
                     }
                     strcpy(expression(),draft);
                 } else expression()[0]=0;
@@ -220,12 +225,12 @@ struct PathPanel {
         } else if (formula()) {
             char before[64];strcpy(before,expression());
             const Error e=typeExpr(*this,k,shift,"t");
-            if (e!=Error::None) notice="Formula full (63 characters)";
+            if (e!=Error::None) notice=Notice::FormulaFull;
             if (strcmp(before,expression())) dirty[polar]=true;
         } else {
             auto &z=range[field-formulaCount()];
             char before[sizeof(z)];strcpy(before,z);
-            if (decimal(z,fresh,k)!=Error::None) notice="Check decimal or exponent";
+            if (decimal(z,fresh,k)!=Error::None) notice=Notice::Decimal;
             if (strcmp(before,z)) custom=true;
         }
         return 0;

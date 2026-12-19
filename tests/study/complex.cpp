@@ -66,6 +66,13 @@ int main() {
         const double phi=k*(pi/2);
         same(rt(1,phi,false),std::polar(1.L,(long double)phi));
     }
+    // Signed paths, unlike the complex worksheet, allow negative radii.
+    // Exact odd half-quadrants must match the continuous one-sided limits.
+    for (int turns=-3999; turns<=3999; ++turns) {
+        double phi=turns*90.+45.;
+        const auto pos=polar(2,phi,true), neg=polar(-2,phi,true);
+        assert(neg.x==-pos.x && neg.y==-pos.y);
+    }
     const auto diag=rt(19,135,true);
     assert(diag.x==-diag.y);
     Operand tiny{};tiny.polarInput=true;

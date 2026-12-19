@@ -16,11 +16,15 @@ struct CalcNaturalViewport {
     int16_t rich_boxes[2][3]; // width, ascent, descent for each row
 };
 
+// The owner can resize the panel after the already-needed box measurement,
+// but before drawing. Return the new top; the bottom is unchanged.
+using CalcNaturalFit = int (*)(void *, int contentHeight);
+
 // Draws only the requested panel. split is the byte position of a row
 // separator, or -1. anchor is the other selection endpoint, or -1.
 void calcNaturalRender(UI_Display *, const char *text, int cursor, int anchor,
                        int split, int vx, int vy, int vw, int vh,
-                       uint8_t fg, bool caret, CalcNaturalViewport *, bool delta = false, bool strongSelection = false);
+                       uint8_t fg, bool caret, CalcNaturalViewport *, bool delta = false, bool strongSelection = false, CalcNaturalFit = nullptr, void *fitContext = nullptr, bool fitPlain = true);
 
 // Only call if the panel has not been drawn over since calcNaturalRender.
 void calcNaturalBlink(UI_Display *, const CalcNaturalViewport &, uint8_t fg, bool caret);
