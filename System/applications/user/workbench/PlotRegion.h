@@ -108,7 +108,7 @@ struct Tool {
         const int dy=key==KEY_UP?-1:key==KEY_DOWN?1:0;
         if(repeat && !dx && !dy)return Idle;
         message=nullptr;
-        if(key==KEY_F6 || key==KEY_VIEWS || key==KEY_ON)return Back;
+        if(key==KEY_F6 || key==KEY_ON)return Back;
         if(key==KEY_F5 || key==KEY_ENTER) {
             if(box)return Zoom;
             if(w.mode==Axis)return Integral;

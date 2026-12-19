@@ -1,4 +1,6 @@
-# v3.6 R3 Math catalog and probability checks
+# MATH catalog and probability checks (`v3.6 R3` baseline; `v4.0` extended to 339 entries)
+
+> **Version note**: This document preserves the `v3.6 R3` 312-entry probability and search audit. **`v4.0 Datum`** expands the catalog to **339 entries** (+27 vs `v3.7`: `nInt`, `piecewise`, `complex`, `sortd`, `choice`, `shuffle`, `left`, `right`, `find`, `select`, `zip`, `mRowAdd`, `rectangular_coordinates`, `realroot`, `linspace`, `range`, `prepend`, `rotate`, `shift`, `mRow`, `rowspace`, `pivot`, `classes`, `randNorm`, `randbinomial`, `evalb`, and `romberg`, plus `convert` set-dedup help, contiguous mid-name pinyin-initial matching, and unified `MATH`/`SHIFT + F6` parameter templates). See [USER_GUIDE_en.md](../USER_GUIDE_en.md#calc) and [RELEASE_NOTES.md](../RELEASE_NOTES.md).
 
 ## R4 offline: CDF support and numeric tails
 

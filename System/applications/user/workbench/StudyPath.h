@@ -159,7 +159,7 @@ struct PathPanel {
             k!=KEY_DOWN && k!=KEY_BACKSPACE) return 0;
         notice=nullptr;
         if (k==KEY_APPS) return 2;
-        const bool back=k==KEY_ON || k==KEY_VIEWS || k==KEY_F6;
+        const bool back=k==KEY_ON || k==KEY_F6;
         if (replace) {
             if (back) replace=false;
             else if (k==KEY_F5 && !repeat) next(backward);

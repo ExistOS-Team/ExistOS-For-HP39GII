@@ -126,7 +126,7 @@ def ui(path):
         else:
             frames.append(bytes(c.u.mem_read(fb, 128*127)))
     run(path, v, 'SH 7 . NUM . 2 . F4 LEFT RIGHT RIGHT F2 F1 F3 3 . F3 F5 . ON '
-               'NUM . VIEWS F6 HOME', observe=observe)
+               'NUM . F6 F6 HOME', observe=observe)
     assert len(set(frames[i] for i in [2, 4, 6, 7, 8, 10, 11, 12, 15])) == 9
     assert frames[7] == frames[9]  # wrap, then back to the first point
     assert frames[6] == frames[13] == frames[16] == frames[18]    # old fit survives bad Y
@@ -134,9 +134,9 @@ def ui(path):
     assert len(jobs) == 5, jobs  # no worker during plot, point trace or page switches
     assert v.files == saved and not v.writes
     # Open both lists using only hardware keys and commit, then view the
-    # same values via the VIEWS picker. No hidden draft save by NUM.
+    # same values via the list shortcut. No hidden draft save by NUM.
     v = FatFs()
-    run(path, v, 'VIEWS 6 . ENTER 1 ENTER 2 ENTER 3 F5 . RIGHT ENTER '
+    run(path, v, 'SH 7 . ENTER 1 ENTER 2 ENTER 3 F5 . RIGHT ENTER '
                '5 ENTER 7 ENTER 9 F5 . LEFT NUM . 2 . F4 RIGHT F6 ENTER '
                'BS 4 NUM F6 F5 F6 HOME')
     assert v.committed == b'L1\t[1,2,3]\nL2\t[5,7,9]\n' and v.writes == 2

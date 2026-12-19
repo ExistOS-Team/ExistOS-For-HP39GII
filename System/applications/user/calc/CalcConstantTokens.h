@@ -14,16 +14,25 @@ static inline bool calcSymbolByte(unsigned char c) {
            (c>='0' && c<='9') || c=='_' || c>=128;
 }
 
+// Giac uses U+2221 (measured angle) as its polar operator. It is a
+// delimiter, not part of an identifier, even without intervening ASCII space.
+static inline bool calcPolarAngleAt(const char *s) {
+    return uint8_t(s[0])==0xe2 && uint8_t(s[1])==0x88 && uint8_t(s[2])==0xa1;
+}
+static inline bool calcPolarAngleBefore(const char *s,int at) {
+    return at>=3 && uint8_t(s[at-1])==0xa1 && calcPolarAngleAt(s+at-3);
+}
+
 // The caller knows whether the offset lies in a quoted region. Compare
 // both identifier boundaries; e.g. "pilot", "floor" and "oo2" stay as text.
 static inline CalcConstantToken calcConstantAt(const char *s,int at) {
     const char *p=s+at;
     const char c=*p;
-    if ((c!='p' && c!='i' && c!='o') || (at && calcSymbolByte(p[-1]))) return {};
+    if ((c!='p' && c!='i' && c!='o') || (at && calcSymbolByte(p[-1]) && !calcPolarAngleBefore(s,at))) return {};
     const int n=c=='p' ? (!strncmp(p,"pi",2) ? 2 : 0) :
                 c=='o' ? (!strncmp(p,"oo",2) ? 2 : 0) :
                 !strncmp(p,"infinity",8) ? 8 : !strncmp(p,"inf",3) ? 3 : 0;
-    return n && !calcSymbolByte(p[n])
+    return n && (!calcSymbolByte(p[n]) || calcPolarAngleAt(p+n))
         ? CalcConstantToken{c=='p' ? CalcPi : CalcInfinity,uint8_t(n)}
         : CalcConstantToken{};
 }

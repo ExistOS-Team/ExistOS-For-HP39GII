@@ -252,6 +252,8 @@ target_compile_options(calc_engine PRIVATE
 )
 
 list(APPEND SYS_SRCS
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcNaturalEdit.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcNaturalView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcApp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/surface/SurfaceApp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/python/PythonApp.cpp
@@ -272,6 +274,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
 endif()
 add_subdirectory(third_party/micropython)
 add_executable(sys.elf ${SYS_SRCS} $<TARGET_OBJECTS:calc_engine>)
+target_compile_definitions(sys.elf PRIVATE EXISTOS_UI_ZH=1)
 if(_hp39_profile_known)
     # Stamp intended metadata explicitly for these measured GNU ARM linkers.
     target_link_options(sys.elf PRIVATE "LINKER:-z,noexecstack")
@@ -363,7 +366,9 @@ target_link_options(sys.elf PRIVATE
     -nostartfiles
     "LINKER:-T,${LINKER_SCRIPT}"
     "LINKER:--gc-sections"
-    "LINKER:--stub-group-size=65536"
+    # Share ARM/Thumb interworking veneers across 1 MiB groups. This changes
+    # only linker-generated System stubs, not the Boot ABI or instruction set.
+    "LINKER:--stub-group-size=1048576"
     "LINKER:-Map=${CMAKE_CURRENT_BINARY_DIR}/sys.map"
     "LINKER:-u,_printf_float"
     "LINKER:-u,_scanf_float")
@@ -388,9 +393,13 @@ set_source_files_properties(
     ./kernel/scheduler/freertos/core/queue.c
     ./kernel/scheduler/freertos/core/list.c
     ./kernel/scheduler/freertos/memory/memMang.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPretty.cpp
     PROPERTIES COMPILE_OPTIONS "-marm;-mthumb-interwork;-O2"
 )
+
+# Keep the pixel painter at -O2 (in CalcPretty.cpp). The larger typesetter
+# parser/cold layout cases use compact ARM code. Both toolchains are replayed.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPretty.cpp
+    PROPERTIES COMPILE_OPTIONS "-marm;-mthumb-interwork;-Os")
 
 target_compile_options(sys.elf PRIVATE
     -mtune=arm926ej-s

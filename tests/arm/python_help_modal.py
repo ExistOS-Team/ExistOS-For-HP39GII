@@ -15,9 +15,9 @@ def check(elf):
     assert w.started == 0
     assert w.tick('F6') == library
     source = w.tick('ENTER')
-    assert w.tick('VIEWS') == help_frame
+    assert w.tick('SH VIEWS') == help_frame
     assert w.tick('F5 ENTER') == help_frame and w.started == 0
-    assert w.tick('VIEWS') == source
+    assert w.tick('SH VIEWS') == source
     w.tick('F5')
     assert w.execute() == b'12'
     result = w.tick('.')

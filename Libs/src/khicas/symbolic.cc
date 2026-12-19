@@ -1690,6 +1690,21 @@ namespace giac {
 	lastarg=save_lastarg;
 	return ans;
       }
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS)
+      // Reduce a literal before the packed Giac double can discard its
+      // phase. mp_mod_d with no quotient reads only the integer's magnitude
+      // and allocates nothing. Do not evaluate arbitrary arguments twice.
+      if (feuille.type==_ZINT && sommet==at_tan && angle_degree(contextptr)) {
+        mp_digit rem;
+        if (mp_mod_d(feuille._ZINTptr,180,&rem)==MP_OKAY) {
+          const double deg=mpz_sgn(*feuille._ZINTptr)<0 ? -double(rem) : double(rem);
+          ans=(*sommet.ptr())(gen(deg),contextptr);
+          last=save_last;
+          lastarg=save_lastarg;
+          return ans;
+        }
+      }
+#endif
       ans=(*sommet.ptr())(feuille.evalf(level,contextptr),contextptr);
       last=save_last;
       lastarg=save_lastarg;

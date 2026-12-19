@@ -1,8 +1,8 @@
 # ExistOS-For-HP39GII 深度重构、安全加固与 Loader 管线指南
 
-> **当前版本：`v3.7.1 EN Datum`（2026-12-18）** —— 在真机核验的 `v3.7`（`rtc-field-11/followup-gcc10`）基线上继续合入 `OSLoader` 面板后 `panel_retry` RTC 补救、`rtc_cut_ready()` `SUPPRESS_COPY2ANALOG` 断电前复核、桌面 `SHIFT + ON` 无时钟 `QuickOff`（`LL_SWI_PWR_CLOCKLESS` `0xee36`）及启动进度条合并，以及 `System` `Alpha Once`、词法/积分/Beta 修复、7 列 `∞` 字形与 `Files` 提速（USB 充电默认 `OFF`）。完整参数与 SHA-256 见 [README.md](../README.md) 与 [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md#v371-device)。
+> **当前版本：`v4.0 Datum`（2026-12-19，System 更新 · 沿用 `v3.7.1` `OSLoader` · 已通过 HP 39gII 实机验证）** —— 相对 `v3.7` / `v3.7.1`，新增简体中文/英文双语（内置核心点阵 + 可选 `/DATUM12.FNT`）、自然输入与方程直解、**339 项 `MATH`** 连续拼音检索、`SHIFT + F6` 统一参数模板补全、`VIEWS` 跳格 / `SHIFT + VIEWS` 双草稿、`NUM → VARS` 插 X 与 `Files` 删除对象确认；USB 充电默认 `OFF`。完整参数与校验值见 [README.md](../README.md) 与 [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md)。
 
-本文档整合原项目《深度重构与安全加固说明》《OSLoader 加速架构与阶段记录》及《CAS 升级与裁剪边界》，记录 `refactor/hardening`（由 **Gemini + GPT** 协同基于上游 `af62335` / `build-125` 审计重构）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）固件与宿主机工具链的架构加固、内存布局、Loader 加速开关、Giac 裁剪原则以及 RAM 冒烟测试 / NAND Flash 安全刷写流程。
+本文档整合原项目《深度重构与安全加固说明》《OSLoader 加速架构与阶段记录》及《CAS 升级与裁剪边界》，记录 `refactor/hardening`（由 **GPT + Gemini** 协同基于上游 `af62335` / `build-125` 审计重构）对 HP 39gII（STMP3770 / ARM926EJ-S，512 KB 片上 SRAM，128 MB SLC NAND）固件与宿主机工具链的架构加固、内存布局、Loader 加速开关、Giac 裁剪原则以及 RAM 冒烟测试 / NAND Flash 安全刷写流程。
 
 ---
 

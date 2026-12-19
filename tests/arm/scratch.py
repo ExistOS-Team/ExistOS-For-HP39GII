@@ -59,7 +59,7 @@ def check(path):
     w=PythonKeys(path,{})
     home=w.tick('.')
     empty=w.tick('SYMB')
-    assert empty!=home and w.tick('VIEWS')!=empty and w.tick('ON')==empty
+    assert empty!=home and w.tick('MATH')!=empty and w.tick('ON')==empty
     assert w.tick('F6')==home and w.tick('SH F1')==empty
     w.tick('F5')
     assert not w.started

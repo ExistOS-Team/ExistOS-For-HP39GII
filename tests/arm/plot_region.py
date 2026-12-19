@@ -24,11 +24,11 @@ CASES={
     'axis':(SIMPLE,'8 F4 F5 F6'),
     'gap':(TWO,'8 F3 F3 F3 DOWN F4 LEFT F1 RIGHT F3 F3 F5 F6'),
     'team':(EXPLICIT,'8 3 F3 UP 2 F3 4 F3 F2 RIGHT RIGHT DOWN LEFT 1 F4 F4 F6'),
-    'pole':(POLE,'8 F3 F2 LEFT UP F3 RIGHT RIGHT RIGHT F3 VIEWS'),
+    'pole':(POLE,'8 F3 F2 LEFT UP F3 RIGHT RIGHT RIGHT F3 F6'),
     'mixed':(MIXED,'8 2 1 UP F3 F3 F3 F6'),
     'quit':(SIMPLE,'7 APPS'),
     'letter':('PLOT . .','7 SH LEFT RIGHT F1 F3 SH DOWN DOWN F6'),
-    'round':(SIMPLE,'8 F6 7 F6 8 ON 7 VIEWS'),
+    'round':(SIMPLE,'8 F6 7 F6 8 ON 7 F6'),
     'rail':(SIMPLE,'8 '+'RIGHT '*18+'F1 '+'LEFT '*20+'ON'),
     'gate':(TWO,'8 F3 F4 F2 SHIFTKEY LEFT F6'.replace('SHIFTKEY','SH'))
 }

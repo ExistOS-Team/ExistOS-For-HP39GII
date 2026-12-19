@@ -122,7 +122,7 @@ def check(elf):
     assert b'/box/x.txt' not in disk.files and disk.files[b'/x.txt']==content
     disk.files[b'/a/X.TXT']=b'keep me too'
     disk.refresh()
-    keys('VIEWS 9 VARS 3 0 ENTER VARS 4')
+    keys('LEFT 9 VARS 3 0 ENTER VARS 4')
     assert disk.files[b'/a/X.TXT']==b'keep me too' and disk.files[b'/x.txt']==content
     del disk.files[b'/a/X.TXT']
     disk.refresh()
@@ -130,7 +130,7 @@ def check(elf):
     assert b'/x.txt' not in disk.files and disk.files[b'/a/x.txt']==content
     keys('9 VARS 1 RIGHT RIGHT RIGHT RIGHT RIGHT VARS ENTER')
     assert disk.files[b'/a/x.txta']==content
-    keys('VARS 2 VIEWS 0 DOWN ENTER')
+    keys('VARS 2 LEFT 0 DOWN ENTER')
     disk.short_write=3
     keys('VARS 4')
     assert b'/box/x.txta' not in disk.files and disk.files[b'/a/x.txta']==content
@@ -140,7 +140,7 @@ def check(elf):
     assert b'/box/x.txta' not in disk.files
     disk.files[b'/a/child.txt']=b'kept by directory rename'
     disk.refresh()
-    keys('VIEWS 0 VARS 1 RIGHT VARS ENTER')
+    keys('LEFT 0 VARS 1 RIGHT VARS ENTER')
     assert b'/aa' in disk.names and b'/a' not in disk.names
     assert disk.files[b'/aa/child.txt']==b'kept by directory rename' and b'/a/child.txt' not in disk.files
     keys('0 DOWN ENTER 9 ENTER')
@@ -155,7 +155,7 @@ def check(elf):
         rename=b'/aa/x.txt' if inside else b'/x.txta'
         disk=ManagedVolume({source:content},[b'/a',b'/box'])
         d=Desktop(elf,disk)
-        keys('F2 0 ENTER 9 VARS 3 VIEWS' if inside else 'F2 9 VARS 3')
+        keys('F2 0 ENTER 9 VARS 3 LEFT' if inside else 'F2 9 VARS 3')
         if change=='delete': keys('BS ENTER')
         else:
             keys('0 VARS 1 VARS ENTER' if inside else 'VARS 1 VARS ENTER')

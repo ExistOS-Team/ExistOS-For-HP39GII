@@ -54,27 +54,27 @@ DEMOS=[
     ("tran([[1,2],[3,4]])", "matrix[[1,3],[2,4]]"),
 ]
 CASES={
-    "solve":("ALPHA TIMES COMMA SH F6 1 X X2 MINUS 4 COMMA X ENTER","solve(x^2-4,x)\tlist[-2,2]"),
+    "solve":("ALPHA TIMES COMMA SH F6 1 X X2 MINUS 4 ENTER","solve(x^2-4,x)\tlist[-2,2]"),
     "sin":("ALPHA TIMES LOG SH F6 2 0 ENTER","sin(0)\t0"),
     "wrap":("SH F6 LEFT 1 0 ENTER","tan(0)\t0"),
-    "int":("ALPHA LOG SLASH 4 SH F6 1 X X2 COMMA X COMMA 0 COMMA 1 ENTER","int(x^2,x,0,1)\t1/3\t0.333333333333"),
+    "int":("ALPHA LOG SLASH 4 SH F6 1 X X2 VIEWS VIEWS 0 VIEWS 1 ENTER","int(x^2,x,0,1)\t1/3\t0.333333333333"),
     "var":("ALPHA SLASH COMMA SH F6 F3 . 1 PLUS 2 ENTER","notebook+2\t25"),
     "var2":("SH F6 F3 . DOWN ENTER TIMES 2 ENTER","notepad*2\t24"),
     "var3":("ALPHA 4 LOG SH F6 VAR . 1 PLUS 2 ENTER","timeScore+2\t40"),
     "abs":("SH F6 1 NEG 5 ENTER","abs(-5)\t5"),
     "existing":("ALPHA TIMES LOG SH ALPHA LP 0 RP LEFT LEFT LEFT SH F6 2 ENTER","sin(0)\t0"),
-    "pair":("LP 3 PLUS 4 RP SH F6 MATH 2 TIMES ENTER","(2*3+4)\t10"),
+    "pair":("LP 3 PLUS 4 RP SH F6 SH F2 2 TIMES ENTER","(2*3+4)\t10"),
     "nothing":("4 SH F6 F4 1 F5 F6 ENTER","4\t4"),
-    "cursor":("ALPHA LOG SLASH 4 SH F6 1 X COMMA X COMMA 0 COMMA 1 SH F6 F1 SH F6 F2 ENTER","int(x,x,0,1)\t1/2\t0.5"),
+    "cursor":("ALPHA LOG SLASH 4 SH F6 1 X VIEWS VIEWS 0 VIEWS 1 SH F6 F1 SH F6 F2 ENTER","int(x,x,0,1)\t1/2\t0.5"),
     "undo":("2 PLUS ALPHA TIMES COMMA LP SH F6 1 BS 5 ENTER","2+sol5\tsol5+2"),
     "read":("SH F6 F3 . F3 F6",None),
-    "trig":("SH F6 LEFT LEFT 2 2 ENTER","sqrt(2)\tsqrt(2)\t1.41421356237"),
-    "nested":("ALPHA TIMES COMMA SH F6 1 SIN X RP COMMA X SH F6 F4 F6",None),
+    "trig":("SH F6 LEFT LEFT 3 2 ENTER","sqrt(2)\tsqrt(2)\t1.41421356237"),
+    "nested":("ALPHA TIMES COMMA SH F6 1 SIN X RP SH F6 F4 F6",None),
     "empty":("SH F6 UP DOWN RIGHT LEFT ON",None),
     "exit":("SH F6 F3 . APPS",None),
     "partial":("ALPHA TIMES COMMA SH F6 SH F5",None),
     "inside":("2 PLUS ALPHA TIMES COMMA SH F6 SH F5",None),
-    "help":("SH VIEWS RIGHT LEFT F6",None),
+    "help":("SH 0 RIGHT LEFT F6",None),
     "restart":("SH F6 F4 F6 SH F6 F4 F6 SH F6 F3 . F6",None)
 }
 def check(elf,capture=None,allow=None):
@@ -88,7 +88,7 @@ def check(elf,capture=None,allow=None):
     db=snapshot(73,record);observed={}
     routes=dict(CASES)
     for i,(expr,out) in enumerate(DEMOS):
-        keys="SH F6 "+"RIGHT "*(i//4)+"DOWN "*(i%4)+"SH F5 ENTER"
+        keys="SH F6 "+"RIGHT "*(i//5)+"DOWN "*(i%5)+"SH F5 ENTER"
         routes['eg'+expr.split('(')[0]]=(keys,expr+'\t'+out)
     for name,(keys,want) in routes.items():
         if allow and name not in allow:continue

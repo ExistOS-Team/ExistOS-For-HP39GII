@@ -1,32 +1,6 @@
 #pragma once
 
-#include <stdint.h>
-#include <string.h>
-#include "CalcEngine.h"
-
-// Provenance belongs to one edit buffer, never to clipboard, history or
-// stored equations. One bit per byte, only for synthesized right delimiters.
-struct EditorClosers {
-    static_assert(CALC_EXPR_MAX<=255, "one-byte expression offsets");
-    uint32_t bits[(CALC_EXPR_MAX+31)/32];
-    uint8_t count;
-
-    void clear() { memset(this,0,sizeof(*this)); }
-    bool has(unsigned at) const { return count && (bits[at/32] & (1u<<(at%32))); }
-    void add(unsigned at) { bits[at/32] |= 1u<<(at%32); ++count; }
-    void remove(unsigned at) { bits[at/32] &= ~(1u<<(at%32)); --count; }
-
-    // The editor has already checked capacity. Walk in memmove order.
-    void insert(int at, int old_len, int n) {
-        if (count) for (int i=old_len-1;i>=at;--i)
-            if (has(i)) { remove(i); add(i+n); }
-    }
-    void erase(int at, int old_len, int n) {
-        if (!count) return;
-        for (int i=at;i<old_len;++i)
-            if (has(i)) { remove(i); if (i>=at+n) add(i-n); }
-    }
-};
+#include "CalcClosers.h"
 
 static inline char editorClose(char c) {
     return c=='(' ? ')' : c=='[' ? ']' : c=='{' ? '}' : 0;
@@ -150,6 +124,21 @@ static __attribute__((noinline)) int editorArgument(const char *s,int len,int cu
     return -1;
 }
 
+// In an argument jump, an untouched generated empty list is an input
+// scaffold, not a completed value. Type inside its brackets without
+// requiring a surprise extra LEFT; use the normal end for literal or
+// nonempty lists and for a list that is only part of the argument.
+static inline int editorFieldCaret(const char *s,int end,const EditorClosers &generated) {
+    if (end<3 || !generated.count) return end;
+    int q=end;
+    while (q>0 && (s[q-1]==' ' || s[q-1]=='\t')) --q;
+    if (q<3 || s[q-2]!='[' || s[q-1]!=']' || !generated.has(q-1)) return end;
+    int l=q-2;
+    while (l>0 && (s[l-1]==' ' || s[l-1]=='\t')) --l;
+    if (!l || (s[l-1]!='(' && s[l-1]!=',' && s[l-1]!='[' && s[l-1]!='{')) return end;
+    return q-1;
+}
+
 // Return the partner index, -1 for an unmatched delimiter, or -2 inside
 // quoted text. Never match across a malformed nesting boundary.
 static __attribute__((noinline)) int editorMate(const char *s,int len,int at) {
@@ -195,6 +184,24 @@ static __attribute__((noinline)) int editorEnclosing(const char *s,int cursor) {
         }
     }
     return quote ? -2 : depth ? stack[depth-1] : -1;
+}
+
+// A filled generated list can contain its own commas. At the pending
+// closing bracket old next-arg navigation stops at that innermost
+// boundary. Leave it only when it is a complete outer call argument and
+// a following comma proves another argument exists.
+static inline int editorListArgumentExit(const char *s,int len,int cursor,const EditorClosers &generated) {
+    if (cursor<0 || cursor>=len || s[cursor]!=']' || !generated.has(cursor)) return -1;
+    int right=cursor+1;
+    while (right<len && (s[right]==' ' || s[right]=='\t')) ++right;
+    if (right>=len || s[right]!=',') return -1;
+    const int open=editorMate(s,len,cursor);
+    if (open<=0 || s[open]!='[') return -1;
+    int left=open;
+    while (left>0 && (s[left-1]==' ' || s[left-1]=='\t')) --left;
+    if (!left || (s[left-1]!='(' && s[left-1]!=',')) return -1;
+    const int call=editorEnclosing(s,open);
+    return call>=0 && s[call]=='(' ? cursor+1 : -1;
 }
 
 struct EditorMarks {

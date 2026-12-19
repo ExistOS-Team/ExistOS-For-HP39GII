@@ -34,14 +34,15 @@ def verify(path):
         guide = table('_ZN5guideL7catalogE', 12)
         cas = table('_ZN12_GLOBAL__N_1L13kCasTemplatesE', 12, 4)
         func = table('_ZN12_GLOBAL__N_1L14kFuncTemplatesE', 12, 4)
-    assert len(catalog) == 312
+    assert len(catalog) == 339 and {'zip', 'complex', 'find', 'nInt', 'mRowAdd', 'realroot', 'choice', 'shuffle', 'rectangular_coordinates', 'sortd', 'piecewise', 'left', 'select', 'right'} <= catalog
+    assert set(['linspace', 'range', 'prepend', 'rotate', 'shift', 'mRow', 'rowspace', 'pivot', 'classes', 'randNorm', 'randbinomial', 'evalb', 'romberg']) <= catalog
     assert len(cas) == len(func) == 10
     assert len(guide) == len(DEMOS) == 43
     assert guide == [e.split('(', 1)[0] for e, _ in DEMOS]
     calls = {x.split('(', 1)[0] for x in cas + func if '(' in x}
     constants = {x for x in cas + func if '(' not in x}
     assert len(calls) == 19 and calls <= catalog
-    assert func == ["approx()", "round()", "floor()", "ceil()", "lcm(,)",
+    assert func == ["approx()", "round(,)", "floor()", "ceil()", "lcm(,)",
                     "median([])", "det()", "rref()", "rank()", "infinity"]
     hardware = {"sqrt", "abs", "sum", "pi", "i", "e", "sin", "cos", "tan",
                 "asin", "acos", "atan", "ln", "exp", "log10"}
@@ -66,7 +67,7 @@ def verify(path):
     for keys, expr, expected in (
         ("F1 3 X X2 MINUS 4", "solve(x^2-4,x)", "list[-2,2]"),
         ("F1 3 X X2 SH DOT 4", "solve(x^2=4,x)", "list[-2,2]"),
-        ("MATH F5 X MINUS 2", "fsolve(x-2,x,0)", "2"),
+        ("MATH F5 X MINUS 2 SH DOWN SH DOWN 0", "fsolve(x-2,x,0)", "2"),
         ("F2 1 3 SLASH 2", "approx(3/2)", "1.5"),
         ("F2 2 1 DOT 8", "round(1.8)", "2"),
         ("F2 3 NEG 1 DOT 8", "floor(-1.8)", "-2"),

@@ -129,6 +129,32 @@ CASES.update({
     'negbinomial_cdf(1,0.25,2)': '0.578125',
     'negbinomial_icdf(1,0.25,0.57)': '2',
 })
+# System 4.0: unique additions to the shipped registry. Independent
+# keyboard/renderer and random-list property checks are in verification/.
+CASES.update({'nInt(x^2,x,0,1)':'0.333333333333','piecewise(2<3,4,5)':'4',
+              'piecewise(2>3,4,5)':'5','complex(2,-3)':'2-3*i',
+              'sortd([1,3,2,2])':'[3,2,2,1]','choice([7])':'7',
+              'shuffle([4,4,4])':'[4,4,4]'})
+
+# Day-to-day additions discovered against the sealed 4.0 linked evaluator.
+CASES.update({'left([1,2,3,4],2)':'[1,2]',
+              'right([1,2,3,4],2)':'[3,4]',
+              'find([3,2,3,4],3)':'[0,2]',
+              'select(x->x>2,[1,3,2,4])':'[3,4]',
+              'zip([1,2],[3,4])':'matrix[[1,3],[2,4]]',
+              'mRowAdd(2,[[1,2],[3,4]],0,1)':'[[1,2],[5,8]]',
+              'rectangular_coordinates([2,pi/2])':'[0,2]',
+              'realroot(x^3-x-1)':'[[[0,2],1]]'})
+# 4.0 template-round additions tested in the previous linked evaluator.
+CASES.update({'linspace(0,1,5)':'[0,1/4,1/2,3/4,1]', 'range(2,6)':'[2,3,4,5]',
+              'prepend([2,3],1)':'[1,2,3]', 'rotate([1,2,3],1)':'[2,3,1]',
+              'shift([1,2,3],1)':'[2,3,0]',
+              'mRow(2,[[1,2],[3,4]],0)':'[[2,4],[3,4]]',
+              'rowspace([[1,2],[2,4]])':'[[1,2]]',
+              'pivot([[2,4],[1,3]],0,0)':'[[2,4],[0,2]]',
+              'classes([1,2,2,3],0,1)':'[[1 .. 2,1],[2 .. 3,2],[3 .. 4,1]]',
+              'randNorm(2,0)':'2','randbinomial(4,1)':'4','evalb(2+2=4)':'true',
+              'romberg(x^2,x,0,1)':'0.333333333333'})
 R2_REGRESSION = {
     'exponential_regression([0,1,2],[3,6,12])': (2.0,3.0),
     'logarithmic_regression([1,2,4],[3,5,7])': (2.8853900817779268,3.0),
@@ -233,15 +259,40 @@ def filter_tests(c, rows):
     def letters(name):
         return ''.join(ch for ch in name.lower() if ch.isalpha())
     keys += sorted({letters(r[0]) for r in rows if not r[0].isalpha()})
+    pinyin = {}
+    if any('kPinyinEntries' in n for n in c.sym):
+        data = Path(__file__).resolve().parents[2]/'tools/catalog-pinyin'
+        for datafile in ('labels.tsv', 'aliases.tsv'):
+            for line in (data/datafile).read_text().splitlines():
+                if not line or line.startswith('#'): continue
+                name, term, syllables = line.split('\t')
+                key = ''.join(syllable[0] for syllable in syllables.split())
+                pinyin.setdefault(name, set()).add(key)
+        assert set(pinyin)=={r[0] for r in rows}
+        for q in sorted({key[:i] for ks in pinyin.values() for key in ks
+                         for i in range(2,len(key)+1)}):
+            keys.append(q)
+        for q in sorted({key[i:j] for ks in pinyin.values() for key in ks
+                         for i in range(1,len(key)-1) for j in range(i+2,len(key)+1)}):
+            keys.append(q)
+        keys += ['CEILING','Transpose','eigenvalues','transpos','JF', 'QH', 'Jf', 'LC', 'FC', '000', '_', '_cd',
+                 'aaaaaaaaaaaaaaaaaaaaaaa']
+        keys = list(dict.fromkeys(keys))
     checks = 0
     for cat in range(8):
         for query in keys:
             q = query.lower()
-            def group(name):
-                name = name.lower()
+            def group(original):
+                name = original.lower()
                 if name.startswith(q): return 0
-                if q in name: return 1
-                if len(q) >= 3 and letters(name).startswith(q): return 0
+                if q in name: return 2
+                if len(q) >= 3 and q.isalpha() and letters(name).startswith(q): return 0
+                if len(q) >= 2 and q.isalpha():
+                    initials = pinyin.get(original, ())
+                    if q in initials: return 1
+                    if any(k.startswith(q) for k in initials): return 3
+                    if original=={'ceiling':'ceil','transpose':'tran','eigenvalues':'eigenvals'}.get(q): return 4
+                    if any(q in k[1:] for k in initials): return 5
                 return -1
             ids = [i for i,r in enumerate(rows) if (not cat or r[2]==cat)
                    and group(r[0]) >= 0]
@@ -270,7 +321,7 @@ def user_entry(path):
         ('MATH LN VARS 9 F5 4 ENTER . .', b'E\tharmonic(4)\t25/12\t2.08333333333\n'),
         ('MATH MATH LOG 4 VARS SLASH XTPHIN F5 6 RIGHT 3 ENTER . .', b'E\tbitand(6,3)\t2\n'),
         ('MATH 4 VARS 2 F5 X X2 ENTER . .', b'E\ttaylor(x^2,x=0,5)\tx^2\n'),
-        ('MATH LB LOG TIMES 4 F5 1 COMMA 2 COMMA 3 COMMA 4 ENTER . .',
+        ('MATH LB LOG TIMES 4 F5 1 COMMA 2 COMMA 3 COMMA 4 RIGHT RIGHT 2 ENTER . .',
          b'E\tlist2mat([1,2,3,4],2)\tmatrix[[1,2],[3,4]]\n'),
         # These two entries are physically beyond the old byte index limit.
         ('MATH MATH SIN 4 VARS XTPHIN DOWN F5 1 RIGHT 2 RIGHT 0 DOT 5 ENTER . .',
@@ -294,11 +345,11 @@ def main(path, output=None):
     assert templates['taylor']==('taylor(,x=0,5)',7)
     assert templates['solve']==('solve(,x)',3)
     assert templates['csolve']==('csolve(,x)',3)
-    assert templates['fsolve']==('fsolve(,x,0)',5)
+    assert templates['fsolve']==('fsolve(,x,)',4)
     assert answer(c,'csolve(x^2+1,x)')==answer(c,'csolve(x^2=-1,x)')=='list[i,-i]'
     assert answer(c,'fsolve(x-2,x,0)')==answer(c,'fsolve(x=2,x,0)')=='2'
-    assert templates['list2mat']==('list2mat([],2)',4)
-    assert len(listed)==312==len(rows) and len({n.lower() for n in listed})==len(rows)
+    assert templates['list2mat']==('list2mat([],)',3)
+    assert len(listed)==339==len(rows) and len({n.lower() for n in listed})==len(rows)
     verified = {a.split('(',1)[0] for a in CASES | CONTROLS}
     verified.update(e.split('(',1)[0] for e in R2_REGRESSION)
     for e, expected in R2_REGRESSION.items():

@@ -1,0 +1,340 @@
+# command	visible Chinese label	one ASCII syllable/initial per character
+diff	求导	qiu dao
+int	积分	ji fen
+limit	极限	ji xian
+series	级数	ji shu
+sum	求和	qiu he
+desolve	微分方程	wei fen fang cheng
+implicit_diff	隐函数求导	yin han shu qiu dao
+laplace	拉普拉斯变换	la pu la si bian huan
+ilaplace	逆拉普拉斯变换	ni la pu la si bian huan
+product	连乘	lian cheng
+taylor	泰勒展开	tai lei zhan kai
+integrate	积分	ji fen
+ztrans	Z变换	z bian huan
+invztrans	逆Z变换	ni z bian huan
+residue	留数	liu shu
+fMin	最小值点	zui xiao zhi dian
+fMax	最大值点	zui da zhi dian
+domain	实数定义域	shi shu ding yi yu
+arcLen	弧长	hu chang
+grad	梯度	ti du
+curl	旋度	xuan du
+divergence	散度	san du
+hessian	海森矩阵	hai sen ju zhen
+laplacian	拉普拉斯算子	la pu la si suan zi
+potential	势函数	shi han shu
+fourier_an	傅里叶余弦系数	fu li ye yu xian xi shu
+fourier_bn	傅里叶正弦系数	fu li ye zheng xian xi shu
+fourier_cn	傅里叶复系数	fu li ye fu xi shu
+ibpdv	分部积分	fen bu ji fen
+tabvar	单调性表	dan tiao xing biao
+pade	帕德近似	pa de jin si
+simplify	化简	hua jian
+factor	因式分解	yin shi fen jie
+expand	展开	zhan kai
+subst	代入	dai ru
+partfrac	部分分式	bu fen fen shi
+assume	设约束	she yue shu
+normal	有理式化简	you li shi hua jian
+cfactor	复数因式分解	fu shu yin shi fen jie
+cpartfrac	复数部分分式	fu shu bu fen fen shi
+collect	合并同类项	he bing tong lei xiang
+ratnormal	有理式规范化	you li shi gui fan hua
+numer	分子	fen zi
+denom	分母	fen mu
+coeff	系数	xi shu
+degree	次数	ci shu
+quo	多项式商	duo xiang shi shang
+rem	多项式余数	duo xiang shi yu shu
+propfrac	拆出整式	chai chu zheng shi
+canonical_form	配方	pei fang
+f2nd	分子分母	fen zi fen mu
+egcd	多项式扩展公因式	duo xiang shi kuo zhan gong yin shi
+abcuv	线性组合求解	xian xing zu he qiu jie
+resultant	结式	jie shi
+horner	霍纳求值	huo na qiu zhi
+lagrange	拉格朗日插值	la ge lang ri cha zhi
+divpc	幂级数相除	mi ji shu xiang chu
+legendre	勒让德多项式	lei rang de duo xiang shi
+hermite	埃尔米特多项式	ai er mi te duo xiang shi
+tchebyshev1	切比雪夫多项式	qie bi xue fu duo xiang shi
+lname	变量名称表	bian liang ming cheng biao
+op	运算对象	yun suan dui xiang
+has	是否包含	shi fou bao han
+factors	因子与重数	yin zi yu zhong shu
+cyclotomic	分圆多项式	fen yuan duo xiang shi
+evalc	展开复表达式	zhan kai fu biao da shi
+float2rational	小数转分数	xiao shu zhuan fen shu
+polyEval	多项式求值	duo xiang shi qiu zhi
+poly2symb	系数表转多项式	xi shu biao zhuan duo xiang shi
+symb2poly	多项式转系数表	duo xiang shi zhuan xi shu biao
+solve	解方程	jie fang cheng
+linsolve	解线性方程组	jie xian xing fang cheng zu
+fsolve	数值求根	shu zhi qiu gen
+csolve	复数解	fu shu jie
+zeros	实零点	shi ling dian
+czeros	复零点	fu ling dian
+proot	数值多项式根	shu zhi duo xiang shi gen
+roots	根及重数	gen ji zhong shu
+rsolve	解递推	jie di tui
+newton	牛顿迭代	niu dun die dai
+eliminate	消元	xiao yuan
+det	行列式	xing lie shi
+rref	行最简形	xing zui jian xing
+inv	逆矩阵	ni ju zhen
+eigenvals	特征值	te zheng zhi
+tran	转置	zhuan zhi
+eigenvects	特征向量	te zheng xiang liang
+rank	秩	zhi
+dot	点积	dian ji
+cross	叉积	cha ji
+trace	矩阵迹	ju zhen ji
+charpoly	特征多项式	te zheng duo xiang shi
+idn	单位矩阵	dan wei ju zhen
+lu	LU分解	l u fen jie
+qr	QR分解	q r fen jie
+svd	奇异值分解	qi yi zhi fen jie
+jordan	若尔当形	ruo er dang xing
+cholesky	乔列斯基分解	qiao lie si ji fen jie
+gramschmidt	正交化	zheng jiao hua
+ker	零空间	ling kong jian
+image	像空间	xiang kong jian
+l2norm	二范数	er fan shu
+diag	对角矩阵	dui jiao ju zhen
+pmin	最小多项式	zui xiao duo xiang shi
+cond	条件数	tiao jian shu
+frobenius_norm	弗罗贝尼乌斯范数	fu luo bei ni wu si fan shu
+companion	友矩阵	you ju zhen
+vandermonde	范德蒙矩阵	fan de meng ju zhen
+hilbert	希尔伯特矩阵	xi er bo te ju zhen
+hadamard	阿达马矩阵	a da ma ju zhen
+list2mat	列表转矩阵	lie biao zhuan ju zhen
+mat2list	矩阵转列表	ju zhen zhuan lie biao
+rowdim	行数	xing shu
+coldim	列数	lie shu
+dim	维数	wei shu
+l1norm	一范数	yi fan shu
+linfnorm	无穷范数	wu qiong fan shu
+distance	距离	ju li
+matrix	生成矩阵	sheng cheng ju zhen
+augment	横向拼接	heng xiang pin jie
+col	取列	qu lie
+row	取行	qu xing
+colnorm	列范数	lie fan shu
+rownorm	行范数	xing fan shu
+rowSwap	交换行	jiao huan xing
+colSwap	交换列	jiao huan lie
+distance2	距离平方	ju li ping fang
+submatrix	子矩阵	zi ju zhen
+blockmatrix	分块矩阵	fen kuai ju zhen
+texpand	展开三角式	zhan kai san jiao shi
+tsimplify	化简三角式	hua jian san jiao shi
+tcollect	合并三角式	he bing san jiao shi
+lin	线性化	xian xing hua
+trig2exp	三角式转指数	san jiao shi zhuan zhi shu
+exp2trig	指数转三角式	zhi shu zhuan san jiao shi
+halftan	半角正切	ban jiao zheng qie
+lncollect	合并对数	he bing dui shu
+trigsin	改写为正弦	gai xie wei zheng xian
+trigcos	改写为余弦	gai xie wei yu xian
+trigtan	改写为正切	gai xie wei zheng qie
+logb	指定底数对数	zhi ding di shu dui shu
+atan2	四象限反正切	si xiang xian fan zheng qie
+sec	正割	zheng ge
+csc	余割	yu ge
+cot	余切	yu qie
+sinh	双曲正弦	shuang qu zheng xian
+cosh	双曲余弦	shuang qu yu xian
+tanh	双曲正切	shuang qu zheng qie
+asinh	反双曲正弦	fan shuang qu zheng xian
+acosh	反双曲余弦	fan shuang qu yu xian
+atanh	反双曲正切	fan shuang qu zheng qie
+sin	正弦	zheng xian
+cos	余弦	yu xian
+tan	正切	zheng qie
+asin	反正弦	fan zheng xian
+acos	反余弦	fan yu xian
+atan	反正切	fan zheng qie
+exp	指数	zhi shu
+ln	自然对数	zi ran dui shu
+log10	常用对数	chang yong dui shu
+acot	反余切	fan yu qie
+asec	反正割	fan zheng ge
+acsc	反余割	fan yu ge
+coth	双曲余切	shuang qu yu qie
+sech	双曲正割	shuang qu zheng ge
+csch	双曲余割	shuang qu yu ge
+acoth	反双曲余切	fan shuang qu yu qie
+acos2asin	反余弦转反正弦	fan yu xian zhuan fan zheng xian
+asin2acos	反正弦转反余弦	fan zheng xian zhuan fan yu xian
+atan2asin	反正切转反正弦	fan zheng qie zhuan fan zheng xian
+atan2acos	反正切转反余弦	fan zheng qie zhuan fan yu xian
+expexpand	展开指数	zhan kai zhi shu
+approx	近似值	jin si zhi
+exact	转精确值	zhuan jing que zhi
+ifactor	整数因式分解	zheng shu yin shi fen jie
+gcd	最大公因数	zui da gong yin shu
+lcm	最小公倍数	zui xiao gong bei shu
+comb	组合数	zu he shu
+perm	排列数	pai lie shu
+isprime	判断素数	pan duan su shu
+nextprime	下一个素数	xia yi ge su shu
+prevprime	上一个素数	shang yi ge su shu
+iquo	整数商	zheng shu shang
+irem	整数余数	zheng shu yu shu
+powmod	模幂	mo mi
+euler	欧拉函数	ou la han shu
+idivis	整数约数	zheng shu yue shu
+iegcd	扩展欧几里得	kuo zhan ou ji li de
+iabcuv	整数线性组合	zheng shu xian xing zu he
+ichinrem	中国剩余定理	zhong guo sheng yu ding li
+factorial	阶乘	jie cheng
+sqrt	平方根	ping fang gen
+surd	实数开方	shi shu kai fang
+abs	绝对值	jue dui zhi
+sign	符号	fu hao
+floor	向下取整	xiang xia qu zheng
+ceil	向上取整	xiang shang qu zheng
+round	四舍五入	si she wu ru
+frac	小数部分	xiao shu bu fen
+re	实部	shi bu
+im	虚部	xu bu
+conj	共轭	gong e
+arg	辐角	fu jiao
+polar_coordinates	极坐标	ji zuo biao
+Gamma	伽马函数	ga ma han shu
+Beta	贝塔函数	bei ta han shu
+erf	误差函数	wu cha han shu
+erfc	余补误差函数	yu bu wu cha han shu
+Zeta	黎曼函数	li man han shu
+Psi	双伽马函数	shuang ga ma han shu
+bernoulli	伯努利数	bo nu li shu
+usimplify	单位化简	dan wei hua jian
+mksa	国际单位制	guo ji dan wei zhi
+convert	单位换算	dan wei huan suan
+ufactor	分解单位	fen jie dan wei
+purge	删除变量	shan chu bian liang
+harmonic	调和数	tiao he shu
+bitand	按位与	an wei yu
+bitor	按位或	an wei huo
+bitxor	按位异或	an wei yi huo
+hamdist	汉明距离	han ming ju li
+smod	对称取模	dui chen qu mo
+iquorem	整数商和余数	zheng shu shang he yu shu
+trunc	截断取整	jie duan qu zheng
+even	判断偶数	pan duan ou shu
+odd	判断奇数	pan duan qi shu
+divisors	约数表	yue shu biao
+ifactors	素因子和重数	su yin zi he zhong shu
+jacobi_symbol	雅可比符号	ya ke bi fu hao
+legendre_symbol	勒让德符号	lei rang de fu hao
+asc	字符编码	zi fu bian ma
+char	编码转字符	bian ma zhuan zi fu
+fmod	浮点余数	fu dian yu shu
+polygamma	多伽马函数	duo ga ma han shu
+mean	均值	jun zhi
+stddev	总体标准差	zong ti biao zhun cha
+variance	方差	fang cha
+median	中位数	zhong wei shu
+quartiles	四分位数	si fen wei shu
+sort	排序	pai xu
+seq	生成数列	sheng cheng shu lie
+size	长度	chang du
+min	最小值	zui xiao zhi
+max	最大值	zui da zhi
+covariance	协方差	xie fang cha
+correlation	相关系数	xiang guan xi shu
+linear_regression	线性回归	xian xing hui gui
+polynomial_regression	多项拟合	duo xiang ni he
+normald	正态密度	zheng tai mi du
+normal_cdf	正态累积概率	zheng tai lei ji gai lu
+normal_icdf	正态分位数	zheng tai fen wei shu
+binomial	二项概率	er xiang gai lu
+binomial_cdf	二项累积概率	er xiang lei ji gai lu
+binomial_icdf	二项分位数	er xiang fen wei shu
+student	t分布密度	t fen bu mi du
+student_cdf	t分布累积概率	t fen bu lei ji gai lu
+student_icdf	t分布分位数	t fen bu fen wei shu
+chisquare	卡方密度	ka fang mi du
+chisquare_cdf	卡方累积概率	ka fang lei ji gai lu
+chisquare_icdf	卡方分位数	ka fang fen wei shu
+poisson	泊松概率	bo song gai lu
+poisson_cdf	泊松累积概率	bo song lei ji gai lu
+snedecor_cdf	F分布累积概率	f fen bu lei ji gai lu
+snedecor_icdf	F分布分位数	f fen bu fen wei shu
+exponential	指数分布密度	zhi shu fen bu mi du
+exponential_cdf	指数分布累积概率	zhi shu fen bu lei ji gai lu
+geometric	几何分布概率	ji he fen bu gai lu
+geometric_cdf	几何分布累积概率	ji he fen bu lei ji gai lu
+rand	随机数	sui ji shu
+randint	随机整数	sui ji zheng shu
+stddevp	样本标准差	yang ben biao zhun cha
+reverse	反转列表	fan zhuan lie biao
+cumSum	累计和	lei ji he
+append	追加元素	zhui jia yuan su
+concat	拼接列表	pin jie lie biao
+mid	截取中段	jie qu zhong duan
+remove	移除元素	yi chu yuan su
+flatten	展平列表	zhan ping lie biao
+poisson_icdf	泊松分位数	bo song fen wei shu
+snedecor	F分布密度	f fen bu mi du
+uniform_cdf	均匀分布累积概率	jun yun fen bu lei ji gai lu
+uniform	均匀分布密度	jun yun fen bu mi du
+uniform_icdf	均匀分布分位数	jun yun fen bu fen wei shu
+geometric_icdf	几何分布分位数	ji he fen bu fen wei shu
+exponential_icdf	指数分布分位数	zhi shu fen bu fen wei shu
+count_eq	计数等于	ji shu deng yu
+count_inf	计数小于	ji shu xiao yu
+count_sup	计数大于	ji shu da yu
+deltalist	相邻差分	xiang lin cha fen
+head	取头	qu tou
+tail	取尾	qu wei
+frequencies	频数表	pin shu biao
+quantile	分位数	fen wei shu
+power_regression	幂回归	mi hui gui
+betad	贝塔密度	bei ta mi du
+betad_cdf	贝塔累积概率	bei ta lei ji gai lu
+betad_icdf	贝塔分位数	bei ta fen wei shu
+gammad	伽马密度	ga ma mi du
+gammad_cdf	伽马累积概率	ga ma lei ji gai lu
+gammad_icdf	伽马分位数	ga ma fen wei shu
+cauchy	柯西密度	ke xi mi du
+cauchy_cdf	柯西累积概率	ke xi lei ji gai lu
+cauchy_icdf	柯西分位数	ke xi fen wei shu
+weibull	威布尔密度	wei bu er mi du
+weibull_cdf	威布尔累积概率	wei bu er lei ji gai lu
+weibull_icdf	威布尔分位数	wei bu er fen wei shu
+map	逐项映射	zhu xiang ying she
+negbinomial	负二项概率	fu er xiang gai lu
+negbinomial_cdf	负二项累积概率	fu er xiang lei ji gai lu
+negbinomial_icdf	负二项分位数	fu er xiang fen wei shu
+exponential_regression	指数回归	zhi shu hui gui
+logarithmic_regression	对数回归	dui shu hui gui
+nInt	数值积分	shu zhi ji fen
+piecewise	分段函数	fen duan han shu
+complex	构造复数	gou zao fu shu
+sortd	大到小排序	da dao xiao pai xu
+choice	随机选取	sui ji xuan qu
+shuffle	随机重排	sui ji chong pai
+left	取前多项	qu qian duo xiang
+right	取后多项	qu hou duo xiang
+find	查找位置	cha zhao wei zhi
+select	按条件选取	an tiao jian xuan qu
+zip	列表配对	lie biao pei dui
+mRowAdd	矩阵行倍加	ju zhen hang bei jia
+rectangular_coordinates	转直角坐标	zhuan zhi jiao zuo biao
+realroot	多项式实根	duo xiang shi shi gen
+linspace	等距采样	deng ju cai yang
+range	等差列表	deng cha lie biao
+prepend	列表前插	lie biao qian cha
+rotate	首尾移位	shou wei yi wei
+shift	补零移位	bu ling yi wei
+mRow	矩阵行倍乘	ju zhen hang bei cheng
+rowspace	矩阵行空间	ju zhen hang kong jian
+pivot	按位消元	an wei xiao yuan
+classes	分组计数	fen zu ji shu
+randNorm	正态抽样	zheng tai chou yang
+randbinomial	二项抽样	er xiang chou yang
+evalb	逻辑判断	luo ji pan duan
+romberg	梯形加速积分	ti xing jia su ji fen

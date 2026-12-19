@@ -4,7 +4,8 @@
 
 // Context hints for a compact one-line maths editor. Read-only scanner:
 // no evaluation and no editor mutation. A proposal is only committed on an
-// explicit key press. Identifiers are byte-preserving, not locale-folded.
+// explicit key press. Function suggestions may fold ASCII case in the picker;
+// saved variable names and the inline hint policy remain byte-preserving.
 namespace guide {
 struct Entry {const char *name,*fields,*example;};
 static constexpr Entry catalog[]={
@@ -18,21 +19,21 @@ static constexpr Entry catalog[]={
     {"cross","u,v","cross([1,0,0],[0,1,0])"},
     {"csolve","eq,var","csolve(x^2+1,x)"},
     {"det","A","det([[1,2],[3,4]])"},
-    {"diff","expr,var","diff(x^3,x)"},
+    {"diff","expr,var,n?","diff(x^3,x)"},
     {"dot","u,v","dot([1,2],[3,4])"},
     {"eigenvals","A","eigenvals([[1,0],[0,2]])"},
     {"eigenvects","A","eigenvects([[1,0],[0,2]])"},
     {"exp","x","exp(0)"},
     {"expand","expr","expand((x+1)^2)"},
     {"factor","expr","factor(x^2-1)"},
-    {"fsolve","eq,x=seed","fsolve(x^2-4,x=3)"},
+    {"fsolve","eq,var,guess","fsolve(x^2-4,x=3)"},
     {"gcd","a,b","gcd(54,24)"},
     {"im","z","im(4+2*i)"},
     {"int","expr,var,lo?,hi?","int(x,x,0,2)"},
     {"inv","A","inv([[1,0],[0,2]])"},
     {"l2norm","v","l2norm([3,4])"},
     {"lcm","a,b","lcm(6,9)"},
-    {"limit","expr,var,at","limit(sin(x)/x,x,0)"},
+    {"limit","expr,var,at,dir?","limit(sin(x)/x,x,0)"},
     {"ln","x","ln(1)"},
     {"log","x","log(1)"},
     {"lu","A","lu([[1,2],[2,5]])"},
@@ -65,11 +66,21 @@ inline bool close(char c) {return c==')' || c==']' || c=='}';}
 inline bool pair(char a,char b) {
     return a=='('?b==')':a=='['?b==']':a=='{' && b=='}';
 }
-inline unsigned lower(const char *s,unsigned n) {
+inline int compareExamplePrefix(const char *name,const char *prefix,unsigned n,bool fold) {
+    if (!fold) return strncmp(name,prefix,n);
+    for (unsigned i=0;i<n;++i) {
+        const unsigned char p=prefix[i];
+        const int lower=p>='A' && p<='Z' ? p+('a'-'A') : p;
+        const int diff=static_cast<unsigned char>(name[i])-lower;
+        if (diff || !name[i]) return diff;
+    }
+    return 0;
+}
+inline unsigned lower(const char *s,unsigned n,bool fold=false) {
     unsigned a=0,b=count;
     while(a<b) {
         const unsigned m=(a+b)/2;
-        if (strncmp(catalog[m].name,s,n)<0) a=m+1;
+        if (compareExamplePrefix(catalog[m].name,s,n,fold)<0) a=m+1;
         else b=m;
     }
     return a;
@@ -115,22 +126,26 @@ struct Context {
         if (!len || len>=sizeof(out)) return false;
         memcpy(out,a,len);out[len]=0;return true;
     }
-    void complete(const char *s,unsigned n,unsigned at) {
+    void complete(const char *s,unsigned n,unsigned at,bool explicitPicker) {
         if (!at || (at<n && word(s[at]))) return;
         unsigned p=at;
         while (p && word(s[p-1])) --p;
-        if (at==p || at-p>=13 || s[p]<'a' || s[p]>'z' || (p && s[p-1]=='.')) return;
+        if (at==p || (p && s[p-1]=='.')) return;
+        const bool lowerStart=s[p]>='a' && s[p]<='z';
+        if (!lowerStart && !(explicitPicker && s[p]>='A' && s[p]<='Z')) return;
+        if (!explicitPicker && at-p>=13) return;
         unsigned q=at;while (q<n && space(s[q])) ++q;
         if (q<n && (word(s[q]) || s[q]==':' || s[q]=='.' || s[q]=='[')) return;
         if (q<n && s[q]=='(') forward=uint16_t(q-at+1);
         common=uint8_t(at-p);
-        first=uint8_t(lower(s+p,common));
-        while (first+options<count && !strncmp(catalog[first+options].name,s+p,common))
+        first=uint8_t(lower(s+p,common,explicitPicker));
+        while (first+options<count && !compareExamplePrefix(catalog[first+options].name,s+p,common,explicitPicker))
             ++options;
     }
 };
 struct Frame {uint16_t index;uint8_t name,argument;};
-inline Context inspect(const char *s,unsigned len,unsigned cursor) {
+inline Context inspect(const char *s,unsigned len,unsigned cursor,bool explicitPicker=false,
+                       bool findPair=true) {
     Context v={-1,-1,0,0,0,0,none,0,true};
     if (len>4095 || cursor>len) return v;
     const unsigned focus=cursor<len && (open(s[cursor]) || close(s[cursor]))?
@@ -141,14 +156,16 @@ inline Context inspect(const char *s,unsigned len,unsigned cursor) {
     for (unsigned i=0;i<=len;++i) {
         if (i==cursor && !quoted && !comment && !unclear) {
             v.obscured=false;
-            v.complete(s,len,cursor);
+            v.complete(s,len,cursor,explicitPicker);
             for (unsigned j=depth;j;--j) {
                 if (levels[j-1].name==none) continue;
                 v.call=levels[j-1].name;v.arg=levels[j-1].argument;
                 break;
             }
         }
-        if (i==len) break;
+        // Token/hint consumers only need the context at the caret. complete()
+        // already reads rightward just enough to guard an existing token/opener.
+        if (i==len || (i==cursor && !findPair)) break;
         const char c=s[i];
         if (comment) {if (c=='\n') comment=false;continue;}
         if (quoted) {
@@ -224,9 +241,11 @@ struct Token {
     static bool ascii(char c){
         return (c>='a'&&c<='z') || (c>='A'&&c<='Z') || c=='_';
     }
-    static Token get(const char *s,unsigned len,unsigned at) {
-        Token x{};x.scan=inspect(s,len,at);
-        if (x.scan.obscured || at>len || len>=255) return x;
+    static Token get(const char *s,unsigned len,unsigned at,bool explicitPicker=false) {
+        Token x{};
+        if (at>len || len>=255) {x.scan.obscured=true;return x;}
+        x.scan=inspect(s,len,at,explicitPicker,false);
+        if (x.scan.obscured) return x;
         unsigned p=at;
         while(p && word(s[p-1])) --p;
         unsigned l=p,q=at;

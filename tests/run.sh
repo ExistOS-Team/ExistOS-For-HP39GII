@@ -52,3 +52,18 @@ sh tests/vm/run.sh
 sh tests/pretty/run.sh
 sh tests/storage/run.sh
 sh tests/ui/run.sh
+sh tests/ui/run_natural_view.sh
+calc=System/applications/user/calc
+for unit in natural_edit equation; do
+    extra=
+    if [ "$unit" = natural_edit ]; then extra="$calc/CalcNaturalEdit.cpp"; fi
+    "${CXX:-c++}" -std=c++11 -O2 -Wall -Wextra -Werror \
+        -fsanitize=address,undefined -fno-sanitize-recover=all \
+        "tests/host/test_calc_$unit.cpp" $extra -o "$tmp/test"
+    "$tmp/test"
+    echo "calc $unit OK"
+done
+"${CXX:-c++}" -std=c++11 -O2 -Wall -Wextra -Werror -Wno-unused-function \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$calc" -ISystem/drivers -ISystem tests/plot/literal_folding.cpp -o "$tmp/test"
+"$tmp/test"

@@ -49,6 +49,9 @@
 #define UI_COL_REVERSE      UI_COL_WHITE
 /* Datum: quiet borders, independent of the NUM packed-palette contract. */
 #define UI_COL_GROUP        187
+#define UI_COL_MATH_SLOT     UI_COL_GROUP
+#define UI_COL_MATH_SLOT_ACTIVE UI_COL_BORDER
+#define UI_COL_MATH_SLOT_PAPER UI_COL_ALT_ROW
 #define UI_COL_INDEX        204
 #define UI_COL_TOP_RULE     187
 

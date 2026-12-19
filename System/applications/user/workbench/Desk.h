@@ -332,7 +332,7 @@ inline workbook::Key workKey(uint32_t key) {
     case KEY_F3:return Key::Third;
     case KEY_F4:return Key::Fourth;
     case KEY_F5:return Key::Fifth;
-    case KEY_F6:case KEY_ON:case KEY_VIEWS:return Key::Back;
+    case KEY_F6:case KEY_ON:return Key::Back;
     case KEY_ENTER:return Key::Enter;
     case KEY_PLUS:return Key::Plus;
     case KEY_SUBTRACTION:return Key::Minus;
@@ -376,7 +376,7 @@ inline Act handle(Desk &s,uint32_t key,bool repeat) {
     if (key==KEY_APPS) return Leave;
     if (s.page==Algebra) return AlgebraTap;
     const bool digitF=s.page==Bits && s.reg.pad!=Pad::Main;
-    if (key==KEY_ON || key==KEY_VIEWS || (key==KEY_F6 && !digitF)) {
+    if (key==KEY_ON || (key==KEY_F6 && !digitF)) {
         if (s.page==Bits && s.reg.pad!=Pad::Main) s.reg.pad=Pad::Main;
         else if (s.page==Bits && s.reg.pending!=Op::None) s.reg.cancel();
         else if (s.page==Solver && s.sheet.display) s.sheet.edit();

@@ -272,7 +272,7 @@ struct Scratch {
         }
         if (k==KEY_ON || k==KEY_F6) return Back;
         if (k==KEY_F5) return Execute;
-        if (k==KEY_F3 || k==KEY_F4 || k==KEY_VIEWS || (k==KEY_MATH && !alpha)) {
+        if (k==KEY_F3 || k==KEY_F4 || (k==KEY_MATH && !alpha)) {
             palette=k==KEY_F3 ? 1 : k==KEY_F4 ? 2 : 3;
             choice=0;
             return Repaint;

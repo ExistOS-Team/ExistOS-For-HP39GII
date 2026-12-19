@@ -257,19 +257,10 @@ CalcLoadStatus calcStorageLoad(FIL *file, const CalcStoragePaths &paths, char *&
     return status;
 }
 
-bool calcStorageSave(FIL *file, const CalcStoragePaths &paths, const char *data,
-                     size_t size, size_t max_payload, char *scratch, UINT capacity) {
-    if (size > max_payload || (size && !data)) return false;
-    FIL other{};
-    Snapshots slots{inspect(file, paths.primary, max_payload, paths.allowLegacy()),
-                    inspect(&other, paths.alternate, max_payload, false)};
-    const CalcStorageReader verifier{scratch, capacity, nullptr, nullptr};
-    const Slot &selected = slots.latest(data, size, nullptr, scratch && capacity ? &verifier : nullptr);
-    const bool primary_closed = slots.primary.close();
-    if (!slots.alternate.close() || !primary_closed || slots.ioError()) return false;
-    if (selected.matches) return true;
-
-    const bool keep_primary = &selected == &slots.primary &&
+namespace {
+bool writeSnapshot(FIL *file, const CalcStoragePaths &paths, const Slot &selected,
+                   bool primary, const char *data, size_t size) {
+    const bool keep_primary = primary &&
         (selected.state == SlotState::Complete || selected.state == SlotState::Legacy);
     const char *path = keep_primary ? paths.alternate : paths.primary;
     const uint32_t generation = selected.state == SlotState::Complete ? selected.generation + 1 : 1;
@@ -284,9 +275,47 @@ bool calcStorageSave(FIL *file, const CalcStoragePaths &paths, const char *data,
     header[HEADER_SIZE - 1] = '\n';
 
     if (f_open(file, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
-    const bool synced = writeAll(file, header, sizeof(header)) &&
-                        (size == 0 || writeAll(file, data, static_cast<UINT>(size))) &&
-                        f_sync(file) == FR_OK;
-    const FRESULT closed = f_close(file);
-    return synced && closed == FR_OK;
+    const bool written = writeAll(file, header, sizeof(header)) &&
+                         (size == 0 || writeAll(file, data, static_cast<UINT>(size)));
+    // FatFs f_close synchronizes the file before reporting success.
+    // Keep the explicit attempt, but if it fails and close succeeds on
+    // retry, the completed snapshot must also commit in the UI/engine.
+    if (written) (void)f_sync(file);
+    return f_close(file) == FR_OK && written;
+}
+} // namespace
+
+bool calcStorageSave(FIL *file, const CalcStoragePaths &paths, const char *data,
+                     size_t size, size_t max_payload, char *scratch, UINT capacity) {
+    if (size > max_payload || (size && !data)) return false;
+    FIL other{};
+    Snapshots slots{inspect(file, paths.primary, max_payload, paths.allowLegacy()),
+                    inspect(&other, paths.alternate, max_payload, false)};
+    const CalcStorageReader verifier{scratch, capacity, nullptr, nullptr};
+    const Slot &selected = slots.latest(data, size, nullptr, scratch && capacity ? &verifier : nullptr);
+    const bool primary_closed = slots.primary.close();
+    if (!slots.alternate.close() || !primary_closed || slots.ioError()) return false;
+    if (selected.matches) return true;
+
+    return writeSnapshot(file, paths, selected, &selected == &slots.primary, data, size);
+}
+
+CalcRewriteStatus calcStorageRewrite(FIL *file, const CalcStoragePaths &paths,
+                                     size_t limit, const CalcStorageReader &reader,
+                                     const char *data,
+                                     bool (*prepare)(void *, size_t &, bool &)) {
+    using Status = CalcRewriteStatus;
+    if (!data || !prepare || !reader.chunk || !reader.capacity || !reader.consume) return Status::Failed;
+    FIL other{};
+    Snapshots slots{inspect(file, paths.primary, limit, paths.allowLegacy()),
+                    inspect(&other, paths.alternate, limit, false)};
+    const Slot &selected = slots.latest(nullptr, 0, nullptr, &reader);
+    const bool primary_closed = slots.primary.close();
+    if (!slots.alternate.close() || !primary_closed || slots.ioError()) return Status::Failed;
+    if (selected.state != SlotState::Complete) return Status::LegacyOrMissing;
+    size_t size = 0;
+    bool same = false;
+    if (!prepare(reader.user, size, same) || size > limit) return Status::Failed;
+    return same || writeSnapshot(file, paths, selected, &selected == &slots.primary, data, size)
+        ? Status::Saved : Status::Failed;
 }

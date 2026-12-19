@@ -87,9 +87,15 @@ def scenarios(elf,baseline):
         saved=table(data)
         if baseline:
             old,prior,labels,_=one(baseline,seq)
-            assert data==old and answers==prior,(i,data,old,answers,prior)
+            # The baseline may predate durable-value retention. The current
+            # session answer/label must not change, and any legacy snapshot
+            # difference must be this one old record, never rounded new text.
+            legacy=table(old)
+            assert (saved==legacy or (i==1 and b'q' not in legacy and
+                    saved==(legacy|{b'q':b'19'}))) and answers==prior,(i,data,old,answers,prior)
             assert {k:t for k,(t,m) in names.items()}=={k:t for k,(t,m) in labels.items()},(i,names,labels)
-        assert {k for k,(_,f) in names.items() if f&2}==set(names)-set(saved),(names,saved)
+        retained={b'q'} if i==1 else set()
+        assert {k for k,(_,f) in names.items() if f&2}==(set(names)-set(saved))|retained,(names,saved)
         r=Calc(elf,volume=v)
         reopened=catalog(r)
         assert set(reopened)==set(saved),(reopened,saved)
@@ -98,7 +104,9 @@ def scenarios(elf,baseline):
             for k in (b'q',b'j1',b'j2',b'j3',b'j4',b'M1',b'L1'):
                 assert reopened[k][0]==names[k][0],(k,reopened[k],names[k])
         if i==1:
-            assert set(names)-set(saved)=={b'q',b'c1',b'c2',b'c4'},(saved,names)
+            assert set(names)-set(saved)=={b'c1',b'c2',b'c4'},(saved,names)
+            assert saved[b'q']==reopened[b'q'][0]==b'19'
+            assert names[b'q'][0]!=b'19' and names[b'q'][1]&2 and not reopened[b'q'][1]&2
         print('PASS worker group',i,len(seq),'names, actual previews, save and reopen',flush=True)
 if __name__=='__main__':
     p=ArgumentParser();p.add_argument('elf');p.add_argument('--baseline')

@@ -35,14 +35,14 @@ def work(path, insns=False):
     src = b''.join(b'    sum_%02d += math.sqrt(i + j * %d)\r\n' % (i, i+1) for i in range(72))
     w = PythonKeys(path, {'/example.py':src})
     w.tick('DOWN ENTER')
-    tick(w, [('preview','RIGHT DOWN UP LEFT'),('help','VIEWS ON'),
+    tick(w, [('preview','RIGHT DOWN UP LEFT'),('help','MATH ON'),
              ('files','F6 DOWN UP'),('draft','SYMB F4 ENTER 1 PLUS 2')])
     w.tick('F6 F5')
     stack = w.finish()
     assert frames[3] == frames[5] and frames[4] != frames[3]
     v = Surface(path)
     initial = v.settle()
-    tick(v, [('3D-help','VIEWS'),('3D-back','ON')])
+    tick(v, [('3D-help','MATH'),('3D-back','ON')])
     assert frames[-2] != frames[-1] == initial
     v.finish()
     groups = [('enter','.'),

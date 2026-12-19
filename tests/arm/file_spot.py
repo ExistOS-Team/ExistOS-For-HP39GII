@@ -41,7 +41,7 @@ def check(elf,capture=None):
     route('numeric',listing(256),[
         ('MATH',0,'all'),('COS LOG LP SIN',0,'letters'),('NUM 2 5 5',0,'digits'),
         ('ENTER',255,'found'),('MATH',255,'last'),('LEFT UP RIGHT',255,None),
-        ('VIEWS',255,'restored'),('MATH F4 BS',255,'empty'),('ON',255,None)],255)
+        ('F6',255,'restored'),('MATH F4 BS',255,'empty'),('ON',255,None)],255)
     route('nomatch',listing(256),[
         ('MATH',0,None),('3',0,'none'),('ENTER BS',0,'recovered'),
         ('ALPHA 9 9 9',0,'empty2'),('ENTER F5',0,'unavailable'),('F6',0,'cancelled')],0)
@@ -72,7 +72,8 @@ def check(elf,capture=None):
     assert d.verify('MATH VARS ENTER')==a and before==disk.calls
     viewer=d.verify('ENTER')
     assert d.num('viewer_active') and not disk.writes
-    assert d.verify('VIEWS')==a
+    assert d.verify('VIEWS')==viewer
+    assert d.verify('F6')==a
     q=d.verify('PLOT')
     assert q!=a and not d.num('viewer_active')
     assert d.verify('F6')==a and d.verify('ENTER')==viewer

@@ -18,7 +18,7 @@ STATS = 'SH 7 . NUM . '
 BACK = ' F6 F6 SH RP ENTER . .'
 PASTE = ' APPS SH RP ENTER . .'
 SQUARE = 'SYMB X X2 ENTER . . NUM . F3 '
-GRID = ' VIEWS 6 . SH F1 '
+GRID = ' SH 7 . SH F1 '
 HX = b'L1\t[0.0,0.5,1.0,1.5,2.0,2.5]\n'
 HY = b'L2\t[0.0,0.25,1.0,2.25,4.0,6.25]\n'
 
@@ -103,7 +103,7 @@ def check(elf):
     route('occupied', SQUARE+'SH F4'+GRID+'F6 APPS',data=PAIR)
     stored = route('retry',SQUARE+'SH F4'+GRID+'F5 . F5 . F6 APPS',stored=HX,retry=True)
     assert [v[1] for v in stored if v[0]=='F5']==[0,1]
-    route('both-columns',SQUARE+'SH F4'+GRID+'F5 . F6 SH F5 VIEWS 6 . RIGHT SH RP F5 . '
+    route('both-columns',SQUARE+'SH F4'+GRID+'F5 . F6 SH F5 SH 7 . RIGHT SH RP F5 . '
           'LEFT NUM . 2 . SH F4 F6 F6'+PASTE,'(2.5*x-0.83333333333333337)',stored=HX+HY)
     route('matrix-last','SH 5 SH 5 1 COMMA 2 SH 6 COMMA SH 5 3 COMMA 4 SH 6 SH 6 '
           'ENTER . . SH 4 . SH F2 F5 . F6','[[1,2],[3,4]]',stored=b'M1\t[[1,2],[3,4]]\n')
@@ -150,7 +150,7 @@ def check(elf):
     # Replay partial flushes: panel must match the framebuffer at EVERY tick.
     panel = 0
     for seq in [
-        SQUARE+'SH F4'+GRID+'F5 . F6 SH F5 VIEWS 6 . RIGHT SH RP F5 . LEFT NUM . 2 . SH F4 F6 F6'+PASTE,
+        SQUARE+'SH F4'+GRID+'F5 . F6 SH F5 SH 7 . RIGHT SH RP F5 . LEFT NUM . 2 . SH F4 F6 F6'+PASTE,
         'SH 7 . ENTER 1 ENTER 2 ENTER 3 F5 . NUM . SH F5 1 ENTER F2 F2 F4 F6 F6 F6',
         'SH F5 2 DOWN SH F4 F6 1 SH F3 F5 ENTER . .',
         'NUM . . SH SH NUM SH SH F6 APPS']:

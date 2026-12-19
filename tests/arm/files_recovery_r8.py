@@ -37,7 +37,7 @@ def check(elf, old=False):
     d=Desktop(elf,v)
     d.verify('F2 9 VARS 3 0 ENTER SH RP')
     assert v.files=={b'/z':b'source',b'/box/z':b'existing'}
-    d.verify('VIEWS 0 DOWN ENTER SH RP')
+    d.verify('LEFT 0 DOWN ENTER SH RP')
     assert v.files=={b'/next/z':b'source',b'/box/z':b'existing'},v.files
     print('PASS paste collision can retry',flush=True)
 

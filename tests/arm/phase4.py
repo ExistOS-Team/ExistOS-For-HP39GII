@@ -92,7 +92,7 @@ def settings(path):
     primary = '/existos_config.json'
     backup = '/existos_config.bak'
     seed = FatFs()
-    run(path,seed,'SH HOME DOWN RIGHT UP UP RIGHT UP RIGHT F6 HOME',settings=True)
+    run(path,seed,'SH HOME DOWN RIGHT DOWN RIGHT DOWN RIGHT F6 HOME',settings=True)
     assert list(seed.files) == [primary] and not seed.handles
     for cap in (None, 0, 127, len(seed.files[primary])-1, 'failed', 'corrupt'):
         disk = FatFs(seed.files)

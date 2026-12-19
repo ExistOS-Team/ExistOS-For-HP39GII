@@ -73,7 +73,7 @@ def returns(elf,old=False):
     d=w.d
     w.seq('F2 PLUS PLUS DOWN DOWN')
     assert choose(d)[0]==name
-    w.seq('ENTER RIGHT VIEWS')
+    w.seq('ENTER RIGHT ON')
     assert d.text('fm_path_buf')==path and choose(d)[0]==b'a'
     disk.folders[b'/']=[(b'0000',0,True)]+siblings[::-1]
     w.step('LEFT')
@@ -83,7 +83,7 @@ def returns(elf,old=False):
         assert choose(d)[0]==name and d.num('fm_scroll')==9
         w.step('RIGHT')
         disk.folders[b'/']=[(b'abc',0,True)]
-        w.step('VIEWS')
+        w.step('ON')
         assert d.rows()==disk.folders[b'/'] and d.num('fm_sel')==d.num('fm_scroll')==0
         disk.folders={b'/':[]}
         parent=b'/'
@@ -100,7 +100,7 @@ def returns(elf,old=False):
         w.step('ENTER')
         assert d.text('fm_notice')==b'Path is too long' and len(disk.calls)==size
         for i in range(8):
-            w.step('VIEWS')
+            w.step('ON')
             assert d.num('fm_sel')==1 and not d.text('fm_notice')
         assert d.text('fm_path_buf')==b'/'
         assert not disk.writes
@@ -152,12 +152,12 @@ def io(elf,old=False):
         assert d.text('viewer_error')==(b'' if old else b'Unable to preview file')
         assert d.num('viewer_len')==(n if old else 0)
         if not old:assert not (d.num('viewer_buf') or d.num('viewer_line_ofs'))
-        w.step('VIEWS')
+        w.step('ON')
     disk.short=None
     disk.read_error=key
     w.step('ENTER')
     assert d.text('viewer_error')==b'Unable to preview file'
-    w.step('VIEWS')
+    w.step('ON')
     disk.read_error=None
     w.step('ENTER')
     assert d.num('viewer_len')==4096 and not d.text('viewer_error')

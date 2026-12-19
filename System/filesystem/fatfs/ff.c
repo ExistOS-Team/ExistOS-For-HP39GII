@@ -3651,87 +3651,60 @@ typedef struct {
     UINT base_len;
 } FsDelFrame;
 
-FRESULT FS_DeleteIntFile(TCHAR *path) {
-    if (path == NULL) {
-        return FR_INVALID_PARAMETER;
-    }
-
-    UINT root_len = 0;
-    while (root_len < FS_DEL_PATH_MAX && path[root_len] != '\0') {
-        root_len++;
-    }
-    if (root_len == FS_DEL_PATH_MAX) {
-        return FR_INVALID_NAME;
-    }
-
-    FsDelFrame *frames = (FsDelFrame *)ff_memalloc(sizeof(FsDelFrame) * FS_DEL_MAX_DEPTH);
-    FILINFO *fno = (FILINFO *)ff_memalloc(sizeof(FILINFO));
-    if (frames == NULL || fno == NULL) {
-        if (frames != NULL) ff_memfree(frames);
-        if (fno != NULL) ff_memfree(fno);
-        return FR_NOT_ENOUGH_CORE;
-    }
-
+/* Reuse one bounded traversal for preflight and execution. Preflight
+ * rejects known refusals before modifying any directory entry. It is not
+ * a transaction: an I/O failure or volume change during execution can
+ * still leave a partial deletion. */
+static FRESULT deleteTreePass(TCHAR *path, UINT root_len, FsDelFrame *frames,
+                              FILINFO *fno, int remove_entries) {
     int depth = 0;
     FRESULT res = f_opendir(&frames[0].dir, path);
-    if (res != FR_OK) {
-        ff_memfree(fno);
-        ff_memfree(frames);
-        return res;
-    }
-
+    if (res != FR_OK) return res;
     frames[0].base_len = root_len;
 
     while (depth >= 0) {
         res = f_readdir(&frames[depth].dir, fno);
         if (res != FR_OK || fno->fname[0] == '\0') {
-            (void)f_closedir(&frames[depth].dir);
+            FRESULT closed = f_closedir(&frames[depth].dir);
+            if (res == FR_OK) res = closed;
             path[frames[depth].base_len] = '\0';
             depth--;
-            if (depth >= 0 && res == FR_OK) {
-                /* Child directory emptied; unlink it before resuming parent */
-                res = f_unlink(path);
-                if (res != FR_OK && res != FR_DENIED) {
-                    break;
-                }
+            if (res != FR_OK) break;
+            if (depth >= 0) {
+                if (remove_entries) res = f_unlink(path);
                 path[frames[depth].base_len] = '\0';
-            }
-            if (res != FR_OK) {
-                break;
+                if (res != FR_OK) break;
             }
             continue;
         }
-
-        if (strcmp(fno->fname, ".") == 0 || strcmp(fno->fname, "..") == 0) {
+        if (strcmp(fno->fname, ".") == 0 || strcmp(fno->fname, "..") == 0)
             continue;
+        if (fno->fattrib & AM_RDO) {
+            res = FR_DENIED;
+            break;
         }
 
         UINT base = frames[depth].base_len;
         UINT name_len = (UINT)strlen(fno->fname);
-        if (base + 1U + name_len + 1U >= FS_DEL_PATH_MAX) {
+        /* The terminator occupies the last byte for a 255-byte path. */
+        if (base + 1U + name_len + 1U > FS_DEL_PATH_MAX) {
             res = FR_INVALID_NAME;
             break;
         }
         path[base] = '/';
         memcpy(&path[base + 1U], fno->fname, name_len + 1U);
-
-        if ((fno->fattrib & AM_DIR) != 0U) {
+        if (fno->fattrib & AM_DIR) {
             if (depth + 1 >= FS_DEL_MAX_DEPTH) {
                 res = FR_DENIED;
                 break;
             }
             res = f_opendir(&frames[depth + 1].dir, path);
-            if (res != FR_OK) {
-                break;
-            }
-            depth++;
-            frames[depth].base_len = base + 1U + name_len;
+            if (res != FR_OK) break;
+            frames[++depth].base_len = base + 1U + name_len;
         } else {
-            res = f_unlink(path);
+            if (remove_entries) res = f_unlink(path);
             path[base] = '\0';
-            if (res != FR_OK && res != FR_DENIED) {
-                break;
-            }
+            if (res != FR_OK) break;
         }
     }
 
@@ -3740,7 +3713,32 @@ FRESULT FS_DeleteIntFile(TCHAR *path) {
         depth--;
     }
     path[root_len] = '\0';
+    return res;
+}
 
+FRESULT FS_DeleteIntFile(TCHAR *path) {
+    if (!path) return FR_INVALID_PARAMETER;
+    UINT root_len = 0;
+    while (root_len < FS_DEL_PATH_MAX && path[root_len]) root_len++;
+    if (root_len == FS_DEL_PATH_MAX) return FR_INVALID_NAME;
+
+    FsDelFrame *frames = (FsDelFrame *)ff_memalloc(sizeof(FsDelFrame) * FS_DEL_MAX_DEPTH);
+    FILINFO *fno = (FILINFO *)ff_memalloc(sizeof(FILINFO));
+    if (!frames || !fno) {
+        if (fno) ff_memfree(fno);
+        if (frames) ff_memfree(frames);
+        return FR_NOT_ENOUGH_CORE;
+    }
+
+    FRESULT res = f_stat(path, fno);
+    if (res == FR_OK) {
+        if (!(fno->fattrib & AM_DIR)) res = FR_NO_PATH;
+        else if (fno->fattrib & AM_RDO) res = FR_DENIED;
+        else {
+            res = deleteTreePass(path, root_len, frames, fno, 0);
+            if (res == FR_OK) res = deleteTreePass(path, root_len, frames, fno, 1);
+        }
+    }
     ff_memfree(fno);
     ff_memfree(frames);
     return res;

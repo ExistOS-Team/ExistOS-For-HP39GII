@@ -65,6 +65,9 @@ static void testAnalyticSlope() {
         assert(p.parse("sin(99999*x)", false));
         check(0, deg, k*99999);
     }
+    // Analytic slope and graph value use identical degree reduction.
+    assert(p.parse("sin(x)",false)); check(90,true,0); check(180,true,-M_PI/180.);
+    assert(p.parse("cos(x)",false)); check(90,true,-M_PI/180.);
     double y = 7, d = 8;
     for (auto expr : {"abs(x)", "1/x", "1/(x^2+1)", "sqrt(x)", "ln(x)", "tan(x)",
                       "x^x", "x/0", "exp(1000*x)", "x/1e-300*1e300"}) {

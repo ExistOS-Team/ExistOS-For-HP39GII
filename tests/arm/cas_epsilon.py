@@ -118,7 +118,7 @@ def fifo(path, mode, old=False):
     assert c.shutdown() == ('M1\t'+TEXT+'\n').encode()
     slot = v.files[PRIMARY]
     saved = b'E\trref(M1)\t0\n'
-    prefix = 'SH HOME DOWN RIGHT UP UP RIGHT UP RIGHT F6 ' if mode == 2 else DEC
+    prefix = 'SH HOME DOWN RIGHT DOWN RIGHT DOWN RIGHT F6 ' if mode == 2 else DEC
     keys = 'UP F1 ENTER . . F3 F3 SH ENTER ENTER . . HOME'
     if mode == 1:
         saved += b'E\tDigits(6)\t6\n'

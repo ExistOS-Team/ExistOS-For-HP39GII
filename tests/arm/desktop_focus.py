@@ -93,7 +93,11 @@ def lists(elf):
             entries.append((name, i * 16800001, bool(i%4 == 0)))
         rng.shuffle(entries)
         disk.folders[b'/'] = entries
+        # Each size starts a fresh Files session. Active F2 deliberately
+        # refreshes in place and restores the previously selected filename.
+        w.step('HOME')
         w.step('F2')
+        assert d.num('fm_sel') == d.num('fm_scroll') == 0
         expected = sorted(entries, key=lambda e:(not e[2], e[0].lower()))
         assert d.rows() == expected
         sel = 0
@@ -135,7 +139,7 @@ def viewer(elf):
             top = min(max(0, top+stride),maximum)
             assert d.num('viewer_top') == top
         w.step('DOWN DOWN UP')
-        w.step(('F6','LEFT','VIEWS','BS')[i%4])
+        w.step(('F6','LEFT','ON','BS')[i%4])
         assert d.num('viewer_buf') == d.num('viewer_line_ofs') == d.num('viewer_len') == 0
         w.step('HOME')
     return w.done()
@@ -147,7 +151,7 @@ def nested(elf):
                   {b'/\x81\x82 name/abc.txt':b'Hello'})
     w = Evidence(elf,disk)
     d = w.d
-    w.seq('F2 RIGHT ENTER VIEWS LEFT')
+    w.seq('F2 RIGHT ENTER F6 LEFT')
     assert disk.calls[-3:] == [('file', b'/\x81\x82 name/abc.txt'), ('dir',b'/'), ('end',b'/',2)]
     assert d.text('fm_path_buf') == b'/'
     disk.fail=0

@@ -16,7 +16,7 @@ struct CalcPlotInverse {
     // exponential rounded to zero must not enable a spurious early exit.
     CALC_PLOT_ARM_O2 bool verifyZero(double x, double y, bool degrees, double target) const {
         double actual;
-        return evalRpnBody<true>(op,arg,constants,length,x,y,degrees,&actual) && actual==target;
+        return auditedRpn(op,arg,constants,length,x,y,degrees,&actual) && actual==target;
     }
 
     bool literal(int first, int end, double &value) const {

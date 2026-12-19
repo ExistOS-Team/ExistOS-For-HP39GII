@@ -38,7 +38,10 @@ def session(path, keys, v, *, hold=0, skip=0, pause_at=("sin",73)):
                 changes.append(u.reg_read(UC_ARM_REG_R0))
 
             for name, hook in (('_ZN10CalcEngine9beginEvalEPKcbb', request),
+                               ('_ZN10CalcEngine17beginEquationEvalEPKcbbS1_S1_', request),
                                ('config_set_calc_approx', change)):
+                if name not in c.sym:
+                    continue
                 addr = c.sym[name] & ~1
                 c.u.hook_add(UC_HOOK_CODE, hook, begin=addr, end=addr)
         else:

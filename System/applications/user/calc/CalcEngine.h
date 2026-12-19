@@ -30,7 +30,8 @@ enum CalcStatus {
     CALC_ERR_ABORTED,
     CALC_ERR_MEMORY,
     CALC_ERR_EVAL,
-    CALC_ERR_RESULT_TOO_LARGE
+    CALC_ERR_RESULT_TOO_LARGE,
+    CALC_ERR_SOLVE_TARGET
 };
 
 // The current Eval mailbox alone holds extended views. Scalar history
@@ -272,6 +273,8 @@ public:
         m_scientific = scientific;
     }
     bool beginEval(const char *expr, bool approx_mode, bool deg_mode);
+    bool beginEquationEval(const char *expr, bool approx_mode, bool deg_mode,
+                           const char *solve_first, const char *solve_second);
     bool takeEvalResult(CalcEvalResult *out);
     // Published answer stays valid until the next successful beginEval.
     // No plot, catalog, or storage job reuses the evaluation mailbox.
@@ -342,6 +345,8 @@ public:
 
 private:
     bool canSubmit() const;
+    bool submitEval(const char *expr, bool approx_mode, bool deg_mode,
+                    const char *solve_first, const char *solve_second);
     bool evalImplicitPlotFast(double x_min, double x_max, double y_min, double y_max,
                               bool deg_mode, CalcPlotData *out, int slot = 0) const;
     enum WorkerCmd {
@@ -404,6 +409,7 @@ private:
 
     /* Request parameters (written by UI while !m_busy, read by worker) */
     char m_req_expr[CALC_EXPR_MAX];
+    char m_req_solve_vars[2][16];
     bool m_req_approx;
     bool m_req_deg;
     int m_req_slot;

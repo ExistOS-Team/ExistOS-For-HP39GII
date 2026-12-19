@@ -8,6 +8,7 @@
 
 #include "UI_Config.h"
 #include "UIMathGlyph.h"
+#include "UIFont.h"
 
 extern const unsigned char VGA_Ascii_5x8[];
 extern const unsigned char orp_Ascii_6x12[];
@@ -515,9 +516,8 @@ public:
         return true;
     }
 
-    // Toggle exactly once on a stable text row. Only D and F paper have
-    // bit 3; ink 1 and secondary text 6 must stay untouched. Restore the
-    // two-pixel leading stripe explicitly: no glyph overlaps that pair.
+    // Toggle once on a stable text row. Only D/F paper has bit 3; ink
+    // stays intact. Repaint the marker separately because it uses ink.
 #ifdef __arm__
     __attribute__((target("arm"),optimize("O2")))
 #endif
@@ -526,7 +526,8 @@ public:
                       UI_COL_FOCUS_FG==17 && UI_COL_TEXT==17 &&
                       UI_COL_INK==17 && UI_COL_MUTED==102,"picker palette");
         if (!disp_buf || (disp_stride&3) || ((uintptr_t)disp_buf&3U) ||
-            (x&1) || (w&1) || w<4 || h<5 || w>disp_w || h>disp_h ||
+            (x&1) || (w&1) || w<4 || h<5 ||
+            w>disp_w || h>disp_h ||
             x<clip_x0 || x>clip_x1+1-w || y<clip_y0 || y>clip_y1+1-h)
             return false;
         const int left=x/2, end=left+w/2, first=(left+3)&~3;
@@ -1081,8 +1082,7 @@ public:
     // Internal display glyph IDs. Never stored in a Calc expression.
     enum : uint8_t { MathPi = 1, MathInfinity = 2, MathCell = 8 };
     static const uint8_t *mathCellGlyph(uint8_t ch) {
-        return ch == MathPi ? ui_math_ink::pi() :
-               ch == MathInfinity ? ui_math_ink::infinity() : nullptr;
+        return ch && ch<=ui_math_ink::MATH_SYM_COUNT ? ui_math_ink::cellFace(ch-1) : nullptr;
     }
 
     // Full seven-column infinity. Keep a separate packed loop so ordinary
@@ -1321,13 +1321,33 @@ public:
         mark_dirty(x0, y0, x0 + font_w - 1, y0 + font_h - 1);
     }
 
+#ifdef EXISTOS_UI_ZH
+private:
+    void draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8_t *glyph);
+public:
+    typedef const uint8_t *(*Utf8Lookup)(uint32_t);
+    int measure_utf8_px(const char *s) const { return UIFontMeasure(s); }
+    // Optional extension lookups are memory-only. Pointer needed until this glyph is drawn.
+    void draw_utf8(int x, int y, int max_w, uint8_t size, uint8_t fg, int16_t bg,
+                   const char *s, bool ellipsis=true, Utf8Lookup extension=nullptr, bool centered=false);
+#endif
+
     int measure_text_px(const char *s, uint8_t fontSize) const {
+#ifdef EXISTOS_UI_ZH
+        if (UIFontIsLabel(s)) return UIFontMeasure(UIFontLabelStart(s), fontSize);
+#endif
         const int adv = (fontSize == 16U) ? 8 : 6;
         return (s == NULL) ? 0 : (int)strlen(s) * adv;
     }
 
     void draw_text_raw(int x, int y, uint8_t fontSize, uint8_t fg, int16_t bg, const char *s) {
         if (disp_buf == NULL || s == NULL) return;
+#ifdef EXISTOS_UI_ZH
+        if (UIFontIsLabel(s)) {
+            draw_utf8(x, y, INT32_MAX, fontSize, fg, bg, UIFontLabelStart(s), false);
+            return;
+        }
+#endif
         const int adv = (fontSize == 16U) ? 8 : 6;
         beginFrame();
         textSpan(x,y,adv,fontSize,fg,bg,s,INT32_MAX);
@@ -1336,6 +1356,12 @@ public:
 
     void draw_text_clipped(int x, int y, int max_w, uint8_t fontSize, uint8_t fg, int16_t bg, const char *s) {
         if (disp_buf == NULL || s == NULL || max_w <= 0) return;
+#ifdef EXISTOS_UI_ZH
+        if (UIFontIsLabel(s)) {
+            draw_utf8(x, y, max_w, fontSize, fg, bg, UIFontLabelStart(s));
+            return;
+        }
+#endif
         const int adv = (fontSize == 16U) ? 8 : 6;
         const int capacity = max_w / adv;
         if ((size_t)capacity >= strlen(s)) {
@@ -1354,7 +1380,13 @@ public:
 
     void draw_text_centered(int x, int y, int w, uint8_t fontSize, uint8_t fg, int16_t bg, const char *s) {
         if (disp_buf == NULL || s == NULL || w <= 0) return;
-        int tw = measure_text_px(s, fontSize);
+#ifdef EXISTOS_UI_ZH
+        if (UIFontIsLabel(s)) {
+            draw_utf8(x,y,w,fontSize,fg,bg,UIFontLabelStart(s),true,nullptr,true);
+            return;
+        }
+#endif
+        const int tw=(int)strlen(s)*(fontSize==16U ? 8 : 6);
         if (tw <= w) {
             draw_text_raw(x + (w - tw) / 2, y, fontSize, fg, bg, s);
         } else {
@@ -1391,9 +1423,12 @@ public:
 // caller's damage transaction; no second buffer, heap or implicit full repaint.
 struct UI_Chrome {
     static constexpr int row=16, dense=13, margin=5, right=251;
-    static void rowFocus(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
+    static void browseFocus(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
         d->draw_rect(x,y,w,h,-1,selected ? UI_COL_FOCUS_BG : base);
         if (selected) d->draw_rect(x,y+2,2,h-4,-1,UI_COL_FOCUS_FG);
+    }
+    static void rowFocus(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
+        browseFocus(d,x,y,w,h,selected,base);
     }
     static void tile(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
         d->draw_rect(x,y,w,h,selected ? UI_COL_FOCUS_FG : -1,selected ? UI_COL_FOCUS_BG : base);
@@ -1406,16 +1441,13 @@ struct UI_Chrome {
         d->draw_round_rect(x,y,w,h,UI_COL_GROUP,base);
     }
     static void deckTile(UI_Display *d,int x,int y,int w,int h,bool selected,int base) {
-        if (!selected && base==UI_COL_WHITE) {
-            d->draw_rect(x,y,w,h,-1,base);
-            return;
+        // Any existing group edge is muted and independent of focus.
+        if (base==UI_COL_WHITE) {
+            d->draw_rect(x,y,w,h,-1,selected ? UI_COL_FOCUS_BG : base);
+        } else {
+            d->draw_round_rect(x,y,w,h,UI_COL_GROUP,selected ? UI_COL_FOCUS_BG : base);
         }
-        if (selected || base!=UI_COL_WHITE) {
-            d->draw_round_rect(x,y,w,h,selected ? UI_COL_INK : UI_COL_GROUP,
-                               selected ? UI_COL_FOCUS_BG : base);
-        }
-        // Same optical marker as a focused row, enclosed for 2-D movement.
-        if (selected) d->draw_rect(x+1,y+(h-11)/2,2,11,-1,UI_COL_INK);
+        if (selected) d->draw_rect(x+1,y+(h-11)/2,2,11,-1,UI_COL_FOCUS_FG);
     }
     static void index(UI_Display *d,int x,int y,char digit) {
         d->draw_round_rect(x,y,11,11,-1,UI_COL_INDEX);
@@ -1441,7 +1473,12 @@ struct UI_Chrome {
     }
     static void ribbon(UI_Display *d,const char *s,bool alert=false) {
         d->draw_rect(0,99,256,13,-1,alert ? UI_COL_HELP : UI_COL_CARD);
-        d->draw_text_centered(4,102,248,8,alert ? UI_COL_WHITE : UI_COL_HELP,-1,s);
+        #ifdef EXISTOS_UI_ZH
+        const bool wide=UIFontIsLabel(s);
+        #else
+        const bool wide=false;
+        #endif
+        d->draw_text_centered(4,wide ? 99 : 102,248,wide ? 12 : 8,alert ? UI_COL_WHITE : UI_COL_HELP,-1,s);
     }
     // White title, 1px inside stroke. No drawn pixels outside the card.
     static void sheet(UI_Display *d,int x,int y,int w,int h) {
@@ -1503,8 +1540,15 @@ public:
 
         disp->beginFrame();
         UI_Chrome::sheet(disp,mx,my,mw,mh);
-        if (title != NULL)
-            disp->draw_text_clipped(mx+6,my+4,mw-12,8,UI_COL_INK,-1,title);
+        if (title != NULL) {
+#ifdef EXISTOS_UI_ZH
+            const bool wide=UIFontIsLabel(title);
+#else
+            const bool wide=false;
+#endif
+            // The title occupies rows 1..12; the stroke and rule retain their rows.
+            disp->draw_text_clipped(mx+6,my+(wide ? 1 : 4),mw-12,wide ? 12 : 8,UI_COL_INK,-1,title);
+        }
         if (line1 != NULL) {
             disp->setClip(mx + 4, my + 20, mx + mw - 5, my + 52);
             disp->draw_text_centered(mx + 6, my + 28, mw - 12, 12, UI_COL_TEXT, -1, line1);
@@ -1513,7 +1557,12 @@ public:
         if (hint != NULL) {
             disp->draw_hline(mx + 6, mx + mw - 7, my + 51, UI_COL_PILL_BG);
             disp->setClip(mx + 4, my + 52, mx + mw - 5, my + mh - 2);
-            disp->draw_text_centered(mx + 4, my + 56, mw - 8, 8, UI_COL_SECONDARY, -1, hint);
+#ifdef EXISTOS_UI_ZH
+            const bool wide=UIFontIsLabel(hint);
+#else
+            const bool wide=false;
+#endif
+            disp->draw_text_centered(mx+4,my+(wide ? 54 : 56),mw-8,wide ? 12 : 8,UI_COL_SECONDARY,-1,hint);
             disp->resetClip();
         }
         disp->endFrame();
@@ -1543,11 +1592,12 @@ struct SimpShell {
     CmdCallback cmd_cb;
     char cmd_buf[80];
     size_t cmd_len;
+    size_t cmd_overflow;
 
     SimpShell(UI_Display *a_uidisp, CmdCallback cb = NULL)
         : cx(0), cy(0), cursorBlink(true), cursor_displaying(false),
           needs_full_refresh(false),
-          uidisp(a_uidisp), cmd_cb(cb), cmd_len(0) {
+          uidisp(a_uidisp), cmd_cb(cb), cmd_len(0), cmd_overflow(0) {
         memset(lin, 0, sizeof(lin));
         memset(cmd_buf, 0, sizeof(cmd_buf));
     }
@@ -1746,12 +1796,14 @@ struct SimpShell {
     }
 
     void prompt() {
+        cmd_overflow = 0;
         cmd_len = 0;
         cmd_buf[0] = '\0';
         puts("> ");
     }
 
     void clearInput() {
+        cmd_overflow = 0;
         if (!cmd_len) return;
         // Let puts handle wrapping and refresh the affected lines just once.
         memset(cmd_buf, '\b', cmd_len);
@@ -1767,6 +1819,11 @@ struct SimpShell {
             char ch = *s++;
             if (ch == '\n') {
                 puts("\n");
+                if (cmd_overflow) {
+                    puts("Input too long; command not run.\n");
+                    prompt();
+                    continue;
+                }
                 char line[sizeof(cmd_buf)];
                 memcpy(line, cmd_buf, cmd_len);
                 line[cmd_len] = '\0';
@@ -1777,6 +1834,8 @@ struct SimpShell {
                 }
                 prompt();
             } else if (ch == '\b') {
+                // First undo unshown keystrokes, then resume visible editing.
+                if (cmd_overflow) { --cmd_overflow; continue; }
                 if (cmd_len > 0U) {
                     cmd_len--;
                     cmd_buf[cmd_len] = '\0';
@@ -1792,6 +1851,8 @@ struct SimpShell {
                     }
                     cmd_buf[cmd_len] = '\0';
                     puts(cmd_buf + start);
+                } else {
+                    ++cmd_overflow;
                 }
             }
         }

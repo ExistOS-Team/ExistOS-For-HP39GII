@@ -54,7 +54,7 @@ struct PairPrograms {
         const EquationProgram &c=rows[i];
         // The stricter plot check rejects swallowed addends and underflow
         // masquerading as zero. Prefer no result to a spurious root.
-        return c.n && evalRpnBody<true>(c.op,c.arg,c.constant,int(c.n),x,y,degrees,&z) &&
+        return c.n && auditedRpn(c.op,c.arg,c.constant,int(c.n),x,y,degrees,&z) &&
                isfinite(z);
     }
 };

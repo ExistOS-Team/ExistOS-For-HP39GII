@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CalcEngine.h"
+#include "../../../utils/DegreeAngle.h"
 
 #include <cmath>
 #include <limits>
@@ -502,6 +503,30 @@ static inline CALC_PLOT_OPT_O2 bool implNearContour(double a, double b, double c
     return closest < .75*(farthest-closest);
 }
 
+// Reduce in degrees before multiplying by the inexact radian constant. This
+// preserves quarter turns and the signed distance from a nearby tangent pole,
+// even when the original binary64 input is too large to retain radians.
+inline CALC_PLOT_ARM_O2 bool degreeTrigReduced(uint8_t op,double x,double &value) {
+    const auto q=hp39_degree::reduce(x);
+    if (op==OP_TAN) return hp39_degree::tangent(q,value);
+    const double rad=hp39_degree::radians(q.acute);
+    value=((op==OP_COS)!=q.complementary) ? cos(rad) : sin(rad);
+    if (op==OP_COS ? q.negativeCos : q.negativeSin) value=-value;
+    return true;
+}
+
+// Below 45 degrees no reduction or complement is needed. Compare
+// magnitude bits once; avoid four software floating-point comparisons
+// for each ordinary in-view sample. 45 itself uses the exact tan case.
+static inline CALC_PLOT_OPT_O2 __attribute__((always_inline)) bool
+degreeTrig(uint8_t op,double x,double &value) {
+    if ((uint32_t(plotDoubleBits(x)>>32)&0x7fffffffu)>=0x40468000u)
+        return degreeTrigReduced(op,x,value);
+    const double rad=x*(M_PI/180.);
+    value=op==OP_SIN ? sin(rad) : op==OP_COS ? cos(rad) : tan(rad);
+    return true;
+}
+
 // The regular graph evaluator and root-zero audit share the same bytecode.
 // No per-instruction audit branch is compiled into the regular evaluator.
 template<bool audit_zero>
@@ -510,7 +535,6 @@ evalRpnBody(const uint8_t *ops, const uint8_t *args, const double *consts, int l
             double x, double y, bool deg_mode, double *out_val) {
     double stk[48];
     int sp = 0;
-    const double d2r = M_PI / 180.0;
     const double r2d = 180.0 / M_PI;
 
     for (int i = 0; i < len; i++) {
@@ -599,19 +623,20 @@ evalRpnBody(const uint8_t *ops, const uint8_t *args, const double *consts, int l
             stk[sp - 1] = -stk[sp - 1];
             break;
         case OP_SIN:
-            if (sp < 1) return false;
-            stk[sp - 1] = sin(deg_mode ? (stk[sp - 1] * d2r) : stk[sp - 1]);
-            break;
         case OP_COS:
-            if (sp < 1) return false;
-            stk[sp - 1] = cos(deg_mode ? (stk[sp - 1] * d2r) : stk[sp - 1]);
-            break;
         case OP_TAN: {
             if (sp < 1) return false;
-            double a = deg_mode ? (stk[sp - 1] * d2r) : stk[sp - 1];
-            double c = cos(a);
-            if (fabs(c) < 1e-12) return false;
-            stk[sp - 1] = sin(a) / c;
+            const double a=stk[sp-1];
+            if (deg_mode) {
+                if (!degreeTrig(op,a,stk[sp-1])) return false;
+            } else if (op==OP_SIN) stk[sp-1]=sin(a);
+            else if (op==OP_COS) stk[sp-1]=cos(a);
+            else {
+                // Preserve the existing radian singularity convention.
+                const double c=cos(a);
+                if (fabs(c)<1e-12) return false;
+                stk[sp-1]=sin(a)/c;
+            }
             break;
         }
         case OP_ASIN: {
@@ -697,7 +722,8 @@ evalRpnBody(const uint8_t *ops, const uint8_t *args, const double *consts, int l
                  (op == OP_DIV && !plotZero(lhs) && fabs(top) != 1) ||
                  (op == OP_POW && !plotZero(lhs) && top != 1) ||
                  ((op == OP_SQUARE || op == OP_CUBE || op == OP_SIN ||
-                   op == OP_TAN) && !plotZero(top)) || op == OP_EXP)) return false;
+                   op == OP_TAN) && !plotZero(top) &&
+                  !(deg_mode && (op==OP_SIN || op==OP_TAN) && fmod(top,180.)==0.)) || op == OP_EXP)) return false;
         }
     }
 
@@ -712,6 +738,45 @@ static CALC_PLOT_ARM_O2 bool
 evalRpnProgram(const uint8_t *ops, const uint8_t *args, const double *consts, int len,
                double x, double y, bool deg_mode, double *out_val) {
     return evalRpnBody<false>(ops,args,consts,len,x,y,deg_mode,out_val);
+}
+
+// One strict evaluator for the root, equation, and literal-compile checks.
+// Keep the large interpreter out of each caller; audit is off the pixel path.
+inline CALC_PLOT_ARM_O2 bool
+auditedRpn(const uint8_t *ops,const uint8_t *args,const double *constants,int n,
+           double x,double y,bool deg,double *value) {
+    return evalRpnBody<true>(ops,args,constants,n,x,y,deg,value);
+}
+
+// Partial evaluation after the full parser has accepted the expression. Reduce
+// *closed* operations only: no identities, no reassociation, no cancellation
+// across variables or domain holes. The root verifier must accept the same
+// intermediate operations; if it refuses, leave that subtree as bytecode.
+// Angle-dependent opcodes remain live when switching DEG/RAD after compile.
+static inline void foldPlotLiterals(RpnCompiler &p) {
+    int w=0;
+    for (int i=0;i<p.len;++i) {
+        const uint8_t op=p.out_op[i];
+        p.out_op[w]=op;
+        p.out_arg[w++]=p.out_arg[i];
+        if (op<=OP_VAR_Y || (op>=OP_SIN && op<=OP_ATAN)) continue;
+        const bool binary=op<=OP_POW;
+        const int start=w-(binary ? 3 : 2);
+        if (start<0 || p.out_op[start]!=OP_CONST ||
+            (binary && p.out_op[start+1]!=OP_CONST)) continue;
+        double v;
+        if (!auditedRpn(p.out_op+start,p.out_arg+start,p.out_consts,
+                               w-start,0.,0.,false,&v)) continue;
+        int k=0;
+        while(k<p.const_cnt && memcmp(&v,p.out_consts+k,sizeof(v))) ++k;
+        if (k==p.const_cnt) {
+            if (k>=p.max_consts) continue;
+            p.out_consts[p.const_cnt++]=v;
+        }
+        p.out_arg[start]=uint8_t(k);
+        w=start+1;
+    }
+    p.len=w;
 }
 
 static inline bool evalSimpleNumericExpr(const char *expr, bool deg_mode, double *out_val) {

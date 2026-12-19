@@ -52,7 +52,7 @@ def probe(path, keys):
 def scroll(path, cols, baseline):
     init = ('SYMB ENTER ENTER DOWN X X2 ENTER . . ' if cols == 2 else '') + 'NUM . .'
     move = ' DOWN'*8+' UP'*16+' DOWN'*8
-    frames = probe(path, init+move+' F2 F1 VIEWS F6')
+    frames = probe(path, init+move+' F2 F1 SH VIEWS F6')
     n = len(init.split())
     assert frames[n-2].pixels == frames[n-1].pixels
     ticks = frames[n:n+32]
@@ -63,8 +63,11 @@ def scroll(path, cols, baseline):
         assert t.samples == [((pos+r)*.5, fn) for r in rows for fn in range(cols)], t.samples
         cells += len(t.samples)
         blocks += t.blocks
-    assert frames[n-1].pixels == ticks[-1].pixels == frames[-3].pixels == frames[-1].pixels
-    pages = frames[-4:-2]
+    pages = frames[n+len(ticks):n+len(ticks)+2]
+    assert [t.key for t in pages] == ['F2','F1']
+    assert frames[n-1].pixels == ticks[-1].pixels == pages[-1].pixels == frames[-1].pixels
+    assert [t.key for t in frames[-3:]] == ['SH','VIEWS','F6']
+    assert frames[-2].pixels != frames[-1].pixels  # the help overlay actually opens
     assert all(len(t.samples) == 6*cols for t in pages)
     print(cols, 'columns, 32 single rows:', blocks, 'blocks,', cells,
           'point evaluations; two full pages:', sum(t.blocks for t in pages))

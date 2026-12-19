@@ -39,6 +39,6 @@ if __name__ == '__main__':
     if args.image:
         assert args.baseline
         pairs = [('F2', 'F2'), ('SH PLUS', 'SH PLUS'), ('SH 3 PLUS F2 6', 'SH 3 PLUS F2 0'),
-                 ('F5', 'F5'), ('SH HOME', 'SH HOME'), ('F5 F4 ALPHA ALPHA', 'F5 F4 ALPHA ALPHA')]
+                 ('F5', 'F5'), ('SH HOME', 'SH HOME'), ('F5 F4 ALPHA ALPHA', 'SH HOME F2 DOWN DOWN F5 F6 ALPHA ALPHA')]
         png(args.image, [frame(elf, keys) for pair in pairs
                          for elf, keys in zip((args.baseline, args.elf), pair)], 2, 2)

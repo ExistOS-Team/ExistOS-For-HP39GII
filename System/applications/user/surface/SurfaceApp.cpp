@@ -1,3 +1,4 @@
+#include "../../../graphics/UILang.h"
 #include "SurfaceApp.h"
 #include "SurfacePlot.h"
 #include "../calc/CalcDecimal.h"
@@ -360,7 +361,7 @@ struct App {
 
     void plot(const char *text,int radius,int example) {
         if (!mesh.start(text,radius)) {
-            message="Check syntax, nesting or size";
+            message=UI_TR("Check syntax, nesting or size","检查语法、嵌套或表达式长度");
             return;
         }
         nextDemo=example;
@@ -374,7 +375,7 @@ struct App {
         }
         redraw=true;
         if (r==Mesh::NoSurface) {
-            message="No drawable cells in this range";
+            message=UI_TR("No drawable cells in this range","当前范围没有可绘制的曲面");
             if (!mesh.ready && !editing) beginEdit();
             return;
         }
@@ -409,7 +410,7 @@ struct App {
         }
         const bool pair=s[k-1]=='(' && (replace || !editorCanWrap(draft+at,n-at));
         const int count=k+int(pair);
-        if (n+count>=ExprBytes) { message="Expression full"; return; }
+        if (n+count>=ExprBytes) { message=UI_TR("Expression full","表达式已满"); return; }
         if (replace) { draft[0]=0; generated.clear(); replace=false; }
         generated.insert(at,n,count);
         memmove(draft+at+count,draft+at,n-at+1);
@@ -441,7 +442,7 @@ struct App {
         fresh=0;
         if (k==KEY_F6 || k==KEY_ON) {
             if (mesh.ready) closeEdit();
-            else message="HOME: return to menu";
+            else message=UI_TR("HOME: return to menu","HOME 返回桌面");
             return;
         }
         if (k==KEY_ENTER || k==KEY_F5 || k==KEY_PLOT) {
@@ -466,7 +467,7 @@ struct App {
             int at=adjacent();
             if (at<0) at=editorEnclosing(draft,caret);
             const int other=at<0 ? -1 : editorMate(draft,strlen(draft),at);
-            if (other<0) { message="No matching pair"; return; }
+            if (other<0) { message=UI_TR("No matching pair","找不到配对括号"); return; }
             replace=false;
             caret=at<other ? other+int(other==at+1) : other+1;
             return;
@@ -540,7 +541,7 @@ struct App {
                 shift=false; redraw=true;
                 mesh.cancel();
                 if (!mesh.ready && !editing) beginEdit();
-                message="Cancelled";
+                message=UI_TR("Cancelled","已取消");
             }
             return -1;
         }
@@ -548,7 +549,14 @@ struct App {
         redraw|=message!=NULL;
         shift=false; message=NULL;
         if (help) { help=false; redraw=true; return -1; }
-        if (k==KEY_MATH || k==KEY_VIEWS) { help=true; redraw=true; return -1; }
+        if (k==KEY_MATH || (k==KEY_VIEWS && sh)) { help=true; redraw=true; return -1; }
+        if (k==KEY_VIEWS) {
+            if (mesh.ready && !editing) {
+                section=!section;
+                redraw=true;
+            }
+            return -1;
+        }
         if (editing) {
             if (!mesh.ready && (k==KEY_F6 || k==KEY_ON)) return SURFACE_HOME;
             editKey(k,sh);
@@ -672,24 +680,25 @@ struct App {
         }
         marks=now;
         if (!partial || (editColumn<0)!=replace) {
-            if (partial) d->draw_rect(7,46,210,8,-1,UI_COL_WHITE);
-            d->draw_text_raw(7,46,8,UI_COL_TEXT,-1,replace ? "Type to replace; left/right to edit"
-                                                         : "Up/down: edges   SH+F2: jump pair");
+            if (partial) d->draw_rect(7,ui_language_zh?44:46,ui_language_zh?242:210,ui_language_zh?12:8,-1,UI_COL_WHITE);
+            d->draw_text_clipped(7,ui_language_zh?44:46,242,ui_language_zh?12:8,UI_COL_TEXT,-1,replace ? UI_TR("Type to replace; left/right to edit","输入覆盖，左右键进入编辑")
+                                                         : UI_TR("Up/down: edges   SH+F2: jump pair","上下到首尾，SHIFT+F2 跳括号"));
         }
         memcpy(readout,screen,shown+1);
         editColumn=column; editArrows=arrows;
     }
 
     const char *editLabel() const { return shift ? "abs" : "sqrt"; }
-    const char *graphLabel() const { return shift ? "Slice" : trace ? "Orbit" : "Trace"; }
+    const char *graphLabel() const { return shift ? UI_TR("Slice","截面") : trace ? UI_TR("Orbit","旋转") : UI_TR("Trace","追踪"); }
 
     void drawEdit(UI_Display *d) {
         d->draw_text_raw(6,22,12,UI_COL_INK,-1,"z =");
         drawField(d,false);
-        d->draw_text_raw(7,59,8,UI_COL_MUTED,-1,"Use x*y, x^2, sin(x), sqrt(x+y)");
-        d->draw_text_raw(7,72,8,UI_COL_MUTED,-1,"SH+LN: exp   SH+F3: abs   a b/c: pi");
-        d->draw_text_raw(7,85,8,UI_COL_MUTED,-1,"Use radians. ENTER: plot   ON: back");
-        keys(d,"x",shift ? "Pair" : "y",editLabel(),"Clear","Draw","Back",-1,shift);
+        d->draw_text_clipped(7,ui_language_zh?57:59,242,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("Use x*y, x^2, sin(x), sqrt(x+y)","例如 x*y、x^2、sin(x)、sqrt(x+y)"));
+        d->draw_text_clipped(7,ui_language_zh?70:72,242,ui_language_zh?12:8,UI_COL_MUTED,-1,
+                             UI_TR("SH+LN: exp   SH+F3: abs   a b/c: pi","SH+LN 指数，SH+F3 绝对值，a b/c 圆周率"));
+        d->draw_text_clipped(7,ui_language_zh?83:85,242,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("Use radians. ENTER: plot   ON: back","角度用弧度  ENTER 绘图  ON 返回"));
+        keys(d,"x",shift ? UI_TR("Pair","配对") : "y",editLabel(),UI_TR("Clear","清空"),UI_TR("Draw","绘图"),UI_TR("Back","返回"),-1,shift);
     }
 
     void restoreMarker(UI_Display *d) {
@@ -786,8 +795,8 @@ struct App {
     }
 
     void graphKeys(UI_Display *d) {
-        keys(d,"Edit",demoLabel(),wire ? "Shade" : "Mesh","Range",graphLabel(),
-             trace ? "Back" : "Home",-1,shift);
+        keys(d,UI_TR("Edit","编辑"),demoLabel(),wire ? UI_TR("Shade","阴影") : UI_TR("Mesh","网格"),UI_TR("Range","范围"),graphLabel(),
+             trace ? UI_TR("Back","返回") : UI_TR("Home","桌面"),-1,shift);
     }
 
     void drawIndicator(UI_Display *d) {
@@ -802,7 +811,7 @@ struct App {
     static void updateKey(UI_Display *d,int slot,const char *label,int cells) {
         // Same bearings as the shared bar. Keep the changed caption and
         // rule in disjoint damage transactions (no mesh redraw on Shift).
-        const int w=cells*6;
+        const int w=ui_language_zh ? UI_SoftBar::left(slot+1)-UI_SoftBar::left(slot)-2 : cells*6;
         const int x=(UI_SoftBar::left(slot)+UI_SoftBar::left(slot+1)-w)/2;
         d->beginFrame();
         d->draw_rect(x,UI_SOFTKEY_Y+1,w,12,-1,UI_COL_KEYBAR);
@@ -817,7 +826,7 @@ struct App {
         d->beginFrame();
         UI_SoftBar::rail(d,UI_SOFTKEY_COUNT,shift);
         d->endFrame();
-        if (editing) updateKey(d,1,shift ? "Pair" : "y",4);
+        if (editing) updateKey(d,1,shift ? UI_TR("Pair","配对") : "y",4);
         else if (hasRecall() && !recall(false)) updateKey(d,1,demoLabel(),6);
         if (editing) updateKey(d,2,editLabel(),4);
         else updateKey(d,4,graphLabel(),5);
@@ -875,32 +884,33 @@ struct App {
         drawIndicator(d);
         if (mesh.busy) {
             d->draw_text_clipped(25,3,175,8,UI_COL_INK,-1,mesh.next.text);
-            d->draw_text_centered(0,34,256,12,UI_COL_INK,-1,"Building 25 x 25 surface");
+            d->draw_text_centered(0,34,256,12,UI_COL_INK,-1,UI_TR("Building 25 x 25 surface","正在计算 25 x 25 曲面"));
             d->draw_progress_bar(34,53,188,9,100*mesh.row/Side);
-            d->draw_text_centered(0,73,256,8,UI_COL_MUTED,-1,"ON / F6: cancel");
-            keys(d,"","","","","","Cancel");
+            d->draw_text_centered(0,ui_language_zh?71:73,256,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("ON / F6: cancel","ON / F6 取消"));
+            keys(d,"","","","","",UI_TR("Cancel","取消"));
         } else if (help) {
-            const char *rows[]={"Orbit: arrows   Zoom: +/-   BS: reset",
-                "4/6: turn 90 deg   2/8: low/high tilt",
-                "F5: trace (LEFT/RIGHT x, UP/DOWN y)", "F4: XY +/-1, 2, 4, 8, 16; Z auto",
-                "F1: edit   F2: demo   F3: mesh/shade",
-                !editing && hasRecall() ? "SHIFT+F2: recall your surface (RAD)" :
-                                          "Use * for x*y. Auto-pairs. RAD.",
-                "ON: back   HOME: menu   APPS: Calc", "PLOT: slice through the traced point"};
-            const char *cuts[]={"F1 X-Z: fix y     F2 Y-Z: fix x",
-                "Left/right: trace    Up/down: move cut",
-                "F3/F4: first/last   BS: go to (0,0)",
-                "25 samples; Z scale matches surface",
-                "Down arrow at top = missing sample",
-                "F5 / ENTER: show this point in 3D",
-                "F6: back   HOME: menu   APPS: Calc",
-                "MATH / VIEWS: help   Any key: close"};
-            d->draw_text_raw(25,3,8,UI_COL_INK,-1,section ? "Slice controls" : "Surface controls");
+            const char *rows[]={UI_TR("Orbit: arrows   Zoom: +/-   BS: reset","方向键旋转，+/- 缩放，BS 重置"),
+                UI_TR("4/6: turn 90 deg   2/8: low/high tilt","4/6 转 90 度，2/8 改俯仰"),
+                UI_TR("F5: trace (LEFT/RIGHT x, UP/DOWN y)","F5 追踪：左右改 x，上下改 y"), UI_TR("F4: XY +/-1, 2, 4, 8, 16; Z auto","F4：XY ±1/2/4/8/16，Z 自动"),
+                UI_TR("F1: edit   F2: demo   F3: mesh/shade","F1 编辑 F2 示例 F3 网格/阴影"),
+                !editing && hasRecall() ? UI_TR("SHIFT+F2: recall your surface (RAD)","SHIFT+F2 召回曲面（RAD）") :
+                                          UI_TR("Use * for x*y. Auto-pairs. RAD.","x*y 用星号，括号自动配对，RAD"),
+                UI_TR("ON: back   HOME: menu   APPS: Calc","ON 返回 HOME 桌面 APPS 计算"), UI_TR("PLOT: slice through the traced point","PLOT 查看经过追踪点的截面")};
+            const char *cuts[]={UI_TR("F1 X-Z: fix y     F2 Y-Z: fix x","F1 X-Z 固定 y；F2 Y-Z 固定 x"),
+                UI_TR("Left/right: trace    Up/down: move cut","左右追踪，上下移动截面"),
+                UI_TR("F3/F4: first/last   BS: go to (0,0)","F3/F4 首末点，BS 回 (0,0)"),
+                UI_TR("25 samples; Z scale matches surface","25 个样点；Z 刻度同曲面"),
+                UI_TR("Down arrow at top = missing sample","顶部向下箭头表示缺采样"),
+                UI_TR("F5 / ENTER: show this point in 3D","F5/ENTER 在三维图中定位"),
+                UI_TR("F6: back   HOME: menu   APPS: Calc","F6 返回 HOME 桌面 APPS 计算"),
+                UI_TR("VIEWS: Slice   MATH: Help","VIEWS 切截面，MATH 帮助")};
+            d->draw_text_clipped(25,ui_language_zh?1:3,180,ui_language_zh?12:8,UI_COL_INK,-1,section ? UI_TR("Slice controls","截面操作") : UI_TR("Surface controls","曲面操作"));
             for (int i=0;i<8;++i) {
-                if (i&1) d->draw_rect(3,16+i*12,250,11,-1,UI_COL_CARD);
-                d->draw_text_raw(7,18+i*12,8,UI_COL_TEXT,-1,section ? cuts[i] : rows[i]);
+                if (i&1) d->draw_rect(3,16+i*12,250,ui_language_zh?12:11,-1,UI_COL_CARD);
+                if (ui_language_zh) d->draw_text_clipped(7,16+i*12,243,12,UI_COL_TEXT,-1,section ? cuts[i] : rows[i]);
+                else d->draw_text_raw(7,18+i*12,8,UI_COL_TEXT,-1,section ? cuts[i] : rows[i]);
             }
-            keys(d,"","","","","","Back");
+            keys(d,"","","","","",UI_TR("Back","返回"));
         } else if (section) {
             const int fixed=alongY ? col : row;
             char value[32];
@@ -910,9 +920,9 @@ struct App {
             d->draw_text_centered(4,16,248,8,UI_COL_MUTED,-1,limits);
             Section{mesh,fixed,alongY}.paint(d);
             drawTrace(d,false);
-            keys(d,"X-Z","Y-Z","First","Last","Trace","Back",alongY?1:0);
+            keys(d,"X-Z","Y-Z",UI_TR("First","首点"),UI_TR("Last","末点"),UI_TR("Trace","追踪"),UI_TR("Back","返回"),alongY?1:0);
         } else if (editing) {
-            d->draw_text_raw(25,3,8,UI_COL_INK,-1,"Edit surface");
+            d->draw_text_clipped(25,ui_language_zh?1:3,180,ui_language_zh?12:8,UI_COL_INK,-1,UI_TR("Edit surface","编辑曲面"));
             drawEdit(d);
         } else if (mesh.ready) {
             d->draw_text_raw(25,3,8,UI_COL_SECONDARY,-1,"z=");
@@ -923,7 +933,8 @@ struct App {
         }
         if (message) {
             d->draw_rect(0,98,256,14,-1,UI_COL_INK);
-            d->draw_text_clipped(5,101,246,8,UI_COL_WHITE,-1,message);
+            const bool wide=UIFontIsLabel(message);
+            d->draw_text_clipped(5,wide?99:101,246,wide?12:8,UI_COL_WHITE,-1,message);
         }
         d->endFrame();
     }

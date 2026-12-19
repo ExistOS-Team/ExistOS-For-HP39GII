@@ -25,6 +25,8 @@ int RunCalcSlots(UI_Display *disp, bool matrix);
 int RunStudyDesk(UI_Display *disp);
 /* Open one read-only study panel, checked by the same input dispatcher. */
 int RunStudyTool(UI_Display *disp,unsigned shortcut);
+/* Pure shared renderer. No Calc state, history, or CAS worker. */
+void DrawCalcKeymapCard(UI_Display *disp,unsigned page);
 
 #ifdef __cplusplus
 }

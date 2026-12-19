@@ -7,18 +7,19 @@ from keypad import KEYS, run
 
 KEYS['ALPHA'] = 56
 PRIMARY = '/existos_config.json'
+SET_ALPHA = 'SH HOME F2 DOWN DOWN F5 F6'
 
 
 def check(elf):
     routes = [
         ('default lock', {}, 'ALPHA 1 2 ALPHA ALPHA ENTER', b'xy'),
-        ('Modes upper once', {}, 'SH SYMB F4 F6 ALPHA ALPHA 1 PLUS 2 ENTER', b'X+2'),
-        ('one lower', {}, 'F5 F4 ALPHA 1 PLUS 2 ENTER', b'x+2'),
-        ('one upper', {}, 'F5 F4 ALPHA ALPHA 1 PLUS 2 ENTER', b'X+2'),
-        ('third tap cancels', {}, 'F5 F4 ALPHA ALPHA ALPHA 1 ENTER', b'1'),
-        ('cancel upper with backspace', {}, 'F5 F4 2 PLUS ALPHA ALPHA BS 1 ENTER', b'2+1'),
-        ('continuous', {}, 'F5 F4 SH ALPHA 1 2 SH ALPHA PLUS 3 ENTER', b'xy+3'),
-        ('quotes', {}, 'F5 F4 ALPHA ALPHA 0 1 2 0 ALPHA ALPHA ENTER', b'"xy"'),
+        ('Modes upper once', {}, SET_ALPHA+' ALPHA ALPHA 1 PLUS 2 ENTER', b'X+2'),
+        ('one lower', {}, SET_ALPHA+' ALPHA 1 PLUS 2 ENTER', b'x+2'),
+        ('one upper', {}, SET_ALPHA+' ALPHA ALPHA 1 PLUS 2 ENTER', b'X+2'),
+        ('third tap cancels', {}, SET_ALPHA+' ALPHA ALPHA ALPHA 1 ENTER', b'1'),
+        ('cancel upper with backspace', {}, SET_ALPHA+' 2 PLUS ALPHA ALPHA BS 1 ENTER', b'2+1'),
+        ('continuous', {}, SET_ALPHA+' SH ALPHA 1 2 SH ALPHA PLUS 3 ENTER', b'xy+3'),
+        ('quotes', {}, SET_ALPHA+' ALPHA ALPHA 0 1 2 0 ALPHA ALPHA ENTER', b'"xy"'),
         ('saved preference', {PRIMARY: json.dumps({'contrast': 65, 'power_save': 'S', 'calc_alpha_once': True}).encode()},
          'ALPHA ALPHA 1 PLUS 2 ENTER', b'X+2'),
     ]
@@ -27,7 +28,7 @@ def check(elf):
         run(elf, volume, keys + ' . . HOME', settings=True)
         body = volume.files.get('/calc_history.txt', b'')[25:]
         assert body.split(b'\t')[:2] == [b'E', expected], (label, body)
-        if keys.startswith(('F5 F4', 'SH SYMB F4')):
+        if keys.startswith(SET_ALPHA):
             saved = [json.loads(raw) for path, raw in volume.files.items()
                      if path in (PRIMARY, '/existos_config.bak')]
             assert any(c.get('calc_alpha_once') is True for c in saved), saved
@@ -50,7 +51,7 @@ def check(elf):
     # the exact same text entered with explicit continuous-lock transitions.
     assert symb_frame('ALPHA ALPHA 1 PLUS 2') == symb_frame('SH ALPHA ALPHA 1 ALPHA PLUS 2')
     assert symb_frame('ALPHA ALPHA 1 PLUS 2') != symb_frame('SH ALPHA ALPHA 1 2 ALPHA')
-    assert symb_frame('ALPHA ALPHA 1 PLUS 2', {}, 'SYMB SH SYMB F4 F6 ENTER') == symb_frame('ALPHA ALPHA 1 PLUS 2')
+    assert symb_frame('ALPHA ALPHA 1 PLUS 2', {}, 'SYMB '+SET_ALPHA+' ENTER') == symb_frame('ALPHA ALPHA 1 PLUS 2')
     print('PASS SYMB upper once matches explicit lock transitions and the Modes setting', flush=True)
 
 

@@ -1,3 +1,4 @@
+#include "graphics/UILang.h"
 #include "PythonApp.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -405,7 +406,8 @@ struct App {
     int bytes;
     Page page, previous;
     int leave;
-    bool direct, shift, redraw;
+    bool direct:1, shift:1, redraw:1, hasResult:1;
+    uint8_t resultTop; // Output retains at most 64 rows.
     enum { RowsDirty=1, NavDirty=2, FocusDirty=4, WindowDirty=8, PaletteDirty=16 };
     uint8_t navDamage;
     bool asking, shown, inputOnly, traceOnly, timerOnly;
@@ -518,6 +520,7 @@ struct App {
     }
 
     void preview(const char *path) {
+        hasResult=false;
         free(owned); owned=nullptr;
         src=nullptr; bytes=0;
         const char *name=path ? strrchr(path,'/') : nullptr;
@@ -550,10 +553,12 @@ struct App {
         draft->returnTop=top; draft->returnError=errorRow; draft->returnLine=job.errorLine;
         if (!blank && errorRow>=0) draft->locate(job.errorLine);
         page=Editor;
+        hasResult=false;
         notice=nullptr;
     }
     void closeDraft() {
         if (!draft) return;
+        hasResult=false;
         // The input file (including its original line endings) and the
         // preview index were never replaced by the scratch program.
         page=draft->library ? Library : Source;
@@ -616,6 +621,7 @@ struct App {
         if (page==Source) sourceTop=top;
         errorRow=-1;
         job.errorLine=0;
+        hasResult=false;
         notice=job.begin(program,size);
         if (!notice) { page=Running; lastTick=job.start; }
         else if (draft) { page=Editor; draft->warn=notice; }
@@ -654,6 +660,28 @@ struct App {
             // Keep the job (including a parked input prompt) alive until
             // Drop is accepted. quit() stops it; retirement owns the draft.
             shown=false;
+            refresh();
+            return;
+        }
+        if (k==KEY_VIEWS) {
+            if (page==Running) return;
+            if (sh) {
+                if (page==Editor && draft) {
+                    draft->palette=3; // scratch keymap, not PC-transfer help
+                    draft->choice=0;
+                } else if (page==Help) page=previous;
+                else { previous=page; page=Help; }
+            } else if (page==Result) {
+                resultTop=top;
+                page=draft ? Editor : Source;
+                top=sourceTop;
+            } else if (hasResult && (page==Source || page==Editor)) {
+                if (page==Source) sourceTop=top;
+                page=Result;
+                top=resultTop;
+            } else if (page==Data) {
+                page=Result;  // Data belongs to this completed result.
+            } else return;
             refresh();
             return;
         }
@@ -723,7 +751,7 @@ struct App {
         // Help is a read-only sheet. Stray keys must not dismiss it and
         // leave the rest of the same key sequence acting on the library.
         if (page==Help && k!=KEY_SHIFT && k!=KEY_HOME && k!=KEY_APPS &&
-            k!=KEY_ON && k!=KEY_F6 && k!=KEY_F4 && k!=KEY_VIEWS && k!=KEY_MATH)
+            k!=KEY_ON && k!=KEY_F6 && k!=KEY_F4 && k!=KEY_MATH)
             return;
         const bool single=!redraw;
         refresh();
@@ -767,7 +795,7 @@ struct App {
         }
         if (page==Result && k==KEY_F4 && job.data) { page=Data; return; }
         if (page==Help) { page=previous; return; }
-        if (k==KEY_F4 || k==KEY_VIEWS || k==KEY_MATH) {
+        if (k==KEY_F4 || k==KEY_MATH) {
             previous=page; page=Help; return;
         }
         if (page==Library) {
@@ -835,9 +863,9 @@ struct App {
         if (page!=Running) return;
         if (job.collect()) {
             if (job.status<0) job.out.append("VM startup failed",17);
-            page=Result;
+            page=Result; hasResult=true;
             if (!draft && job.status==1) errorRow=index.findError(src,bytes,job.errorLine);
-            top=job.out.used()>Rows ? job.out.used()-Rows : 0;
+            top=resultTop=job.out.used()>Rows ? job.out.used()-Rows : 0;
             notice=nullptr;
             refresh();
         } else if (job.waiting) {
@@ -867,15 +895,15 @@ struct App {
     // even Shift+F1 locates the error first; only Source can edit it.
     void navKeys(UI_Display *d) const {
         if (page==Library) {
-            keys(d,shift ? "New" : "View","Files","Reload","Help","Run","Back",-1,shift);
+            keys(d,shift ? UI_TR("New","新建") : UI_TR("View","预览"),UI_TR("Files","文件"),UI_TR("Reload","重载"),UI_TR("Help","帮助"),UI_TR("Run","运行"),UI_TR("Back","返回"),-1,shift);
         } else {
             const bool more=(page==Result ? job.out.used() : lineCount)>Rows;
             const bool data=page==Result && job.data;
-            const char *f1=errorRow>=0 ? (page==Source && shift ? "Edit" : "Locate") :
-                           draft && job.status==1 && job.errorLine ? "Fix" :
-                           page==Result && !draft ? "Source" : (src || draft) ? "Edit" : "";
-            keys(d,f1,more ? "Top" : "",more ? "End" : "",data ? "Data" : "Help",
-                 (src || draft) ? (page==Result ? "Again" : "Run") : "", "Back",
+            const char *f1=errorRow>=0 ? (page==Source && shift ? UI_TR("Edit","编辑") : UI_TR("Locate","定位")) :
+                           draft && job.status==1 && job.errorLine ? UI_TR("Fix","修正") :
+                           page==Result && !draft ? UI_TR("Source","源码") : (src || draft) ? UI_TR("Edit","编辑") : "";
+            keys(d,f1,more ? UI_TR("Top","页首") : "",more ? UI_TR("End","末尾") : "",data ? UI_TR("Data","数据") : UI_TR("Help","帮助"),
+                 (src || draft) ? (page==Result ? UI_TR("Again","重跑") : UI_TR("Run","运行")) : "", UI_TR("Back","返回"),
                  -1,shift && page==Source && errorRow>=0);
         }
     }
@@ -891,8 +919,9 @@ struct App {
             const bool on=id==selected;
             if (!window && !on && id!=oldTop) continue;
             if (partial || on) UI_Chrome::rowFocus(d,4,y,244,15,on);
-            d->draw_text_clipped(10,y+3,232,8,UI_COL_TEXT,-1,
-                                 id ? nameAt(id-1) : "Math demo  /  built in");
+            const bool wide=!id && ui_language_zh;
+            d->draw_text_clipped(10,y+(wide?1:3),232,wide?12:8,UI_COL_TEXT,-1,
+                                 id ? nameAt(id-1) : UI_TR("Math demo  /  built in","内置数学示例"));
             if (!window) { d->endFrame(); d->beginFrame(); }
         }
         if (window && count+1>MenuRows) {
@@ -904,7 +933,7 @@ struct App {
         const auto hasTail=[&](int i) { return i>0 && strlen(nameAt(i-1))>38; };
         if (partial && (notice || (!hasTail(oldTop) && !hasTail(selected)))) return;
         if (partial) { d->endFrame(); d->beginFrame(); }
-        const char *hint=notice ? notice : "SYMB: new   ENTER: preview   F5: run";
+        const char *hint=notice ? notice : UI_TR("SYMB: new   ENTER: preview   F5: run","SYMB 新建  ENTER 预览  F5 运行");
         char tail[Cols+1];
         if (!notice && hasTail(selected)) {
             snprintf(tail,sizeof(tail),"...%.28s",nameAt(selected-1)+35);
@@ -1030,14 +1059,18 @@ struct App {
             if (count<stop-p) d->draw_text_raw(249,y,8,UI_COL_MUTED,-1,">");
             p=stop+1;
         }
-        d->draw_text_raw(5,101,8,UI_COL_TEXT,-1,a.warn ? a.warn :
-                want<1 || want>n ? "Outside draft. BS to edit." : "Digits: line   Enter: go   ON: cancel");
-        keys(d,"Top","End","","","Go","Back");
+        const char *hint=a.warn ? a.warn :
+            want<1 || want>n ? UI_TR("Outside draft. BS to edit.","超出草稿范围，BS 编辑") :
+                             UI_TR("Digits: line   Enter: go   ON: cancel","输入行号，ENTER 跳转，ON 取消");
+        const bool wide=UIFontIsLabel(hint);
+        d->draw_text_clipped(5,wide?99:101,246,wide?12:8,UI_COL_TEXT,-1,hint);
+        keys(d,UI_TR("Top","页首"),UI_TR("End","末尾"),"","",UI_TR("Go","跳转"),UI_TR("Back","返回"));
     }
     void drawStarters(UI_Display *d) const {
         const Scratch &a=*draft;
-        d->draw_text_raw(5,17,8,UI_COL_INK,-1,"Python starters");
-        d->draw_text_raw(166,17,8,UI_COL_MUTED,-1,"Review, then F5");
+        const int y0=ui_language_zh?15:17, font=ui_language_zh?12:8;
+        d->draw_text_clipped(5,y0,154,font,UI_COL_INK,-1,UI_TR("Python starters","Python 示例"));
+        d->draw_text_clipped(166,y0,86,font,UI_COL_MUTED,-1,UI_TR("Review, then F5","查看后按 F5"));
         for (int i=0;i<lens::Examples;++i) {
             const int y=28+i*14;
             const bool selected=i==a.choice;
@@ -1046,9 +1079,11 @@ struct App {
             d->draw_text_raw(10,y+2,8,UI_COL_MUTED,-1,digit);
             d->draw_text_raw(30,y+2,8,UI_COL_INK,-1,lens::sample(i).title);
         }
-        d->draw_text_raw(6,101,8,UI_COL_TEXT,-1,a.warn?a.warn:a.len ?
-                         "Requires an empty RAM draft" : lens::sample(a.choice).aim);
-        keys(d,"","","","",a.len?"":"Insert","Back");
+        const char *hint=a.warn?a.warn:a.len ?
+            UI_TR("Requires an empty RAM draft","请先清空草稿") : lens::sample(a.choice).aim;
+        const bool wide=UIFontIsLabel(hint);
+        d->draw_text_clipped(6,wide?99:101,244,wide?12:8,UI_COL_TEXT,-1,hint);
+        keys(d,"","","","",a.len?"":UI_TR("Insert","插入"),UI_TR("Back","返回"));
     }
     // Coordinates refer to the last completed paint. Reconstruct both
     // marked glyphs before moving scanlines or patching individual bytes.
@@ -1114,7 +1149,7 @@ struct App {
     static void paletteCell(UI_Display *d,const Scratch &a,int i) {
         const int cols=a.palette==1 ? 6 : 3, w=252/cols;
         const int x=3+(i%cols)*w,y=16+(i/cols)*16;
-        UI_Chrome::tile(d,x,y,w-3,15,i==a.choice,UI_COL_CARD);
+        UI_Chrome::browseFocus(d,x,y,w-3,15,i==a.choice,UI_COL_CARD);
         const char c[]={a.palette==1 ? Scratch::symbol(i) : char(0),0};
         const char *label=a.palette!=1 ? Scratch::snippet(i).label : c[0]==' ' ? "space" : c;
         d->draw_text_centered(x,y+3,w-3,8,UI_COL_INK,-1,label);
@@ -1136,7 +1171,7 @@ struct App {
                     d->draw_vline(1+c*w,y+3,y+11,UI_COL_GROUP);
             }
             for (int i=0;i<cols*5;++i) paletteCell(d,a,i);
-            keys(d,"","","Sym","Code","Insert","Back",a.palette==1 ? 2 : 3);
+            keys(d,"","",UI_TR("Sym","符号"),UI_TR("Code","代码"),UI_TR("Insert","插入"),UI_TR("Back","返回"),a.palette==1 ? 2 : 3);
         }
         d->beginFrame();
         if (previous>=0) d->draw_rect(6,100,244,8,-1,UI_COL_WHITE);
@@ -1159,18 +1194,30 @@ struct App {
             UI_Chrome::identitySplit(d,mode-3);
             d->draw_text_raw(mode,3,8,UI_COL_SECONDARY,-1,"RAM only");
             if (a.numbered) d->draw_text_raw(113,3,8,UI_COL_INK,-1,"SH NUM: go   PLOT: pair");
-            else d->draw_text_raw(177,3,8,UI_COL_INK,-1,"VIEWS: help");
+            else d->draw_text_raw(160,3,8,UI_COL_INK,-1,"SH+VIEWS: help");
         }
         if (confirm) {
             const bool wipe=a.pending==Scratch::Clear;
-            UI_Modal::drawCard(d,"Confirm",wipe ? "Clear the editor?" : "Discard your RAM edits?",
-                               "This never writes to disk.");
-            keys(d,"","","","",wipe ? "Clear" : "Drop","Keep");
+            UI_Modal::drawCard(d,UI_TR("Confirm","确认"),wipe ? UI_TR("Clear the editor?","清空草稿？") : UI_TR("Discard your RAM edits?","丢弃未保存的草稿？"),
+                               UI_TR("This never writes to disk.","只影响内存，不写盘"));
+            keys(d,"","","","",wipe ? UI_TR("Clear","清空") : UI_TR("Drop","丢弃"),UI_TR("Keep","保留"));
             return;
         }
         if (a.palette==4) {drawLineMap(d);return;}
         if (a.palette==5) {drawStarters(d);return;}
         if (a.palette==3) {
+            if (ui_language_zh) {
+                static const char *const zh[]={
+                    "\x1f" "F1/ALPHA 切换 abc、ABC、数字",
+                    "\x1f" "F2 空格，SHIFT+F2 四个空格",
+                    "\x1f" "F3 符号，F4 代码，SHIFT+F4 示例",
+                    "\x1f" "VARS =，X x，x^y **，SHIFT+x^y ^",
+                    "\x1f" "ENTER 换行，冒号后缩进",
+                    "\x1f" "SHIFT+方向键到行/文首尾",
+                    "\x1f" "NUM 行号，SHIFT+NUM 跳行",
+                    "\x1f" "PLOT 跳括号，断电丢草稿"};
+                for (int i=0;i<8;++i) d->draw_text_clipped(7,16+12*i,242,12,UI_COL_TEXT,-1,zh[i]);
+            } else {
             const char *help[]={"F1 / ALPHA: abc, ABC, numbers",
                 "F2: space   SH+F2: four spaces",
                 "F3: symbols  F4: code  SH+F4: starters",
@@ -1182,7 +1229,8 @@ struct App {
                 "SH+BS: clear   F5: run   F6: back",
                 "No saving. Power-off drops the draft."};
             for (int i=0;i<10;++i) d->draw_text_raw(7,18+9*i,8,UI_COL_TEXT,-1,help[i]);
-            keys(d,"","","","","","Back");
+            }
+            keys(d,"","","","","",UI_TR("Back","返回"));
             return;
         }
         if (a.palette) { drawPalette(d,a); return; }
@@ -1244,7 +1292,7 @@ struct App {
         memcpy(a.oldStatus,pos.text,pos.len+1);
         if (!partial || a.oldShift!=shift) {
             if (partial) { d->endFrame(); d->beginFrame(); }
-            keys(d,"Alpha",shift ? "Tab" : "Space","Sym",shift ? "Start" : "Code","Run","Back",-1,shift);
+            keys(d,UI_TR("Alpha","字母"),shift ? UI_TR("Tab","缩进") : UI_TR("Space","空格"),UI_TR("Sym","符号"),shift ? UI_TR("Start","示例") : UI_TR("Code","代码"),UI_TR("Run","运行"),UI_TR("Back","返回"),-1,shift);
         }
         a.oldShift=shift;
     }
@@ -1315,14 +1363,21 @@ struct App {
                                job.stop ? "Stopped" : "Error";
             snprintf(buf,sizeof(buf),"%s   %lums",status,(unsigned long)job.elapsed);
         }
-        d->draw_text_raw(UI_Chrome::right-d->measure_text_px(buf,8),3,8,UI_COL_SECONDARY,-1,buf);
+        // Display-only replacements for fixed states; never pass localized labels into the fixed ASCII status buffer.
+        const char *shown=buf;
+        if (ui_language_zh) {
+            if (page==Data) shown="脚本数据";
+            else if (page==Help) shown="从电脑传入";
+            else if (page==Running && !asking) shown=job.stop ? "正在停止" : "正在运行";
+        }
+        d->draw_text_raw(UI_Chrome::right-d->measure_text_px(shown,8),3,8,UI_COL_SECONDARY,-1,shown);
         if (page==Library || page==Source || page==Result) navShift(d);
         if (page==Data) {
             auto &v=*job.data;
             const bool paired=v.report.ySlot;
             stats_view::draw(d,v.report,v.page,v.point,0,v.trace,input.text);
             keys(d,stats_view::axisKey(0,v.page,paired),stats_view::axisKey(1,v.page,paired),
-                 paired ? "Fit" : "",paired ? stats_view::plotKey(v.page) : "","Again","Back");
+                 paired ? UI_TR("Fit","拟合") : "",paired ? stats_view::plotKey(v.page) : "",UI_TR("Again","重跑"),UI_TR("Back","返回"));
         } else if (asking) {
             // The worker is parked. No output row can change until respond().
             const int used=job.out.used();
@@ -1331,40 +1386,44 @@ struct App {
                 d->draw_text_raw(5,15+8*(i-from),8,UI_COL_MUTED,-1,job.out.line(i));
             const char *prompt=job.out.line(used-1);
             d->draw_rect(0,64,256,13,-1,UI_COL_ALT_ROW);
-            d->draw_text_raw(5,67,8,UI_COL_INK,-1,*prompt ? prompt : "Enter text:");
+            const bool wide=!*prompt && ui_language_zh;
+            d->draw_text_clipped(5,wide?65:67,246,wide?12:8,UI_COL_INK,-1,*prompt ? prompt : UI_TR("Enter text:","输入文字："));
             drawInput(d);
-            keys(d,"Alpha","Space","e","EOF","Send","Stop");
+            keys(d,UI_TR("Alpha","字母"),UI_TR("Space","空格"),"e","EOF",UI_TR("Send","发送"),UI_TR("Stop","停止"));
         } else if (page==Library) {
             library(d,false);
             navKeys(d);
         } else if (page==Help) {
-            const char *help[]={"1. Save hello.py as UTF-8, up to 8 KiB.",
-                "2. Power on holding F2 (USB data disk).",
-                "3. Copy to root. Eject on PC; VIEWS.",
-                "4. F5 runs. SYMB: new/edit RAM copy.",
-                "   F2 Files also opens nested .py files.",
-                "input(): 64 chars. No script disk I/O.",
-                "ON: stop. Arrows: scroll. Use print().",
-                "Only run scripts you trust."};
+            const char *help[]={UI_TR("1. Save hello.py as UTF-8, up to 8 KiB.","将 hello.py 保存为 UTF-8，至多 8 KiB"),
+                UI_TR("2. Power on holding F2 (USB data disk).","按住 F2 开机进入 USB 数据盘"),
+                UI_TR("3. Copy to root; eject. USB: VIEWS.","复制到根目录，弹出后在 USB 屏按 VIEWS"),
+                UI_TR("4. F5 runs. SYMB: new/edit RAM copy.","F5 运行，SYMB 新建或编辑草稿"),
+                UI_TR("   F2 Files also opens nested .py files.","F2 文件也可打开子目录脚本"),
+                UI_TR("input(): 64 chars. No script disk I/O.","input() 至多 64 字节，脚本不写盘"),
+                UI_TR("ON: stop. Arrows: scroll. Use print().","ON 停止，上下翻阅，用 print() 输出"),
+                UI_TR("Only run scripts you trust.","仅运行可信脚本")};
             for (int i=0; i<8; ++i)
-                d->draw_text_raw(5,19+11*i,8,UI_COL_TEXT,-1,help[i]);
-            keys(d,"","","","","","Back");
+                if (ui_language_zh) d->draw_text_clipped(5,15+12*i,246,12,UI_COL_TEXT,-1,help[i]);
+                else d->draw_text_raw(5,19+11*i,8,UI_COL_TEXT,-1,help[i]);
+            keys(d,"","","","","",UI_TR("Back","返回"));
         } else {
             d->draw_rect(0,14,256,12,-1,UI_COL_CARD);
             d->draw_hline(0,255,26,UI_COL_RULE);
-            d->draw_text_clipped(5,16,244,8,UI_COL_SECONDARY,-1,
-                                 notice ? notice : (page==Result && job.out.dropped ?
-                                 "Earlier output omitted (last 64 rows)" : draft ? "Scratch / RAM only" : title));
+            const char *subtitle=notice ? notice : (page==Result && job.out.dropped ?
+                UI_TR("Earlier output omitted (last 64 rows)","仅显示最后 64 行") :
+                draft ? UI_TR("Scratch / RAM only","草稿仅存内存") : title);
+            const bool wide=UIFontIsLabel(subtitle);
+            d->draw_text_clipped(5,wide?14:16,244,wide?12:8,UI_COL_SECONDARY,-1,subtitle);
             if (page==Running) {
                 shownSec=(ll_get_time_ms()-job.start)/1000U;
                 snprintf(buf,sizeof(buf),"%lus  /  30s budget",(unsigned long)shownSec);
                 d->draw_text_centered(0,48,256,12,UI_COL_TEXT,-1,buf);
-                d->draw_text_centered(0,74,256,8,UI_COL_MUTED,-1,"ON / F6: stop");
-                keys(d,"","","","","","Stop");
+                d->draw_text_centered(0,ui_language_zh?72:74,256,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("ON / F6: stop","ON / F6 停止"));
+                keys(d,"","","","","",UI_TR("Stop","停止"));
             } else {
                 const bool data=page==Result && job.data;
                 if (data && job.out.used()==1 && !job.out.col)
-                    d->draw_text_centered(0,60,256,12,UI_COL_TEXT,-1,"F4: view script data");
+                    d->draw_text_centered(0,60,256,12,UI_COL_TEXT,-1,UI_TR("F4: view script data","F4 查看脚本数据"));
                 else drawRows(d);
                 navKeys(d);
             }

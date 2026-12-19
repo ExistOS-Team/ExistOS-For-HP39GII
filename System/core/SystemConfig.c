@@ -1,4 +1,5 @@
 #include "SystemConfig.h"
+#include "../graphics/UILang.h"
 #include "SystemFs.h"
 #include "filesystem/fatfs/ff.h"
 #include "sys_llapi.h"
@@ -17,6 +18,7 @@
 #define CONFIG_ENABLE_USB_CHARGING 0
 #endif
 
+bool ui_language_zh;
 static SystemConfig g_config = {0};
 static SemaphoreHandle_t g_config_mutex = NULL;
 static StaticSemaphore_t g_config_mutex_buf;
@@ -28,13 +30,14 @@ enum {
     CFG_START = 1U << 3, CFG_CONTRAST = 1U << 4, CFG_OFF = 1U << 5,
     CFG_DEG = 1U << 6, CFG_APPROX = 1U << 7, CFG_PRETTY = 1U << 8,
     CFG_DIGITS = 1U << 9, CFG_SCI = 1U << 10, CFG_ALPHA = 1U << 11,
-    CFG_EDITS = (1U << 12) - 1U,
-    CFG_KNOWN = 1U << 12, CFG_SYNC = 1U << 13
+    CFG_NATURAL = 1U << 12, CFG_AUTO_SOLVE = 1U << 13,
+    CFG_LANGUAGE = 1U << 14, CFG_EDITS = (1U << 15) - 1U,
+    CFG_KNOWN = 1U << 15, CFG_SYNC = 1U << 16
 };
-static uint16_t g_config_flags;
+static uint32_t g_config_flags;
 static uint32_t g_last_generation = 0U;
 static int g_last_slot = -1;
-/* Tiny FIL (~44 B with FF_FS_TINY=1) and compact 384 B JSON buffer */
+/* Older Systems accept at most 383 bytes of JSON. Keep this contract. */
 static FIL g_config_file;
 static char g_config_io_buf[384];
 
@@ -125,6 +128,8 @@ static SystemConfig default_config(void) {
         .calc_deg = DEFAULT_CALC_DEG,
         .calc_approx = DEFAULT_CALC_APPROX,
         .calc_pretty = DEFAULT_CALC_PRETTY,
+        .calc_natural = DEFAULT_CALC_NATURAL,
+        .calc_auto_solve = DEFAULT_CALC_AUTO_SOLVE,
         .calc_alpha_once = DEFAULT_CALC_ALPHA_ONCE
     };
 }
@@ -132,6 +137,7 @@ static SystemConfig default_config(void) {
 void config_reset_to_default(void) {
     config_lock();
     g_config = default_config();
+    ui_language_zh = g_config.language_zh;
     g_config_flags &= CFG_SYNC;
     config_unlock();
 }
@@ -145,22 +151,54 @@ static bool valid_display_digits(long n) {
     return n == 0 || n == 6 || n == 9 || n == 12 || n == 13;
 }
 
-// Opt in only on a single, literal true. Unlike the legacy value reader,
-// do not confuse a quoted "true" with a boolean. An absent or malformed
-// optional setting must not change the meaning of established key sequences.
-static bool read_alpha_once(const char *json) {
-    static const char key[] = "\"calc_alpha_once\"";
-    const char *p = strstr(json, key);
-    if (!p) return DEFAULT_CALC_ALPHA_ONCE;
-    p += sizeof(key) - 1;
-    if (strstr(p, key)) return false;
-    while (isspace((unsigned char)*p)) ++p;
-    if (*p++ != ':') return false;
-    while (isspace((unsigned char)*p)) ++p;
-    if (strncmp(p, "true", 4)) return false;
-    p += 4;
-    while (isspace((unsigned char)*p)) ++p;
-    return *p == ',' || *p == '}';
+/* Read just top-level, unescaped JSON member names. Nested objects and quoted
+ * text are not settings. An absent, duplicate or non-literal member cannot
+ * anchor an otherwise unrecognized legacy config. The legacy reader for
+ * pre-existing fields keeps its established compatibility behavior. */
+static void read_choices(const char *json, bool *alpha, int *lang) {
+    unsigned depth = 0, seen = 0;
+    bool member = false;
+    *alpha = false;
+    *lang = -1;
+    for (const char *p = json; *p;) {
+        char c = *p++;
+        if (c == '"') {
+            const char *name = p;
+            while (*p && *p != '"') {
+                if (*p == '\\' && p[1]) ++p;
+                ++p;
+            }
+            if (!*p) return;
+            const size_t len = (size_t)(p++ - name);
+            if (depth == 1 && member) {
+                unsigned which = 0;
+                if (len == sizeof("language")-1 && !memcmp(name, "language", len)) which = 1;
+                else if (len == sizeof("calc_alpha_once")-1 && !memcmp(name, "calc_alpha_once", len)) which = 2;
+                if (which) {
+                    const char *v = p;
+                    int choice = -1;
+                    while (isspace((unsigned char)*v)) ++v;
+                    if (*v == ':' && !(seen & which)) {
+                        ++v;
+                        while (isspace((unsigned char)*v)) ++v;
+                        if (which == 1 && (*v == '0' || *v == '1')) choice = *v++ - '0';
+                        else if (which == 2 && !strncmp(v, "true", 4)) { v+=4; choice=1; }
+                        while (isspace((unsigned char)*v)) ++v;
+                        if (*v != ',' && *v != '}') choice = -1;
+                    }
+                    if (which == 1) *lang = choice;
+                    else *alpha = choice == 1;
+                    seen |= which;
+                }
+            }
+            member = false;
+        } else if (c == '{' || c == '[') member = ++depth == 1 && c == '{';
+        else if (c == '}' || c == ']') {
+            if (!depth || !--depth) break;
+            member = false;
+        } else if (c == ',') member = depth == 1;
+        else if (member && !isspace((unsigned char)c)) member = false;
+    }
 }
 
 /* A malformed or absent file may be replaced, but an unreadable one
@@ -216,16 +254,6 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
 
     unsigned fields = 0;
     unsigned core_fields = 0;
-    /* Read the legacy field for config-format validation only. The UI is English. */
-    if (find_json_value(json, "\"language\"", value, sizeof(value)) == 0) {
-        char *end = NULL;
-        (void)strtol(value, &end, 10);
-        if (end == value || *end != '\0') {
-            return SLOT_EMPTY;
-        }
-        ++fields;
-        ++core_fields;
-    }
     if (find_json_value(json, "\"power_save\"", value, sizeof(value)) == 0) {
         if (value[0] == '\0' || value[1] != '\0') {
             return SLOT_EMPTY;
@@ -288,6 +316,7 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
     }
     if (find_json_value(json, "\"calc_deg\"", value, sizeof(value)) == 0) {
         config->calc_deg = (strcmp(value, "true") == 0);
+        if (!strcmp(value,"true") || !strcmp(value,"false")) ++fields;
     }
     if (find_json_value(json, "\"calc_approx\"", value, sizeof(value)) == 0) {
         config->calc_approx = (strcmp(value, "true") == 0);
@@ -306,11 +335,21 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
     }
     if (find_json_value(json, "\"calc_scientific\"", value, sizeof(value)) == 0)
         config->calc_scientific = strcmp(value, "true") == 0;
-    config->calc_alpha_once = read_alpha_once(json);
+    int lang;
+    read_choices(json, &config->calc_alpha_once, &lang);
+    if (lang >= 0) {
+        config->language_zh = lang != 0;
+        ++fields;
+    }
+    /* Optional non-core fields: missing or malformed values keep old-file defaults. */
+    if (find_json_value(json, "\"calc_natural\"", value, sizeof(value)) == 0)
+        config->calc_natural = strcmp(value, "true") == 0;
+    if (find_json_value(json, "\"calc_auto_solve\"", value, sizeof(value)) == 0)
+        config->calc_auto_solve = strcmp(value, "false") != 0;
 
-    /* Legacy files may omit settings. Versioned files must contain the 4 core fields
+    /* Legacy files may omit settings. Versioned files must contain the 3 core fields
      * (auto_khicas / auto_start are optional for full backward compatibility). */
-    return fields != 0 && (!versioned || (core_fields == 4 && fields >= 4)) ? SLOT_VALID : SLOT_EMPTY;
+    return fields != 0 && (!versioned || (core_fields == 3)) ? SLOT_VALID : SLOT_EMPTY;
 }
 
 static const char *const config_slots[] = {CONFIG_FILE_PATH, CONFIG_BACKUP_FILE_PATH};
@@ -362,6 +401,7 @@ void config_load(void) {
     int slot;
     const bool complete = read_config_slots(&config, &generation, &slot);
     g_config = config;
+    ui_language_zh = config.language_zh;
     g_last_generation = generation;
     g_last_slot = slot;
     g_config_flags &= CFG_SYNC;
@@ -369,7 +409,8 @@ void config_load(void) {
     config_unlock();
 }
 
-static void merge_config_edits(SystemConfig *cfg, uint16_t flags) {
+static void merge_config_edits(SystemConfig *cfg, uint32_t flags) {
+    if (flags & CFG_LANGUAGE) cfg->language_zh = g_config.language_zh;
     if (flags & CFG_POWER) cfg->power_save = g_config.power_save;
     if (flags & CFG_CHARGE) cfg->enable_charge = g_config.enable_charge;
     if (flags & CFG_SWAP) cfg->enable_mem_swap = g_config.enable_mem_swap;
@@ -382,7 +423,26 @@ static void merge_config_edits(SystemConfig *cfg, uint16_t flags) {
     if (flags & CFG_DIGITS) cfg->calc_digits = g_config.calc_digits;
     if (flags & CFG_SCI) cfg->calc_scientific = g_config.calc_scientific;
     if (flags & CFG_ALPHA) cfg->calc_alpha_once = g_config.calc_alpha_once;
+    if (flags & CFG_NATURAL) cfg->calc_natural = g_config.calc_natural;
+    if (flags & CFG_AUTO_SOLVE) cfg->calc_auto_solve = g_config.calc_auto_solve;
 }
+
+#define CFG_ALPHA_JSON ",\n\"calc_alpha_once\": true"
+#define CFG_NAT_JSON ",\n\"calc_natural\": true"
+#define CFG_SOLVE_JSON ",\n\"calc_auto_solve\": false"
+#define CFG_JSON(gen, lang, mode, boolean, start, contrast, off, digits, extra) \
+    "{\n\"generation\": " gen ",\n\"language\": " lang \
+    ",\n\"power_save\": \"" mode "\",\n\"enable_charge\": " boolean \
+    ",\n\"enable_mem_swap\": " boolean ",\n\"auto_start\": " start \
+    ",\n\"contrast\": " contrast ",\n\"auto_off_min\": " off \
+    ",\n\"calc_deg\": " boolean ",\n\"calc_approx\": " boolean \
+    ",\n\"calc_pretty\": " boolean ",\n\"calc_digits\": " digits \
+    ",\n\"calc_scientific\": " boolean extra "\n}\n"
+/* sizeof includes NUL. Fail the build before a future change silently consumes
+ * the old reader's remaining margin. Values here bound their public setters. */
+_Static_assert(sizeof(CFG_JSON("4294967295", "1", "S", "false", "1", "110",
+                               "15", "13", CFG_ALPHA_JSON CFG_NAT_JSON CFG_SOLVE_JSON))
+               + 24 <= sizeof(g_config_io_buf), "config record exceeds rollback budget");
 
 void config_save(void) {
     if (!SystemFSIsMounted()) {
@@ -424,22 +484,9 @@ void config_save(void) {
     int json_len = snprintf(
         g_config_io_buf,
         sizeof(g_config_io_buf),
-        "{\n"
-        "  \"generation\": %" PRIu32 ",\n"
-        "  \"language\": 0,\n" /* Compatibility with older firmware. */
-        "  \"power_save\": \"%c\",\n"
-        "  \"enable_charge\": %s,\n"
-        "  \"enable_mem_swap\": %s,\n"
-        "  \"auto_start\": %d,\n"
-        "  \"contrast\": %d,\n"
-        "  \"auto_off_min\": %d,\n"
-        "  \"calc_deg\": %s,\n"
-        "  \"calc_approx\": %s,\n"
-        "  \"calc_pretty\": %s,\n"
-        "  \"calc_digits\": %u,\n"
-        "  \"calc_scientific\": %s%s\n"
-        "}\n",
+        CFG_JSON("%" PRIu32, "%u", "%c", "%s", "%d", "%d", "%d", "%u", "%s%s%s"),
         generation + 1U,
+        (unsigned)out->language_zh,
         out->power_save,
         persist_charge ? "true" : "false",
         out->enable_mem_swap ? "true" : "false",
@@ -451,7 +498,9 @@ void config_save(void) {
         out->calc_pretty ? "true" : "false",
         (unsigned)out->calc_digits,
         out->calc_scientific ? "true" : "false",
-        out->calc_alpha_once ? ",\n  \"calc_alpha_once\": true" : ""
+        out->calc_alpha_once ? CFG_ALPHA_JSON : "",
+        out->calc_natural ? CFG_NAT_JSON : "",
+        out->calc_auto_solve ? "" : CFG_SOLVE_JSON
     );
 
     if (json_len <= 0 || (size_t)json_len >= sizeof(g_config_io_buf)) {
@@ -700,6 +749,16 @@ void config_set_calc_display(uint8_t digits, bool scientific) {
     config_unlock();
 }
 
+void config_set_language_zh(bool zh) {
+    config_lock();
+    if (g_config.language_zh != zh || !(g_config_flags & CFG_KNOWN)) {
+        g_config.language_zh = ui_language_zh = zh;
+        g_config_flags |= CFG_LANGUAGE;
+        g_config.dirty = true;
+    }
+    config_unlock();
+}
+
 bool config_get_calc_alpha_once(void) {
     config_lock();
     bool v = g_config.calc_alpha_once;
@@ -729,6 +788,40 @@ void config_set_calc_pretty(bool pretty) {
     if (g_config.calc_pretty != pretty) {
         g_config.calc_pretty = pretty;
         g_config_flags |= CFG_PRETTY;
+        g_config.dirty = true;
+    }
+    config_unlock();
+}
+
+bool config_get_calc_natural(void) {
+    config_lock();
+    bool enabled = g_config.calc_natural;
+    config_unlock();
+    return enabled;
+}
+
+void config_set_calc_natural(bool enabled) {
+    config_lock();
+    if (g_config.calc_natural != enabled || !(g_config_flags & CFG_KNOWN)) {
+        g_config.calc_natural = enabled;
+        g_config_flags |= CFG_NATURAL;
+        g_config.dirty = true;
+    }
+    config_unlock();
+}
+
+bool config_get_calc_auto_solve(void) {
+    config_lock();
+    bool enabled = g_config.calc_auto_solve;
+    config_unlock();
+    return enabled;
+}
+
+void config_set_calc_auto_solve(bool enabled) {
+    config_lock();
+    if (g_config.calc_auto_solve != enabled || !(g_config_flags & CFG_KNOWN)) {
+        g_config.calc_auto_solve = enabled;
+        g_config_flags |= CFG_AUTO_SOLVE;
         g_config.dirty = true;
     }
     config_unlock();

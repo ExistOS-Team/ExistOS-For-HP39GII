@@ -139,7 +139,7 @@ def measured_flows(elf):
 
     for route in ('NUM1','NUM2'):
         start,moves=METERS[route]
-        ticks,_=replay(elf,start+' '+moves+' F2 F1 VIEWS F6',insns=True)
+        ticks,_=replay(elf,start+' '+moves+' F2 F1 SH VIEWS F6',insns=True)
         assert ticks[len(start.split())-1].frame==ticks[-5].frame==ticks[-3].frame==ticks[-1].frame
         print(route,'page round trip ARM',sum(t.work for t in ticks[-4:-2]),
               'LCD',sum(t.pixels for t in ticks[-4:-2]))

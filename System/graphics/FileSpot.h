@@ -122,7 +122,7 @@ public:
             p[Cursor]=uint8_t(next);return Redraw;
         }
         if(repeated && k!=KEY_BACKSPACE)return Ignore;
-        if(k==KEY_ON || k==KEY_VIEWS || k==KEY_F6)return Cancel;
+        if(k==KEY_ON || k==KEY_F6)return Cancel;
         if(k==KEY_ENTER || k==KEY_F5)return count()?Accept:Ignore;
         if(k==KEY_F1 || k==KEY_NUM || k==KEY_ALPHA){p[Numbers]^=1;return Redraw;}
         if(k==KEY_F2 || k==KEY_PLOT || k==KEY_F3) {

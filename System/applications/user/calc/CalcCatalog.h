@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "CalcOptionalTemplates.h"
 
 // Keep the keyboard and MATH summation skeleton in sync. Bounds have no defaults.
 static constexpr char kSumTemplate[] = "sum(,x,,)";
@@ -28,17 +29,18 @@ enum CalcCatFlags : uint8_t {
     CAT_HOME_1 = 2, CAT_HOME_2 = 4, CAT_HOME_3 = 6, CAT_HOME_4 = 8, CAT_HOME_5 = 10
 };
 
-// One bit per row in each of two rank-ordered groups. The same 244 bytes
-// support 960 entries; browsing All uses a precomputed order directly.
-static constexpr int CALC_CATALOG_MAX = 960;
+// The first four groups retain their original order; pinyin infix is last.
+// The empty All picker still uses its direct ROM order.
+static constexpr int CALC_CATALOG_MAX = 352;
 struct CalcCatalogMatches {
-    uint8_t bits[2][CALC_CATALOG_MAX / 8];
-    uint16_t prefixes;
-    bool ranked;
-    bool browse;
+    enum Group : uint8_t { NamePrefix, InitialsExact, NameSubstring, InitialsPrefix, InitialsInfix, GroupCount };
+    uint32_t bits[GroupCount][CALC_CATALOG_MAX / 32];
+    uint16_t end[GroupCount];
+    enum Mode : uint8_t { Category, Browse, Ranked } mode;
+    uint8_t englishAlias; // 0, or one exact alias before the final infix group
     int operator[](int index) const;
 };
-static_assert(sizeof(CalcCatalogMatches) == 244, "keep picker RAM bounded");
+static_assert(sizeof(CalcCatalogMatches) <= 244, "keep picker RAM bounded");
 
 /* Packed 16-byte .rodata entry on 32-bit ARM (0 B static RAM). */
 struct CalcCatalogEntry {
@@ -61,5 +63,29 @@ const CalcCatalogEntry *calcCatalogGet(int index);
  * - Empty query in a specific category: ordered by category sequence.
  * - Non-empty query: prefix matches before substring matches, both ranked by
  *   estimated frequency (including F1 CAS / F2 Func commands). A physical
- *   letter prefix can also cross digits/underscores after three letters. */
+ *   letter prefix can also cross digits/underscores after three letters.
+ * - Pinyin initials (two or more ASCII letters): new rows only, after
+ *   command prefixes. Exact initials precede name substrings so weak
+ *   substring results don't bury a complete Chinese abbreviation. An exact
+ *   English synonym can add its canonical command after the original four
+ *   groups. Contiguous
+ *   non-leading initials are searched last, without changing prior ranks. */
 int calcCatalogFilter(uint8_t cat, const char *query, CalcCatalogMatches *out, int max_out);
+
+const char *calcCatalogZh(int idx);
+const char *calcCatalogDetailZh(int idx);
+const char *calcCatalogDetailEn(int idx);
+
+// Precomputed in flash, using the fixed 6/12 px catalogue font metrics.
+struct CalcCatalogRowWidths { uint8_t tmpl, hintEn, hintZh; };
+CalcCatalogRowWidths calcCatalogRowWidths(int idx);
+
+// Compact read-only projection from completion commands onto the MATH catalog.
+int calcCatalogGuideId(unsigned guideIndex);
+
+
+// Nonempty literal command prefix in ASCII case-insensitive lexical order.
+// Range offsets are ordinals, not catalog IDs; both can exceed 255.
+struct CalcCatalogPrefixRange { uint16_t begin, count; };
+CalcCatalogPrefixRange calcCatalogCompletionPrefix(const char *prefix, unsigned len);
+int calcCatalogCompletionId(unsigned ordinal);

@@ -1,4 +1,10 @@
+#include "../../../graphics/UILang.h"
 #include "CalcApp.h"
+#include "CalcNaturalEdit.h"
+#include "CalcNaturalTokens.h"
+#include "CalcLinearMath.h"
+#include "CalcNaturalView.h"
+#include "CalcEquation.h"
 #include "CalcCatalog.h"
 #include "CalcEngine.h"
 #include "CalcStatsView.h"
@@ -7,6 +13,7 @@
 #include "CalcHistory.h"
 #include "CalcPairs.h"
 #include "CalcFields.h"
+#include "CalcOptional.h"
 #include "CalcConstantTokens.h"
 #include "CalcRecurrence.h"
 #include "CalcPretty.h"
@@ -19,6 +26,7 @@
 #include "SystemFs.h"
 #include "SystemUI.h"
 #include "UICore.h"
+#include "CalcDirectoryCard.h"
 #include "UI_Config.h"
 #include "CalcStorage.h"
 #include "../workbench/PlotRegion.h"
@@ -172,7 +180,7 @@ enum CalcPopup {
     POPUP_HELP       = 14,
     POPUP_JUMP_X     = 15,
     POPUP_CONFIRM,
-    POPUP_VIEWS,
+    POPUP_DRAFT_EXIT,
     POPUP_INTEGRAL,
     POPUP_RECURRENCE,
     POPUP_RESULT_ROWS,
@@ -180,7 +188,8 @@ enum CalcPopup {
     POPUP_PATHS,
     POPUP_GUIDE,
     POPUP_REGION,
-    POPUP_PURGE
+    POPUP_PURGE,
+    POPUP_EQUATION
 };
 
 /* Distinct 16-level solid grayscale shades for f1..f4 (pure black -> light-mid gray) */
@@ -192,10 +201,12 @@ struct CalcCharItem {
 };
 
 static const int CHARS_COUNT = 24;
+static constexpr int kPolarAngleCell = 12;
+static constexpr char kPolarAngle[] = "\xe2\x88\xa1"; // Giac measured angle, U+2221
 static const CalcCharItem kCharsItems[CHARS_COUNT] = {
     { "_",   "_" },      { ":=",  ":=" },     { "->",  "->" },     { "!=",  "!=" },     { "<=",  "<=" },     { ">=",  ">=" },
     { "<",   "<" },      { ">",   ">" },      { "==",  "==" },     { "|",   "|" },      { "'",   "'" },      { "oo",  "oo" },
-    { "|_",  "|_" },     { "+-",  "+-" },     { "th",  "theta" },  { "al",  "alpha" },  { "be",  "beta" },   { "ga",  "gamma" },
+    { "angle", kPolarAngle }, { "a+-b", "+-" },     { "th",  "theta" },  { "al",  "alpha" },  { "be",  "beta" },   { "ga",  "gamma" },
     { "de",  "delta" },  { "De",  "Delta" },  { "la",  "lambda" }, { "mu",  "mu" },     { "si",  "sigma" },  { "om",  "omega" }
 };
 
@@ -261,35 +272,35 @@ struct CalcTemplateItem {
 
 static const int CAS_TEMPLATE_COUNT = 10;
 static const CalcTemplateItem kCasTemplates[CAS_TEMPLATE_COUNT] = {
-    { "diff(,x)",       "diff(,x)",       3 },
-    { "int(,x)",        "int(,x)",        3 },
-    { "solve(,x)",      "solve(,x)",      3 },
-    { "factor()",       "factor()",       1 },
-    { "expand()",       "expand()",       1 },
-    { "simplify()",     "simplify()",     1 },
-    { "limit(,x,0)",    "limit(,x,0)",    5 },
-    { "series(,x,0,5)", "series(,x,0,5)", 7 },
-    { "subst(,x=)",     "subst(,x=)",     4 },
-    { "partfrac()",     "partfrac()",     1 }
+    { "diff",    kDiffTemplate,    4 },
+    { "int",     kIntTemplate,     5 },
+    { "solve",      "solve(,x)",      3 },
+    { "factor",       "factor()",       1 },
+    { "expand",       "expand()",       1 },
+    { "simplify",     "simplify()",     1 },
+    { "limit",   kLimitTemplate,   6 },
+    { "series", "series(,x,0,5)", 7 },
+    { "subst",     "subst(,x=)",     4 },
+    { "partfrac",     "partfrac()",     1 }
 };
 
 static const int FUNC_TEMPLATE_COUNT = 10;
 static const CalcTemplateItem kFuncTemplates[FUNC_TEMPLATE_COUNT] = {
-    { "approx()",    "approx()",    1 },
-    { "round()",     "round()",     1 },
-    { "floor()",     "floor()",     1 },
-    { "ceil()",      "ceil()",      1 },
-    { "lcm(,)",      "lcm(,)",      2 },
-    { "median([])",  "median([])",  2 },
-    { "det()",       "det()",       1 },
-    { "rref()",      "rref()",      1 },
-    { "rank()",      "rank()",      1 },
+    { "approx",    "approx()",    1 },
+    { "round", kRoundTemplate, 2 },
+    { "floor",     "floor()",     1 },
+    { "ceil",      "ceil()",      1 },
+    { "lcm",      "lcm(,)",      2 },
+    { "median",  "median([])",  2 },
+    { "det",       "det()",       1 },
+    { "rref",      "rref()",      1 },
+    { "rank",      "rank()",      1 },
     { "infinity",   "infinity",    0 }
 };
 
 static const int MENU_ITEM_COUNT = 9;
 static const char *const kMenuItems[MENU_ITEM_COUNT] = {
-    "CAS Catalog",
+    "MATH Catalog",
     "Variables (VARS)",
     "Matrix Editor (SH+4)",
     "List Editor (SH+7)",
@@ -340,7 +351,7 @@ static_assert(sizeof(CalcHistCardLayout)<=12, "bounded history geometry");
 struct CalcHistEntry : CalcPackedText {
     bool is_error;
     bool is_approx;
-    bool layout_valid;
+    mutable uint8_t equation_label; // cached byte offset into expr; 0 = uncomputed
     View view; // uses the padding before layout_inner_w
     int16_t layout_inner_w;
     MatrixPreview matrix;
@@ -367,7 +378,7 @@ static_assert(sizeof(CalcHistEntry) <= 36, "packed history metadata");
 // or Wrap. Nothing to serialize, no copy of the draft: these actions
 // insert known spans and never reclaim user text or pending delimiters.
 struct FreshEdit {
-    static constexpr uint8_t Held = UINT8_MAX;
+    static constexpr uint8_t Held = UINT8_MAX, Guide = Held-1;
     uint8_t added; // zero: none; Held: ignore repeats of the undoing BS
     uint8_t cursor, scroll, wrap;
 };
@@ -381,14 +392,15 @@ struct CalcEditor {
     uint8_t changed_from; // first invalidated text byte; 255 after paint
     uint8_t left_match, right_match; // last valid matched pair; right=0 means none
     uint8_t wrap; // zero or selection anchor+1; uses the existing padding byte
+    CalcNaturalEdit::EntryMarks intro; // ephemeral roles; not part of stored input
     void changed(int at) {
         fresh.added=0;
         if (at<changed_from) changed_from=at;
         right_match=0;
     }
 };
-static_assert(sizeof(CalcEditor)==CALC_EXPR_MAX+sizeof(EditorClosers)+16,
-              "Fresh edit metadata must not grow either draft");
+static_assert(sizeof(CalcEditor)==CALC_EXPR_MAX+sizeof(EditorClosers)+20,
+              "Visual entry anchors cost only four bytes per draft");
 
 static inline int editorAdjacent(const CalcEditor *ed) {
     const int p=ed->cursor;
@@ -451,44 +463,42 @@ static inline uint8_t editorCell(const CalcEditor *ed,int at) {
 // Glyph substitution never writes the source, clipboard or history.
 static_assert(CalcPi==UI_Display::MathPi && CalcInfinity==UI_Display::MathInfinity,
               "renderer and editor constant IDs");
-static inline bool calcHasDisplaySymbols(const char *s) {
-    // The common ASCII path need not walk the quote lexer or project
-    // every byte just because "floor", "root" or "infiniteVar" occurs.
-    auto contains=[s](const char *word,int n) {
-        for (const char *at=s;(at=strstr(at,word));++at) {
-            if (at!=s && calcSymbolByte(at[-1])) continue;
-            const int len=n==3 && !strncmp(at+3,"inity",5) ? 8 : n;
-            if (!calcSymbolByte(at[len]) && !calcConstQuoteBefore(s,int(at-s))) return true;
-        }
-        return false;
-    };
-    return contains("pi",2) || contains("inf",3) || contains("oo",2);
+static inline bool calcEditorGlyph(uint8_t cell) {
+    return cell>0 && cell<=ui_math_ink::MATH_SYM_COUNT;
 }
 struct CalcSymbolScan {
     const char *s;
     int pos=0;
-    char quote=0;
-    bool escaped=false;
+    CalcLinearMath::Literal literal;
 
     uint8_t next(int &count) {
         const uint8_t c=s[pos];
         count=1;
-        uint8_t ch=c;
-        if (escaped) escaped=false;
-        else if (quote) {
-            if (c==quote) quote=0;
-            else if (quote=='"') escaped=c=='\\';
-        } else if (c=='"' || c=='`') quote=c;
-        else if (const auto token=calcConstantAt(s,pos);token.bytes) {
+        uint8_t ch=c<32 ? ' ' : c;
+        const bool quoted=literal.take(s+pos);
+        const auto token=quoted ? CalcLinearMath::unicodeAt(s,pos) : CalcLinearMath::at(s,pos);
+        if (CalcLinearMath::math(token)) {
             count=token.bytes;
-            ch=token.kind;
+            ch=token.symbol+1;
         }
         pos+=count;
         return ch;
     }
 };
+static bool calcHasDisplaySymbols(const char *s) {
+    // Skip the expensive lexical work entirely for plain digits, brackets
+    // or arithmetic which has no display substitution.
+    if (!strpbrk(s,"-*<>!piotabgdDlms\xc2\xc3\xe2")) return false;
+    CalcSymbolScan scan{s};
+    while (s[scan.pos]) {
+        int n;
+        if (calcEditorGlyph(scan.next(n))) return true;
+    }
+    return false;
+}
 
-static constexpr uint8_t CalcGlyphTail=3;
+static constexpr uint8_t CalcGlyphTail=31;
+static_assert(CalcGlyphTail>ui_math_ink::MATH_SYM_COUNT,"collapsed glyph tail must be distinct");
 static inline int calcGlyphWidth(uint8_t glyph) {
     return glyph==UI_Display::MathInfinity ? ui_math_ink::InfinityWidth : ui_math_ink::Width;
 }
@@ -500,7 +510,7 @@ static void calcEditorSymbols(const CalcEditor *ed,int count,uint8_t *cell) {
         const int at=scan.pos;
         int n;
         const uint8_t glyph=scan.next(n);
-        if (n==1) {
+        if (!calcEditorGlyph(glyph)) {
             if (at>=start) pixels+=cols;
             continue;
         }
@@ -523,7 +533,7 @@ static void calcEditorSymbols(const CalcEditor *ed,int count,uint8_t *cell) {
 static inline int calcDisplayAdvance(CalcSymbolScan &scan) {
     int n;
     const uint8_t glyph=scan.next(n);
-    return n>1 ? calcGlyphWidth(glyph) : ui_math_ink::Width;
+    return calcEditorGlyph(glyph) ? calcGlyphWidth(glyph) : ui_math_ink::Width;
 }
 static int calcDisplayWidth(CalcSymbolScan scan) {
     int pixels=0;
@@ -543,15 +553,16 @@ static CalcTextFit calcFitSymbols(const char *s,int width,int prefix=0) {
 // Unlike the editor, static history pans by painted columns. Never
 // enter the middle of a constant's ASCII spelling on a history scroll.
 static void calcTextSymbols(UI_Display *d,int x,int y,int width,int size,
-                            int fg,const char *s,int start=0) {
-    if (!calcHasDisplaySymbols(s)) {
+                            int fg,const char *s,int start=0,int knownPixels=-1) {
+    if (knownPixels<0 && !calcHasDisplaySymbols(s)) {
         d->draw_text_clipped(x,y,width,size,fg,-1,s+start);
         return;
     }
     const int cols=ui_math_ink::Width;
     CalcSymbolScan scan{s};
-    while (start>0 && s[scan.pos]) { calcDisplayAdvance(scan); --start; }
-    const bool truncated=width>=3*cols && calcDisplayWidth(scan)>width;
+    int skipped=0;
+    while (start>0 && s[scan.pos]) { skipped+=calcDisplayAdvance(scan); --start; }
+    const bool truncated=width>=3*cols && (knownPixels>=0 ? knownPixels-skipped : calcDisplayWidth(scan))>width;
     const int end=x+width-(truncated ? 3*cols : 0);
     // Buffer at most one LCD row of ordinary letters, then use the
     // packed text renderer for that run instead of one call per glyph.
@@ -567,18 +578,20 @@ static void calcTextSymbols(UI_Display *d,int x,int y,int width,int size,
     while (s[scan.pos] && x+cols<=end) {
         int n;
         const uint8_t ch=scan.next(n);
-        const int advance=n>1 ? calcGlyphWidth(ch) : cols;
+        const bool math=calcEditorGlyph(ch);
+        const int advance=math ? calcGlyphWidth(ch) : cols;
         if (x+advance>end) break;
-        if (n==1 && ch>=32 && ch<=126) {
+        if (!math && ch>=32 && ch<=126) {
             ascii[run++]=ch;
             x+=cols;
             if (run==int(sizeof(ascii))-1) flush();
             continue;
         }
         flush();
-        if (n>1) {
-            const uint8_t *rows=UI_Display::mathCellGlyph(ch);
-            d->draw_math_glyph(x,y+(size==12 ? 2 : 0),rows+2,advance,8,fg);
+        if (math) {
+            const bool small=size==8;
+            d->draw_math_glyph(x,y+(small ? 0 : 1),ui_math_ink::face(ch-1,small),
+                               advance,small ? 8 : 10,fg);
         }
         x+=advance;
     }
@@ -594,8 +607,26 @@ static bool alphaOnce(int alpha) {
     return alpha==ALPHA_ONCE || alpha==ALPHA_UPPER_ONCE;
 }
 
+// Allocated only for Natural. The original ASCII edit buffer remains authoritative.
+struct NaturalSession {
+    CalcNaturalViewport view{};
+    CalcEditor undo{};
+    bool armed=false, expanded=false, menu=false;
+    int16_t cursor=-1, anchor=-1;
+    int16_t deleteStart=-1, deleteEnd=-1;
+    bool deleteShown=false, deleteReleased=false, deleteBlocked=false, wrapPainted=false;
+    char hint[28]{};
+};
+// Park only user-owned edit state. Render caches and engine state are shared.
+struct ParkedDraft {
+    CalcEditor editor{};
+    CalcEditor *undo=nullptr;   // only allocated for a real Natural undo
+    int8_t alpha=0;
+    bool activeB=false, armed=false, expanded=false, menu=false;
+};
 struct CalcState {
     CalcEngine engine;
+    NaturalSession *natural=nullptr;
 
     CalcMode mode;
     CalcPopup popup;
@@ -604,7 +635,7 @@ struct CalcState {
     bool deg_mode;
     bool approx_mode;
     bool pretty_mode;
-    bool quick_alpha=false; // opt in with Menu > F4; locks are never persisted
+    bool quick_alpha=false; // Settings > Input; the live lock is never persisted
     int shift; /* 0 = off, 1 = one-shot shift */
     int alpha; /* 0 = off, 1 = A..Z, 2 = a..z, 3 = a..z once */
 
@@ -631,6 +662,7 @@ struct CalcState {
     bool eval_pending;
     bool eval_from_editor = false;
     char pending_expr[CALC_EXPR_MAX];
+    uint8_t pending_eq_target = 0; // 1..4 solve; 255 ordinary two-row
     // Both are transient UI-only scratch. The worker owns its own result.
     union {
         CalcEvalResult tmp_eval;
@@ -645,10 +677,14 @@ struct CalcState {
     /* Catalog popup state */
     uint8_t cat_id;
     char cat_query[24];
-    uint8_t guide_mode=0; // 0: unused, 1: hints, 2: panel only
+    uint8_t guide_mode=0; // 1: inline hints explicitly enabled this session
     uint8_t guide_hint=0;
     bool guide_names=false;
+    uint8_t guide_undo=0; // prefix length+1; high bit removes a newly added anchor
+    uint8_t guide_inserted=0;
+    uint32_t guide_case_bits=0;
     uint8_t cat_query_len;
+    uint8_t cat_damage;
     CalcCatalogMatches cat_matches;
     uint16_t cat_match_count;
     uint16_t cat_scroll;
@@ -762,6 +798,8 @@ struct CalcState {
     bool home_wait = false;
     bool home_cancel = false;
     uint8_t dirty_mask;
+
+    ParkedDraft *parked=nullptr;
 
     CalcState()
         : engine(),
@@ -915,8 +953,10 @@ static void expireCopyHint(CalcState *st,uint32_t now) {
     if (st->copy_hint && (int32_t)(now-st->copy_until_ms)>=0) endCopyHint(st);
 }
 
-static constexpr char RAM_HINT[] = "Large variable: RAM only";
-static constexpr char RAM_LIVE[] = "F3: view; variable RAM only";
+static const char *ramToast(bool view) {
+    return view ? UI_TR("F3: view; variable RAM only", "F3 查看；新值仅在内存") :
+                  UI_TR("New value only in RAM", "新值仅在内存");
+}
 
 static void setToast(CalcState *st, const char *msg) {
     if (st == NULL || msg == NULL) return;
@@ -1057,7 +1097,7 @@ static void editorUpdateScroll(CalcEditor *ed, int vis_chars, bool leading=false
     // Even a mutation that joins text into a newly valid constant must
     // not leave the caret in its middle (e.g. deleting '+' from p+i).
     int bytes;
-    const int atom=calcConstantAcross(ed->buf,ed->len,ed->cursor,&bytes);
+    const int atom=CalcLinearMath::crossing(ed->buf,ed->len,ed->cursor,&bytes);
     if (atom>=0) ed->cursor=leading ? atom : atom+bytes;
     const int start_before=ed->scroll;
     if (ed->scroll < 0) ed->scroll = 0;
@@ -1083,13 +1123,14 @@ static void editorUpdateScroll(CalcEditor *ed, int vis_chars, bool leading=false
     // one six-pixel slot; pan before painting rather than clip it.
     const int room=ed->scroll+vis_chars-ed->cursor;
     if (room<2 && ed->cursor<ed->len) {
-        const auto next=calcConstantAt(ed->buf,ed->cursor);
-        const int slots=next.kind==CalcInfinity ? 2 : next.kind==CalcPi ? 1 : 0;
-        if (slots && slots>room && !calcConstQuoteBefore(ed->buf,ed->cursor))
+        const auto next=CalcLinearMath::at(ed->buf,ed->cursor);
+        const int slots=CalcLinearMath::math(next) ? (next.symbol==ui_math_ink::MATH_SYM_INF ? 2 : 1) : 0;
+        if (slots && slots>room && (static_cast<unsigned char>(ed->buf[ed->cursor])>=128 ||
+            !CalcLinearMath::literalAt(ed->buf,ed->cursor)))
             ed->scroll+=slots-room;
     }
     if (ed->scroll!=start_before || ed->changed_from!=255) {
-        const int start=calcConstantAcross(ed->buf,ed->len,ed->scroll,&bytes);
+        const int start=CalcLinearMath::crossing(ed->buf,ed->len,ed->scroll,&bytes);
         if (start>=0)
             ed->scroll=ed->cursor<=start+vis_chars ? start : start+bytes;
     }
@@ -1119,23 +1160,60 @@ static bool editorJumpPair(CalcEditor *ed,int width) {
 // Leave a missing field in the draft instead of sending a parser error
 // to history or replacing a plotted formula. Syntax and arity still belong
 // to Giac; this is only a caret hint for visible, empty comma fields.
-static bool rejectEmptyMathField(CalcState *st, CalcEditor &ed, int width) {
-    const int at=calcEmptyMathField(ed.buf,ed.len);
+static bool showEmptyMathField(CalcState *st,CalcEditor &ed,int width,int at) {
     if (at<0) return false;
     ed.cursor=at;
     ed.fresh.added=0;
     editorUpdateScroll(&ed,width);
     resetCursorBlink(st);
     st->dirty_mask|=CALC_DIRTY_ED;
-    setToast(st,"Fill the empty field");
+    setToast(st,UI_TR("Fill the empty field","请先填此处"));
     return true;
+}
+
+// Compile exactly the typed arguments. The in-editor template isn't mutated
+// on CAS error or cancel, and the raw source is still what Copy returns.
+static __attribute__((noinline)) const char *prepareMathDraft(
+        const CalcEditor &ed,char *out,int &error,bool natural=false) {
+    EditorClosers omit;
+    const bool changed=calcOptionalMathTail(ed.buf,ed.len,ed.generated,omit);
+    const auto *skip=changed ? &omit : nullptr;
+    error=natural ? CalcNaturalEdit::firstRequired(ed.buf,skip) : -1;
+    if (error<0) error=calcEmptyMathField(ed.buf,ed.len,skip);
+    if (!changed) return ed.buf;
+    calcCopyWithoutOptional(ed.buf,ed.len,omit,out);
+    return out;
+}
+
+// The linear buffer owns every byte. Both editor renderings share
+// operator-boundary navigation; an ordinary character still moves once.
+static __attribute__((noinline)) int editorStructureArrow(CalcEditor &ed,int dir,bool visual=false) {
+    const int cursor=ed.cursor;
+    if (dir>0 ? ed.buf[cursor]!=',' && !(visual && ed.buf[cursor]==')') : !cursor || (ed.buf[cursor-1]!=')' &&
+        !(visual && (ed.buf[cursor]==',' || ed.buf[cursor-1]==',' || ed.buf[cursor-1]=='(')))) return -1;
+    if (CalcLinearMath::literalAt(ed.buf,dir>0 || ed.buf[cursor]==',' ? cursor : cursor-1)) return -1;
+    const int target=CalcNaturalEdit::operatorBoundary(ed.buf,ed.len,cursor,dir,visual,&ed.generated,visual ? &ed.intro : nullptr);
+    if (target>=0 || dir<0 || !ed.generated.has(cursor)) return target;
+    // A non-structural template such as round may have optional trailing
+    // scaffolding; only skip a tail provably created by that template.
+    EditorClosers omit;
+    if (!calcOptionalMathTail(ed.buf,ed.len,ed.generated,omit) || !omit.has(cursor))
+        return -1;
+    int tail=cursor;
+    while (tail<ed.len && omit.has(tail)) ++tail;
+    return tail<ed.len && ed.buf[tail]==')' ? tail+1 : -1;
 }
 
 static bool editorJumpArgument(CalcEditor *ed,int width,bool forward) {
     ed->fresh.added=0;
-    const int pos=editorArgument(ed->buf,ed->len,ed->cursor,
-                                 forward ? ArgMove::Next : ArgMove::Previous);
-    if (pos<0) return false;
+    int raw=editorArgument(ed->buf,ed->len,ed->cursor,
+                           forward ? ArgMove::Next : ArgMove::Previous);
+    if (raw<0 && forward) {
+        const int exit=editorListArgumentExit(ed->buf,ed->len,ed->cursor,ed->generated);
+        if (exit>=0) raw=editorArgument(ed->buf,ed->len,exit,ArgMove::Next);
+    }
+    if (raw<0) return false;
+    const int pos=editorFieldCaret(ed->buf,raw,ed->generated);
     ed->cursor=pos;
     // Keep the end of a long argument visible even if the target is a
     // comma rather than a delimiter. Never consume a preview by moving.
@@ -1150,6 +1228,7 @@ static void editorClear(CalcEditor *ed) {
     ed->wrap=0;
     ed->changed(0);
     ed->generated.clear();
+    ed->intro.clear();
     ed->buf[0] = '\0';
     ed->len = 0;
     ed->cursor = 0;
@@ -1161,6 +1240,7 @@ static void editorSetText(CalcEditor *ed, const char *text, int vis_chars) {
     ed->wrap=0;
     ed->changed(0);
     ed->generated.clear();
+    ed->intro.clear();
     copyStrSafe(ed->buf, sizeof(ed->buf), text);
     ed->len = (int)strlen(ed->buf);
     ed->cursor = ed->len;
@@ -1168,7 +1248,24 @@ static void editorSetText(CalcEditor *ed, const char *text, int vis_chars) {
     editorUpdateScroll(ed, vis_chars);
 }
 
-static bool editorInsert(CalcEditor *ed, const char *text, int cursor_back, int vis_chars) {
+// Coordinates are relative to the complete template even if the editor
+// already contains its name prefix. The ordinary input path never enters it.
+static inline void editorTemplateMarks(CalcEditor *ed,const char *text,int at,int n,
+                                       int cursor_back,bool from_template) {
+    if (CalcNaturalEdit::operatorTemplate(text,n) && !editorInString(ed->buf,at))
+        ed->intro.add(at);
+    if (from_template) {
+        unsigned optional=optionalTmplFields(text);
+        for (int off=n-2;optional && off>=0 && text[off]==',';--off,--optional)
+            ed->generated.add(at+off);
+    }
+    if (cursor_back>0 && !editorInString(ed->buf,at))
+        for (int i=at+n-cursor_back;i<at+n;++i)
+            if (editorRight(ed->buf[i])) ed->generated.add(i);
+}
+
+static bool editorInsert(CalcEditor *ed, const char *text, int cursor_back, int vis_chars,
+                         bool from_template=false) {
     if (!ed || !text || !*text) return false;
     ed->fresh.added=0;
     const int n=strlen(text), at=ed->cursor;
@@ -1200,15 +1297,13 @@ static bool editorInsert(CalcEditor *ed, const char *text, int cursor_back, int 
         else ed->right_match=0;
     }
     ed->generated.insert(at,keep,n);
-    // A nonzero cursor_back is used only by calculator-owned templates.
-    if (cursor_back>0 && !editorInString(ed->buf,at)) {
-        for (int i=ed->cursor;i<at+n;++i)
-            if (editorRight(ed->buf[i])) ed->generated.add(i);
-        // Bare pairs keep their existing paired-deletion semantics. Never
-        // infer a template from the spelling of a pasted or typed name.
-        if (n>2 && ed->generated.has(at+n-1))
-            ed->fresh={uint8_t(n),uint8_t(at),uint8_t(ed->scroll),0};
-    }
+    ed->intro.edit(at,0,n);
+    if (from_template || cursor_back>0)
+        editorTemplateMarks(ed,text,at,n,cursor_back,from_template);
+    // Bare pairs keep their existing paired-deletion semantics. Never
+    // infer a template from the spelling of pasted or typed text.
+    if (cursor_back>0 && n>2 && ed->generated.has(at+n-1))
+        ed->fresh={uint8_t(n),uint8_t(at),uint8_t(ed->scroll),0};
     editorUpdateScroll(ed,vis_chars);
     return true;
 }
@@ -1230,6 +1325,7 @@ static bool editorType(CalcEditor *ed,const char *text,int back,int width) {
             else ed->right_match=0;
         }
         if (at<ed->changed_from) ed->changed_from=at;
+        ed->intro.edit(at,0,1);
         ed->buf[at]=ch;
         ed->buf[++ed->len]=0;
         ed->cursor=at+1;
@@ -1238,7 +1334,7 @@ static bool editorType(CalcEditor *ed,const char *text,int back,int width) {
     }
     // A validated mate is necessarily outside quoted text. This also
     // reuses the highlighted pair instead of scanning a long draft twice.
-    if (!text[1] && ed->buf[at]==ch && ed->generated.has(at) && editorPartner(ed,at)>=0) {
+    if (!text[1] && editorRight(ch) && ed->buf[at]==ch && ed->generated.has(at) && editorPartner(ed,at)>=0) {
         ed->generated.remove(at);
         if (at<ed->changed_from) ed->changed_from=at;
         ++ed->cursor;
@@ -1253,22 +1349,70 @@ static bool editorType(CalcEditor *ed,const char *text,int back,int width) {
     return editorInsert(ed,text,back,width);
 }
 
-static bool insertEditorResult(CalcState *st, const char *text) {
-    if (editorInsert(&st->editor, text, 0, CALC_ED_VIS_CHARS)) return true;
-    setToast(st, "Too long to copy - use ans");
+// CopyR inserts the displayed *value*, not its ungrouped arithmetic
+// spelling. CopyE, the text clipboard and an empty draft remain literal.
+enum class RecallJoin { Literal, Group, NeedOperator };
+static RecallJoin recalledValueJoin(const CalcEditor &ed,const char *s) {
+    if (!ed.len || editorInString(ed.buf,ed.cursor)) return RecallJoin::Literal;
+    int a=ed.cursor,b=a;
+    while (a && ed.buf[a-1]==' ') --a;
+    while (b<ed.len && ed.buf[b]==' ') ++b;
+    // Preserve literal insertion for atomic results (e.g. 7 then 927).
+    // A composite result must not silently turn 1/2 then 2 into 1/22.
+    const auto atomByte=[](char c) {return c && (calcSymbolByte(c) || c=='.' || c=='"');};
+    const bool adjacent=(a && (atomByte(ed.buf[a-1]) || editorRight(ed.buf[a-1]))) ||
+                        (b<ed.len && (atomByte(ed.buf[b]) || editorClose(ed.buf[b])));
+    const char *ops="+-*/^%=<>!&|";
+    if (!adjacent && (!a || !strchr(ops,ed.buf[a-1])) &&
+        (b==ed.len || !strchr(ops,ed.buf[b]))) return RecallJoin::Literal;
+    unsigned depth=0;
+    bool quoted=false;
+    for (;*s;++s) {
+        const char c=*s;
+        if (quoted && c=='\\' && s[1]) { ++s; continue; }
+        if (c=='"') { quoted=!quoted; continue; }
+        if (quoted) continue;
+        if (editorClose(c)) ++depth;
+        else if (editorRight(c)) { if (depth) --depth; }
+        else if (!depth && (strchr(ops,c) || c==',' || c==' '))
+            return adjacent ? RecallJoin::NeedOperator : RecallJoin::Group;
+    }
+    return RecallJoin::Literal;
+}
+
+static __attribute__((noinline)) bool insertGroupedResult(CalcEditor &ed,const char *text) {
+    const size_t n=strlen(text);
+    char grouped[CALC_EXPR_MAX];
+    // Never sacrifice either grouping parenthesis or an existing generated
+    // closer to squeeze in a value: leave the entire draft as it was.
+    if (ed.len+n+2>=sizeof(grouped)) return false;
+    grouped[0]='('; memcpy(grouped+1,text,n); grouped[n+1]=')'; grouped[n+2]=0;
+    return editorInsert(&ed,grouped,0,CALC_ED_VIS_CHARS);
+}
+
+static bool insertEditorResult(CalcState *st,const char *text,bool literal=false) {
+    const auto join=literal ? RecallJoin::Literal : recalledValueJoin(st->editor,text);
+    if (join==RecallJoin::NeedOperator) {
+        setToast(st,UI_TR("Add an operator first","请先输入运算符"));
+        return false;
+    }
+    if (join==RecallJoin::Group ? insertGroupedResult(st->editor,text) :
+                editorInsert(&st->editor,text,0,CALC_ED_VIS_CHARS)) return true;
+    setToast(st,UI_TR("Editor full","编辑区已满"));
     return false;
 }
 
 static void editorErase(CalcEditor *ed,int at,int count) {
     ed->changed(at);
     ed->generated.erase(at,ed->len,count);
+    ed->intro.edit(at,count,0);
     memmove(ed->buf+at,ed->buf+at+count,ed->len-at-count+1);
     ed->len-=count;
 }
 
 static bool editorBackspace(CalcEditor *ed, int vis_chars) {
     if (ed == NULL || ed->cursor <= 0 || ed->len <= 0) return false;
-    const int atom=calcConstantBefore(ed->buf,ed->cursor);
+    const int atom=CalcLinearMath::before(ed->buf,ed->cursor);
     if (atom) {
         const int first=ed->cursor-atom;
         editorErase(ed,first,atom);
@@ -1307,12 +1451,12 @@ static const char *editorRange(const CalcEditor *ed,int &a,int &b,int extra) {
     const int anchor=int(ed->wrap)-1, pos=ed->cursor;
     a=anchor<pos ? anchor : pos;
     b=anchor<pos ? pos : anchor;
-    if (a<0 || a==b || b>ed->len) return "Wrap: arrows or F5 All";
-    if (ed->len+extra>=(int)sizeof(ed->buf)) return "Wrap: editor full";
+    if (a<0 || a==b || b>ed->len) return UI_TR("Wrap: arrows or F5 All","选区：方向键选择或F5全选");
+    if (ed->len+extra>=(int)sizeof(ed->buf)) return UI_TR("Wrap: editor full","选区：编辑区已满");
     if (editorInString(ed->buf,a) || !editorBalanced(ed->buf+a,b-a))
-        return "Wrap: select complete groups";
+        return UI_TR("Wrap: select complete groups","选区：请选择完整括号组");
     if (editorCutsToken(ed->buf,a) || editorCutsToken(ed->buf,b))
-        return "Wrap: select a whole name or number";
+        return UI_TR("Wrap: select a whole name or number","选区：请选完整名称或数字");
     return nullptr;
 }
 
@@ -1324,8 +1468,8 @@ static const char *editorCopyRange(CalcEditor *ed,char *dst,size_t cap,int width
     const int anchor=int(ed->wrap)-1, pos=ed->cursor;
     const int a=anchor<pos ? anchor : pos;
     const int b=anchor<pos ? pos : anchor;
-    if (a<0 || a==b || b>ed->len) return "Wrap: arrows or F5 All";
-    if (size_t(b-a)>=cap) return "Wrap: too long to copy";
+    if (a<0 || a==b || b>ed->len) return UI_TR("Wrap: arrows or F5 All","选区：方向键选择或F5全选");
+    if (size_t(b-a)>=cap) return UI_TR("Wrap: too long to copy","选区：超过复制上限");
     memcpy(dst,ed->buf+a,b-a);
     dst[b-a]=0;
     ed->wrap=0;
@@ -1344,6 +1488,8 @@ static const char *editorWrap(CalcEditor *ed,const char *prefix,int width) {
     ed->changed(a);
     ed->generated.insert(b,ed->len,n+1);
     ed->generated.insert(a,b,n);
+    ed->intro.edit(b,0,1);
+    ed->intro.edit(a,0,n);
     memmove(ed->buf+b+n+1,ed->buf+b,ed->len-b+1);
     memmove(ed->buf+a+n,ed->buf+a,b-a);
     memcpy(ed->buf+a,prefix,n);
@@ -1362,13 +1508,14 @@ static const char *editorWrap(CalcEditor *ed,const char *prefix,int width) {
 
 static void histEnsureVisible(CalcState *st) {
     if (st == NULL) return;
-    int max_scroll = st->hist_count - CALC_HIST_VISIBLE;
+    const int visible=st->natural ? 2 : CALC_HIST_VISIBLE;
+    int max_scroll = st->hist_count - visible;
     if (max_scroll < 0) max_scroll = 0;
     if (st->hist_focus >= 0 && st->hist_focus < st->hist_count) {
         if (st->hist_focus < st->hist_scroll) {
             st->hist_scroll = st->hist_focus;
-        } else if (st->hist_focus >= st->hist_scroll + CALC_HIST_VISIBLE) {
-            st->hist_scroll = st->hist_focus - CALC_HIST_VISIBLE + 1;
+        } else if (st->hist_focus >= st->hist_scroll + visible) {
+            st->hist_scroll = st->hist_focus - visible + 1;
         }
     } else {
         st->hist_scroll = max_scroll;
@@ -1383,8 +1530,8 @@ static void retireResultView(CalcState *st) {
     if (st->hist_count<=0) return;
     auto &last=st->hist[st->hist_count-1];
     // A taller secondary view must not permanently enlarge an archived card.
-    if (last.view!=CalcHistoryText::View::Archived && last.layout_valid &&
-        st->live_layout.height>last.layout.primary.height) last.layout_valid=false;
+    if (last.view!=CalcHistoryText::View::Archived && last.layout_inner_w > 0 &&
+        st->live_layout.height>last.layout.primary.height) last.layout_inner_w=0;
     st->live_layout={};
     if (last.canPage()) st->dirty_mask|=CALC_DIRTY_SOFT;
     last.view=CalcHistoryText::View::Archived;
@@ -1428,7 +1575,8 @@ static void histAppend(CalcState *st, const char *expr, const char *res,
     e->is_error = is_error;
     e->is_approx = is_approx;
     e->view = (is_error && !ready) || restored ? CalcHistoryText::View::Archived : CalcHistoryText::View::Original;
-    e->layout_valid = false;
+    e->layout_inner_w = 0;
+    e->equation_label = 0;
     e->layout_inner_w = 0;
     if (!restored) {
         if (st->hist_focus <= 0) st->hist_hscroll = 0;
@@ -1701,7 +1849,7 @@ static bool panAxis(CalcState *st, double &lo, double &hi, int direction, int co
     const double delta = direction * 0.15 * (hi - lo);
     const double next_lo = lo + delta, next_hi = hi + delta;
     if (!usableAxis(next_lo, next_hi, count) || next_lo == lo || next_hi == hi) {
-        setToast(st, "Pan: range/precision limit");
+        setToast(st, UI_TR("Pan: range/precision limit","平移已达范围或精度上限"));
         return false;
     }
     lo = next_lo;
@@ -1769,13 +1917,21 @@ static double tableBase(const CalcState *st) {
     return tableCoordinate(st->table_x0, tableStep(st), tableBand(st->table_row));
 }
 
-static void tableChoose(CalcState *st, int slot) {
+static void tableChoose(CalcState *st, int slot, bool gridFocus = false) {
     if (!plotSlotEnabled(st, slot)) slot = firstActivePlotSlot(st);
     int before = 0;
     for (int i = 0; i < slot; ++i) before += plotSlotEnabled(st, i);
-    st->table_col_offset = before > 0 && before + 1 == activePlotCount(st) ? before-1 : before;
+    const int offset = before > 0 && before + 1 == activePlotCount(st) ? before-1 : before;
+    // The grid highlights the X row, not the active curve. If the same
+    // columns remain visible, only the heading and copy softkeys change.
+    // Pending worker results, an overlay, or an unpainted burst must still
+    // take the old redraw path (also used by the focused detail rows).
+    const bool reuse = gridFocus && !st->table_detail && offset == st->table_col_offset &&
+                       !st->dirty_mask && !st->toast_until_ms && !st->plot_pending &&
+                       !st->plot_compile_queue && !st->engine.isBusy();
+    st->table_col_offset = offset;
     st->table_fn = slot;
-    st->dirty_mask = CALC_DIRTY_FULL;
+    st->dirty_mask = reuse ? CALC_DIRTY_TOP | CALC_DIRTY_SOFT : CALC_DIRTY_FULL;
 }
 
 static void applySquareYRange(CalcState *st, double center_y) {
@@ -1957,7 +2113,7 @@ static void settlePlotView(CalcState *st) {
     const double lo = st->plot_y_min, hi = st->plot_y_max;
     if (fit) {
         if (!applyMergedAutoYRange(st)) {
-            setToast(st, "Auto Y needs a real y=f(x)");
+            setToast(st, UI_TR("Auto Y needs a real y=f(x)","自动 Y 需要实数曲线 y=f(x)"));
             return;
         }
         st->plot_y_fitted = true;
@@ -2229,7 +2385,7 @@ static void showPlotAnalysis(CalcState *st, int slot, const CalcRootResult &r) {
         return;
     }
     if (r.aborted) {
-        setToast(st, "Cancelled");
+        setToast(st, UI_TR("Cancelled","已取消"));
         return;
     }
     if (!r.found) {
@@ -2288,7 +2444,7 @@ static void runPlotAnalysis(CalcState *st, int action) {
 
     int fk = plotSlotEnabled(st, st->plot_trace_fn) ? st->plot_trace_fn : firstActivePlotSlot(st);
     if (fk < 0) {
-        setToast(st, "No active curve");
+        setToast(st, UI_TR("No active curve","没有选中曲线"));
         st->dirty_mask = CALC_DIRTY_FULL;
         return;
     }
@@ -2305,15 +2461,15 @@ static void runPlotAnalysis(CalcState *st, int action) {
     if (op != PLOT_SLOPE) st->trace_needs_pick = true;
     int fj = intersection ? nextActivePlotSlot(st, fk, 1) : fk;
     if (st->plot_pending || st->plot_compile_queue != 0U || st->engine.isBusy()) {
-        setToast(st, "Wait for calculation");
+        setToast(st, UI_TR("Wait for calculation","请等待计算完成"));
     } else if (!plotSamplesMatchView(st, fk)) {
-        setToast(st, "Active curve invalid");
+        setToast(st, UI_TR("Active curve invalid","当前曲线无效"));
     } else if (intersection && (fj < 0 || fj == fk || !plotSamplesMatchView(st, fj))) {
-        setToast(st, "Enable 2+ curves in SYMB");
+        setToast(st, UI_TR("Enable 2+ curves in SYMB","请在 SYMB 启用两条或更多曲线"));
     } else if (intersection && st->plot_data[fk].is_implicit && st->plot_data[fj].is_implicit) {
-        setToast(st, "Need 1 explicit y=f(x)");
+        setToast(st, UI_TR("Need 1 explicit y=f(x)","需要一条显式曲线 y=f(x)"));
     } else if (measure && (st->plot_data[fk].is_implicit || st->engine.isImplicitPlot(fk))) {
-        setToast(st, "Use explicit y=f(x)");
+        setToast(st, UI_TR("Use explicit y=f(x)","请使用显式曲线 y=f(x)"));
     } else if (!measure && plotRpnReady(st, fk) && (!intersection || plotRpnReady(st, fj)) &&
                st->engine.tryDirectRoot(intersection, fk, fj, st->deg_mode, a0, b0, traceX(st), direct)) {
         // A bounded inverse verified with the original RPN needs no CAS
@@ -2335,7 +2491,7 @@ static void runPlotAnalysis(CalcState *st, int action) {
             st->follow_root = true;
             setToast(st, measure ? "Measuring..." :
                      intersection ? "Finding intersect..." : "Finding root...");
-        } else setToast(st, "CAS unavailable");
+        } else setToast(st, UI_TR("CAS unavailable","CAS 不可用"));
     }
     st->dirty_mask = CALC_DIRTY_FULL;
 }
@@ -2538,7 +2694,7 @@ static bool requirePlotSlot(CalcState *st) {
     }
     if (st->plot_trace_fn >= 0) return true;
     enterSymbMode(st);
-    setToast(st, "Enter or enable a curve");
+    setToast(st, UI_TR("Enter or enable a curve","请先输入或启用曲线"));
     return false;
 }
 
@@ -2550,7 +2706,7 @@ static void enterTableMode(CalcState *st, bool explicit_setup) {
     if (!explicit_setup && st->mode == MODE_PLOT && st->plot_trace_mode) {
         const double x = traceX(st); // includes off-pixel exact roots and Jump X
         if (!usableTable(x, tableStep(st))) {
-            setToast(st, "Trace x needs larger dx: SH+NUM");
+            setToast(st, UI_TR("Trace x needs larger dx: SH+NUM","请用 SH+NUM 调大 dx"));
             return;
         }
         st->table_x0 = x;
@@ -2572,7 +2728,7 @@ static void tableToPlot(CalcState *st) {
     const bool outside = x < st->plot_x_min || x > st->plot_x_max;
     const double half = (st->plot_x_max - st->plot_x_min) * 0.5;
     if (!isfinite(x) || (outside && !usableAxis(x - half, x + half))) {
-        setToast(st, "X needs a wider window");
+        setToast(st, UI_TR("X needs a wider window","需要更宽的 x 范围"));
         return;
     }
     if (!requirePlotSlot(st)) return;
@@ -2591,8 +2747,14 @@ static void tableToPlot(CalcState *st) {
 
 static void enterPlotMode(CalcState *st) {
     if (st == NULL) return;
+    char prepared[CALC_EXPR_MAX];
+    int error=-1;
     const char *candidate = st->hist_focus >= 0 && st->hist_focus < st->hist_count
-                                ? st->hist[st->hist_focus].expr : st->editor.buf;
+        ? st->hist[st->hist_focus].expr : prepareMathDraft(st->editor,prepared,error);
+    if (showEmptyMathField(st,st->editor,CALC_ED_VIS_CHARS,error)) return;
+    // A two-line system is not a single plottable expression. Keep both
+    // equations and all four plot slots unchanged rather than compiling a prefix.
+    if (strchr(candidate,'\n')) { setToast(st,UI_TR("Plot one equation at a time","一次只能绘制一条方程")); return; }
     closePopup(st);
     st->shift = 0;
     st->alpha = 0;
@@ -2625,7 +2787,7 @@ static void enterPlotMode(CalcState *st) {
             }
             if (target < 0) {
                 enterSymbMode(st);
-                setToast(st, "Slots full - clear one first");
+                setToast(st, UI_TR("Slots full - clear one first","已满，请先清空一项"));
                 return;
             }
             copyStrSafe(st->plot_expr[target], sizeof(st->plot_expr[target]), candidate);
@@ -2670,7 +2832,7 @@ static void zoomPlot(CalcState *st, double factor, bool repeat=false) {
     if (hy > 1e8) hy = 1e8;
 
     if (!usableAxis(cx - hx, cx + hx) || !usableAxis(cy - hy, cy + hy, CALC_PLOT_IMPL_H)) {
-        setToast(st, "Zoom: range/precision limit");
+        setToast(st, UI_TR("Zoom: range/precision limit","缩放已达范围或精度上限"));
         return;
     }
     st->plot_x_min = cx - hx;
@@ -2691,46 +2853,167 @@ static void zoomPlot(CalcState *st, double factor, bool repeat=false) {
  * Async CAS Evaluation Helpers
  * ============================================================================ */
 
-static bool startEval(CalcState *st, const char *expr, bool approx) {
+static bool startEval(CalcState *st, const char *expr, bool approx,
+                      unsigned eq_target = 0, const char *first = nullptr,
+                      const char *second = nullptr,bool prepared_editor=false) {
     if (st == NULL || expr == NULL) return false;
-    bool from_editor = expr == st->editor.buf;
+    bool from_editor = prepared_editor || eq_target || expr == st->editor.buf;
     while (*expr == ' ') expr++;
     if (*expr == '\0') return false;
 
     if (!st->engine.isReady()) {
-        setToast(st, "CAS initializing...");
+        setToast(st, UI_TR("CAS initializing...","CAS 正在启动…"));
         return false;
     }
     if (st->eval_pending || st->engine.isBusy()) {
-        setToast(st, "Busy - press [ON] to cancel");
+        setToast(st, UI_TR("Busy - press [ON] to cancel","请等，按 ON 可取消"));
         return false;
     }
 
     st->engine.setNumberDisplay(config_get_calc_digits(), config_get_calc_scientific());
-    if (st->engine.beginEval(expr, approx, st->deg_mode)) {
+    const bool accepted = first ? st->engine.beginEquationEval(expr, approx, st->deg_mode, first, second)
+                                : st->engine.beginEval(expr, approx, st->deg_mode);
+    if (accepted) {
+        // The retry fixed the incomplete draft; don't overlay its valid result.
+        if (st->toast_until_ms && !strcmp(st->toast_msg,UI_TR("Fill the empty field","请先填此处")))
+            st->toast_until_ms=0;
+        st->pending_eq_target = eq_target;
         copyStrSafe(st->pending_expr, sizeof(st->pending_expr), expr);
         retireResultView(st);
         st->eval_pending = true;
         st->eval_from_editor = from_editor;
     } else {
         st->eval_pending = false;
-        setToast(st, "CAS engine busy");
+        setToast(st, UI_TR("CAS engine busy","CAS 正在计算"));
     }
     refreshIndicators(st, false);
     st->dirty_mask |= (CALC_DIRTY_TOP | CALC_DIRTY_HIST | CALC_DIRTY_ED);
     return st->eval_pending;
 }
 
+static bool equationHint(const calc_eq::Info &info, bool two_lines, bool auto_solve,
+                         char *out, size_t cap) {
+    // The status slot is about 100px in EXACT with a battery display.
+    // Use names only if all fit in at most 84px, never a truncated name.
+    const char *fallback=nullptr;
+    if (!info.rows) {
+        if (!two_lines) return false;
+        fallback=UI_TR("Fill both eqs","补齐方程");
+    } else if (!auto_solve) return false;
+    else if (info.domainCheck) fallback=UI_TR("Check domain","检查定义域");
+    else if (info.rows==1 && info.count==1) {
+        if (strlen(info.vars[0])<=8) {
+            const int n=snprintf(out,cap,UI_TR("Solve %.8s","求解 %.8s"),info.vars[0]);
+            if (n>=0 && size_t(n)<cap) return true;
+        }
+        fallback=UI_TR("Solve eq.","求解方程");
+    } else if (info.rows==2 && info.count==2) {
+        if (strlen(info.vars[0])+strlen(info.vars[1])<=7) {
+            const int n=snprintf(out,cap,UI_TR("Solve %.7s,%.7s","求解 %.7s,%.7s"),info.vars[0],info.vars[1]);
+            if (n>=0 && size_t(n)<cap) return true;
+        }
+        fallback=UI_TR("Solve pair","解方程组");
+    } else fallback=info.rows==1 ? UI_TR("Choose var.","选择变量") : UI_TR("Need two vars","需要两变量");
+    const size_t bytes=strlen(fallback)+1;
+    if (bytes>cap) {
+        if (cap) out[0]='\0';
+        return false;
+    }
+    memcpy(out,fallback,bytes);
+    return true;
+}
+
+static bool equationCanAdd(const CalcState *st, const calc_eq::Info &info) {
+    return info.rows == 1 && !strchr(st->editor.buf, '\n');
+}
+
+static bool equationMenu(CalcState *st) {
+    if (!config_get_calc_natural() || !config_get_calc_auto_solve() ||
+        !calc_eq::analyze(st->editor.buf).rows) return false;
+    st->popup = POPUP_EQUATION;
+    st->popup_sel = 0;
+    st->shift = 0;
+    st->dirty_mask = CALC_DIRTY_FULL;
+    return true;
+}
+
+static unsigned equationChoices(const calc_eq::Info &info) {
+    if (info.domainCheck) return 0;
+    return info.rows == 1 ? info.count : (info.rows == 2 && info.count == 2 ? 1 : 0);
+}
+
+static void submitEquation(CalcState *st, bool raw = false, int target = -1) {
+    char prepared[CALC_EXPR_MAX];
+    int error;
+    const char *expr=prepareMathDraft(st->editor,prepared,error,true);
+    if (showEmptyMathField(st,st->editor,CALC_ED_VIS_CHARS,error)) return;
+    const auto info = calc_eq::analyze(expr);
+    const bool multiline = strchr(expr, '\n');
+    if (multiline && info.rows != 2) {
+        setToast(st,UI_TR("Complete both equations","请补齐两个方程"));
+        return;
+    }
+    const bool auto_solve = config_get_calc_auto_solve() && !raw && info.rows;
+    if (!auto_solve && !multiline) {
+        startEval(st,expr,st->approx_mode,0,nullptr,nullptr,true);
+        return;
+    }
+    if (auto_solve && info.domainCheck) {
+        setToast(st,UI_TR("Check domain: Menu > Eq opts or CAS","需检查定义域，菜单→方程"));
+        return;
+    }
+    if (auto_solve && target < 0) {
+        if ((info.rows == 1 && info.count != 1) || (info.rows == 2 && info.count != 2)) {
+            equationMenu(st);
+            return;
+        }
+        target = 0;
+    }
+    const unsigned variable = target < 0 ? 0 : unsigned(target);
+    char command[CALC_EXPR_MAX];
+    if (!calc_eq::command(expr, info, variable, auto_solve, command, sizeof(command))) {
+        setToast(st,UI_TR("No room for solve command","求解式超出编辑长度"));
+        return;
+    }
+    // The command is copied to both the async request and the history
+    // staging buffer. The editor still owns the original two-line draft.
+    startEval(st, command, st->approx_mode, auto_solve ? variable + 1 : 255,
+              auto_solve ? info.vars[variable] : nullptr,
+              auto_solve && info.rows == 2 ? info.vars[1] : nullptr);
+}
+
+static bool evalDraftUnchanged(const CalcState *st) {
+    char prepared[CALC_EXPR_MAX];
+    EditorClosers omit;
+    const auto &ed=st->editor;
+    const char *current=ed.buf;
+    if (calcOptionalMathTail(ed.buf,ed.len,ed.generated,omit)) {
+        calcCopyWithoutOptional(ed.buf,ed.len,omit,prepared);
+        current=prepared;
+    }
+    if (st->pending_eq_target) {
+        char command[CALC_EXPR_MAX];
+        const bool solve = st->pending_eq_target != 255;
+        return calc_eq::command(current, calc_eq::analyze(current),
+                                solve ? st->pending_eq_target - 1 : 0, solve,
+                                command, sizeof(command)) &&
+               strcmp(command, st->pending_expr) == 0;
+    }
+    while (*current == ' ') ++current;
+    return strcmp(current, st->pending_expr) == 0;
+}
+
+
 // F<>D is a display command, never a mode change, eval or history edit.
 // The engine supplied both strings at the original evaluation. In DEC the
 // second may be a genuine exact form; never rationalise rounded text.
 static bool toggleResultView(CalcState *st, int idx) {
     if (st->eval_pending || st->engine.isBusy()) {
-        setToast(st,"F<>D: wait for result");
+        setToast(st,UI_TR("F<>D: wait for result","F<>D: 请等待结果"));
         return false;
     }
     if (idx<0 || idx>=st->hist_count) {
-        setToast(st,"F<>D: calculate a result first");
+        setToast(st,UI_TR("F<>D: calculate a result first","F<>D: 请先算出结果"));
         return false;
     }
     auto &e=st->hist[idx];
@@ -2740,7 +3023,7 @@ static bool toggleResultView(CalcState *st, int idx) {
     }
     if (e.canPage()) {
         if (!calc_result_rows::View::open(st->live_matrix,st->live_shape).payload) {
-            setToast(st,"F<>D: rows unavailable");
+            setToast(st,UI_TR("F<>D: rows unavailable","F<>D: 无可用结果行"));
             return false;
         }
         st->popup=POPUP_RESULT_ROWS;
@@ -2781,7 +3064,7 @@ static void handleResultView(CalcState *st) {
     toggleResultView(st,st->hist_focus<0 ? st->hist_count-1 : st->hist_focus);
 }
 
-static constexpr int CATALOG_ROWS=5;
+static constexpr int CATALOG_ROWS=CalcDirectoryCard::mathRows;
 static void refreshCatalogFilter(CalcState *st) {
     if (st == NULL) return;
     st->cat_match_count = calcCatalogFilter(st->cat_id, st->cat_query, &st->cat_matches, CALC_CATALOG_MAX);
@@ -2789,20 +3072,38 @@ static void refreshCatalogFilter(CalcState *st) {
     st->cat_scroll = 0;
 }
 
-// Typical search refinements (fs -> fsolve) change only the title.
-// Compare the actual visible row IDs, not just match counts. No stored
-// cache: an interleaved navigation, completion, toast or redraw wins.
+// Preserve the painted sheet and untouched result rows. Pending
+// refinements union their damage; an interleaved navigation, toast or
+// full redraw invalidates that reuse.
+enum { CAT_DAMAGE_ROWS=31, CAT_DAMAGE_RAIL=32, CAT_DAMAGE_DETAIL=64 };
+static_assert(CAT_DAMAGE_ROWS==(1<<CATALOG_ROWS)-1);
 static void changeCatalogFilter(CalcState *st) {
     const bool clean=(!st->dirty_mask || st->dirty_mask==CALC_DIRTY_QUERY) &&
                      !st->popup_sel && !st->cat_scroll && !st->toast_until_ms;
     const int count=st->cat_match_count;
-    const int visible=count<CATALOG_ROWS ? count : CATALOG_ROWS;
-    int ids[CATALOG_ROWS];
-    if (clean) for (int i=0;i<visible;++i) ids[i]=st->cat_matches[i];
+    uint16_t ids[CATALOG_ROWS];
+    if (clean) {
+        for (int i=0;i<CATALOG_ROWS;++i)
+            ids[i]=i<count ? st->cat_matches[i] : UINT16_MAX;
+    }
     refreshCatalogFilter(st);
-    bool same=clean && count==st->cat_match_count;
-    for (int i=0;same && i<visible;++i) same=ids[i]==st->cat_matches[i];
-    st->dirty_mask|=same ? CALC_DIRTY_QUERY : CALC_DIRTY_HIST;
+    if (!clean) {
+        st->dirty_mask|=CALC_DIRTY_HIST;
+        return;
+    }
+    const int n=st->cat_match_count;
+    unsigned damage=st->dirty_mask ? st->cat_damage : 0;
+    if ((!count)!=(!n)) damage|=CAT_DAMAGE_ROWS|CAT_DAMAGE_DETAIL;
+    else for (int i=0;i<CATALOG_ROWS;++i) {
+        const unsigned id=i<n ? st->cat_matches[i] : UINT16_MAX;
+        if (id!=ids[i]) {
+            damage|=1u<<i;
+            if (!i) damage|=CAT_DAMAGE_DETAIL;
+        }
+    }
+    if (n!=count && (n>CATALOG_ROWS || count>CATALOG_ROWS)) damage|=CAT_DAMAGE_RAIL;
+    st->cat_damage=damage;
+    st->dirty_mask=CALC_DIRTY_QUERY;
 }
 
 static void openCatalogPopup(CalcState *st) {
@@ -2821,7 +3122,7 @@ static void openVarsPopup(CalcState *st) {
     st->shift = 0;
     if (!st->engine.isReady() || st->engine.isBusy() || st->vars_pending ||
         st->purge_pending || !st->engine.beginListVars()) {
-        setToast(st, "Wait for CAS");
+        setToast(st, UI_TR("Wait for CAS","请等待 CAS"));
         return;
     }
     st->vars_pending = true;
@@ -2840,7 +3141,7 @@ static void resetPrettyView(CalcState *st) {
 
 static void openPrettyPopup(CalcState *st, int hist_idx) {
     if (st == NULL || st->hist_count <= 0) {
-        setToast(st, "No result to view");
+        setToast(st, UI_TR("No result to view","没有可查看的结果"));
         return;
     }
     if (hist_idx < 0 || hist_idx >= st->hist_count) {
@@ -2870,7 +3171,7 @@ static bool requestGrid(CalcState *st, CalcGridCommand cmd, bool omit = false) {
         while (last && !g.cells[last-1][0]) --last;
         if (!last) {
             ed.after_save = 0;
-            setToast(st, "List empty - enter a value");
+            setToast(st, UI_TR("List empty - enter a value","列表为空，请先输入值"));
             return false;
         }
         for (int i=0; i<last; ++i) if (!g.cells[i][0]) {
@@ -2885,7 +3186,7 @@ static bool requestGrid(CalcState *st, CalcGridCommand cmd, bool omit = false) {
     ed.data.cmd = cmd;
     if (!st->engine.beginGrid(ed.data, st->deg_mode)) {
         ed.after_save = 0;
-        setToast(st, "Wait for CAS");
+        setToast(st, UI_TR("Wait for CAS","请等待 CAS"));
         return false;
     }
     ed.pending = true;
@@ -2914,7 +3215,7 @@ static void openDesk(CalcState *st) {
     if (st->mode!=MODE_CALC || (st->popup!=POPUP_NONE && st->popup!=POPUP_MENU)) return;
     if (st->eval_pending || st->vars_pending || st->purge_pending || st->reset_pending ||
         st->plot_pending || st->plot_compile_queue || st->engine.isBusy()) {
-        setToast(st,"Wait for CAS"); return;
+        setToast(st,UI_TR("Wait for CAS","请等待 CAS")); return;
     }
     new (&st->desk) study::Desk{};
     st->desk.init(st->deg_mode);
@@ -2966,7 +3267,7 @@ static bool pathStop() {return ll_vm_is_key_down(KEY_ON)!=0;}
 static void openPaths(CalcState *st,bool polar,bool show_chart,bool from_plot) {
     if (st->eval_pending || st->vars_pending || st->purge_pending || st->reset_pending ||
         st->plot_pending || st->plot_compile_queue || st->engine.isBusy()) {
-        setToast(st,"Wait for CAS"); return;
+        setToast(st,UI_TR("Wait for CAS","请等待 CAS")); return;
     }
     if (st->plot_motion) finishViewport(st);
     new (&st->paths) study::PathPanel{};
@@ -3010,8 +3311,8 @@ static const char *lastCard(const CalcState *st) {
 // Copy is all-or-nothing. A rejected source must not discard the prior
 // clipboard, consume a saved slot or evaluate the text along the way.
 static __attribute__((noinline)) void copyUiValue(CalcState *st,const char *src,const char *ok) {
-    if (!src || !*src) setToast(st,"Nothing to copy");
-    else if (strlen(src)>=sizeof(st->clipboard)) setToast(st,"Copy too long");
+    if (!src || !*src) setToast(st,UI_TR("Nothing to copy","没有可复制的内容"));
+    else if (strlen(src)>=sizeof(st->clipboard)) setToast(st,UI_TR("Copy too long","内容太长，无法复制"));
     else {
         strcpy(st->clipboard,src);
         setToast(st,ok);
@@ -3024,7 +3325,7 @@ static __attribute__((noinline)) bool deskTransfer(CalcState *st,uint32_t key) {
     Desk &d=st->desk;
     if (key==KEY_LEFTBRACKET && (d.page==Units || d.page==Constants)) key=KEY_F5;
     if (d.page==Constants) {
-        if (key==KEY_RIGHTBRACKET) {setToast(st,"Paste in Calc or a numeric field");return true;}
+        if (key==KEY_RIGHTBRACKET) {setToast(st,UI_TR("Paste in Calc or a numeric field","请在计算页或数值栏粘贴"));return true;}
         if (key==KEY_F3) { d.constant=0; return true; }
         if (key==KEY_F4 || key==KEY_F5) {
             const Constant &item=constants[d.constant];
@@ -3044,7 +3345,7 @@ static __attribute__((noinline)) bool deskTransfer(CalcState *st,uint32_t key) {
     if (d.page==Units && (key==KEY_F1 || key==KEY_F2)) {
         const Measure &m=families[d.q.group].units[d.q.focus ? d.q.dst : d.q.src];
         if (!m.giacUnit) {
-            setToast(st,"No Giac unit");
+            setToast(st,UI_TR("No Giac unit","没有对应的 Giac 单位"));
             return true;
         }
         if (key==KEY_F1) {
@@ -3076,7 +3377,7 @@ static __attribute__((noinline)) bool deskTransfer(CalcState *st,uint32_t key) {
         if (d.error!=Error::None) return true;
         if (*buf=='-') snprintf(st->clipboard,sizeof(st->clipboard),"(%s)",buf);
         else strcpy(st->clipboard,buf);
-        setToast(st,"Copied decimal without units");
+        setToast(st,UI_TR("Copied decimal without units","已复制小数，不含单位"));
         return true;
     }
     if (key==KEY_LEFTBRACKET) {
@@ -3122,6 +3423,19 @@ static __attribute__((noinline)) bool deskTransfer(CalcState *st,uint32_t key) {
 }
 static void deskKey(CalcState *st,uint32_t key,bool repeat) {
     const bool shifted=st->shift!=0;
+    if (key==KEY_VIEWS && !repeat) {
+        // Only change presentation, never leave a worksheet or clear a draft.
+        st->shift=0;
+        if (!shifted && st->desk.page==study::Probability && st->desk.stats.result && !st->desk.stats.help)
+            st->desk.stats.details=!st->desk.stats.details;
+        else if (!shifted && st->desk.page==study::Constants)
+            st->desk.const_units=!st->desk.const_units;
+        else if (shifted && st->desk.page==study::Home) st->desk.page=study::Keys;
+        else { refreshIndicators(st,false); st->dirty_mask|=CALC_DIRTY_TOP; return; }
+        refreshIndicators(st,false);
+        st->dirty_mask=CALC_DIRTY_FULL;
+        return;
+    }
     // Reuse only a painted Lab launcher. Preserve the initial selection
     // across multiple moves in a single FIFO drain.
     const bool home=!shifted && st->desk.page==study::Home && !st->toast_until_ms &&
@@ -3163,7 +3477,7 @@ static void deskKey(CalcState *st,uint32_t key,bool repeat) {
     } else if (action==study::ToClipboard) {
         static_assert(sizeof(st->clipboard)>=sizeof(st->desk.result),"Clipboard capacity");
         strcpy(st->clipboard,st->desk.result);
-        setToast(st,"Copied. Calc: Shift + ) to paste");
+        setToast(st,UI_TR("Copied. Calc: Shift + ) to paste","已复制，Calc 中按 SH+) 粘贴"));
     } else if (action==study::Leave) returnToCalc(st);
     else if (action==study::Matrix || action==study::List) {
         // Grid and Desk share the modal mailbox. Do not read Desk after this call.
@@ -3188,7 +3502,7 @@ static bool slotOperationKey(CalcState *st,uint32_t key) {
     if (action==Task::Cell) return true;
     if (action!=Task::Insert && action!=Task::Calculate) return false;
     char text[32];
-    if (!p.emit(g.matrix,g.slot,text)) {setToast(st,"Check slots");return false;}
+    if (!p.emit(g.matrix,g.slot,text)) {setToast(st,UI_TR("Check slots","请检查各项输入"));return false;}
     if (action==Task::Calculate) {
         if (!startEval(st,text,st->approx_mode)) return false;
     } else {
@@ -3203,54 +3517,99 @@ static bool slotOperationKey(CalcState *st,uint32_t key) {
 }
 
 
-// Editor guide: first use turns on inline prompts for this Calc session.
-// The second mode uses the existing VARS read request (never a purge).
+// Contextual completion uses the text already at the caret. Inline hints
+// are opt-in; saved names use the existing read-only VARS request.
 struct GuideList {
+    static constexpr int rows=CalcDirectoryCard::mathRows;
     guide::Token span;
-    uint8_t n,slot[CALC_VAR_MAX];
+    int n=0,legacy=0;
+    uint8_t slot[CALC_VAR_MAX];
+    CalcCatalogPrefixRange range{};
+    uint32_t shown[(CALC_CATALOG_MAX+31)/32];
+    mutable unsigned next=0;
+    mutable int ranked=-1, resolved=-1;
     explicit GuideList(const CalcState *st) : span(guide::Token::get(st->editor.buf,
-              st->editor.len,st->editor.cursor)), n(0) {
+              st->editor.len,st->editor.cursor,true)) {
         if (!span.ok) return;
-        if (!st->guide_names) {n=span.scan.options;return;}
-        if (st->vars_pending) return;
-        for (int i=0;i<st->vars_list.count && i<CALC_VAR_MAX;++i) {
-            const auto &a=st->vars_list.items[i];
-            if (!a.truncated_name && span.matches(st->editor.buf,a.name)) slot[n++]=uint8_t(i);
+        if (st->guide_names) {
+            if (st->vars_pending) return;
+            for (int i=0;i<st->vars_list.count && i<CALC_VAR_MAX;++i) {
+                const auto &a=st->vars_list.items[i];
+                if (!a.truncated_name && span.matches(st->editor.buf,a.name)) slot[n++]=uint8_t(i);
+            }
+            return;
+        }
+        n=legacy=span.scan.options;
+        if (!span.n) return; // the blank picker is still the original examples
+        range=calcCatalogCompletionPrefix(st->editor.buf+span.start,span.n);
+        if (!range.count) return;
+        memset(shown,0,sizeof(shown));
+        n+=range.count;
+        for (int i=0;i<legacy;++i) {
+            const unsigned id=calcCatalogGuideId(span.scan.first+i);
+            const auto *e=calcCatalogGet(id);
+            // Some examples use an alias (log shares ln help). Only omit
+            // the canonical entry when that spelling belongs to this range.
+            if (e && !duplicate(id) &&
+                !guide::compareExamplePrefix(e->name,st->editor.buf+span.start,span.n,true)) {
+                shown[id/32]|=UINT32_C(1)<<(id%32);
+                --n;
+            }
         }
     }
+    bool duplicate(unsigned id) const {
+        return id>=CALC_CATALOG_MAX || (shown[id/32] & (UINT32_C(1)<<(id%32)));
+    }
+    int id(int index) const {
+        if (index<legacy) return calcCatalogGuideId(span.scan.first+index);
+        index-=legacy;
+        if (index<ranked) {next=0;ranked=-1;resolved=-1;}
+        while (ranked<index && next<range.count) {
+            const int v=calcCatalogCompletionId(range.begin+next++);
+            if (!duplicate(v)) {++ranked;resolved=v;}
+        }
+        if (ranked==index) return resolved;
+        return -1;
+    }
+    bool demo(int index) const {
+        return index>=0 && index<legacy && !span.scan.forward;
+    }
     int page(int sel) const {
-        return sel>=0 && sel<n ? (sel/4)*4:0;
+        return sel>=0 && sel<n ? (sel/rows)*rows:0;
     }
 };
 static void guideOpen(CalcState *st) {
     st->shift=0;
     if (st->engine.isBusy() || st->eval_pending || st->vars_pending || st->purge_pending ||
         st->reset_pending || st->plot_pending || st->plot_compile_queue) {
-        setToast(st,"Wait for CAS");return;
+        setToast(st,UI_TR("Wait for CAS","请等待 CAS"));return;
     }
-    if (!st->guide_mode) st->guide_mode=1;
     st->guide_names=false;
+    st->guide_undo=0;
     st->popup=POPUP_GUIDE;st->popup_sel=0;
     st->toast_until_ms=0;st->dirty_mask=CALC_DIRTY_FULL;
 }
 static void guideKey(CalcState *st,uint32_t key,bool repeat) {
-    const bool shifted=st->shift!=0;
-    st->shift=0;
     if (repeat && key!=KEY_LEFT && key!=KEY_RIGHT && key!=KEY_UP && key!=KEY_DOWN) return;
+    const bool shifted=st->shift!=0;
+    const uint8_t incoming=st->dirty_mask;
+    const bool delta=!shifted && !st->toast_until_ms && !(incoming&~CALC_DIRTY_POPUP);
+    const int before=incoming==CALC_DIRTY_POPUP ? st->old_focus : st->popup_sel;
+    st->shift=0;
     st->toast_until_ms=0;st->dirty_mask=CALC_DIRTY_FULL;
     if (st->vars_pending) {
         if ((key==KEY_ON || key==KEY_F6) && st->engine.isBusy()) st->engine.abortCurrent();
         return;
     }
-    if (key==KEY_F6 || key==KEY_ON || key==KEY_VIEWS || key==KEY_APPS) {
+    if (key==KEY_F6 || key==KEY_ON || key==KEY_APPS) {
         closePopup(st);refreshIndicators(st,false);return;
     }
-    if (key==KEY_F4) {st->guide_mode=st->guide_mode==1?2:1;return;}
+    if (key==KEY_F4) {st->guide_mode=!st->guide_mode;return;}
     if (key==KEY_F3 || key==KEY_VARS) {
         if (st->guide_names) st->guide_names=false;
         else {
             if (!st->engine.isReady() || st->engine.isBusy() || st->purge_pending ||
-                !st->engine.beginListVars()) {setToast(st,"Wait for VARS");return;}
+                !st->engine.beginListVars()) {setToast(st,UI_TR("Wait for VARS","请等待变量读取"));return;}
             new (&st->vars_list) CalcVarList;
             st->vars_list.count=0;
             st->vars_pending=st->guide_names=true;
@@ -3258,11 +3617,18 @@ static void guideKey(CalcState *st,uint32_t key,bool repeat) {
         st->popup_sel=0;return;
     }
     auto &ed=st->editor;
-    if (key==KEY_F1 || key==KEY_F2 || key==KEY_MATH) {
-        const bool pair=key==KEY_MATH || (key==KEY_F2 && shifted);
+    // The dedicated MATH key opens the real catalog, even here.
+    // Opening it never touches the expression or caret.
+    if (key==KEY_MATH) {
+        openCatalogPopup(st);
+        refreshIndicators(st,false);
+        return;
+    }
+    if (key==KEY_F1 || key==KEY_F2) {
+        const bool pair=key==KEY_F2 && shifted;
         if (!(pair?editorJumpPair(&ed,CALC_ED_VIS_CHARS):
                    editorJumpArgument(&ed,CALC_ED_VIS_CHARS,key==KEY_F2))) {
-            setToast(st,pair?"No matching bracket":"No adjacent argument");return;
+            setToast(st,pair?UI_TR("No matching bracket","没有匹配括号"):UI_TR("No adjacent argument","没有相邻参数"));return;
         }
         closePopup(st);resetCursorBlink(st);refreshIndicators(st,false);return;
     }
@@ -3271,98 +3637,254 @@ static void guideKey(CalcState *st,uint32_t key,bool repeat) {
     int i=st->popup_sel;
     if (i<0 || i>=g.n) i=0;
     if (key==KEY_UP || key==KEY_DOWN) {
-        st->popup_sel=study::cycle(i,key==KEY_UP?-1:1,g.n);return;
+        st->popup_sel=study::cycle(i,key==KEY_UP?-1:1,g.n);
+        if (delta && g.page(before)==g.page(st->popup_sel)) {
+            st->old_focus=before;
+            st->dirty_mask=before==st->popup_sel ? 0 : CALC_DIRTY_POPUP;
+        }
+        return;
     }
     if (key==KEY_LEFT || key==KEY_RIGHT) {
         const int first=g.page(i);
-        st->popup_sel=key==KEY_LEFT?(first?first-4:g.page(g.n-1)):
-                       first+4<g.n?first+4:0;
+        const int count=GuideList::rows;
+        st->popup_sel=key==KEY_LEFT?(first?first-count:g.page(g.n-1)):
+                       first+count<g.n?first+count:0;
         return;
     }
     if (key!=KEY_F5 && key!=KEY_ENTER) {
         const int digit=study::digit(key);
-        if (digit<1 || digit>4) return;
-        i=g.page(i)+digit-1;
-        if (i>=g.n) return;
+        const int at=g.page(i)+digit-1;
+        if (digit<1 || digit>GuideList::rows || at>=g.n) {
+            // Preserve a previously queued valid focus delta, but do not
+            // repaint from an unassigned number on a partially filled page.
+            if (delta) st->dirty_mask=incoming;
+            return;
+        }
+        i=at;
     }
-    guide::Edit edit{};
-    const char *tail=edit.tail;
-    if (st->guide_names) tail=st->vars_list.items[g.slot[i]].name+g.span.n;
-    else if (shifted && key==KEY_F5) {
-        if (g.span.scan.forward) {setToast(st,"Use F5 to keep existing arguments");return;}
-        tail=guide::catalog[g.span.scan.first+i].example+g.span.n;
-    } else if (!g.span.scan.suggest(i,edit)) return;
-    // No auto-reclamation and no truncation. Leave all bytes and pairing
-    // bits unchanged on refusal. Reuse an existing opening bracket in place.
-    if (strlen(tail)+ed.len>=sizeof(ed.buf) ||
-        (*tail && !editorInsert(&ed,tail,edit.back,CALC_ED_VIS_CHARS))) {
-        setToast(st,"Editor full");return;
+    const char *name=nullptr, *example=nullptr;
+    const CalcCatalogEntry *entry=nullptr;
+    if (st->guide_names) name=st->vars_list.items[g.slot[i]].name;
+    else if (i<g.legacy) {
+        const auto &demo=guide::catalog[g.span.scan.first+i];
+        name=demo.name;
+        entry=calcCatalogGet(g.id(i));
+        if (shifted && key==KEY_F5) {
+            if (g.span.scan.forward) {setToast(st,UI_TR("Use F5 to keep existing arguments","按 F5 保留已有参数"));return;}
+            example=demo.example;
+        }
+    } else if ((entry=calcCatalogGet(g.id(i)))) name=entry->name;
+    if (!name) return;
+    const unsigned n=g.span.n;
+    const unsigned start=g.span.start;
+    const unsigned forward=g.span.scan.forward;
+    const bool from_template=entry && !example && !forward;
+    const char *text=example ? example : name;
+    unsigned back=0;
+    if (from_template) {
+        text=entry->tmpl;
+        back=entry->cursor_back;
+        // The legacy log example intentionally retains log, though its
+        // help/template metadata is shared with ln.
+        if (strcmp(name,entry->name)) {
+            const char *body=text+strlen(entry->name);
+            const unsigned size=strlen(name)+strlen(body);
+            if (size>=sizeof(st->scratch)) return;
+            strcpy(st->scratch,name);
+            strcat(st->scratch,body);
+            text=st->scratch;
+        }
     }
-    if (edit.forward) editorMoveCursor(&ed,edit.forward,CALC_ED_VIS_CHARS);
+    const unsigned length=strlen(text);
+    if (length<n || back>length-n || ed.len+length-n>=sizeof(ed.buf)) {
+        setToast(st,UI_TR("Editor full","编辑区已满"));return;
+    }
+    const unsigned inserted=length-n;
+    uint32_t case_bits=0;
+    for (unsigned j=0;j<n;++j) {
+        const char have=ed.buf[start+j];
+        if (have!=text[j]) {
+            if (j>=32 || (have^text[j])!=32) return;
+            case_bits|=UINT32_C(1)<<j;
+        }
+    }
+    const int at=ed.cursor, scroll=ed.scroll;
+    const bool had_intro=ed.intro.has(start);
+    // Insert bytes only: deriving provenance from a tail like "(,x,,)"
+    // would lose the operator owner (int) and its optional bounds.
+    if (inserted && !editorInsert(&ed,text+n,0,CALC_ED_VIS_CHARS)) {
+        setToast(st,UI_TR("Editor full","编辑区已满"));return;
+    }
+    if (case_bits) {
+        memcpy(ed.buf+start,text,n);
+        ed.changed(start);
+    }
+    if (from_template) {
+        ed.cursor=at+inserted-back;
+        ed.scroll=scroll;
+        editorTemplateMarks(&ed,text,start,length,back,true);
+        editorUpdateScroll(&ed,CALC_ED_VIS_CHARS);
+    } else if (forward) editorMoveCursor(&ed,forward,CALC_ED_VIS_CHARS);
+    if ((from_template || forward || case_bits) && (inserted || case_bits)) {
+        const bool intro=from_template && n && !had_intro && ed.intro.has(start);
+        st->guide_case_bits=case_bits;
+        st->guide_undo=uint8_t((n+1)|(intro ? 128 : 0));
+        st->guide_inserted=inserted;
+        ed.fresh={FreshEdit::Guide,uint8_t(at),uint8_t(scroll),0};
+    }
     st->alpha=0;
     returnToCalc(st);
 }
-static void guidePaint(UI_Display *disp,CalcState *st) {
+// MATH is normally an explicit fresh insertion. The one exception is
+// choosing the same complete command at its already present call opener:
+// attaching a second template would produce two adjacent command names.
+static bool catalogReuseCall(CalcState *st, CalcEditor *ed,const CalcCatalogEntry &entry,int width) {
+    if (st->mode!=MODE_CALC || ed!=&st->editor || ed->cursor>=ed->len) return false;
+    int right=ed->cursor;
+    while (right<ed->len && guide::space(ed->buf[right])) ++right;
+    if (right>=ed->len || ed->buf[right]!='(') return false;
+    const auto span=guide::Token::get(ed->buf,ed->len,ed->cursor,true);
+    const unsigned n=strlen(entry.name);
+    if (!span.ok || !span.scan.forward || !n || n>32 || span.n!=n) return false;
+    uint32_t changed=0;
+    for (unsigned i=0;i<n;++i) {
+        const char typed=ed->buf[span.start+i],canonical=entry.name[i];
+        if (typed==canonical) continue;
+        const int lower=canonical|32;
+        if (lower<'a' || lower>'z' || (typed^canonical)!=32) return false;
+        changed|=UINT32_C(1)<<i;
+    }
+    const int at=ed->cursor, scroll=ed->scroll;
+    editorMoveCursor(ed,span.scan.forward,width);
+    if (changed) {
+        memcpy(ed->buf+span.start,entry.name,n);
+        ed->changed(span.start);
+        st->guide_case_bits=changed;
+        st->guide_undo=uint8_t(n+1);
+        st->guide_inserted=0;
+        ed->fresh={FreshEdit::Guide,uint8_t(at),uint8_t(scroll),0};
+    }
+    return true;
+}
+static void guidePaint(UI_Display *disp,CalcState *st,bool moving) {
+    using C=CalcDirectoryCard;
     const GuideList g(st);
     const auto &c=g.span.scan;
     const bool names=st->guide_names;
+    const bool zh=ui_language_zh;
     const int selected=st->popup_sel<0 || st->popup_sel>=g.n?0:st->popup_sel;
     const auto &ed=st->editor;
     const int first=g.page(selected);
     const study::Paint p{disp};
-    disp->resetClip();disp->beginFrame();
-    p.title(names?"Guide  /  Names":"Guide  /  Math",st->last_hm,st->last_batt_dv,st->shift);
-    p.bg(0,14,256,98,255);
-    char field[16],line[72];
-    if (c.field(field)) {
-        snprintf(line,sizeof(line),"%s   #%u: %s",guide::catalog[c.call].name,unsigned(c.arg)+1,field);
-    } else if (g.span.ok && g.span.n) {
-        snprintf(line,sizeof(line),"Prefix: %.*s",int(g.span.n>17?17:g.span.n),ed.buf+g.span.start);
-    } else strcpy(line,st->guide_mode==1?"Hints on for this session":"Inline hints off");
-    p.label(7,18,186,line);
-    if (g.n) {
-        snprintf(line,sizeof(line),"%u / %u",unsigned(selected+1),unsigned(g.n));
-        p.center(192,18,58,line,85);
+    disp->resetClip();
+    const bool demo=!names && g.demo(selected);
+    const bool advertise=demo && !st->shift;
+    if (moving && (!g.n || st->shift || st->toast_until_ms || g.page(st->old_focus)!=first))
+        moving=false;
+
+    const bool demoChanged=moving && !names && demo!=g.demo(st->old_focus);
+    if (!moving || demoChanged) {
+        disp->beginFrame();
+        if (!moving) {
+            p.title(names?UI_TR("Complete / Names","补全 / 变量"):UI_TR("Complete / Commands","补全 / 命令"),
+                    st->last_hm,st->last_batt_dv,st->shift);
+            p.bg(0,14,256,98,UI_COL_WHITE);
+            C::frame(disp);
+            C::detailRule(disp);
+        } else {
+            // A same-page change between a demo and an ordinary command
+            // needs fresh title text, not new background or result rows.
+            disp->fillBand(C::x+6,C::y+1,C::w-12,12,UI_COL_WHITE);
+        }
+        char field[16],line[72],page[24]{};
+        if (st->toast_until_ms) {
+            copyStrSafe(line,sizeof(line),st->toast_msg);
+        } else if (names && st->vars_list.count && st->vars_list.items[0].more) {
+            strcpy(line,UI_TR("Partial VARS list","部分变量"));
+        } else if (c.field(field)) {
+            snprintf(line,sizeof(line),"%s  #%u: %s",guide::catalog[c.call].name,unsigned(c.arg)+1,field);
+        } else if (g.span.ok && g.span.n) {
+            snprintf(line,sizeof(line),UI_TR("Prefix: %.*s","前缀：%.*s"),int(g.span.n>28?28:g.span.n),ed.buf+g.span.start);
+        } else {
+            strcpy(line,names ? UI_TR("Saved names","已有变量") :
+                                UI_TR("Type a prefix for matches","先输入前缀可筛选"));
+        }
+        const int count=GuideList::rows;
+        // Keep the examples discoverable without crowding the focused row.
+        if (g.n>count) snprintf(page,sizeof(page),"%s%d/%d",advertise ? "SH F5  " : "",first/count+1,(g.n+count-1)/count);
+        else if (advertise) strcpy(page,"SH F5");
+        C::title(disp,line,page);
+        if (!g.n) {
+            const char *msg=st->vars_pending?UI_TR("Reading VARS...","正在读取变量…"):
+                !g.span.ok?UI_TR("Move the caret to the end of a name","将光标移到名称末尾"):
+                names?UI_TR("No matching saved name","没有匹配的变量"):UI_TR("No matching command","没有匹配的命令");
+            p.center(C::left,53,C::right-C::left,msg);
+        }
+        if (demoChanged) disp->endFrame();
     }
-    if (!g.n) {
-        const char *msg=st->vars_pending?"Reading VARS...":
-            !g.span.ok?"Move the cursor to the end of a name":
-            names?"No matching name on the VARS page":"No matching command in this guide";
-        p.center(5,44,246,msg);
-        p.center(5,64,246,names?"F3: return to commands":"Try a lowercase prefix like sol",68);
-    }
-    for (int index=first;index<first+4 && index<g.n;++index) {
-        const int y=31+13*(index-first);
-        const bool selectedRow=index==selected;
-        if (selectedRow) UI_Chrome::rowFocus(disp,5,y,246,12,true);
+    constexpr int x=C::left+20, mid=C::x+120, end=C::x+C::w-10;
+    int sharedDetail=-1;
+    for (int index=first;index<first+GuideList::rows && index<g.n;++index) {
+        const int y=C::body+C::mathRow*(index-first);
+        const bool focused=index==selected;
+        if (moving && !focused && index!=st->old_focus) continue;
+        if (focused && !names) sharedDetail=g.id(index);
+        // Unshifted row text does not depend on focus. Leave its glyphs
+        // untouched; repaint separately for odd dimensions or other clips.
+        if (moving) disp->beginFrame();
+        if (moving && disp->togglePickerRow(C::left,y,C::right-C::left-4,C::mathRow,focused)) {
+            disp->endFrame();
+            continue;
+        }
+        C::mathFocus(disp,y,focused);
         char number[2]={char('1'+index-first),0};
-        p.center(8,y+2,15,number,UI_COL_MUTED);
+        p.center(C::left+4,y+3,13,number,UI_COL_MUTED);
         if (names) {
             const auto &a=st->vars_list.items[g.slot[index]];
-            p.label(26,y+2,145,a.name,UI_COL_INK);
-            p.label(174,y+2,70,a.preview,UI_COL_MUTED);
+            // Names are not commands: preserve the old longer name column.
+            constexpr int valueX=C::right-74;
+            disp->draw_text_clipped(x,y+3,valueX-x-6,8,UI_COL_INK,-1,a.name);
+            disp->draw_text_clipped(valueX,y+3,end-valueX,8,UI_COL_MUTED,-1,a.preview);
+        } else if (demo && focused && st->shift) {
+            disp->draw_text_clipped(x,y+3,end-x,8,UI_COL_INK,-1,
+                                    guide::catalog[c.first+index].example);
         } else {
-            const auto &a=guide::catalog[c.first+index];
-            snprintf(line,sizeof(line),"%s(%s)",a.name,a.fields);
-            p.label(26,y+2,221,line,UI_COL_INK);
+            const int id=focused ? sharedDetail : g.id(index);
+            if (const auto *e=calcCatalogGet(id)) {
+                const auto widths=calcCatalogRowWidths(id);
+                const int div=(mid>x+widths.tmpl+4) ? mid : x+widths.tmpl+4;
+                const char *tmpl=e->tmpl;
+                // log is a real spelling in the legacy examples; its help
+                // and template metadata deliberately refer to the ln entry.
+                if (index<g.legacy && !strcmp(guide::catalog[c.first+index].name,"log")) tmpl="log()";
+                disp->draw_text_clipped(x,y+3,end-x,8,UI_COL_INK,-1,tmpl);
+                disp->draw_text_clipped(div,y+(zh ? 1 : 3),end-div,zh ? 12 : 8,UI_COL_MUTED,-1,
+                                        zh ? calcCatalogZh(id) : e->hint);
+            }
+        }
+        if (moving) disp->endFrame();
+    }
+    const char *detail=nullptr;
+    if (g.n) {
+        if (names) {
+            const auto &entry=st->vars_list.items[g.slot[selected]];
+            detail=entry.session_only ? UI_TR("Session only; insert variable name","仅本次运行；插入变量名") :
+                                        UI_TR("Value preview; insert variable name","右侧为值；插入变量名");
+        } else {
+            detail=zh ? calcCatalogDetailZh(sharedDetail) : calcCatalogDetailEn(sharedDetail);
         }
     }
-    const bool demo=!names && g.n && !g.span.scan.forward;
-    if (demo) {
-        p.badge(6,85,43,"SH F5",68);
-        p.label(56,87,194,guide::catalog[c.first+selected].example,34);
-    } else if (g.n && names) {
-        p.label(7,87,235,"Only the name is inserted",68);
-    } else if (g.n) p.label(7,87,235,"Keep the existing arguments",68);
-    if (st->toast_until_ms) p.hint(st->toast_msg,true);
-    else if (st->vars_pending) p.hint("Reading names, not modifying variables");
-    else if (names && st->vars_list.count && st->vars_list.items[0].more)
-        p.hint("Partial VARS list   1-4: insert");
-    else if (g.n) p.hint("1-4: insert    L/R: page    MATH: pair");
-    else p.hint("F1/F2: adjacent field    MATH: pair");
-    p.softbar("<Arg",st->shift?"Pair":"Arg>",names?"Math":"Names",st->guide_mode==1?"Hide":"Hints",
-              g.n?(st->shift && demo?"Demo":"Use"):"","Back",st->shift);
-    disp->resetClip();disp->endFrame();
+    if (moving) disp->beginFrame();
+    C::detail(disp,detail,zh,moving);
+    if (moving) disp->endFrame();
+    if (!moving) {
+        p.softbar(UI_TR("<Arg","上项"),st->shift?UI_TR("Pair","跳括号"):UI_TR("Arg>","下项"),
+                  names?UI_TR("Cmds","命令"):UI_TR("Names","变量"),
+                  st->guide_mode?UI_TR("Hide","关闭"):UI_TR("Hints","提示"),
+                  g.n?(st->shift && demo?UI_TR("Demo","示例"):UI_TR("Use","插入")):"",
+                  UI_TR("Back","返回"),st->shift);
+        disp->endFrame();
+    }
 }
 
 static void openCharsPopup(CalcState *st) {
@@ -3423,13 +3945,13 @@ static bool canOverlayPlot(const CalcState *st, bool analysis = false) {
 
 static void openIntegral(CalcState *st, int slot) {
     if (st->plot_pending || st->plot_compile_queue || st->engine.isBusy())
-        setToast(st, "Wait for calculation");
+        setToast(st, UI_TR("Wait for calculation","请等待计算完成"));
     else if (!plotSamplesMatchView(st, slot))
-        setToast(st, "Active curve invalid");
+        setToast(st, UI_TR("Active curve invalid","当前曲线无效"));
     else if (st->plot_data[slot].is_implicit || st->engine.isImplicitPlot(slot))
-        setToast(st, "Use explicit y=f(x)");
+        setToast(st, UI_TR("Use explicit y=f(x)","请使用显式曲线 y=f(x)"));
     else if (!plotRpnReady(st, slot))
-        setToast(st, "Use Calc int(expr,x,a,b)");
+        setToast(st, UI_TR("Use Calc int(expr,x,a,b)","请在 Calc 使用 int(f,x,a,b)"));
     else {
         const bool clean = canOverlayPlot(st);
         st->popup = POPUP_INTEGRAL;
@@ -3457,9 +3979,18 @@ static void openJumpXPopup(CalcState *st) {
 }
 
 enum ModeRow {
-    MODE_ANGLE, MODE_FORMAT, MODE_PRETTY, MODE_CONTRAST,
-    MODE_NOTATION, MODE_DIGITS, MODE_ROWS
+    MODE_ANGLE, MODE_FORMAT, MODE_NOTATION, MODE_DIGITS, MODE_PRETTY,
+    MODE_INPUT, MODE_AUTO_SOLVE, MODE_ALPHA, MODE_LANGUAGE, MODE_CONTRAST, MODE_ROWS
 };
+static constexpr uint8_t kModeGroupStart[] = {MODE_ANGLE, MODE_INPUT, MODE_LANGUAGE, MODE_ROWS};
+static int modeGroup(int selected) {
+    return selected < MODE_INPUT ? 0 : selected < MODE_LANGUAGE ? 1 : 2;
+}
+static const char *modeGroupName(int group) {
+    return group == 0 ? UI_TR("Calc","计算") :
+           group == 1 ? UI_TR("Input","输入") : UI_TR("System","系统");
+}
+static bool setNaturalInputMode(CalcState *st, bool enable);
 static const uint8_t kDisplayDigits[] = {0, 6, 9, 12, 13};
 
 static void openModesPopup(CalcState *st) {
@@ -3495,22 +4026,31 @@ static void drawCurveSwatch(UI_Display *disp, int x, int y, int slot, bool enabl
 
 static int drawTopPill(UI_Display *disp, int x, int max_x, const char *text,
                        bool strong) {
-    int tw = disp->measure_text_px(text, 8);
+    const bool mixed=text[0]==UI_UTF8_MARK[0];
+    const int size=mixed ? 12 : 8;
+    int tw = disp->measure_text_px(text, size);
     int pw = tw + 4;
     if (x + pw > max_x) return x;
     if (!strong)
-        disp->draw_text_raw(x + 2, 3, 8, UI_COL_SECONDARY, -1, text);
-    else UI_Chrome::topBadge(disp,x,pw,text);
+        disp->draw_text_raw(x+2,mixed ? 1 : 3,size,UI_COL_SECONDARY,-1,text);
+    else if (mixed) {
+        disp->draw_round_rect(x,0,pw,13,-1,UI_COL_INK);
+        disp->draw_text_raw(x+2,1,12,UI_COL_WHITE,-1,text);
+    } else UI_Chrome::topBadge(disp,x,pw,text);
     return x + pw + 2;
 }
 
 static int drawEditStatus(UI_Display *disp,const CalcState *st,int x,int end) {
     const bool wide=end-x>=94 && !st->alpha;
     if (st->copy_hint)
-        return drawTopPill(disp,x,end,wide ? "Range copied" : "Copied",true);
+        return drawTopPill(disp,x,end,wide ? UI_TR("Range copied","已复制选区") : UI_TR("Copied","已复制"),true);
     if (st->editor.wrap)
-        return drawTopPill(disp,x,end,st->shift ? "SH Wrap" : "Wrap",true);
+        return drawTopPill(disp,x,end,st->shift ? UI_TR("SH Wrap","SH 选区") : UI_TR("Wrap","选区"),true);
+    if (st->natural && st->natural->deleteStart>=0 && !st->popup && st->hist_focus<0)
+        return drawTopPill(disp,x,end,wide ? UI_TR("BS: delete term","再按删除") : UI_TR("BS again","再按删除"),true);
     if (!st->shift) {
+        if (st->natural && st->natural->hint[0] && !st->alpha && !st->popup && st->hist_focus<0)
+            return drawTopPill(disp,x,end,st->natural->hint,false);
         if (alphaOnce(st->alpha))
             return drawTopPill(disp,x,end,st->alpha==ALPHA_ONCE ? "a-z 1x" : "A-Z 1x",true);
         if (st->guide_mode==1 && st->guide_hint && !st->alpha && !st->popup &&
@@ -3563,7 +4103,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
         int max_left = rx - 4;
 
         /* Left title + compact status pills (y=0 aligns 12px title with 8px pills/clock) */
-        const char *title = "Calc";
+        const char *title = st->parked ? (st->parked->activeB ? "Calc B" : "Calc A") : "Calc";
         disp->draw_text_raw(5, 0, 12, UI_COL_INK, -1, title);
         int px = 5 + disp->measure_text_px(title, 12) + 4;
         UI_Chrome::identitySplit(disp,px-2);
@@ -3574,6 +4114,8 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
             !st->engine.varsReadFailed() && !st->history_read_failed;
         if (max_left-px>=94 && (!st->alpha || alphaOnce(st->alpha)) && available) st->edit_hint_x=px;
         if (st->editor.wrap || st->shift || alphaOnce(st->alpha) ||
+            (st->natural && st->natural->deleteStart>=0 && !st->popup && st->hist_focus<0) ||
+            (st->natural && st->natural->hint[0] && !st->popup && st->hist_focus<0 && !st->alpha && available) ||
             ((st->copy_hint || ((st->quick_alpha || (st->guide_mode==1 && st->guide_hint && !st->popup && st->hist_focus<0)) && !st->alpha)) && available))
             px=drawEditStatus(disp,st,px,max_left);
         if (st->alpha == 1) {
@@ -3596,7 +4138,7 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
         if (st->copy_hint && !available)
             drawTopPill(disp,px,max_left,max_left-px>=40 ? "Copied" : "OK",true);
     } else if (st->mode == MODE_SYMB) {
-        const char *title = st->plot_edit.wrap ? "Wrap" : "Symb";
+        const char *title = st->plot_edit.wrap ? UI_TR("Wrap","选区") : "Symb";
         disp->draw_text_raw(5, 0, 12, UI_COL_INK, -1, title);
         int rx = LCD_PIX_W - 4;
         const char *ang = st->deg_mode ? "DEG" : "RAD";
@@ -3605,10 +4147,11 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
         disp->draw_text_raw(rx + 2, 3, 8, UI_COL_SECONDARY, -1, ang);
 
         if (st->shift || st->copy_hint) {
-            const char *label = st->copy_hint ? (st->alpha ? "Copied" : "Range copied") : "SH";
-            int sw = disp->measure_text_px(label, 8) + 4;
-            rx -= (sw + 2);
-            UI_Chrome::topBadge(disp,rx,sw,label);
+            const char *label=st->copy_hint ? (st->alpha ? UI_TR("Copied","已复制") :
+                UI_TR("Range copied","已复制选区")) : "SH";
+            const int sw=disp->measure_text_px(label,ui_language_zh && st->copy_hint ? 12 : 8)+4;
+            rx-=sw+2;
+            drawTopPill(disp,rx,rx+sw,label,true);
         }
         if (!st->shift && (st->alpha || (st->quick_alpha && st->plot_editing_fx &&
             !st->plot_edit.wrap && !st->popup && !st->copy_hint))) {
@@ -3624,10 +4167,13 @@ static void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y = NULL, 
         int info_w = rx - info_x - 3;
         if (info_w > 12) {
             if (st->plot_editing_fx) {
-                snprintf(st->scratch, sizeof(st->scratch), st->plot_edit.wrap ? "Wrap f%d(x)" : "Edit f%d(x) or eq", st->plot_edit_slot + 1);
-                disp->draw_text_clipped(info_x, 3, info_w, 8, UI_COL_SECONDARY, -1, st->scratch);
+                snprintf(st->scratch,sizeof(st->scratch),
+                    st->plot_edit.wrap ? UI_TR("Wrap f%d(x)","选择 f%d(x)") :
+                    UI_TR("Edit f%d(x) or eq","编辑 f%d(x) 或方程"),st->plot_edit_slot+1);
+                disp->draw_text_clipped(info_x,ui_language_zh ? 1 : 3,info_w,ui_language_zh ? 12 : 8,
+                    UI_COL_SECONDARY,-1,st->scratch);
             } else {
-                int nx = drawTopPill(disp, info_x, rx - 3, "Func",false);
+                int nx = drawTopPill(disp,info_x,rx-3,UI_TR("Func","函数"),false);
                 if (rx - 3 - nx > 12) {
                     snprintf(st->scratch, sizeof(st->scratch), "f1..f4 (%d)", activePlotCount(st));
                     disp->draw_text_clipped(nx, 3, rx - 3 - nx, 8, UI_COL_SECONDARY, -1, st->scratch);
@@ -3756,22 +4302,22 @@ static bool softbarHasShift(const CalcState *st) {
 static __attribute__((noinline)) void statsStudyKeys(const GridEditor &ed,const char **labels) {
     if (ed.test.active) {
         const bool done=ed.test.result;
-        labels[0]=done?"Edit":"Tail";
-        labels[1]=done?"Tail":"Paste";
-        labels[2]=done?"Cp t":"Clear";
-        labels[3]=done?"Cp p":"Last";
-        labels[4]=done?"Cp CI":"Run";
-        labels[5]="Back";
+        labels[0]=done?UI_TR("Edit","编辑"):"Tail";
+        labels[1]=done?"Tail":UI_TR("Paste","粘贴");
+        labels[2]=done?"Cp t":UI_TR("Clear","清空");
+        labels[3]=done?"Cp p":UI_TR("Last","末项");
+        labels[4]=done?"Cp CI":UI_TR("Run","运行");
+        labels[5]=UI_TR("Back","返回");
         return;
     }
     if (ed.stats==STAT_FIT || stats_view::isPlot(ed.stats)) {
-        labels[0]="Cp a";labels[1]="Cp b";labels[2]="Cp r";labels[3]="Line";
+        labels[0]="Cp a";labels[1]="Cp b";labels[2]="Cp r";labels[3]=UI_TR("Line","直线");
         if (ed.stats==STAT_GRAPH) labels[4]="Cp XY";
     } else {
-        labels[0]="Mean";labels[1]="Pop SD";labels[2]="Smp SD";
+        labels[0]=UI_TR("Mean","均值");labels[1]=UI_TR("Pop SD","总体差");labels[2]=UI_TR("Smp SD","样本差");
         labels[3]="Box 5";labels[4]="t Test";
     }
-    labels[5]="Back";
+    labels[5]=UI_TR("Back","返回");
 }
 
 static __attribute__((noinline)) void tableCopyKeys(const CalcState *st,const char **labels) {
@@ -3784,36 +4330,43 @@ static __attribute__((noinline)) void tableCopyKeys(const CalcState *st,const ch
         labels[1]=one[st->table_fn];
         if (!st->table_detail) labels[4]=six[st->table_fn];
     }
-    labels[5]=st->table_detail?"Grid":"Back";
+    labels[5]=st->table_detail?UI_TR("Grid","表格"):UI_TR("Back","返回");
+}
+
+static bool canInsertTableX(const CalcState *st) {
+    return st->mode==MODE_TABLE && !st->editor.wrap && !st->eval_pending && !st->engine.isBusy();
 }
 
 static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_only = false) {
     const char *labels[UI_SOFTKEY_COUNT] = { "", "", "", "", "", "" };
     int active_idx = -1;
 
-    if (st->popup == POPUP_VIEWS) {
-        labels[4] = "Open";
-        labels[5] = "Back";
+    if (st->popup == POPUP_EQUATION) {
+        labels[4] = UI_TR("Apply","应用");
+        labels[5] = UI_TR("Back","返回");
+    } else if (st->popup == POPUP_DRAFT_EXIT) {
+        labels[4] = UI_TR("Leave","退出");
+        labels[5] = UI_TR("Keep","保留");
 
     } else if (st->popup == POPUP_RESULT_ROWS) {
-        labels[0] = st->popup_sel>0 ? (st->shift ? "First" : "Prev") : "";
-        labels[1] = unsigned(st->popup_sel+1)<(st->live_shape>>4) ? (st->shift ? "Last" : "Next") : "";
-        labels[2] = "Back";
-        labels[5] = "Back";
+        labels[0] = st->popup_sel>0 ? (st->shift ? UI_TR("First","首项") : UI_TR("Prev","上一项")) : "";
+        labels[1] = unsigned(st->popup_sel+1)<(st->live_shape>>4) ? (st->shift ? UI_TR("Last","末项") : UI_TR("Next","下一项")) : "";
+        labels[2] = UI_TR("Back","返回");
+        labels[5] = UI_TR("Back","返回");
 
     } else if (st->popup==POPUP_PURGE || st->popup==POPUP_CONFIRM) {
-        labels[4] = st->popup==POPUP_PURGE ? "Delete" : "OK";
-        labels[5] = "Cancel";
+        labels[4] = st->popup==POPUP_PURGE ? UI_TR("Delete","删除") : UI_TR("OK","确定");
+        labels[5] = UI_TR("Cancel","取消");
 
     } else if (gridPopup(st->popup)) {
         const GridEditor &ed = st->grid;
         const bool mat = ed.data.matrix;
         if (ed.inputError) {
-            labels[5] = "Edit";
+            labels[5] = UI_TR("Edit","编辑");
 
         } else if (ed.confirm) {
-            labels[4] = ed.confirm == GRID_PROMPT_OMIT ? "Omit" : ed.editing ? "Drop" : "Clear";
-            labels[5] = ed.confirm == GRID_PROMPT_OMIT ? "Edit" : "Cancel";
+            labels[4] = ed.confirm == GRID_PROMPT_OMIT ? UI_TR("Omit","忽略") : ed.editing ? UI_TR("Drop","放弃") : UI_TR("Clear","清空");
+            labels[5] = ed.confirm == GRID_PROMPT_OMIT ? UI_TR("Edit","编辑") : UI_TR("Cancel","取消");
 
         } else if (ed.stats && !ed.pending && (ed.test.active || st->shift)) {
             statsStudyKeys(ed,labels);
@@ -3821,94 +4374,93 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
             labels[0] = stats_view::axisKey(0,ed.stats,ed.report.ySlot);
             labels[1] = stats_view::axisKey(1,ed.stats,ed.report.ySlot);
             if (ed.report.ySlot) {
-                labels[2] = "Fit";
+                labels[2] = UI_TR("Fit","拟合");
                 labels[3] = stats_view::plotKey(ed.stats);
                 active_idx = ed.stats == STAT_BOX_X ? 0 : ed.stats == STAT_BOX_Y ? 1 :
                              stats_view::isPlot(ed.stats) ? 3 : ed.stats-1;
             } else {
                 active_idx = ed.stats == STAT_BOX_X ? 1 : 0;
             }
-            labels[4] = "Next Y";
-            labels[5] = "Back";
+            labels[4] = UI_TR("Next Y","换Y");
+            labels[5] = UI_TR("Back","返回");
         } else if (!ed.pending) {
-            labels[0] = !ed.editing ? (st->shift ? "Paste" : "Edit") : mat ? (st->shift ? "Row-" : "Row+") : st->shift ? "Insert" : "Add";
-            labels[1] = !ed.editing ? (st->shift ? "Last" : "Clear") : mat ? (st->shift ? "Col-" : "Col+") : "Del";
+            labels[0] = !ed.editing ? (st->shift ? UI_TR("Paste","粘贴") : UI_TR("Edit","编辑")) : mat ? (st->shift ? UI_TR("Row-","删行") : UI_TR("Row+","加行")) : st->shift ? UI_TR("Insert","插入") : UI_TR("Add","添加");
+            labels[1] = !ed.editing ? (st->shift ? UI_TR("Last","末项") : UI_TR("Clear","清空")) : mat ? (st->shift ? UI_TR("Col-","删列") : UI_TR("Col+","加列")) : UI_TR("Del","删除");
             labels[2] = mat ? kMatOpNames[ed.op] : kListOpNames[ed.op];
             const bool save_first = ed.editing && (ed.dirty || !ed.data.sizes[ed.data.slot]);
-            labels[3] = save_first ? "S+Ins" : "Ins";
-            labels[4] = ed.editing && !st->shift ? "Save" : save_first ? "S+Eval" : "Eval";
-            labels[5] = "Back";
+            labels[3] = save_first ? "S+Ins" : UI_TR("Ins","插入");
+            labels[4] = ed.editing && !st->shift ? UI_TR("Save","保存") : save_first ? "S+Eval" : UI_TR("Eval","求值");
+            labels[5] = UI_TR("Back","返回");
         }
     } else if (st->popup == POPUP_RECURRENCE) {
         labels[0] = st->rec.second ? "1st" : "2nd";
         labels[1] = !st->rec.second ? "" : st->rec.startZero ? "1,2" : "0,1";
-        labels[2] = "Edit";
-        labels[3] = "Clear";
-        labels[4] = "Insert";
-        labels[5] = "Cancel";
+        labels[2] = UI_TR("Edit","编辑");
+        labels[3] = UI_TR("Clear","清空");
+        labels[4] = UI_TR("Insert","插入");
+        labels[5] = UI_TR("Cancel","取消");
 
     } else if (st->popup == POPUP_CHARS) {
         const bool unit_page = (st->help_page != 0);
-        labels[0] = "Sym";
-        labels[1] = "Unit";
+        labels[0] = UI_TR("Sym","符号");
+        labels[1] = UI_TR("Unit","单位");
         labels[2] = unit_page ? "SI" : "";
-        labels[3] = unit_page ? "Conv" : "";
-        labels[4] = "Ins";
-        labels[5] = "Close";
+        labels[3] = unit_page ? UI_TR("Conv","换算") : "";
+        labels[4] = UI_TR("Ins","插入");
+        labels[5] = UI_TR("Close","关闭");
         active_idx = unit_page ? 1 : 0;
 
     } else if (st->popup == POPUP_PLOT_SETUP) {
-        labels[0] = "Std";
-        labels[1] = "Trig";
+        labels[0] = UI_TR("Std","标准");
+        labels[1] = UI_TR("Trig","三角");
         labels[2] = "1:1";
-        labels[3] = "Clr";
-        labels[4] = "OK";
-        labels[5] = "Close";
+        labels[3] = UI_TR("Clr","清空");
+        labels[4] = UI_TR("OK","确定");
+        labels[5] = UI_TR("Close","关闭");
 
     } else if (st->popup == POPUP_INTEGRAL) {
         if (st->follow_root) {
-            labels[5] = "Cancel";
+            labels[5] = UI_TR("Cancel","取消");
 
         } else {
-            labels[0] = "Clr";
-            labels[1] = "Trace";
+            labels[0] = UI_TR("Clr","清空");
+            labels[1] = UI_TR("Trace","追踪");
             labels[2] = "0..1";
-            labels[3] = "Swap";
-            labels[4] = "Run";
-            labels[5] = "Close";
+            labels[3] = UI_TR("Swap","交换");
+            labels[4] = UI_TR("Run","运行");
+            labels[5] = UI_TR("Close","关闭");
 
         }
     } else if (st->popup == POPUP_NUM_SETUP || st->popup == POPUP_JUMP_X) {
-        labels[0] = "Clr";
+        labels[0] = UI_TR("Clr","清空");
         labels[1] = "";
         labels[2] = "";
         labels[3] = "";
-        labels[4] = "OK";
-        labels[5] = "Close";
+        labels[4] = UI_TR("OK","确定");
+        labels[5] = UI_TR("Close","关闭");
 
     } else if (st->popup == POPUP_MODES) {
-        labels[0] = "";
-        labels[1] = "";
-        labels[2] = "";
-        labels[3] = "Alpha";
-        labels[4] = "Change";
-        labels[5] = "Back";
+        for (int i = 0; i < 3; ++i) labels[i] = modeGroupName(i);
+        active_idx = modeGroup(st->popup_sel);
+        if (st->popup_sel != MODE_AUTO_SOLVE || st->natural)
+            labels[4] = UI_TR("Change","切换");
+        labels[5] = UI_TR("Back","返回");
 
     } else if (st->popup == POPUP_HELP) {
-        labels[0] = (st->help_page == 0) ? "Next>" : "<Prev";
+        labels[0] = UI_TR("Next>","下页");
         labels[1] = "";
         labels[2] = "";
         labels[3] = "";
         labels[4] = "";
-        labels[5] = "Close";
+        labels[5] = UI_TR("Close","关闭");
 
     } else if (st->popup == POPUP_PLOT_CALC) {
-        labels[0] = "Copy X";
-        labels[1] = st->plot_trace_slope ? "Copy m" : "Copy Y";
-        labels[2] = st->plot_trace_slope ? "Line" : "CopyXY";
+        labels[0] = UI_TR("Copy X","复制X");
+        labels[1] = st->plot_trace_slope ? UI_TR("Copy m","复制m") : UI_TR("Copy Y","复制Y");
+        labels[2] = st->plot_trace_slope ? UI_TR("Line","直线") : UI_TR("CopyXY","复制XY");
         labels[3] = "";
-        labels[4] = "OK";
-        labels[5] = "Close";
+        labels[4] = UI_TR("OK","确定");
+        labels[5] = UI_TR("Close","关闭");
 
     } else if (st->popup == POPUP_PRETTY) {
         // Header = current view. F2 names the destination. A failed
@@ -3917,72 +4469,73 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         const int idx = st->pretty_hist_idx;
         const CalcHistEntry *e = idx >= 0 && idx < st->hist_count ? &st->hist[idx] : NULL;
         const bool input = st->pretty_view_mode == 2 || !e || e->displayError();
-        labels[0] = input ? "CopyE" : "CopyR";
+        labels[0] = input ? UI_TR("CopyE","复制式") : UI_TR("CopyR","复制值");
         labels[1] = kNext[st->pretty_view_mode % 3];
         labels[2] = e && st->pretty_view_mode!=2 && e->canFlip() ? "F<>D" : "";
-        labels[3] = (st->pretty_hist_idx > 0) ? "<Prev" : "";
-        labels[4] = (st->pretty_hist_idx + 1 < st->hist_count) ? "Next>" : "";
-        labels[5] = "Close";
+        labels[3] = (st->pretty_hist_idx > 0) ? UI_TR("<Prev","上页") : "";
+        labels[4] = (st->pretty_hist_idx + 1 < st->hist_count) ? UI_TR("Next>","下页") : "";
+        labels[5] = UI_TR("Close","关闭");
 
     } else if (st->popup == POPUP_VARS) {
-        labels[0] = "Ins";
-        labels[3] = "Del";
-        labels[4] = "Insert";
-        labels[5] = "Back";
+        labels[0] = UI_TR("Ins","插入");
+        labels[3] = UI_TR("Del","删除");
+        labels[4] = UI_TR("Insert","插入");
+        labels[5] = UI_TR("Back","返回");
 
     } else if (st->popup == POPUP_CATALOG) {
-        labels[0] = "<Cat";
-        labels[1] = "Cat>";
-        labels[2] = "Clr";
-        labels[3] = st->shift ? "<Page" : "Page";
-        labels[4] = "Insert";
-        labels[5] = "Back";
+        labels[0] = UI_TR("<Cat","前类");
+        labels[1] = UI_TR("Cat>","后类");
+        labels[2] = UI_TR("Clr","清空");
+        labels[3] = st->shift ? UI_TR("<Page","前页") : UI_TR("Page","翻页");
+        labels[4] = UI_TR("Insert","插入");
+        labels[5] = UI_TR("Back","返回");
 
     } else if (st->popup != POPUP_NONE) {
         labels[0] = "CAS";
-        labels[1] = "Cat";
+        labels[1] = UI_TR("Cat","目录");
         labels[2] = st->popup==POPUP_CAS && st->mode==MODE_CALC ? "rsolve" :
                     st->popup==POPUP_MENU && st->mode==MODE_CALC && st->editor.cursor>0 ?
-                    "Find" : "";
-        labels[3] = st->popup==POPUP_MENU && st->mode==MODE_CALC ?
-                    "Alpha" : "";
-        labels[4] = st->popup==POPUP_MENU ? "Open" :
-                    st->shift && !st->plot_editing_fx ? "Menu" : "Insert";
-        labels[5] = "Back";
+                    UI_TR("Find","查找") : "";
+        labels[3] = st->popup==POPUP_MENU && st->mode==MODE_CALC &&
+                    st->natural && st->natural->menu ? UI_TR("Eq opts","方程") : "";
+        labels[4] = st->popup==POPUP_MENU ? UI_TR("Open","打开") :
+                    st->shift && !st->plot_editing_fx ? UI_TR("Menu","菜单") : UI_TR("Insert","插入");
+        labels[5] = UI_TR("Back","返回");
 
-    } else if (st->editor.wrap || st->plot_edit.wrap) {
+    } else if ((st->mode==MODE_CALC && st->editor.wrap) ||
+               (st->mode==MODE_SYMB && st->plot_editing_fx && st->plot_edit.wrap)) {
         if (st->shift) {
-            labels[0]="Exit";
-            labels[1]="Pair";
-            labels[2]="Copy";
+            labels[0]=UI_TR("Exit","退出");
+            labels[1]=UI_TR("Pair","跳括号");
+            labels[2]=UI_TR("Copy","复制");
             labels[3]="";
             labels[4]="";
-            labels[5]="Cancel";
+            labels[5]=UI_TR("Cancel","取消");
         } else {
             labels[0]="( )";
             labels[1]="[ ]";
             labels[2]="{ }";
-            labels[3]="sqrt";
-            labels[4]="All";
-            labels[5]="Cancel";
+            labels[3]=UI_TR("sqrt","根号");
+            labels[4]=UI_TR("All","全选");
+            labels[5]=UI_TR("Cancel","取消");
 
         }
     } else if (st->mode == MODE_SYMB) {
         if (st->plot_editing_fx) {
-            labels[0] = st->shift ? "Wrap" : "Clr";
-            labels[1] = st->shift ? "Pair" : "Func";
+            labels[0] = st->shift ? UI_TR("Wrap","选区") : UI_TR("Clr","清空");
+            labels[1] = st->shift ? UI_TR("Pair","跳括号") : UI_TR("Func","常用");
             labels[2] = "y";
             labels[3] = "=";
-            labels[4] = "OK";
-            labels[5] = "Back";
+            labels[4] = UI_TR("OK","确定");
+            labels[5] = UI_TR("Back","返回");
 
         } else {
-            labels[0] = "Edit";
+            labels[0] = UI_TR("Edit","编辑");
             labels[1] = "Chk";
-            labels[2] = "Clr";
+            labels[2] = UI_TR("Clr","清空");
             labels[3] = "Win";
-            labels[4] = "Plot";
-            labels[5] = "Calc";
+            labels[4] = UI_TR("Plot","绘图");
+            labels[5] = UI_TR("Calc","计算");
 
         }
     } else if (st->mode==MODE_TABLE && st->shift) {
@@ -3992,42 +4545,44 @@ static void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_onl
         labels[1] = "PgDn";
         labels[2] = "x=0";
         labels[3] = "dx<>";
-        labels[4] = (activePlotCount(st) > 2) ? (st->table_detail ? "Next" : "Cols") : "Plot";
-        labels[5] = st->table_detail ? "Grid" : "Back";
+        labels[4] = (activePlotCount(st) > 2) ? (st->table_detail ? UI_TR("Next","下一项") : UI_TR("Cols","列")) : UI_TR("Plot","绘图");
+        labels[5] = st->table_detail ? UI_TR("Grid","表格") : UI_TR("Back","返回");
 
     } else if (st->mode == MODE_PLOT) {
         active_idx = 0;
-        labels[0] = st->plot_trace_mode ? "Trace" : "Pan";
-        labels[1] = "Z+";
-        labels[2] = "Z-";
-        labels[3] = st->shift ? "Math" : (st->plot_autofit_pending ? "Cancel" : st->plot_y_fitted ? "1:1" : "Auto");
-        labels[4] = "Symb";
-        labels[5] = "Back";
+        labels[0] = st->plot_trace_mode ? UI_TR("Trace","追踪") : UI_TR("Pan","平移");
+        labels[1] = UI_TR("Z+","放大");
+        labels[2] = UI_TR("Z-","缩小");
+        labels[3] = st->shift ? UI_TR("Math","分析") : (st->plot_autofit_pending ? UI_TR("Cancel","取消") : st->plot_y_fitted ? "1:1" : UI_TR("Auto","自适应"));
+        labels[4] = UI_TR("Symb","函数");
+        labels[5] = UI_TR("Back","返回");
 
     } else if (st->hist_focus >= 0) {
-        labels[0] = "CopyE";
         const auto &entry=st->hist[st->hist_focus];
-        labels[1] = entry.canPage() && entry.displayError() ? "" : "CopyR";
-        labels[2] = (st->shift && st->editor.cursor > 0) ? "Find" :
-                    entry.canPage() ? "Rows" : entry.canFlip() ? "F<>D" : "";
+        char original[CALC_EXPR_MAX];
+        labels[0] = st->shift && st->natural &&
+                    calc_eq::restore(entry.expr, original, sizeof(original)) ? UI_TR("Eq","原式") : UI_TR("CopyE","复制式");
+        labels[1] = entry.canPage() && entry.displayError() ? "" : UI_TR("CopyR","复制值");
+        labels[2] = (st->shift && st->editor.cursor > 0) ? UI_TR("Find","查找") :
+                    entry.canPage() ? UI_TR("Rows","各行") : entry.canFlip() ? "F<>D" : "";
         labels[3] = "2D";
-        labels[4] = "Del";
-        labels[5] = "Edit";
+        labels[4] = UI_TR("Del","删除");
+        labels[5] = UI_TR("Edit","编辑");
     } else if (st->shift) {
-        labels[0] = "Wrap";
-        labels[1] = "Pair";
-        labels[2] = st->editor.cursor > 0 ? "Find" :
-                    (st->hist_count && st->hist[st->hist_count-1].canPage() ? "Rows" : "F<>D");
-        labels[3] = "2D";
-        labels[4] = "Lab";
-        labels[5] = "Guide";
+        labels[0] = UI_TR("Wrap","选区");
+        labels[1] = UI_TR("Pair","跳括号");
+        labels[2] = st->editor.cursor > 0 ? UI_TR("Find","查找") :
+                    (st->hist_count && st->hist[st->hist_count-1].canPage() ? UI_TR("Rows","各行") : "F<>D");
+        labels[3] = st->natural ? (st->natural->expanded ? UI_TR("Shrink","收起") : UI_TR("Expand","展开")) : "2D";
+        labels[4] = UI_TR("Lab","工具");
+        labels[5] = UI_TR("Comp.","补全");
     } else {
         labels[0] = "CAS";
-        labels[1] = "Func";
-        labels[2] = st->hist_count && st->hist[st->hist_count-1].canPage() ? "Rows" : "F<>D";
+        labels[1] = UI_TR("Func","常用");
+        labels[2] = st->hist_count && st->hist[st->hist_count-1].canPage() ? UI_TR("Rows","各行") : "F<>D";
         labels[3] = st->deg_mode ? "Deg" : "Rad";
-        labels[4] = "Menu";
-        labels[5] = "Plot";
+        labels[4] = UI_TR("Menu","菜单");
+        labels[5] = UI_TR("Plot","绘图");
     }
 
     disp->resetClip();
@@ -4061,9 +4616,6 @@ static inline int editorStyle(EditorMarks m,int i,bool range) {
     return 4; // continuous Wrap highlight with no corner strokes
 }
 
-static inline bool calcEditorGlyph(uint8_t cell) {
-    return cell==UI_Display::MathPi || cell==UI_Display::MathInfinity;
-}
 
 struct EditorProjection {
     uint8_t glyph[CALC_ED_VIS_CHARS], mark[CALC_ED_VIS_CHARS];
@@ -4086,11 +4638,40 @@ struct EditorProjection {
 static __attribute__((noinline)) bool paintCompactEditor(UI_Display *d,CalcEditor *ed,
                     EditorInk &ink,int x,int y,int count,int caret,
                     EditorMarks marks,bool range,bool oldRange,int hints,bool symbols) {
+    const bool rebuild=ed->changed_from!=255 || ed->scroll!=ink.offset ||
+                       count!=ink.count || symbols!=ink.symbols;
+    if (!rebuild && !(marks!=ink.marks) && range==oldRange &&
+        caret>=0 && ink.caret>=0 && caret<=count && ink.caret<=count) {
+        // Only the cells between the two insertion bars move. Walk the
+        // cached source-to-ink projection once; don't rebuild two complete
+        // visual rows to advance one column or blink a stationary caret.
+        const int lo=caret<ink.caret ? caret : ink.caret;
+        const int hi=caret>ink.caret ? caret : ink.caret;
+        int px=0;
+        for (int i=0;i<lo;++i)
+            if (ink.cells[i]!=CalcGlyphTail) px+=calcGlyphWidth(ink.cells[i]);
+        int newBar=px;
+        for (int i=lo;i<hi;++i) {
+            const uint8_t cell=ink.cells[i];
+            if (cell==CalcGlyphTail) continue;
+            const int style=editorStyle(marks,i,range)|(calcEditorGlyph(cell) ? UI_Display::MathCell : 0);
+            if (!d->drawEditorCell(x+px+(i>=caret ? 2 : 0),y,cell&127,false,style,cell&128)) return false;
+            px+=calcGlyphWidth(cell);
+        }
+        if (caret==hi) newBar=px;
+        if (caret!=ink.caret) d->draw_rect(x+newBar,y,2,12,-1,UI_COL_WHITE);
+        if (caret!=ink.caret || ((ink.hints^hints)&EditorBar))
+            d->draw_vline(x+newBar,y+1,y+10,(hints&EditorBar) ? UI_COL_INK : UI_COL_WHITE);
+        return true;
+    }
     const EditorProjection old(ink.cells,ink.count,ink.caret,ink.marks,oldRange);
     uint8_t rendered[CALC_ED_VIS_CHARS];
-    for (int i=0;i<count;++i) rendered[i]=editorCell(ed,ed->scroll+i);
-    if (symbols) calcEditorSymbols(ed,count,rendered);
-    const EditorProjection next(rendered,count,caret,marks,range);
+    if (rebuild) {
+        for (int i=0;i<count;++i) rendered[i]=editorCell(ed,ed->scroll+i);
+        if (symbols) calcEditorSymbols(ed,count,rendered);
+    }
+    // Movement and blinking change glyph positions/styles, not tokenization.
+    const EditorProjection next(rebuild ? rendered : ink.cells,count,caret,marks,range);
     int oldX=0, nextX=0;
     for (int i=0;i<next.count;++i) {
         const uint8_t cell=next.glyph[i];
@@ -4110,7 +4691,7 @@ static __attribute__((noinline)) bool paintCompactEditor(UI_Display *d,CalcEdito
     if (old.caret!=next.caret) d->draw_rect(bar,y,2,12,-1,UI_COL_WHITE);
     if (old.caret!=next.caret || ((ink.hints^hints)&EditorBar))
         d->draw_vline(bar,y+1,y+10,(hints&EditorBar) ? UI_COL_INK : UI_COL_WHITE);
-    memcpy(ink.cells,rendered,count);
+    if (rebuild) memcpy(ink.cells,rendered,count);
     return true;
 }
 
@@ -4229,7 +4810,7 @@ static void drawEditorBox(UI_Display *disp, CalcEditor *ed, EditorInk &ink,
         if ((!mark && !(cell&128) && !symbol) ||
             !disp->drawEditorCell(x,text_y,cell&127,false,symbol ? mark|UI_Display::MathCell : mark,cell&128)) {
             if (symbol)
-                disp->draw_math_glyph(x,text_y+2,UI_Display::mathCellGlyph(cell)+2,calcGlyphWidth(cell),8,UI_COL_INK);
+                disp->draw_math_glyph(x,text_y+1,ui_math_ink::face(cell-1,false),calcGlyphWidth(cell),10,UI_COL_INK);
             else
                 disp->draw_char_ascii(x,text_y,cell&127,12,UI_COL_INK,-1);
         }
@@ -4260,7 +4841,8 @@ static CalcHistAnswer measureAnswer(const char *text) {
 
 static constexpr int HIST_INNER_H=CALC_HIST_Y1-CALC_HIST_Y0-1; // 15..91
 static void measureHistCard(CalcState *st, CalcHistEntry *e, int inner_w, CalcHistCardLayout *out) {
-    if (e->layout_valid && (int)e->layout_inner_w == inner_w) {
+    const int budget=HIST_INNER_H-(st->natural ? 18 : 0);
+    if (e->layout_inner_w == inner_w) {
         *out = e->layout;
         return;
     }
@@ -4273,7 +4855,9 @@ static void measureHistCard(CalcState *st, CalcHistEntry *e, int inner_w, CalcHi
         st->live_layout=measureAnswer(e->matrix==MatrixPreview::Ready ? st->live_matrix : e->alternate());
         max_h=st->live_layout.height;
     }
-    out->primary=e->is_error ? CalcHistAnswer{} : measureAnswer(e->result);
+    const bool eq_plain = st->natural && !e->is_error &&
+        calc_eq::resultText(e->expr,e->result,e->is_approx,st->scratch,sizeof(st->scratch),&e->equation_label);
+    out->primary=e->is_error || eq_plain ? CalcHistAnswer{} : measureAnswer(e->result);
     if (max_h<out->primary.height) max_h=out->primary.height;
     int need=max_h+2;
     if (need<13) need=13;
@@ -4283,19 +4867,18 @@ static void measureHistCard(CalcState *st, CalcHistEntry *e, int inner_w, CalcHi
     out->top_base=-1;
     out->top_h=10;
     CalcPrettyBounds eb;
-    if (need+10+4<=HIST_INNER_H && calcPrettyHasRichMath(e->expr) &&
+    if (need+10+4<=budget && calcPrettyHasRichMath(e->expr) &&
         calcPrettyMeasure(e->expr,true,&eb) && eb.ok && eb.width<=inner_w-8 &&
-        eb.height+2+need+4<=HIST_INNER_H) {
+        eb.height+2+need+4<=budget) {
         out->top_base=(int8_t)eb.baseline;
         if (eb.height+2>10) out->top_h=(uint8_t)(eb.height+2);
     }
-    const int room=HIST_INNER_H-out->top_h-4;
+    const int room=budget-out->top_h-4;
     out->res_h=(uint8_t)(need>room ? room : need);
     out->card_h=(uint8_t)(out->top_h+out->res_h+4);
 
     e->layout=*out;
     e->layout_inner_w=(int16_t)inner_w;
-    e->layout_valid=true;
 }
 
 // Input and result keep their own endpoints. A short answer (or a
@@ -4308,8 +4891,10 @@ static int histPan(CalcState *st, int end) {
 static void drawHistInput(UI_Display *disp, CalcState *st, const char *expr,
                           bool focused, int x, int y, int w, bool pan_only, bool flip_only) {
     const int width=w-12;
-    const int end=calcHasDisplaySymbols(expr) ? calcFitSymbols(expr,width).pan :
-                  (int)strlen(expr)-width/ui_math_ink::Width;
+    const bool symbols=calcHasDisplaySymbols(expr);
+    const CalcTextFit fit=symbols ? calcFitSymbols(expr,width) :
+        CalcTextFit{-1,(int)strlen(expr)-width/ui_math_ink::Width};
+    const int end=fit.pan;
     const int pan = focused && end > 0 ? histPan(st, end) : 0;
     if (flip_only) return; // preserve the input limit even when not painting
     if (pan_only) {
@@ -4317,7 +4902,8 @@ static void drawHistInput(UI_Display *disp, CalcState *st, const char *expr,
         disp->fillBand(x,y,w,8,UI_COL_SURFACE);
     }
     disp->draw_char_ascii(x, y, pan ? '<' : '>', 8, UI_COL_MUTED, -1);
-    calcTextSymbols(disp,x+12,y,width,8,UI_COL_SECONDARY,expr,pan);
+    if (symbols) calcTextSymbols(disp,x+12,y,width,8,UI_COL_SECONDARY,expr,pan,fit.pixels);
+    else disp->draw_text_clipped(x+12,y,width,8,UI_COL_SECONDARY,-1,expr+pan);
 }
 
 static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistEntry &entry,
@@ -4331,11 +4917,14 @@ static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistE
     // bytes before measuring, making the missing digits unrecoverable.
     static_assert(sizeof(st->scratch) >= CALC_OUT_MAX, "history result");
     const char *body = entry.visibleResult(st->live_matrix);
-    if (!entry.displayError() && (strchr(body, '[') || strchr(body, '('))) {
+    const bool equation = st->natural && !entry.displayError() &&
+        calc_eq::resultText(entry.expr,body,entry.visibleApprox(),st->scratch,sizeof(st->scratch),&entry.equation_label);
+    if (equation) body = st->scratch;
+    else if (!entry.displayError() && (strchr(body, '[') || strchr(body, '('))) {
         calcFormatPlainDisplay(body, st->scratch, sizeof(st->scratch));
         body = st->scratch;
     }
-    const int pfx = entry.displayError() ? 4 : 2;
+    const int pfx = equation ? 0 : entry.displayError() ? 4 : 2;
     const bool symbols=!entry.displayError() && calcHasDisplaySymbols(body);
     const int cap=inner_w/ui_math_ink::Width;
     const int len=symbols ? 0 : pfx+(int)strlen(body);
@@ -4355,7 +4944,7 @@ static void drawHistPlainResult(UI_Display *disp, CalcState *st, const CalcHistE
         x += 6*(pfx - scroll);
     }
     const int start=scroll>pfx ? scroll-pfx : 0;
-    if (symbols) calcTextSymbols(disp,x,y,right-x,12,fg,body,start);
+    if (symbols) calcTextSymbols(disp,x,y,right-x,12,fg,body,start,fit.pixels-pfx*ui_math_ink::Width);
     else disp->draw_text_clipped(x,y,right-x,12,fg,-1,body+start);
     if (focused && scroll > 0) {
         disp->draw_char_ascii(card_x + 2, y + 3, '<', 8, UI_COL_MUTED, UI_COL_SURFACE);
@@ -4370,15 +4959,84 @@ static void clearHistAnswer(UI_Display *disp,int x,int y,int w,int h,bool focuse
     disp->fillBand(x+2,y,w-3,h,focused ? UI_COL_SURFACE : UI_COL_WHITE);
 }
 
+
+
+static bool setNaturalInputMode(CalcState *st,bool enable) {
+    if (enable && !st->natural) {
+        void *p=malloc(sizeof(NaturalSession));
+        if (!p) { setToast(st,UI_TR("Low RAM: using Linear","内存不足，保留线性")); return false; }
+        st->natural=new (p) NaturalSession();
+    } else if (!enable && st->natural) {
+        const auto allowLinear=[&](const CalcEditor &ed,bool parked) {
+            if (strchr(ed.buf,'\n')) {
+                setToast(st,parked ?
+                    UI_TR("Other draft: two equations","另一草稿有两个方程") :
+                    UI_TR("Finish or remove second equation","请完成或删除第二个方程"));
+                return false;
+            }
+            EditorClosers omit;
+            const bool optional=calcOptionalMathTail(ed.buf,ed.len,ed.generated,omit);
+            if (CalcNaturalEdit::firstRequired(ed.buf,optional ? &omit : nullptr)>=0) {
+                setToast(st,parked ?
+                    UI_TR("Other draft: fill empty slots","另一草稿：请先填好空槽") :
+                    UI_TR("Fill slots before switching","请填好空槽再切换"));
+                return false;
+            }
+            return true;
+        };
+        // Layout is shared by A and B. A parked draft can still contain
+        // Natural-only state that Linear cannot safely display or submit.
+        if (!allowLinear(st->editor,false) ||
+            (st->parked && st->parked->editor.len && !allowLinear(st->parked->editor,true))) return false;
+        free(st->natural);
+        st->natural=nullptr;
+    }
+    for (int i=0;i<st->hist_count;i++) st->hist[i].layout_inner_w=0;
+    st->editor.changed_from=0;
+    st->ink.width=0;
+    if (enable!=config_get_calc_natural()) config_set_calc_natural(enable);
+    st->dirty_mask=CALC_DIRTY_FULL;
+    return true;
+}
+static void naturalPaint(UI_Display *d, CalcState *st,bool delta) {
+    auto &n=*st->natural;
+    auto &e=st->editor;
+    const bool focus=st->hist_focus<0;
+    const bool on=focus && st->cursor_visible && !st->engine.isBusy();
+    const int anchor=e.wrap ? int(e.wrap)-1 : focus ? n.deleteStart : -1;
+    n.wrapPainted=bool(e.wrap);
+    if (anchor>=0 && !e.wrap) n.deleteShown=true;
+    if (delta && e.changed_from==255 && n.cursor==e.cursor && n.anchor==anchor) {
+        calcNaturalBlink(d,n.view,UI_COL_INK,on);
+        return;
+    }
+    const int y=(n.expanded && focus) ? 29 : 75;
+    if (n.expanded && focus && !delta) {
+        d->fillBand(0,14,LCD_PIX_W,15,UI_COL_WHITE);
+        d->draw_text_raw(5,15,12,UI_COL_SECONDARY,-1,UI_TR("Natural   SH+F4: shrink","自然输入  SH+F4 收起"));
+    }
+    if (!delta) d->draw_hline(0,LCD_PIX_W-1,y,UI_COL_RULE);
+    const char *at=strchr(e.buf,'\n');
+    calcNaturalRender(d,e.buf,e.cursor,anchor,at ? int(at-e.buf) : -1,0,y+1,
+                      LCD_PIX_W,CALC_ED_Y1-y,UI_COL_INK,on,&n.view,delta,!e.wrap && n.deleteStart>=0);
+    n.cursor=e.cursor;n.anchor=anchor;e.changed_from=255;
+}
+
+static int calcKeyGuideY() {return ui_language_zh ? 63 : 68;}
+static int calcKeyGuideHeight() {return ui_language_zh ? 12 : 8;}
 static void drawCalcKeys(UI_Display *disp,const CalcState *st) {
-    disp->draw_text_centered(12,68,232,8,UI_COL_TEXT,-1,
-        st->editor.wrap ? "<> Select  SH+(:Copy  ENTER:()" : "[F1] CAS  [F2] Func  [F6] Plot");
+    disp->draw_text_centered(12,calcKeyGuideY(),232,calcKeyGuideHeight(),UI_COL_TEXT,-1,
+        st->editor.wrap ? UI_TR("<> Select  SH+(:Copy  ENTER:()","左右键选择  SH+( 复制  ENTER 加括号") :
+        UI_TR("[F1] CAS  [F2] Func  [F6] Plot","F1 CAS   F2 常用   F6 绘图"));
 }
 
 static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false, bool flip_only=false) {
+    const int shave=st->natural ? 18 : 0;
+    const int last=CALC_HIST_Y1-shave;
+    const int slots=st->natural ? 2 : CALC_HIST_VISIBLE;
     const bool partial=pan_only || flip_only;
-    disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, CALC_HIST_Y1);
-    if (!partial) disp->fillBand(0,CALC_HIST_Y0,LCD_PIX_W,CALC_HIST_Y1-CALC_HIST_Y0+1,UI_COL_WHITE);
+    disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, last);
+    if (!partial) disp->fillBand(0,CALC_HIST_Y0,LCD_PIX_W,last-CALC_HIST_Y0+1,UI_COL_WHITE);
     st->hist_end = 0;
     if (st->hist_focus < 0) histEnsureVisible(st);
 
@@ -4386,21 +5044,21 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
         // A live key guide rather than a second oversized title. This band
         // also has a tiny, independent repaint when Wrap is toggled.
         disp->draw_text_raw(14,22,12,UI_COL_INK,-1,"ExistOS CAS");
-        disp->draw_text_raw(147,25,8,UI_COL_SECONDARY,-1,"SH+F6   Guide");
+        disp->draw_text_clipped(147,23,100,12,UI_COL_SECONDARY,-1,UI_TR("SH+F6 Complete","SH+F6 补全"));
         disp->draw_hline(12,243,37,UI_COL_RULE);
         disp->draw_text_raw(14,41,8,UI_COL_INK,-1,"diff(sin(x),x)");
         disp->draw_text_raw(134,41,8,UI_COL_INK,-1,"int(x^2,x)");
         disp->draw_text_raw(14,53,8,UI_COL_INK,-1,"solve(x^2-2=0,x)");
         disp->draw_text_raw(134,53,8,UI_COL_INK,-1,"factor(x^4-1)");
         disp->draw_vline(126,41,59,UI_COL_RULE);
-        disp->draw_rect(7,65,242,17,-1,UI_COL_CARD);
+        disp->draw_rect(7,ui_language_zh ? 62 : 65,242,17,-1,UI_COL_CARD);
         drawCalcKeys(disp,st);
     } else if (!st->pretty_mode) {
-        bool has_sb = (st->hist_count > CALC_HIST_VISIBLE);
+        bool has_sb = (st->hist_count > slots);
         int card_x = 3;
         int card_w = has_sb ? 245 : 250;
-        int visible = (st->hist_count < CALC_HIST_VISIBLE) ? st->hist_count : CALC_HIST_VISIBLE;
-        int first_slot = CALC_HIST_VISIBLE - visible;
+        int visible = (st->hist_count < slots) ? st->hist_count : slots;
+        int first_slot = slots - visible;
 
         for (int i = 0; i < visible; i++) {
             int idx = st->hist_scroll + i;
@@ -4408,7 +5066,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
             const CalcHistEntry *e = &st->hist[idx];
             bool focused = (idx == st->hist_focus);
             if (partial && (flip_only ? idx!=st->hist_count-1 : !focused)) continue;
-            int card_y = 15 + (first_slot + i) * CALC_HIST_ITEM_STRIDE;
+            int card_y = 15 + (st->natural?8:0) + (first_slot + i) * CALC_HIST_ITEM_STRIDE;
 
             if (focused && !partial) {
                 UI_Chrome::rowFocus(disp,card_x,card_y,card_w,CALC_HIST_ITEM_H,true);
@@ -4426,14 +5084,14 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
         }
 
         if (has_sb && !partial) {
-            disp->draw_scrollbar(251, 16, 75,
+            disp->draw_scrollbar(251, 16, 75-shave,
                                  (uint32_t)st->hist_count,
-                                 (uint32_t)CALC_HIST_VISIBLE,
+                                 (uint32_t)slots,
                                  (uint32_t)st->hist_scroll);
         }
     } else {
         /* Inline Adaptive 2D Natural Display Mode */
-        const int avail_h = HIST_INNER_H;
+        const int avail_h = HIST_INNER_H-shave;
         bool has_sb = (st->hist_count > 1);
         int card_x = 3;
         int card_w = has_sb ? 245 : 250;
@@ -4532,7 +5190,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
                 calcPrettyRenderEx(disp, e->expr,
                                    inner_x + 8, top_y, inner_w - 8, lay.top_h,
                                    0, 0, PRETTY_ALIGN_LEFT, true, UI_COL_SECONDARY, NULL);
-                disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, CALC_HIST_Y1);
+                disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, last);
             } else if (lay.top_base<0) {
                 drawHistInput(disp, st, e->expr, focused, inner_x, top_y, inner_w, pan_only, flip_only);
             }
@@ -4561,7 +5219,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
                     calcPrettyRenderEx(disp, e->visibleResult(st->live_matrix),
                                        rx, res_y, rb.width, lay.res_h,
                                        0, 0, PRETTY_ALIGN_LEFT, rb.small, UI_COL_INK, NULL);
-                    disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, CALC_HIST_Y1);
+                    disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, last);
                 } else {
                     int vw = inner_w - 12;
                     int max_px = rb.width - vw + 4;
@@ -4575,7 +5233,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
                     calcPrettyRenderEx(disp, e->visibleResult(st->live_matrix),
                                        inner_x + 10, res_y, vw, lay.res_h,
                                        pan, 0, PRETTY_ALIGN_LEFT, rb.small, UI_COL_INK, NULL);
-                    disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, CALC_HIST_Y1);
+                    disp->setClip(0, CALC_HIST_Y0, LCD_PIX_W - 1, last);
                     if (focused) {
                         if (pan > 0) {
                             disp->draw_char_ascii(card_x + 2, res_y + lay.res_h / 2 - 4, '<', 8, UI_COL_MUTED, UI_COL_SURFACE);
@@ -4598,7 +5256,7 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
         }
 
         if (show_sb && !partial) {
-            disp->draw_scrollbar(251, 16, 75,
+            disp->draw_scrollbar(251, 16, 75-shave,
                                  (uint32_t)st->hist_count,
                                  (uint32_t)(vis_cnt > 0 ? vis_cnt : 1),
                                  (uint32_t)st->hist_scroll);
@@ -4609,17 +5267,19 @@ static void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only=false
 
     /* Floating busy strip or transient toast at bottom of history area */
     if (st->engine.isBusy()) {
-        disp->draw_round_rect(25, 75, 208, 16, -1, UI_COL_BORDER);
-        disp->draw_round_rect(24, 74, 208, 16, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_text_centered(28, 78, 200, 8, UI_COL_INK, -1, "Computing... [ON] Cancel");
+        disp->draw_round_rect(25, 75-shave, 208, 16, -1, UI_COL_BORDER);
+        disp->draw_round_rect(24, 74-shave, 208, 16, UI_COL_INK, UI_COL_WHITE);
+        disp->draw_text_centered(28, 76-shave, 200, 12, UI_COL_INK, -1, UI_TR("Computing... [ON] Cancel","计算中… ON 取消"));
     } else if (st->toast_until_ms != 0U &&
                (int32_t)(ll_get_time_ms() - st->toast_until_ms) < 0) {
-        int tw = disp->measure_text_px(st->toast_msg, 8) + 14;
+        const bool mixed=st->toast_msg[0]==UI_UTF8_MARK[0];
+        const int font=mixed ? 12 : 8;
+        int tw = disp->measure_text_px(st->toast_msg,font)+14;
         if (tw < 92) tw = 92;
         if (tw > 224) tw = 224;
         int tx = (LCD_PIX_W - tw) / 2;
-        disp->draw_round_rect(tx, 76, tw, 14, UI_COL_INK, UI_COL_INK);
-        disp->draw_text_centered(tx + 4, 79, tw - 8, 8, UI_COL_WHITE, -1, st->toast_msg);
+        disp->draw_round_rect(tx,76-shave,tw,14,UI_COL_INK,UI_COL_INK);
+        disp->draw_text_centered(tx+4, (mixed ? 77 : 79)-shave, tw-8,font,UI_COL_WHITE,-1,st->toast_msg);
     }
 
     disp->resetClip();
@@ -4657,7 +5317,7 @@ static void drawPrettyBand(UI_Display *disp, CalcState *st, const CalcHistEntry 
 // Only these modal pickers share the immutable panel + cursor path.
 static bool picker(const CalcState *st) {
     return st->popup==POPUP_CAS || st->popup==POPUP_FUNC || st->popup==POPUP_MENU ||
-           st->popup==POPUP_CATALOG || st->popup==POPUP_MODES;
+           st->popup==POPUP_CATALOG || st->popup==POPUP_MODES || st->popup==POPUP_EQUATION;
 }
 
 static constexpr int MENU_ROWS=6;
@@ -4799,9 +5459,12 @@ static void drawAnalysisRows(UI_Display *disp, CalcState *st, bool move) {
         if (split && drew) { disp->endFrame(); disp->beginFrame(); }
         drew=true;
         const int ry=y+row*h;
-        UI_Chrome::rowFocus(disp,x,ry,w,h-1,index==sel);
-        UI_Chrome::cap(disp,x+3,ry+1,char('1'+index),index==sel);
-        disp->draw_text_clipped(x+21,ry,w-25,12,UI_COL_INK,-1,kPlotCalc[index]);
+        const bool focused=index==sel;
+        if (same && disp->togglePickerRow(x,ry,w,h-1,focused)) continue;
+        UI_Chrome::browseFocus(disp,x,ry,w,h-1,focused);
+        UI_Chrome::cap(disp,x+3,ry+1,char('1'+index),focused);
+        static const char *const zh[]={"\x1f" "零点 (f = 0)","\x1f" "极小值","\x1f" "极大值","\x1f" "交点","\x1f" "斜率 dy/dx","\x1f" "跳转到 x","\x1f" "窗口设置","\x1f" "数表 (NUM)","\x1f" "有符号积分"};
+        disp->draw_text_clipped(x+21,ry,w-25,12,UI_COL_INK,-1,(ui_language_zh ? zh : kPlotCalc)[index]);
     }
     if (!same) {
         // Row painters already clear their own paper. Only the old
@@ -4813,634 +5476,829 @@ static void drawAnalysisRows(UI_Display *disp, CalcState *st, bool move) {
 }
 
 static void drawCatalogQuery(UI_Display *disp,CalcState *st,bool clear=false) {
-    snprintf(st->scratch,sizeof(st->scratch),"CAS [%s] %s_",
-             calcCatalogCatName(st->cat_id),st->cat_query);
-    // 23 letters plus the widest category and caret. Long queries have
-    // fewer than 100 results; reserve the actual counter width.
-    const int digits=st->cat_match_count<10 ? 1 : st->cat_match_count<100 ? 2 : 3;
-    const int width=232-6*digits;
-    if (clear) disp->fillBand(11,19,width,8,UI_COL_WHITE);
-    disp->draw_text_clipped(11,19,width,8,UI_COL_TEXT,-1,st->scratch);
+    using C=CalcDirectoryCard;
+    static const char *const cats[]={"全部","微积分","代数","求解","矩阵","三角","数值","统计"};
+    static_assert(sizeof(cats)/sizeof(*cats)==CAT_COUNT,"catalog category count");
+    const bool zh=ui_language_zh;
+    snprintf(st->scratch,sizeof(st->scratch),zh ? UI_UTF8_MARK "MATH [%s] %s_" : "MATH [%s] %s_",
+             zh ? cats[st->cat_id] : calcCatalogCatName(st->cat_id),st->cat_query);
+    char count[12];
+    snprintf(count,sizeof(count),"%d",st->cat_match_count);
+    if (clear) disp->fillBand(C::x+6,C::y+1,C::w-12,12,UI_COL_WHITE);
+    // A full search string and its caret outrank the match counter.
+    // At most 23 letters fit in this field; only long titles can compete.
+    const bool full=st->cat_query_len>=20 &&
+        disp->measure_text_px(st->scratch,12)+disp->measure_text_px(count,12)+6>C::w-12;
+    C::title(disp,st->scratch,full ? "" : count);
+}
+
+// A 12px face, with positive space above and below Chinese strokes.
+struct CalcPickerCard {
+    static constexpr int x=10, y=UI_CONTENT_Y+1, w=236, h=UI_CONTENT_H-2;
+    static constexpr int row=15, body=y+16, inner=x+5, span=w-10;
+    static_assert(y>=UI_CONTENT_Y && y+h<=UI_SOFTKEY_Y);
+    static_assert(body+5*row<=y+h-1);
+    static void header(UI_Display *d,const char *title,const char *right) {
+        UI_Chrome::sheet(d,x,y,w,h);
+        d->draw_text_clipped(inner+2,y+1,146,12,UI_COL_INK,-1,title);
+        rightText(d,y+1,right,UI_COL_HELP,76);
+    }
+    static void rightText(UI_Display *d,int at,const char *value,int ink,int width) {
+        int len=d->measure_text_px(value,12);
+        if (len>width) len=width;
+        d->draw_text_clipped(inner+span-2-len,at,len,12,ink,-1,value);
+    }
+};
+
+static __attribute__((noinline)) void drawModesPopup(UI_Display *d,const CalcState *st,bool moving) {
+    using C=CalcPickerCard;
+    const int group=modeGroup(st->popup_sel);
+    if (modeGroup(st->old_focus)!=group) moving=false;
+    if (!moving) C::header(d,UI_TR("Settings","设置"),modeGroupName(group));
+
+    for (int i=kModeGroupStart[group]; i<kModeGroupStart[group+1]; ++i) {
+        bool selected=i==st->popup_sel;
+        if (moving && !selected && i!=st->old_focus) continue;
+        const char *label="", *value="";
+        char number[16];
+        switch (i) {
+            case MODE_ANGLE:
+                label=UI_TR("Angle","角度");
+                value=st->deg_mode ? UI_TR("Degrees","度") : UI_TR("Radians","弧度"); break;
+            case MODE_FORMAT:
+                label=UI_TR("Result format","结果格式");
+                value=st->approx_mode ? UI_TR("Decimal","近似") : UI_TR("Exact","精确"); break;
+            case MODE_NOTATION:
+                label=UI_TR("Decimal notation","小数记数");
+                value=config_get_calc_scientific() ? UI_TR("Scientific","科学记数") : UI_TR("Auto","自动"); break;
+            case MODE_DIGITS:
+                label=UI_TR("Significant digits","有效位");
+                if (config_get_calc_digits()) {
+                    snprintf(number,sizeof number,"%u",(unsigned)config_get_calc_digits()); value=number;
+                } else value=UI_TR("CAS default (12)","CAS 默认 (12)");
+                break;
+            case MODE_PRETTY:
+                label=UI_TR("2D results","二维结果");
+                value=st->pretty_mode ? UI_TR("On","开") : UI_TR("Off","关"); break;
+            case MODE_INPUT:
+                label=UI_TR("Layout","输入排版");
+                value=st->natural ? UI_TR("Natural","自然") : UI_TR("Linear","线性"); break;
+            case MODE_AUTO_SOLVE:
+                label=UI_TR("Auto solve","自动求解");
+                value=!st->natural ? UI_TR("Natural only","仅自然输入") :
+                    config_get_calc_auto_solve() ? UI_TR("On","开") : UI_TR("Off","关"); break;
+            case MODE_ALPHA:
+                label=UI_TR("Alpha mode","字母输入");
+                value=st->quick_alpha ? UI_TR("Once","单次") : UI_TR("Lock","锁定"); break;
+            case MODE_LANGUAGE:
+                label=UI_TR("Language","界面语言");
+                value=UI_TR("English","中文"); break;
+            case MODE_CONTRAST:
+                label=UI_TR("Contrast","对比度");
+                snprintf(number,sizeof number,"%d",config_get_contrast()); value=number; break;
+        }
+        const int y=C::body+C::row*(i-kModeGroupStart[group]);
+        const int ink=i==MODE_AUTO_SOLVE && !st->natural ? UI_COL_HELP : UI_COL_TEXT;
+        UI_Chrome::rowFocus(d,C::inner,y,C::span,C::row,selected);
+        d->draw_text_clipped(C::inner+(i==MODE_AUTO_SOLVE ? 15 : 6),y+1,115,12,ink,-1,label);
+        C::rightText(d,y+1,value,ink,102);
+    }
+}
+
+static __attribute__((noinline)) void drawEquationPopup(UI_Display *d,CalcState *st,bool moving) {
+    using C=CalcPickerCard;
+    const auto info=calc_eq::analyze(st->editor.buf);
+    const unsigned count=equationChoices(info);
+    const unsigned n=count+1+equationCanAdd(st,info);
+    // One more item than the visible list can occur with four variables.
+    constexpr unsigned vis=5;
+    const unsigned first=st->popup_sel>=vis ? st->popup_sel-vis+1 : 0;
+    const unsigned old=st->old_focus>=int(vis) ? st->old_focus-vis+1 : 0;
+    if (first!=old) moving=false;
+    if (!moving) {
+        char keys[20];
+        snprintf(keys,sizeof keys,n==1 ? "1 / OK" : "1-%u / OK",n);
+        C::header(d,UI_TR("Equation","方程"),keys);
+    }
+    for (unsigned i=first; i<n && i<first+vis; ++i) {
+        const bool sel=int(i)==st->popup_sel;
+        if (moving && !sel && int(i)!=st->old_focus) continue;
+        const char *label;
+        char name[40];
+        if (i<count) {
+            if (info.rows==2)
+                snprintf(name,sizeof name,UI_TR("Solve %s,%s","求解 %s,%s"),info.vars[0],info.vars[1]);
+            else snprintf(name,sizeof name,UI_TR("Solve %s","求解 %s"),info.vars[i]);
+            label=name;
+        } else label=i==count ? UI_TR("Evaluate original","原式求值") : UI_TR("Add second equation","加第二个方程");
+        const int y=C::body+C::row*(i-first);
+        UI_Chrome::browseFocus(d,C::inner,y,C::span,C::row,sel);
+        UI_Chrome::cap(d,C::inner+3,y+2,char('1'+i),sel);
+        d->draw_text_clipped(C::inner+23,y+1,C::span-31,12,UI_COL_TEXT,-1,label);
+    }
+    if (!moving && n>vis) d->draw_scrollbar(C::x+C::w-5,C::body,C::row*vis,n,vis,first);
+}
+
+static __attribute__((noinline)) void drawCardTemplates(UI_Display *disp,CalcState *st,bool moving) {
+    using C=CalcDirectoryCard;
+    const bool cas=st->popup==POPUP_CAS;
+    const CalcTemplateItem *items=cas ? kCasTemplates : kFuncTemplates;
+    const bool zh=ui_language_zh;
+    if (!moving) {
+        C::frame(disp);
+        C::title(disp,cas ? UI_TR("CAS Templates","CAS 模板") : UI_TR("Quick Templates","常用模板"),
+                UI_TR("1-0: Insert","1-0 插入"));
+        disp->draw_vline(127,C::body,C::body+5*C::gridRow-2,UI_COL_RULE);
+    }
+
+    // A physical digit selects immediately, so the meaning is shown next
+    // to each command, not hidden in a footer that needs directional focus.
+    // Keep short command labels independent of the exact inserted template.
+    static const char *const cn[2][10] = {
+        {UI_UTF8_MARK "近似", UI_UTF8_MARK "四舍五入", UI_UTF8_MARK "向下取整", UI_UTF8_MARK "向上取整",
+         UI_UTF8_MARK "最小公倍数", UI_UTF8_MARK "中位数", UI_UTF8_MARK "行列式", UI_UTF8_MARK "行最简形",
+         UI_UTF8_MARK "矩阵秩", UI_UTF8_MARK "正无穷"},
+        {UI_UTF8_MARK "求导", UI_UTF8_MARK "积分", UI_UTF8_MARK "解方程", UI_UTF8_MARK "因式分解",
+         UI_UTF8_MARK "展开", UI_UTF8_MARK "化简", UI_UTF8_MARK "求极限", UI_UTF8_MARK "级数展开",
+         UI_UTF8_MARK "代入", UI_UTF8_MARK "拆分式"}
+    };
+    static const char *const en[2][10] = {
+        {"Decimal","Nearest","Down","Up","Common mult.","Middle","Determinant","R. echelon","Matrix","Pos inf"},
+        {"Derivative","Integral","Equation","Factors","Distrib.","Reduce","Approach","Taylor","Replace","Split"}
+    };
+    constexpr int colW=116, labelX=16, labelGap=4, tail=3;
+    static_assert(C::left+2*colW+4==C::right);
+    static_assert(CAS_TEMPLATE_COUNT==10 && FUNC_TEMPLATE_COUNT==10);
+    for (int i=0;i<10;++i) {
+        const bool selected=i==st->popup_sel;
+        if (moving && (!selected && i!=st->old_focus)) continue;
+        const int tx=C::left+(i%2)*(colW+4), ty=C::body+(i/2)*C::gridRow;
+        // Paper/rail-only movement keeps the unchanged digits and glyphs.
+        if (moving && disp->togglePickerRow(tx,ty,colW,C::gridH,selected)) continue;
+        C::gridFocus(disp,tx,ty,colW,selected);
+        const char digit=i<9 ? char('1'+i) : '0';
+        UI_Chrome::cap(disp,tx,ty+2,digit,selected);
+        const char *name=items[i].label;
+        const int nw=disp->measure_text_px(name,8);
+        disp->draw_text_raw(tx+labelX,ty+4,8,UI_COL_TEXT,-1,name);
+        // Anchor both languages to the same column edge using the actual
+        // drawing face. The lower bound reserves the command/name gap.
+        const char *hint=zh ? cn[cas][i] : en[cas][i];
+        const int height=zh ? 12 : 8;
+        const int first=tx+labelX+nw+labelGap, end=tx+colW-tail;
+        const int hx=std::max(first,end-disp->measure_text_px(hint,height));
+        disp->draw_text_clipped(hx,ty+(zh ? 2 : 4),end-hx,height,UI_COL_HELP,-1,hint);
+    }
+}
+
+static __attribute__((noinline)) void drawCardMenu(UI_Display *disp,CalcState *st,bool moving) {
+    const int mx = 10;
+    const int my = 15;
+    const int mw = 236;
+    const int mh = 96;
+    const int vis = MENU_ROWS;
+
+    const int scroll=menuFirst(st->popup_sel);
+    const bool scrolled=moving && scroll!=menuFirst(st->old_focus);
+    const int oldFirst=menuFirst(st->old_focus);
+    const bool reuse=moving && (!scrolled ||
+        disp->movePickerBody(mx+4,mw-12,my+16,13*vis,13*(scroll-oldFirst)));
+    if (scrolled && reuse) {
+        disp->fillBand(mx+mw-6,my+16,3,13*vis,UI_COL_WHITE);
+    } else if (scrolled) {
+        disp->draw_rect(mx+4,my+16,mw-7,13*vis,-1,UI_COL_WHITE);
+    } else if (!moving) {
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
+
+        disp->draw_text_clipped(mx+6,my+1,mw-100,12,UI_COL_TEXT,-1,UI_TR("Menu","菜单"));
+        disp->draw_text_clipped(mx+mw-82,my+1,76,12,UI_COL_HELP,-1,
+            st->mode==MODE_CALC ? UI_TR("1-9  0:Lab","1-9  0:工具") : UI_TR("1-9 / OK","1-9 确定"));
+    }
+
+    static const char *const zh[]={"\x1f" "MATH 命令目录","\x1f" "变量 (VARS)","\x1f" "矩阵编辑 (SH+4)","\x1f" "列表编辑 (SH+7)","\x1f" "绘图函数 (SYMB)","\x1f" "二维公式","\x1f" "模式 (SH+HOME)","\x1f" "清空历史","\x1f" "重启 CAS"};
+    const char *const *items = ui_language_zh ? zh : kMenuItems;
+    for (int r = 0; r < vis; r++) {
+        int i = scroll + r;
+        if (i >= MENU_ITEM_COUNT) break;
+        int ry = my + 16 + r * 13;
+        bool sel = (i == st->popup_sel);
+        if (reuse && i>=oldFirst && i<oldFirst+vis) {
+            if (sel==(i==st->old_focus)) continue;
+            if (disp->togglePickerRow(mx+4,ry,mw-12,13,sel)) continue;
+        }
+        UI_Chrome::browseFocus(disp, mx + 4, ry, mw - 12, 13, sel);
+        const char *lbl = items[i];
+        static_assert(MENU_ITEM_COUNT<=9,"single-digit menu shortcuts");
+        UI_Chrome::cap(disp,mx+7,ry+1,char('1'+i),sel);
+        disp->draw_text_clipped(mx+25,ry,mw-38,12,UI_COL_TEXT,-1,lbl);
+        if (i>=7) disp->draw_text_raw(mx+mw-25,ry+2,8,UI_COL_MUTED,-1,"!");
+    }
+    if (!moving || scrolled) disp->draw_scrollbar(mx+mw-6,my+16,vis*13,MENU_ITEM_COUNT,vis,(uint32_t)scroll);
+}
+
+static void drawCatalogRow(UI_Display *disp,int entry,int ry,bool sel,bool zh) {
+    using C=CalcDirectoryCard;
+    const CalcCatalogEntry *e=calcCatalogGet(entry);
+    if (e==nullptr) return;
+    C::mathFocus(disp,ry,sel);
+    // Keep the default split unless either string is wider. Give
+    // the insertion skeleton priority, then take spare left-column
+    // space for long hints. The footer holds the full focused help.
+    constexpr int tx=C::x+8, split=C::x+120, end=C::x+C::w-10, gap=4;
+    const auto widths=calcCatalogRowWidths(entry);
+    const int tw=widths.tmpl, hw=zh ? widths.hintZh : widths.hintEn;
+    const char *hint=zh ? calcCatalogZh(entry) : e->hint;
+    const int f=zh ? 12 : 8;
+    int hx=end-hw<split ? end-hw : split;
+    if (hx<tx+tw+gap && (tw>110 || hw>end-split)) hx=tx+tw+gap;
+    disp->draw_text_clipped(tx,ry+3,tw>110 ? tw : 110,8,UI_COL_INK,-1,e->tmpl);
+    disp->draw_text_clipped(hx,ry+(zh ? 1 : 3),end-hx,f,UI_COL_MUTED,-1,hint);
+}
+
+static void drawCatalogEmpty(UI_Display *disp) {
+    using C=CalcDirectoryCard;
+    disp->draw_text_centered(C::x+6,C::body+20,C::w-12,12,UI_COL_MUTED,-1,
+                            UI_TR("No matching commands","没有匹配命令"));
+}
+
+static const char *catalogDetail(const CalcState *st,bool zh) {
+    if (!st->cat_match_count)
+        return UI_TR("Name or pinyin initials (part or all)","函数名或部分首字母（如 jf）");
+    const int id=st->cat_matches[st->popup_sel];
+    return zh ? calcCatalogDetailZh(id) : calcCatalogDetailEn(id);
+}
+
+static __attribute__((noinline)) void paintCatalogFilter(UI_Display *disp,CalcState *st) {
+    using C=CalcDirectoryCard;
+    const int n=st->cat_match_count;
+    const unsigned damage=st->cat_damage;
+    const bool zh=ui_language_zh;
+    // One LCD submission per refilter: skip untouched raster work without
+    // imposing multiple callback/transfer setups on the physical bus.
+    disp->beginFrame();
+    drawCatalogQuery(disp,st,true);
+    if (damage&CAT_DAMAGE_ROWS) {
+        const auto clear=[](UI_Display *d,int y,int h) {
+            d->fillBand(C::left,y,C::right-C::left-4,h,UI_COL_WHITE);
+        };
+        if (!n) {
+            clear(disp,C::body,CATALOG_ROWS*C::mathRow);
+            drawCatalogEmpty(disp);
+        } else {
+            for (int r=0;r<CATALOG_ROWS;++r) {
+                if (!(damage&(1u<<r))) continue;
+                const int y=C::body+r*C::mathRow;
+                if (r<n) drawCatalogRow(disp,st->cat_matches[r],y,r==0,zh);
+                else clear(disp,y,C::mathRow);
+            }
+        }
+    }
+    if (damage&CAT_DAMAGE_RAIL) {
+        constexpr int x=C::x+C::w-6, h=CATALOG_ROWS*C::mathRow;
+        disp->fillBand(x,C::body,3,h,UI_COL_WHITE);
+        if (n>CATALOG_ROWS) disp->draw_scrollbar(x,C::body,h,n,CATALOG_ROWS,0);
+    }
+    if (damage&CAT_DAMAGE_DETAIL) C::detail(disp,catalogDetail(st,zh),zh,true);
+    disp->endFrame();
+}
+
+static __attribute__((noinline)) void drawCardCatalogList(UI_Display *disp,CalcState *st,bool moving) {
+    using C=CalcDirectoryCard;
+    constexpr int mx=C::x, mw=C::w, body=C::body;
+    const int vis = CATALOG_ROWS;
+    const bool zh=ui_language_zh;
+    // The fixed separator and footer never participate in body scrolling.
+    constexpr int rows_h=C::footer-1-body;
+    static_assert(rows_h==vis*C::mathRow);
+
+    const bool scrolled=moving && st->cat_scroll!=st->old_scroll;
+    const int oldFirst=st->old_scroll;
+    const bool reuse=moving && (!scrolled ||
+        disp->movePickerBody(mx+4,mw-12,body,rows_h,C::mathRow*(st->cat_scroll-oldFirst)));
+    if (scrolled && reuse) {
+        disp->fillBand(mx+mw-6,body,3,rows_h,UI_COL_WHITE);
+    } else if (scrolled) {
+        disp->draw_rect(mx+4,body,mw-7,rows_h,-1,UI_COL_WHITE);
+    } else if (!moving) {
+        C::frame(disp);
+        drawCatalogQuery(disp,st);
+        C::detailRule(disp);
+    }
+
+    if (st->cat_match_count <= 0) {
+        drawCatalogEmpty(disp);
+        C::detail(disp,catalogDetail(st,zh),zh);
+    } else {
+        for (int r = 0; r < vis; r++) {
+            int idx = st->cat_scroll + r;
+            if (idx >= st->cat_match_count) break;
+            int ry = body + r * C::mathRow;
+            bool sel = (idx == st->popup_sel);
+            if (reuse && idx>=oldFirst && idx<oldFirst+vis) {
+                if (sel==(idx==st->old_focus)) continue;
+                if (disp->togglePickerRow(C::left,ry,C::right-C::left-4,C::mathRow,sel)) continue;
+            }
+            drawCatalogRow(disp,st->cat_matches[idx],ry,sel,zh);
+        }
+        if ((!moving || scrolled) && st->cat_match_count > vis) {
+            disp->draw_scrollbar(mx + mw - 6, body, rows_h,
+                                 (uint32_t)st->cat_match_count, (uint32_t)vis, (uint32_t)st->cat_scroll);
+        }
+        // Footer damage stays out of the moving row band.
+        if (moving && !scrolled) { disp->endFrame(); disp->beginFrame(); }
+        C::detail(disp,catalogDetail(st,zh),zh,moving);
+    }
+}
+
+static __attribute__((noinline)) void drawCardVariableList(UI_Display *disp,CalcState *st) {
+    const int mx = 10;
+    const int my = 17;
+    const int mw = 236;
+    const int mh = 92;
+    const int vis = 5;
+
+    UI_Chrome::sheet(disp,mx,my,mw,mh);
+    const char *heading = UI_TR("Variables (VARS)","变量 (VARS)");
+    if (st->engine.varsReadFailed()) heading = UI_TR("VARS: session only","变量：仅本次运行");
+    else if (!st->vars_pending && !st->purge_pending && st->vars_list.count > 0) {
+        const bool more = st->vars_list.items[0].more;
+        if (more) heading = UI_TR("VARS: first 24","变量：前 24 项");
+        for (int i = 0; i < st->vars_list.count; ++i) {
+            if (!st->vars_list.items[i].session_only) continue;
+            heading = more ? UI_TR("VARS: *RAM only (24+)","*仅内存（24+）") : UI_TR("VARS: *RAM only","*仅内存");
+            break;
+        }
+    }
+    const int font=ui_language_zh ? 12 : 8;
+    const int y=my+(ui_language_zh ? 2 : 4);
+    const char *keys=UI_TR("OK:Ins DEL:Rm","F1插入 F4删除");
+    const int right=mx+mw-6;
+    const int keyX=right-disp->measure_text_px(keys,font);
+    disp->draw_text_clipped(mx+6,y,keyX-mx-12,font,UI_COL_TEXT,-1,heading);
+    disp->draw_text_clipped(keyX,y,right-keyX,font,UI_COL_MUTED,-1,keys);
+
+    if (st->vars_pending || st->purge_pending) {
+        disp->draw_text_centered(mx + 6, my + 39, mw - 12, 12, UI_COL_MUTED, -1, UI_TR("Loading...","正在读取变量…"));
+    } else if (st->vars_list.count <= 0) {
+        disp->draw_text_centered(mx + 6, my + 38, mw - 12, font, UI_COL_MUTED, -1, UI_TR("No user variables","没有自定义变量"));
+        disp->draw_text_centered(mx + 6, my + 52, mw - 12, font, UI_COL_MUTED, -1, UI_TR("Use a:=5 or f(x):=x^2","例如 a:=5 或 f(x):=x^2"));
+    } else {
+        for (int r = 0; r < vis; r++) {
+            int idx = st->vars_scroll + r;
+            if (idx >= st->vars_list.count) break;
+            int ry = my + 17 + r * 14;
+            bool sel = (idx == st->popup_sel);
+            UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 12, 13, sel);
+            char plain_prev[sizeof(st->vars_list.items[idx].preview)];
+            calcFormatPlainDisplay(st->vars_list.items[idx].preview, plain_prev, sizeof(plain_prev));
+            snprintf(st->scratch, sizeof(st->scratch),
+                     st->vars_list.items[idx].session_only ? "*%s = %s" : "%s = %s",
+                     st->vars_list.items[idx].name, plain_prev);
+            disp->draw_text_clipped(mx + 8, ry + 3, mw - 20, 8,
+                                    UI_COL_TEXT, -1, st->scratch);
+        }
+        if (st->vars_list.count > vis) {
+            disp->draw_scrollbar(mx + mw - 6, my + 17, vis * 14,
+                                 (uint32_t)st->vars_list.count, (uint32_t)vis, (uint32_t)st->vars_scroll);
+        }
+    }
+}
+
+static __attribute__((noinline)) void drawCardPrettyResult(UI_Display *disp,CalcState *st) {
+    const int mx = 6;
+    const int my = 16;
+    const int mw = 244;
+    const int mh = 93;
+
+    UI_Chrome::sheet(disp,mx,my,mw,mh);
+
+    if (st->pretty_hist_idx >= 0 && st->pretty_hist_idx < st->hist_count) {
+        const CalcHistEntry &e = st->hist[st->pretty_hist_idx];
+        static const char *const kModeNames[3] = { "Both", "Result", "Input" };
+        snprintf(st->scratch, sizeof(st->scratch), "2D [%s] #%d/%d",
+                 kModeNames[st->pretty_view_mode % 3],
+                 st->pretty_hist_idx + 1, st->hist_count);
+        if (e.matrix==MatrixPreview::Ready && e.canFlip() && st->live_shape && st->pretty_view_mode!=2) {
+            if (st->live_shape>CALC_PREVIEW_FLAT)
+                snprintf(st->scratch,sizeof(st->scratch),"2D %s #%d/%d n=%u",
+                         kModeNames[st->pretty_view_mode],st->pretty_hist_idx+1,st->hist_count,
+                         unsigned(st->live_shape-CALC_PREVIEW_FLAT));
+            else snprintf(st->scratch,sizeof(st->scratch),"2D %s #%d/%d %ux%u",
+                          kModeNames[st->pretty_view_mode],st->pretty_hist_idx+1,st->hist_count,
+                          unsigned(st->live_shape>>4),unsigned(st->live_shape&15));
+        }
+        if (e.view==CalcHistoryText::View::Other && e.matrix_digits && st->pretty_view_mode!=2) {
+            const size_t n=strlen(st->scratch);
+            snprintf(st->scratch+n,sizeof(st->scratch)-n," ~%u sig",unsigned(e.matrix_digits));
+        }
+        disp->draw_text_clipped(mx + 5, my + 4, mw - 72, 8, UI_COL_TEXT, -1, st->scratch);
+        disp->draw_text_raw(mx + mw - 66, my + 4, 8, UI_COL_MUTED, -1, "SH: Edges");
+        st->pretty_last_res_h = PRETTY_H;
+        if (st->pretty_view_mode == 0) {
+            /* Both mode: input expr in top band (up to 28px), divider, result in bottom band */
+            CalcPrettyBounds eb;
+            bool small_in = false;
+            int in_h = 26;
+            if (calcPrettyMeasure(e.expr, false, &eb) && eb.ok && eb.height <= 26) {
+                in_h = (eb.height < 16) ? 18 : (eb.height + 4);
+            } else {
+                small_in = true;
+                if (calcPrettyMeasure(e.expr, true, &eb) && eb.ok) {
+                    in_h = eb.height + 4;
+                    if (in_h < 14) in_h = 14;
+                    if (in_h > 28) in_h = 28;
+                }
+            }
+            calcPrettyRenderEx(disp, e.expr, PRETTY_X, PRETTY_Y, PRETTY_W, in_h,
+                               0, 0, PRETTY_ALIGN_LEFT, small_in, UI_COL_TEXT, NULL);
+            disp->draw_hline(PRETTY_X+2, PRETTY_X+PRETTY_W-3, PRETTY_Y+in_h+1, UI_COL_PILL_BG);
+            st->pretty_last_res_h = PRETTY_H-in_h-3;
+        }
+        drawPrettyBand(disp, st, e, false);
+    }
+}
+
+static __attribute__((noinline)) void drawCardPlotAnalysis(UI_Display *disp,CalcState *st) {
+    const int mx = 28;
+    const int my = 15;
+    const int mw = 200;
+    const int mh = 96;
+    UI_Chrome::sheet(disp,mx,my,mw,mh);
+    int fk = plotSlotEnabled(st, st->plot_trace_fn) ? st->plot_trace_fn : firstActivePlotSlot(st);
+    if (fk < 0) fk = 0;
+    snprintf(st->scratch, sizeof(st->scratch),
+             st->plot_trace_slope ? UI_TR("Plot f%d / Tangent","曲线 f%d 切线") : UI_TR("Plot Analysis (f%d)","曲线分析 (f%d)"), fk + 1);
+    disp->draw_text_clipped(mx+6,my+1,mw-74,12,UI_COL_TEXT,-1,st->scratch);
+    disp->draw_text_clipped(mx+mw-64,my+1,58,12,UI_COL_HELP,-1,UI_TR("1-9 / OK","1-9 确定"));
+
+    drawAnalysisRows(disp, st, false);
+}
+
+static __attribute__((noinline)) void drawCardStatistics(UI_Display *disp,CalcState *st) {
+    GridEditor &ed = st->grid;
+    stats_view::draw(disp, ed.report, ed.stats, ed.point, ed.data.slot+1, ed.trace, ed.fitCache);
+}
+
+static __attribute__((noinline)) bool drawCardGridSlots(UI_Display *disp,CalcState *st,bool moving) {
+    const GridEditor &ed = st->grid;
+    const CalcGrid &g = ed.data;
+    if (!moving) {
+        UI_Chrome::sheet(disp,6,15,244,96);
+        disp->draw_text_clipped(13,16,114,12,UI_COL_TEXT,-1,
+                            g.matrix ? UI_TR("Matrix    M1 - M9","矩阵  M1 - M9") : UI_TR("List    L1 - L9","列表  L1 - L9"));
+        if (ed.pending && g.cmd == GRID_INDEX) {
+            disp->draw_text_centered(9, 56, 238, 12, UI_COL_MUTED, -1, UI_TR("Reading slots...","正在读取…"));
+            return true;  // no empty placeholders while the catalog is unknown
+        }
+        disp->draw_text_clipped(129,16,115,12,UI_COL_MUTED,-1,UI_TR("1-9 Edit  MATH Ops","1-9 编辑 MATH 运算"));
+    }
+    for (int i=0; i<9; ++i) {
+        if (moving && i != st->old_focus && i != g.slot) continue;
+        const int x=12 + i%3*78, y=33 + i/3*21;
+        const bool sel = i == g.slot && !ed.confirm && !ed.pending && !ed.inputError;
+        const int size = g.sizes[i];
+        char info[10];
+        if (size == 255 || !size) strcpy(info,ui_language_zh ? (size ? "其他" : "空") : (size ? "Other" : "Empty"));
+        else if (g.matrix) snprintf(info, sizeof(info), "%dx%d", size/8, size%8);
+        else snprintf(info, sizeof(info), "%d", size);
+        snprintf(st->scratch, sizeof(st->scratch), UI_TR("%c%d  %s","%c%d  %s"), g.matrix ? 'M' : 'L', i+1, info);
+        UI_Chrome::browseFocus(disp, x, y, 76, 19, sel);
+        disp->draw_text_centered(x+1, y+3, 74, 12, UI_COL_INK, -1, st->scratch);
+    }
+    if (!moving)
+        disp->draw_text_centered(9, 96, 238, 12, UI_COL_MUTED, -1,
+                                 g.matrix ? UI_TR("F3: Op    F4: Insert    F5: Evaluate","F3 运算  F4 插入  F5 求值") :
+                                            UI_TR("NUM: Stats   F3: Op   F4/F5: Ins/Eval","NUM 统计 F3 运算 F4 插入 F5 求值"));
+    return false;
+}
+
+static __attribute__((noinline)) void drawCardMatrix(UI_Display *disp,CalcState *st,bool moving) {
+    const GridEditor *m = &st->grid;
+    const int mx = 6;
+    const int my = 15;
+    const int mw = 244;
+    const int mh = 96;
+
+    if (!moving) {
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
+        snprintf(st->scratch, sizeof(st->scratch), "M%d%s  %dx%d [%s]", m->data.slot+1, m->dirty ? "*" : "",
+                 m->data.rows, m->data.cols, kMatOpNames[m->op % MAT_OP_COUNT]);
+        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
+        snprintf(st->scratch, sizeof(st->scratch), "SH: F1/2 -  F5 Eval");
+        int cw = disp->measure_text_px(st->scratch, 8);
+        disp->draw_text_raw(mx + mw - 6 - cw, my + 4, 8, UI_COL_MUTED, -1, st->scratch);
+    }
+    int cell_w = (mw - 12) / m->data.cols;
+    if (cell_w > 56) cell_w = 56;
+    int cell_h = 12;
+    int grid_w = cell_w * m->data.cols;
+    int gx0 = mx + (mw - grid_w) / 2;
+    int gy0 = my + 17;
+    if (!moving) {
+        // The matrix has one semantic boundary, not one box per entry.
+        const int floor=gy0 + m->data.rows*(cell_h+1) - 2;
+        const int xl=gx0-4, xr=gx0+grid_w+3;
+        disp->draw_vline(xl,gy0,floor,UI_COL_SECONDARY);
+        disp->draw_vline(xr,gy0,floor,UI_COL_SECONDARY);
+        for (int y : {gy0,floor}) {
+            disp->draw_hline(xl,xl+2,y,UI_COL_SECONDARY);
+            disp->draw_hline(xr-2,xr,y,UI_COL_SECONDARY);
+        }
+    }
+
+    for (int r = 0; r < m->data.rows; r++) {
+        for (int c = 0; c < m->data.cols; c++) {
+            int cx = gx0 + c * cell_w;
+            int cy = gy0 + r * (cell_h + 1);
+            bool sel = r==m->r && c==m->c && !m->confirm && !m->pending && !m->inputError;
+            if (moving && !sel && 5*r+c != st->old_focus) continue;
+            disp->draw_rect(cx, cy, cell_w - 1, cell_h,
+                            sel ? UI_COL_INK : -1,
+                            sel ? UI_COL_FOCUS_BG : UI_COL_WHITE);
+            const char *val = m->data.cells[5*r+c][0] ? m->data.cells[5*r+c] : "0";
+            const int avail=cell_w-5;
+            const int text_w=disp->measure_text_px(val,8);
+            const int left=text_w<avail ? avail-text_w : 0;
+            disp->draw_text_clipped(cx+2+left,cy+2,avail-left,8,UI_COL_TEXT,-1,val);
+        }
+    }
+    if (moving) {
+        // Flush the two cells and the disjoint value strip separately.
+        disp->endFrame();
+        disp->beginFrame();
+        disp->draw_rect(mx+6, my+mh-10, mw-12, 8, -1, UI_COL_WHITE);
+    } else disp->draw_hline(mx + 4, mx + mw - 5, my + mh - 12, UI_COL_BORDER);
+    snprintf(st->scratch, sizeof(st->scratch), "R%d C%d = %s_", m->r + 1, m->c + 1,
+             m->data.cells[5*m->r+m->c]);
+    disp->draw_text_clipped(mx + 6, my + mh - 10, mw - 12, 8, UI_COL_MUTED, -1, st->scratch);
+}
+
+static __attribute__((noinline)) void drawCardList(UI_Display *disp,CalcState *st,bool moving) {
+    GridEditor *l = &st->grid;
+    const int mx = 14;
+    const int my = 15;
+    const int mw = 228;
+    const int mh = 96;
+    const int vis = 5;
+    const int old_rows = l->painted_rows;
+    const bool added = old_rows != l->data.rows;
+    l->painted_rows = l->data.rows;
+    if (!moving) {
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
+    }
+    if (!moving || added) {
+        if (moving) disp->draw_rect(mx+1,my+1,mw-2,12,-1,UI_COL_WHITE);
+        snprintf(st->scratch, sizeof(st->scratch), "L%d%s  (%d) [%s]", l->data.slot+1, l->dirty ? "*" : "",
+                 l->data.rows, kListOpNames[l->op % LIST_OP_COUNT]);
+        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
+        disp->draw_text_raw(mx + mw - 72, my + 4, 8, UI_COL_MUTED, -1, "SH+F5: Eval");
+    }
+    for (int r = 0; r < vis; r++) {
+        int idx = l->scroll + r;
+        if (idx >= l->data.rows) break;
+        int ry = my + 17 + r * 13;
+        bool sel = idx==l->r && !l->confirm && !l->pending && !l->inputError;
+        if (moving && idx < old_rows && st->old_scroll == l->scroll && !sel && idx != st->old_focus) continue;
+        UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 14, 12, sel);
+        const char *val = l->data.cells[idx][0] ? l->data.cells[idx] : "_";
+        snprintf(st->scratch, sizeof(st->scratch), "[%d]  %s", idx + 1, val);
+        disp->draw_text_clipped(mx + 8, ry + 2, mw - 22, 8,
+                                UI_COL_TEXT, -1, st->scratch);
+    }
+    if (l->data.rows > vis && (!moving || added || st->old_scroll != l->scroll)) {
+        if (moving) disp->draw_rect(mx+mw-6, my+17, 3, vis*13, -1, UI_COL_WHITE);
+        disp->draw_scrollbar(mx + mw - 6, my + 17, vis * 13,
+                             (uint32_t)l->data.rows, (uint32_t)vis, (uint32_t)l->scroll);
+    }
+    if (!moving) {
+        disp->draw_hline(mx + 4, mx + mw - 5, my + mh - 12, UI_COL_BORDER);
+        disp->draw_text_clipped(mx + 6, my + mh - 10, mw - 12, 8, UI_COL_MUTED, -1,
+                                "<> Pg  SH+Up/Dn Ends  SH+F1 Insert");
+    }
+}
+
+static __attribute__((noinline)) void drawCardChars(UI_Display *disp,CalcState *st,bool moving) {
+    const int mx = 10;
+    const int my = 17;
+    const int mw = 236;
+    const int mh = 92;
+    const int cols = 6;
+    const bool unit_page = (st->help_page != 0);
+    const CalcCharItem *items = unit_page ? kUnitItems : kCharsItems;
+
+    if (!moving) {
+        UI_Chrome::sheet(disp,mx,my,mw,mh);
+        disp->draw_text_clipped(mx+6,my+1,mw-80,12,UI_COL_TEXT,-1,
+                                unit_page ? UI_TR("Giac Units (F1:Sym)","单位 (F1 符号)") : UI_TR("Special Chars (F2:Unit)","符号 (F2 单位)"));
+        disp->draw_text_clipped(mx+mw-65,my+1,60,12,UI_COL_MUTED,-1,UI_TR("OK:Insert","确定插入"));
+    }
+
+    int cw = (mw - 10) / cols;
+    int ch = 16;
+    int gx0 = mx + (mw - cw * cols) / 2;
+    if (!moving) {
+        for (int i=0;i<(CHARS_COUNT+cols-1)/cols;++i) {
+            const int y=my+18+i*(ch+1);
+            disp->draw_rect(gx0-1,y,cw*cols,16,-1,UI_COL_CARD);
+            for (int c=1;c<cols;++c)
+                disp->draw_vline(gx0+c*cw-1,y+3,y+12,UI_COL_GROUP);
+        }
+    }
+    // Repaint just old and new key cells. Keep the disjoint rows/cells
+    // in separate LCD transactions instead of flushing their bounding box.
+    bool painted=false;
+    for (int i = 0; i < CHARS_COUNT; i++) {
+        if (moving && i!=st->old_focus && i!=st->popup_sel) continue;
+        if (moving && painted) {
+            disp->endFrame();
+            disp->beginFrame();
+        }
+        painted=true;
+        int r = i / cols;
+        int c = i % cols;
+        int cx = gx0 + c * cw;
+        int cy = my + 18 + r * (ch + 1);
+        bool sel = (i == st->popup_sel);
+        UI_Chrome::browseFocus(disp, cx, cy, cw - 2, ch, sel,UI_COL_CARD);
+        if (!unit_page && i==kPolarAngleCell) {
+            using namespace ui_math_ink;
+            const int width=symbolWidth(MATH_SYM_ANGLE);
+            disp->draw_math_glyph(cx+(cw-2-width)/2,cy+4,face(MATH_SYM_ANGLE,true),width,8,UI_COL_TEXT);
+        } else disp->draw_text_centered(cx + 1, cy + 4, cw - 4, 8,
+                                        UI_COL_TEXT, -1, items[i].label);
+    }
+}
+
+static __attribute__((noinline)) void drawCardPlotSetup(UI_Display *disp,CalcState *st) {
+    static const char *const kLabels[4] = { "Xmin:", "Xmax:", "Ymin:", "Ymax:" };
+    const int mx = 10;
+    const int my = 17;
+    const int mw = 236;
+    const int mh = 90;
+
+    UI_Chrome::sheet(disp,mx,my,mw,mh);
+    disp->draw_text_clipped(mx+6,my+1,mw-106,12,UI_COL_TEXT,-1,UI_TR("Plot Window Setup","绘图窗口"));
+    disp->draw_text_clipped(mx+mw-98,my+1,92,12,UI_COL_MUTED,-1,UI_TR("Expr ok (pi)","可输入 pi"));
+
+    for (int i = 0; i < 4; i++) {
+        int ry = my + 18 + i * 15;
+        bool sel = (i == st->form_sel);
+        disp->draw_text_raw(mx + 8, ry + 3, 8, UI_COL_TEXT, -1, kLabels[i]);
+        disp->draw_round_rect(mx + 46, ry, mw - 54, 13,
+                              sel ? UI_COL_INK : UI_COL_BORDER,
+                              UI_COL_WHITE);
+        snprintf(st->scratch, sizeof(st->scratch), "%s%s", st->form_buf[i], sel ? "_" : "");
+        disp->draw_text_clipped(mx + 50, ry + 3, mw - 62, 8, UI_COL_INK, -1, st->scratch);
+    }
+    disp->draw_text_centered(mx+6,my+mh-14,mw-12,12,UI_COL_MUTED,-1,
+                             UI_TR("F1:Std  F2:Trig  F3:1:1  F5:OK","F1 标准  F2 三角  F3 等比  F5 确定"));
+}
+
+static __attribute__((noinline)) void drawCardNumericForm(UI_Display *disp,CalcState *st) {
+    const bool area = st->popup == POPUP_INTEGRAL;
+    static const char *const kLabels[2] = { "Xstart:", "Xstep:" };
+    static const char *const kBounds[2] = { "From:", "To:" };
+    const int mx = 10;
+    const int my = 26;
+    const int mw = 236;
+    const int mh = area ? 76 : 66;
+
+    UI_Chrome::sheet(disp,mx,my,mw,mh);
+    if (area) snprintf(st->scratch, sizeof(st->scratch), UI_TR("Signed integral of f%d(x)  [%s]","f%d(x) 定积分 [%s]"),
+                       st->plot_root_slot1+1, st->deg_mode ? "DEG" : "RAD");
+    disp->draw_text_clipped(mx+6,my+1,mw-12,12,UI_COL_TEXT,-1,area ? st->scratch : UI_TR("Table Setup (SH+NUM)","数表设置 (SH+NUM)"));
+
+    for (int i = 0; i < 2; i++) {
+        int ry = my + 19 + i * 17;
+        bool sel = (i == st->form_sel);
+        disp->draw_text_raw(mx + 8, ry + 3, 8, UI_COL_TEXT, -1, area ? kBounds[i] : kLabels[i]);
+        disp->draw_round_rect(mx + 56, ry, mw - 64, 14,
+                              sel ? UI_COL_INK : UI_COL_BORDER,
+                              UI_COL_WHITE);
+        snprintf(st->scratch, sizeof(st->scratch), "%s%s", st->form_buf[i], sel ? "_" : "");
+        disp->draw_text_clipped(mx + 60, ry + 3, mw - 72, 8, UI_COL_INK, -1, st->scratch);
+    }
+    if (area) {
+        const char *text = st->follow_root ? UI_TR("Integrating... ON:Cancel","积分中… ON 取消") :
+            st->form_buf[2][0] ? st->form_buf[2] : UI_TR("Set bounds, ENTER for estimate","输入上下限，ENTER 估算");
+        disp->draw_rect(mx+5,my+55,mw-10,16,-1,UI_COL_CARD);
+        disp->draw_text_centered(mx+7,my+57,mw-14,12,UI_COL_HELP,-1,text);
+    } else disp->draw_text_centered(mx + 6, my + mh - 15, mw - 12, 12, UI_COL_MUTED, -1,
+                                    UI_TR("UP/DN:Field  ENTER/F5:Apply","上下键换项  ENTER/F5 应用"));
+}
+
+static __attribute__((noinline)) void drawCardJumpX(UI_Display *disp,CalcState *st) {
+    const int mx = 30;
+    const int my = 32;
+    const int mw = 196;
+    const int mh = 54;
+
+    UI_Chrome::sheet(disp,mx,my,mw,mh);
+    disp->draw_text_clipped(mx+6,my+1,mw-12,12,UI_COL_TEXT,-1,UI_TR("Jump Trace to x =","追踪跳到 x ="));
+
+    disp->draw_round_rect(mx + 8, my + 19, mw - 16, 15, UI_COL_INK, UI_COL_SURFACE);
+    snprintf(st->scratch, sizeof(st->scratch), "%s_", st->form_buf[0]);
+    disp->draw_text_clipped(mx + 12, my + 23, mw - 24, 8, UI_COL_INK, -1, st->scratch);
+    disp->draw_text_centered(mx + 6, my + 39, mw - 12, 12, UI_COL_MUTED, -1,
+                             UI_TR("Supports pi, e, /  [ENTER] Go","支持 pi、e、/  ENTER 跳转"));
+}
+
+extern "C" __attribute__((noinline)) void DrawCalcKeymapCard(UI_Display *disp,unsigned page) {
+    // 5 rows rather than 7: even the final 12-pixel Han line has real
+    // clearance above the border and below the header separator.
+    static const char *const en[3][5]={
+        {"APPS: Calc    HOME: Desktop","SYMB: Functions   PLOT: Graph",
+         "NUM: Table   VIEWS: Next field","SH+4: Matrix   SH+7: List","SH+F5: Lab   SH+F6: Complete"},
+        {"SH+VARS: Chars   SH+MATH: Templates","SH+Up/Down: Previous / next slot",
+         "SH+(: Copy   SH+): Paste   F1: Wrap","ALPHA twice: Upper   SH+ALPHA: Lock",
+         "SH+VIEWS: A/B   SH+0: Keymap"},
+        {"SH+PLOT: Window   SH+NUM: Table setup","PLOT: Param/Polar   7: Box   8: Shade",
+         "Plot 1-4: Trace   UP/DOWN: Curve","MATH: Analysis   +/-: Zoom   BS: 1:1",
+         "M/L + MATH: Operations   SH++: Sum"}};
+    static const char *const zh[3][5]={
+        {UI_UTF8_MARK "APPS 计算   HOME 桌面", UI_UTF8_MARK "SYMB 函数   PLOT 图形",
+         UI_UTF8_MARK "NUM 数表   VIEWS 下一项", UI_UTF8_MARK "SH+4 矩阵   SH+7 列表", UI_UTF8_MARK "SH+F5 工具   SH+F6 补全"},
+        {UI_UTF8_MARK "SH+VARS 符号   SH+MATH 模板", UI_UTF8_MARK "SH+上/下 上个或下个参数",
+         UI_UTF8_MARK "SH+( 复制   SH+) 粘贴   F1 包裹", UI_UTF8_MARK "ALPHA 两次大写   SH+ALPHA 锁定",
+         UI_UTF8_MARK "SH+VIEWS 草稿 A/B   SH+0 按键"},
+        {UI_UTF8_MARK "SH+PLOT 窗口   SH+NUM 数表设置", UI_UTF8_MARK "PLOT 参数或极坐标   7 取框   8 阴影",
+         UI_UTF8_MARK "1-4 追踪曲线   上下换曲线", UI_UTF8_MARK "MATH 分析   +/- 缩放   BS 等比",
+         UI_UTF8_MARK "矩阵和列表 MATH 运算   SH++ 求和"}};
+    page%=3;
+    CalcPickerCard::header(disp,UI_TR("Keymap Help","按键帮助"),page==0?"1/3":page==1?"2/3":"3/3");
+    for (int i=0;i<5;++i)
+        disp->draw_text_clipped(CalcPickerCard::inner+2,CalcPickerCard::body+i*15+1,222,
+                                12,UI_COL_TEXT,-1,(ui_language_zh ? zh : en)[page][i]);
 }
 
 static void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving = false) {
     if (st->popup == POPUP_NONE) return;
 
-    if (st->popup == POPUP_RECURRENCE) {
+    if (st->popup == POPUP_EQUATION) {
+        drawEquationPopup(disp,st,moving);
+    } else if (st->popup == POPUP_RECURRENCE) {
         drawRecurrence(disp,st,moving);
-    } else if (st->popup == POPUP_VIEWS) {
-        static const char *const views[] = {
-            "1  Calc", "2  SYMB", "3  Plot", "4  NUM", "5  Matrix", "6  List"
-        };
-        if (!moving) {
-            UI_Chrome::sheet(disp,10,17,236,92);
-            disp->draw_text_raw(16,21,8,UI_COL_TEXT,-1,"Views");
-            disp->draw_text_raw(174,21,8,UI_COL_MUTED,-1,"1-6 / ENTER");
-        }
-        for (int i=0; i<6; ++i) {
-            if (moving && i != st->old_focus && i != st->popup_sel) continue;
-            const int x = 15 + i%2*115, y = 35 + i/2*24;
-            const bool sel = i == st->popup_sel;
-            UI_Chrome::tile(disp, x, y, 111, 21, sel);
-            disp->draw_text_raw(x+8, y+4, 12, UI_COL_TEXT, -1, views[i]);
-        }
+    } else if (st->popup == POPUP_DRAFT_EXIT) {
+        UI_Modal::drawCard(disp,UI_TR("Leave Calc?","退出计算？"),
+            UI_TR("Drafts A/B are temporary","草稿 A/B 仅存内存"),
+            UI_TR("F5 Leave    F6 Keep","F5 退出  F6 保留"));
     } else if (st->popup==POPUP_PURGE) {
-        UI_Modal::drawCard(disp,"Delete variable?",st->vars_list.items[st->popup_sel].name,
-                           "ENTER / F5: Delete    F6: Cancel");
+        UI_Modal::drawCard(disp,UI_TR("Delete variable?","删除变量？"),st->vars_list.items[st->popup_sel].name,
+                           UI_TR("ENTER / F5: Delete    F6: Cancel","ENTER/F5 删除  F6 取消"));
     } else if (st->popup == POPUP_CONFIRM) {
-        UI_Modal::drawCard(disp,"Confirm",
-            st->popup_sel==7 ? "Clear all history?" : "Erase all vars incl. M1-L9?",
-            "ENTER / F5: OK     F6: Cancel");
+        UI_Modal::drawCard(disp,UI_TR("Confirm","确认"),
+            st->popup_sel==7 ? UI_TR("Clear all history?","清空全部历史？") : UI_TR("Erase all vars incl. M1-L9?","删除全部变量（含 M1-L9）？"),
+            UI_TR("ENTER / F5: OK     F6: Cancel","ENTER/F5 确定  F6 取消"));
     } else if (st->popup == POPUP_CAS || st->popup == POPUP_FUNC) {
-        const CalcTemplateItem *items =
-            (st->popup == POPUP_CAS) ? kCasTemplates : kFuncTemplates;
-        const int count =
-            (st->popup == POPUP_CAS) ? CAS_TEMPLATE_COUNT : FUNC_TEMPLATE_COUNT;
-        const char *title =
-            (st->popup == POPUP_CAS) ? "CAS Templates" : "Math Functions";
-
-        const int mx = 10;
-        const int my = 17;
-        const int mw = 236;
-        const int mh = 92;
-
-        if (!moving) {
-            UI_Chrome::sheet(disp,mx,my,mw,mh);
-            disp->draw_vline(mx+118,my+17,my+85,UI_COL_RULE);
-
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, title);
-            disp->draw_text_raw(mx + mw - 72, my + 4, 8, UI_COL_MUTED, -1, "1-0 / ENTER");
-        }
-
-        for (int i = 0; i < count; i++) {
-            int row = i / 2;
-            int col = i % 2;
-            int cx = mx + 4 + col * 116;
-            int cy = my + 17 + row * 14;
-            int cw = 112;
-            int ch = 13;
-            bool sel = (i == st->popup_sel);
-            if (moving) {
-                if (!sel && i!=st->old_focus) continue;
-            }
-            UI_Chrome::tile(disp,cx,cy,cw,ch,sel);
-
-            char digit = (i < 9) ? (char)('1' + i) : '0';
-            UI_Chrome::cap(disp,cx+2,cy+1,digit,sel);
-            disp->draw_text_clipped(cx+18,cy+3,cw-20,8,UI_COL_TEXT,-1,items[i].label);
-        }
+        drawCardTemplates(disp,st,moving);
     } else if (st->popup == POPUP_MENU) {
-        const int mx = 10;
-        const int my = 15;
-        const int mw = 236;
-        const int mh = 96;
-        const int vis = MENU_ROWS;
-
-        const int scroll=menuFirst(st->popup_sel);
-        const bool scrolled=moving && scroll!=menuFirst(st->old_focus);
-        const int oldFirst=menuFirst(st->old_focus);
-        const bool reuse=moving && (!scrolled ||
-            disp->movePickerBody(mx+4,mw-12,my+16,13*vis,13*(scroll-oldFirst)));
-        if (scrolled && reuse) {
-            disp->fillBand(mx+mw-6,my+16,3,13*vis,UI_COL_WHITE);
-        } else if (scrolled) {
-            disp->draw_rect(mx+4,my+16,mw-7,13*vis,-1,UI_COL_WHITE);
-        } else if (!moving) {
-            UI_Chrome::sheet(disp,mx,my,mw,mh);
-
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1,
-                st->mode!=MODE_CALC ? "Menu" : st->quick_alpha ? "Menu   Alpha: Once" : "Menu   Alpha: Lock");
-            disp->draw_text_raw(mx + mw - 66, my + 4, 8, UI_COL_MUTED, -1, st->mode==MODE_CALC ? "1-9 0:Lab" : "1-9 / OK");
-        }
-
-        const char *const *items = kMenuItems;
-        for (int r = 0; r < vis; r++) {
-            int i = scroll + r;
-            if (i >= MENU_ITEM_COUNT) break;
-            int ry = my + 16 + r * 13;
-            bool sel = (i == st->popup_sel);
-            if (reuse && i>=oldFirst && i<oldFirst+vis) {
-                if (sel==(i==st->old_focus)) continue;
-                if (disp->togglePickerRow(mx+4,ry,mw-12,13,sel)) continue;
-            }
-            UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 12, 13, sel);
-            const char *lbl = items[i];
-            static_assert(MENU_ITEM_COUNT<=9,"single-digit menu shortcuts");
-            UI_Chrome::cap(disp,mx+7,ry+1,char('1'+i),sel);
-            disp->draw_text_clipped(mx+25,ry,mw-38,12,UI_COL_TEXT,-1,lbl);
-            if (i>=7) disp->draw_text_raw(mx+mw-25,ry+2,8,UI_COL_MUTED,-1,"!");
-        }
-        if (!moving || scrolled) disp->draw_scrollbar(mx+mw-6,my+16,vis*13,MENU_ITEM_COUNT,vis,(uint32_t)scroll);
+        drawCardMenu(disp,st,moving);
     } else if (st->popup == POPUP_CATALOG) {
-        const int mx = 6;
-        const int my = 15;
-        const int mw = 244;
-        const int mh = 95;
-        const int vis = CATALOG_ROWS;
-
-        const bool scrolled=moving && st->cat_scroll!=st->old_scroll;
-        const int oldFirst=st->old_scroll;
-        const bool reuse=moving && (!scrolled ||
-            disp->movePickerBody(mx+4,mw-12,my+16,13*vis,13*(st->cat_scroll-oldFirst)));
-        if (scrolled && reuse) {
-            disp->fillBand(mx+mw-6,my+16,3,13*vis,UI_COL_WHITE);
-        } else if (scrolled) {
-            disp->draw_rect(mx+4,my+16,mw-7,13*vis,-1,UI_COL_WHITE);
-        } else if (!moving) {
-            UI_Chrome::sheet(disp,mx,my,mw,mh);
-
-            drawCatalogQuery(disp,st);
-            char ccnt[12];
-            snprintf(ccnt, sizeof(ccnt), "%d", st->cat_match_count);
-            int cw = disp->measure_text_px(ccnt, 8);
-            disp->draw_text_raw(mx + mw - 5 - cw, my + 4, 8, UI_COL_MUTED, -1, ccnt);
-        }
-
-        if (st->cat_match_count <= 0) {
-            disp->draw_text_centered(mx + 6, my + 38, mw - 12, 8, UI_COL_MUTED, -1, "No matching commands");
-        } else {
-            for (int r = 0; r < vis; r++) {
-                int idx = st->cat_scroll + r;
-                if (idx >= st->cat_match_count) break;
-                const CalcCatalogEntry *e = calcCatalogGet((int)st->cat_matches[idx]);
-                if (e == NULL) continue;
-                int ry = my + 16 + r * 13;
-                bool sel = (idx == st->popup_sel);
-                if (reuse && idx>=oldFirst && idx<oldFirst+vis) {
-                    if (sel==(idx==st->old_focus)) continue;
-                    if (disp->togglePickerRow(mx+4,ry,mw-12,12,sel)) continue;
-                }
-                UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 12, 12, sel);
-                disp->draw_text_clipped(mx + 8, ry + 2, 110, 8,
-                                        UI_COL_INK, -1, e->tmpl);
-                disp->draw_text_clipped(mx + 120, ry + 2, mw - 130, 8,
-                                        UI_COL_MUTED, -1, e->hint);
-            }
-            if ((!moving || scrolled) && st->cat_match_count > vis) {
-                disp->draw_scrollbar(mx + mw - 6, my + 16, vis * 13,
-                                     (uint32_t)st->cat_match_count, (uint32_t)vis, (uint32_t)st->cat_scroll);
-            }
-            const CalcCatalogEntry *cur = calcCatalogGet((int)st->cat_matches[st->popup_sel]);
-            if (moving) {
-                // A one-row move near the title need not transfer every
-                // intervening row just to update its footer hint.
-                if (!scrolled) { disp->endFrame(); disp->beginFrame(); }
-                disp->draw_rect(mx+6,my+mh-10,mw-12,8,-1,UI_COL_WHITE);
-            } else disp->draw_hline(mx+4,mx+mw-5,my+mh-12,UI_COL_BORDER);
-            if (cur != NULL) {
-                disp->draw_text_clipped(mx + 6, my + mh - 10, mw - 12, 8, UI_COL_MUTED, -1, cur->hint);
-            }
-        }
+        drawCardCatalogList(disp,st,moving);
     } else if (st->popup == POPUP_VARS) {
-        const int mx = 10;
-        const int my = 17;
-        const int mw = 236;
-        const int mh = 92;
-        const int vis = 5;
-
-        UI_Chrome::sheet(disp,mx,my,mw,mh);
-        const char *heading = "Variables (VARS)";
-        if (st->engine.varsReadFailed()) heading = "VARS: session only";
-        else if (!st->vars_pending && !st->purge_pending && st->vars_list.count > 0) {
-            const bool more = st->vars_list.items[0].more;
-            if (more) heading = "VARS: first 24";
-            for (int i = 0; i < st->vars_list.count; ++i) {
-                if (!st->vars_list.items[i].session_only) continue;
-                heading = more ? "VARS: *RAM only (24+)" : "VARS: *RAM only";
-                break;
-            }
-        }
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, heading);
-        disp->draw_text_raw(mx + mw - 84, my + 4, 8, UI_COL_MUTED, -1, "OK:Ins DEL:Rm");
-
-        if (st->vars_pending || st->purge_pending) {
-            disp->draw_text_centered(mx + 6, my + 40, mw - 12, 8, UI_COL_MUTED, -1, "Loading...");
-        } else if (st->vars_list.count <= 0) {
-            disp->draw_text_centered(mx + 6, my + 38, mw - 12, 8, UI_COL_MUTED, -1, "No user variables");
-            disp->draw_text_centered(mx + 6, my + 52, mw - 12, 8, UI_COL_MUTED, -1, "Use a:=5 or f(x):=x^2");
-        } else {
-            for (int r = 0; r < vis; r++) {
-                int idx = st->vars_scroll + r;
-                if (idx >= st->vars_list.count) break;
-                int ry = my + 17 + r * 14;
-                bool sel = (idx == st->popup_sel);
-                UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 12, 13, sel);
-                char plain_prev[sizeof(st->vars_list.items[idx].preview)];
-                calcFormatPlainDisplay(st->vars_list.items[idx].preview, plain_prev, sizeof(plain_prev));
-                snprintf(st->scratch, sizeof(st->scratch),
-                         st->vars_list.items[idx].session_only ? "*%s = %s" : "%s = %s",
-                         st->vars_list.items[idx].name, plain_prev);
-                disp->draw_text_clipped(mx + 8, ry + 3, mw - 20, 8,
-                                        UI_COL_TEXT, -1, st->scratch);
-            }
-            if (st->vars_list.count > vis) {
-                disp->draw_scrollbar(mx + mw - 6, my + 17, vis * 14,
-                                     (uint32_t)st->vars_list.count, (uint32_t)vis, (uint32_t)st->vars_scroll);
-            }
-        }
+        drawCardVariableList(disp,st);
     } else if (st->popup == POPUP_RESULT_ROWS) {
         drawResultRows(disp,st,moving);
     } else if (st->popup == POPUP_PRETTY) {
-        const int mx = 6;
-        const int my = 16;
-        const int mw = 244;
-        const int mh = 93;
-
-        UI_Chrome::sheet(disp,mx,my,mw,mh);
-
-        if (st->pretty_hist_idx >= 0 && st->pretty_hist_idx < st->hist_count) {
-            const CalcHistEntry &e = st->hist[st->pretty_hist_idx];
-            static const char *const kModeNames[3] = { "Both", "Result", "Input" };
-            snprintf(st->scratch, sizeof(st->scratch), "2D [%s] #%d/%d",
-                     kModeNames[st->pretty_view_mode % 3],
-                     st->pretty_hist_idx + 1, st->hist_count);
-            if (e.matrix==MatrixPreview::Ready && e.canFlip() && st->live_shape && st->pretty_view_mode!=2) {
-                if (st->live_shape>CALC_PREVIEW_FLAT)
-                    snprintf(st->scratch,sizeof(st->scratch),"2D %s #%d/%d n=%u",
-                             kModeNames[st->pretty_view_mode],st->pretty_hist_idx+1,st->hist_count,
-                             unsigned(st->live_shape-CALC_PREVIEW_FLAT));
-                else snprintf(st->scratch,sizeof(st->scratch),"2D %s #%d/%d %ux%u",
-                              kModeNames[st->pretty_view_mode],st->pretty_hist_idx+1,st->hist_count,
-                              unsigned(st->live_shape>>4),unsigned(st->live_shape&15));
-            }
-            if (e.view==CalcHistoryText::View::Other && e.matrix_digits && st->pretty_view_mode!=2) {
-                const size_t n=strlen(st->scratch);
-                snprintf(st->scratch+n,sizeof(st->scratch)-n," ~%u sig",unsigned(e.matrix_digits));
-            }
-            disp->draw_text_clipped(mx + 5, my + 4, mw - 72, 8, UI_COL_TEXT, -1, st->scratch);
-            disp->draw_text_raw(mx + mw - 66, my + 4, 8, UI_COL_MUTED, -1, "SH: Edges");
-            st->pretty_last_res_h = PRETTY_H;
-            if (st->pretty_view_mode == 0) {
-                /* Both mode: input expr in top band (up to 28px), divider, result in bottom band */
-                CalcPrettyBounds eb;
-                bool small_in = false;
-                int in_h = 26;
-                if (calcPrettyMeasure(e.expr, false, &eb) && eb.ok && eb.height <= 26) {
-                    in_h = (eb.height < 16) ? 18 : (eb.height + 4);
-                } else {
-                    small_in = true;
-                    if (calcPrettyMeasure(e.expr, true, &eb) && eb.ok) {
-                        in_h = eb.height + 4;
-                        if (in_h < 14) in_h = 14;
-                        if (in_h > 28) in_h = 28;
-                    }
-                }
-                calcPrettyRenderEx(disp, e.expr, PRETTY_X, PRETTY_Y, PRETTY_W, in_h,
-                                   0, 0, PRETTY_ALIGN_LEFT, small_in, UI_COL_TEXT, NULL);
-                disp->draw_hline(PRETTY_X+2, PRETTY_X+PRETTY_W-3, PRETTY_Y+in_h+1, UI_COL_PILL_BG);
-                st->pretty_last_res_h = PRETTY_H-in_h-3;
-            }
-            drawPrettyBand(disp, st, e, false);
-        }
+        drawCardPrettyResult(disp,st);
     } else if (st->popup == POPUP_PLOT_CALC) {
-        const int mx = 28;
-        const int my = 15;
-        const int mw = 200;
-        const int mh = 96;
-        UI_Chrome::sheet(disp,mx,my,mw,mh);
-        int fk = plotSlotEnabled(st, st->plot_trace_fn) ? st->plot_trace_fn : firstActivePlotSlot(st);
-        if (fk < 0) fk = 0;
-        snprintf(st->scratch, sizeof(st->scratch),
-                 st->plot_trace_slope ? "Plot f%d / Tangent" : "Plot Analysis (f%d)", fk + 1);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
-        disp->draw_text_raw(mx + mw - 54, my + 4, 8, UI_COL_MUTED, -1, "1-9 / OK");
-
-        drawAnalysisRows(disp, st, false);
+        drawCardPlotAnalysis(disp,st);
     } else if (st->popup==POPUP_LIST && st->grid.stats && st->grid.test.active) {
         drawMeanTest(disp,st->grid);
     } else if (st->popup == POPUP_LIST && st->grid.stats) {
-        GridEditor &ed = st->grid;
-        stats_view::draw(disp, ed.report, ed.stats, ed.point, ed.data.slot+1, ed.trace, ed.fitCache);
+        drawCardStatistics(disp,st);
     } else if (gridPopup(st->popup) && !st->grid.editing) {
-        const GridEditor &ed = st->grid;
-        const CalcGrid &g = ed.data;
-        if (!moving) {
-            UI_Chrome::sheet(disp,6,15,244,96);
-            disp->draw_text_raw(13, 19, 8, UI_COL_TEXT, -1,
-                                g.matrix ? "Matrix    M1 - M9" : "List    L1 - L9");
-            if (ed.pending && g.cmd == GRID_INDEX) {
-                disp->draw_text_centered(9, 58, 238, 8, UI_COL_MUTED, -1, "Reading slots...");
-                return;  // no empty placeholders while the catalog is unknown
-            }
-            disp->draw_text_raw(135, 19, 8, UI_COL_MUTED, -1, "1-9 Edit  MATH Ops");
-        }
-        for (int i=0; i<9; ++i) {
-            if (moving && i != st->old_focus && i != g.slot) continue;
-            const int x=12 + i%3*78, y=33 + i/3*21;
-            const bool sel = i == g.slot && !ed.confirm && !ed.pending && !ed.inputError;
-            const int size = g.sizes[i];
-            char info[10];
-            if (size == 255 || !size) strcpy(info, size ? "Other" : "Empty");
-            else if (g.matrix) snprintf(info, sizeof(info), "%dx%d", size/8, size%8);
-            else snprintf(info, sizeof(info), "%d", size);
-            snprintf(st->scratch, sizeof(st->scratch), "%c%d  %s", g.matrix ? 'M' : 'L', i+1, info);
-            UI_Chrome::tile(disp, x, y, 76, 19, sel);
-            disp->draw_text_centered(x+1, y+6, 74, 8, UI_COL_INK, -1, st->scratch);
-        }
-        if (!moving)
-            disp->draw_text_centered(9, 99, 238, 8, UI_COL_MUTED, -1,
-                                     g.matrix ? "F3: Op    F4: Insert    F5: Evaluate" :
-                                                "NUM: Stats   F3: Op   F4/F5: Ins/Eval");
+        if (drawCardGridSlots(disp,st,moving)) return;
     } else if (st->popup == POPUP_MATRIX) {
-        const GridEditor *m = &st->grid;
-        const int mx = 6;
-        const int my = 15;
-        const int mw = 244;
-        const int mh = 96;
-
-        if (!moving) {
-            UI_Chrome::sheet(disp,mx,my,mw,mh);
-            snprintf(st->scratch, sizeof(st->scratch), "M%d%s  %dx%d [%s]", m->data.slot+1, m->dirty ? "*" : "",
-                     m->data.rows, m->data.cols, kMatOpNames[m->op % MAT_OP_COUNT]);
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
-            snprintf(st->scratch, sizeof(st->scratch), "SH: F1/2 -  F5 Eval");
-            int cw = disp->measure_text_px(st->scratch, 8);
-            disp->draw_text_raw(mx + mw - 6 - cw, my + 4, 8, UI_COL_MUTED, -1, st->scratch);
-        }
-        int cell_w = (mw - 12) / m->data.cols;
-        if (cell_w > 56) cell_w = 56;
-        int cell_h = 12;
-        int grid_w = cell_w * m->data.cols;
-        int gx0 = mx + (mw - grid_w) / 2;
-        int gy0 = my + 17;
-        if (!moving) {
-            // The matrix has one semantic boundary, not one box per entry.
-            const int floor=gy0 + m->data.rows*(cell_h+1) - 2;
-            const int xl=gx0-4, xr=gx0+grid_w+3;
-            disp->draw_vline(xl,gy0,floor,UI_COL_SECONDARY);
-            disp->draw_vline(xr,gy0,floor,UI_COL_SECONDARY);
-            for (int y : {gy0,floor}) {
-                disp->draw_hline(xl,xl+2,y,UI_COL_SECONDARY);
-                disp->draw_hline(xr-2,xr,y,UI_COL_SECONDARY);
-            }
-        }
-
-        for (int r = 0; r < m->data.rows; r++) {
-            for (int c = 0; c < m->data.cols; c++) {
-                int cx = gx0 + c * cell_w;
-                int cy = gy0 + r * (cell_h + 1);
-                bool sel = r==m->r && c==m->c && !m->confirm && !m->pending && !m->inputError;
-                if (moving && !sel && 5*r+c != st->old_focus) continue;
-                disp->draw_rect(cx, cy, cell_w - 1, cell_h,
-                                sel ? UI_COL_INK : -1,
-                                sel ? UI_COL_FOCUS_BG : UI_COL_WHITE);
-                const char *val = m->data.cells[5*r+c][0] ? m->data.cells[5*r+c] : "0";
-                const int avail=cell_w-5;
-                const int text_w=disp->measure_text_px(val,8);
-                const int left=text_w<avail ? avail-text_w : 0;
-                disp->draw_text_clipped(cx+2+left,cy+2,avail-left,8,UI_COL_TEXT,-1,val);
-            }
-        }
-        if (moving) {
-            // Flush the two cells and the disjoint value strip separately.
-            disp->endFrame();
-            disp->beginFrame();
-            disp->draw_rect(mx+6, my+mh-10, mw-12, 8, -1, UI_COL_WHITE);
-        } else disp->draw_hline(mx + 4, mx + mw - 5, my + mh - 12, UI_COL_BORDER);
-        snprintf(st->scratch, sizeof(st->scratch), "R%d C%d = %s_", m->r + 1, m->c + 1,
-                 m->data.cells[5*m->r+m->c]);
-        disp->draw_text_clipped(mx + 6, my + mh - 10, mw - 12, 8, UI_COL_MUTED, -1, st->scratch);
+        drawCardMatrix(disp,st,moving);
     } else if (st->popup == POPUP_LIST) {
-        GridEditor *l = &st->grid;
-        const int mx = 14;
-        const int my = 15;
-        const int mw = 228;
-        const int mh = 96;
-        const int vis = 5;
-        const int old_rows = l->painted_rows;
-        const bool added = old_rows != l->data.rows;
-        l->painted_rows = l->data.rows;
-        if (!moving) {
-            UI_Chrome::sheet(disp,mx,my,mw,mh);
-        }
-        if (!moving || added) {
-            if (moving) disp->draw_rect(mx+1,my+1,mw-2,12,-1,UI_COL_WHITE);
-            snprintf(st->scratch, sizeof(st->scratch), "L%d%s  (%d) [%s]", l->data.slot+1, l->dirty ? "*" : "",
-                     l->data.rows, kListOpNames[l->op % LIST_OP_COUNT]);
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
-            disp->draw_text_raw(mx + mw - 72, my + 4, 8, UI_COL_MUTED, -1, "SH+F5: Eval");
-        }
-        for (int r = 0; r < vis; r++) {
-            int idx = l->scroll + r;
-            if (idx >= l->data.rows) break;
-            int ry = my + 17 + r * 13;
-            bool sel = idx==l->r && !l->confirm && !l->pending && !l->inputError;
-            if (moving && idx < old_rows && st->old_scroll == l->scroll && !sel && idx != st->old_focus) continue;
-            UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 14, 12, sel);
-            const char *val = l->data.cells[idx][0] ? l->data.cells[idx] : "_";
-            snprintf(st->scratch, sizeof(st->scratch), "[%d]  %s", idx + 1, val);
-            disp->draw_text_clipped(mx + 8, ry + 2, mw - 22, 8,
-                                    UI_COL_TEXT, -1, st->scratch);
-        }
-        if (l->data.rows > vis && (!moving || added || st->old_scroll != l->scroll)) {
-            if (moving) disp->draw_rect(mx+mw-6, my+17, 3, vis*13, -1, UI_COL_WHITE);
-            disp->draw_scrollbar(mx + mw - 6, my + 17, vis * 13,
-                                 (uint32_t)l->data.rows, (uint32_t)vis, (uint32_t)l->scroll);
-        }
-        if (!moving) {
-            disp->draw_hline(mx + 4, mx + mw - 5, my + mh - 12, UI_COL_BORDER);
-            disp->draw_text_clipped(mx + 6, my + mh - 10, mw - 12, 8, UI_COL_MUTED, -1,
-                                    "<> Pg  SH+Up/Dn Ends  SH+F1 Insert");
-        }
+        drawCardList(disp,st,moving);
     } else if (st->popup == POPUP_CHARS) {
-        const int mx = 10;
-        const int my = 17;
-        const int mw = 236;
-        const int mh = 92;
-        const int cols = 6;
-        const bool unit_page = (st->help_page != 0);
-        const CalcCharItem *items = unit_page ? kUnitItems : kCharsItems;
-
-        if (!moving) {
-            UI_Chrome::sheet(disp,mx,my,mw,mh);
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1,
-                                unit_page ? "Giac Units (F1:Sym)" : "Special Chars (F2:Unit)");
-            disp->draw_text_raw(mx + mw - 56, my + 4, 8, UI_COL_MUTED, -1, "OK:Insert");
-        }
-
-        int cw = (mw - 10) / cols;
-        int ch = 16;
-        int gx0 = mx + (mw - cw * cols) / 2;
-        if (!moving) {
-            for (int i=0;i<(CHARS_COUNT+cols-1)/cols;++i) {
-                const int y=my+18+i*(ch+1);
-                disp->draw_rect(gx0-1,y,cw*cols,16,-1,UI_COL_CARD);
-                for (int c=1;c<cols;++c)
-                    disp->draw_vline(gx0+c*cw-1,y+3,y+12,UI_COL_GROUP);
-            }
-        }
-        // Repaint just old and new key cells. Keep the disjoint rows/cells
-        // in separate LCD transactions instead of flushing their bounding box.
-        bool painted=false;
-        for (int i = 0; i < CHARS_COUNT; i++) {
-            if (moving && i!=st->old_focus && i!=st->popup_sel) continue;
-            if (moving && painted) {
-                disp->endFrame();
-                disp->beginFrame();
-            }
-            painted=true;
-            int r = i / cols;
-            int c = i % cols;
-            int cx = gx0 + c * cw;
-            int cy = my + 18 + r * (ch + 1);
-            bool sel = (i == st->popup_sel);
-            UI_Chrome::tile(disp, cx, cy, cw - 2, ch, sel,UI_COL_CARD);
-            disp->draw_text_centered(cx + 1, cy + 4, cw - 4, 8,
-                                     UI_COL_TEXT, -1, items[i].label);
-        }
+        drawCardChars(disp,st,moving);
     } else if (st->popup == POPUP_PLOT_SETUP) {
-        static const char *const kLabels[4] = { "Xmin:", "Xmax:", "Ymin:", "Ymax:" };
-        const int mx = 10;
-        const int my = 17;
-        const int mw = 236;
-        const int mh = 90;
-
-        UI_Chrome::sheet(disp,mx,my,mw,mh);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, "Plot Window Setup");
-        disp->draw_text_raw(mx + mw - 80, my + 4, 8, UI_COL_MUTED, -1, "Expr ok (pi)");
-
-        for (int i = 0; i < 4; i++) {
-            int ry = my + 18 + i * 15;
-            bool sel = (i == st->form_sel);
-            disp->draw_text_raw(mx + 8, ry + 3, 8, UI_COL_TEXT, -1, kLabels[i]);
-            disp->draw_round_rect(mx + 46, ry, mw - 54, 13,
-                                  sel ? UI_COL_INK : UI_COL_BORDER,
-                                  UI_COL_WHITE);
-            snprintf(st->scratch, sizeof(st->scratch), "%s%s", st->form_buf[i], sel ? "_" : "");
-            disp->draw_text_clipped(mx + 50, ry + 3, mw - 62, 8, UI_COL_INK, -1, st->scratch);
-        }
-        disp->draw_text_centered(mx + 6, my + mh - 10, mw - 12, 8, UI_COL_MUTED, -1,
-                                 "F1:Std  F2:Trig  F3:1:1  F5:OK");
+        drawCardPlotSetup(disp,st);
     } else if (st->popup == POPUP_NUM_SETUP || st->popup == POPUP_INTEGRAL) {
-        const bool area = st->popup == POPUP_INTEGRAL;
-        static const char *const kLabels[2] = { "Xstart:", "Xstep:" };
-        static const char *const kBounds[2] = { "From:", "To:" };
-        const int mx = 10;
-        const int my = 26;
-        const int mw = 236;
-        const int mh = area ? 76 : 66;
-
-        UI_Chrome::sheet(disp,mx,my,mw,mh);
-        if (area) snprintf(st->scratch, sizeof(st->scratch), "Signed integral of f%d(x)  [%s]",
-                           st->plot_root_slot1+1, st->deg_mode ? "DEG" : "RAD");
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, area ? st->scratch : "Table Setup (SH+NUM)");
-
-        for (int i = 0; i < 2; i++) {
-            int ry = my + 19 + i * 17;
-            bool sel = (i == st->form_sel);
-            disp->draw_text_raw(mx + 8, ry + 3, 8, UI_COL_TEXT, -1, area ? kBounds[i] : kLabels[i]);
-            disp->draw_round_rect(mx + 56, ry, mw - 64, 14,
-                                  sel ? UI_COL_INK : UI_COL_BORDER,
-                                  UI_COL_WHITE);
-            snprintf(st->scratch, sizeof(st->scratch), "%s%s", st->form_buf[i], sel ? "_" : "");
-            disp->draw_text_clipped(mx + 60, ry + 3, mw - 72, 8, UI_COL_INK, -1, st->scratch);
-        }
-        if (area) {
-            const char *text = st->follow_root ? "Integrating... ON:Cancel" :
-                st->form_buf[2][0] ? st->form_buf[2] : "Set bounds, ENTER for estimate";
-            disp->draw_rect(mx+5,my+55,mw-10,16,-1,UI_COL_CARD);
-            disp->draw_text_centered(mx+7,my+59,mw-14,8,UI_COL_HELP,-1,text);
-        } else disp->draw_text_centered(mx + 6, my + mh - 11, mw - 12, 8, UI_COL_MUTED, -1,
-                                        "UP/DN:Field  ENTER/F5:Apply");
+        drawCardNumericForm(disp,st);
     } else if (st->popup == POPUP_JUMP_X) {
-        const int mx = 30;
-        const int my = 32;
-        const int mw = 196;
-        const int mh = 54;
-
-        UI_Chrome::sheet(disp,mx,my,mw,mh);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, "Jump Trace to x =");
-
-        disp->draw_round_rect(mx + 8, my + 19, mw - 16, 15, UI_COL_INK, UI_COL_SURFACE);
-        snprintf(st->scratch, sizeof(st->scratch), "%s_", st->form_buf[0]);
-        disp->draw_text_clipped(mx + 12, my + 23, mw - 24, 8, UI_COL_INK, -1, st->scratch);
-        disp->draw_text_centered(mx + 6, my + 40, mw - 12, 8, UI_COL_MUTED, -1,
-                                 "Supports pi, e, /  [ENTER] Go");
+        drawCardJumpX(disp,st);
     } else if (st->popup == POPUP_MODES) {
-        const int mx = 10;
-        const int my = 15;
-        const int mw = 236;
-        const int mh = 96;
-
-        if (!moving) {
-            UI_Chrome::sheet(disp,mx,my,mw,mh);
-            disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, "Modes (SH+HOME)");
-            disp->draw_text_raw(mx + mw - 90, my + 4, 8, UI_COL_MUTED, -1,
-                                st->quick_alpha ? "Alpha: Once" : "Alpha: Lock");
-        }
-
-        char contrast_row[28];
-        snprintf(contrast_row, sizeof(contrast_row), "Contrast: %d (L/R)", config_get_contrast());
-        char digits_row[32];
-        const uint8_t digits = config_get_calc_digits();
-        if (digits) snprintf(digits_row, sizeof(digits_row), "Sig digits: %u (L/R)", (unsigned)digits);
-        else strcpy(digits_row, "Sig digits: CAS (default 12)");
-        const char *rows[MODE_ROWS] = {
-            st->deg_mode ? "Angle: Degrees (DEG)" : "Angle: Radians (RAD)",
-            st->approx_mode ? "Format: Decimal (DEC)" : "Format: Exact (EXACT)",
-            st->pretty_mode ? "2D Math Display: ON" : "2D Math Display: OFF",
-            contrast_row,
-            config_get_calc_scientific() ? "Decimal notation: SCI" : "Decimal notation: Auto",
-            digits_row
-        };
-        for (int i = 0; i < MODE_ROWS; i++) {
-            int ry = my + 16 + i * UI_Chrome::dense;
-            bool sel = (i == st->popup_sel);
-            if (moving) {
-                if (!sel && i!=st->old_focus) continue;
-            }
-            UI_Chrome::rowFocus(disp, mx + 4, ry, mw - 8, UI_Chrome::dense, sel);
-            disp->draw_text_clipped(mx + 8, ry + 2, mw - 16, 8,
-                                    UI_COL_TEXT, -1, rows[i]);
-        }
+        drawModesPopup(disp,st,moving);
     } else if (st->popup == POPUP_HELP) {
-        static const char *const kHelpPage0[7] = {
-            "SYMB: f1..f4  PLOT: Graph  NUM: Table",
-            "SH+PLOT: Window   SH+NUM: Table Setup",
-            "SH+4:M1-M9  SH+7:L1-L9  SH+Up/Dn:Arg",
-            "SH+Vars: Chars    SH+Math: CAS Tmpl",
-            "SH+(:Copy ):Paste F1:Wrap F2:Pair",
-            "BS:Undo  SH+F5:Lab  SH+F6:Guide",
-            "HOME: Menu   VIEWS: View   APPS: Calc"
-        };
-        static const char *const kHelpPage1[7] = {
-            "Plot: PLOT=Param/Polar  7:Box 8:Shade",
-            "Plot: 1-4 Trace f1-4  UP/DN: curve",
-            "SYMB: SYMB=Param/Polar  M/L+MATH:Ops",
-            "Plot: MATH=Analysis  +/-=Zoom  BS=1:1",
-            "SH++: sum(expr,x,lo,hi)",
-            "SH+a b/c: *pi/180   SH+,: Free RAM",
-            "ALPHA twice: A-Z    ON: Cancel/Clear"
-        };
-        const int mx = 6;
-        const int my = 15;
-        const int mw = 244;
-        const int mh = 95;
-
-        UI_Chrome::sheet(disp,mx,my,mw,mh);
-        snprintf(st->scratch, sizeof(st->scratch), "Keymap Help (%d/2)", (st->help_page & 1) + 1);
-        disp->draw_text_raw(mx + 6, my + 4, 8, UI_COL_TEXT, -1, st->scratch);
-        disp->draw_text_raw(mx + mw - 72, my + 4, 8, UI_COL_MUTED, -1, "L/R:Pg F6:X");
-
-        const bool second=st->help_page & 1;
-        const char *const *lines = second ? kHelpPage1 : kHelpPage0;
-        for (int i=0;i<7;++i) {
-            disp->draw_text_clipped(mx+6,my+18+i*10,mw-12,8,UI_COL_TEXT,-1,lines[i]);
-        }
+        DrawCalcKeymapCard(disp,st->help_page);
     }
     if (gridPopup(st->popup) && (st->grid.confirm || st->grid.pending || st->grid.inputError)) {
         const GridEditor &ed = st->grid;
         char name[3];
         ed.data.name(name);
         if (ed.inputError) {
-            snprintf(st->scratch, sizeof(st->scratch), "%s. F6: edit", ed.inputError);
+            snprintf(st->scratch, sizeof(st->scratch), UI_TR("%s. F6: edit","%s  F6 编辑"), ed.inputError);
             st->grid.errorShown = true;
         } else if (ed.confirm == GRID_PROMPT_OMIT)
-            snprintf(st->scratch, sizeof(st->scratch), "%s[%d] blank. Omit all gaps?", name, ed.r+1);
+            snprintf(st->scratch, sizeof(st->scratch), UI_TR("%s[%d] blank. Omit all gaps?","%s[%d] 为空。跳过所有空格？"), name, ed.r+1);
         else snprintf(st->scratch, sizeof(st->scratch), ed.confirm ?
-                 (ed.editing ? "Discard changes to %s?" : "Clear %s?") :
-                 (ed.data.cmd == GRID_STATS ? "Stats %s...  ON: Stop" :
-                  ed.data.cmd == GRID_SAVE || ed.data.cmd == GRID_CLEAR ? "Saving %s..." : "Loading %s..."), name);
+                 (ed.editing ? UI_TR("Discard changes to %s?","放弃对 %s 的更改？") : UI_TR("Clear %s?","清空 %s？")) :
+                 (ed.data.cmd == GRID_STATS ? UI_TR("Stats %s...  ON: Stop","正在统计 %s；ON 停止") :
+                  ed.data.cmd == GRID_SAVE || ed.data.cmd == GRID_CLEAR ? UI_TR("Saving %s...","正在保存 %s") : UI_TR("Loading %s...","正在读取 %s")), name);
         disp->draw_round_rect(20, 45, 216, 32, UI_COL_INK, UI_COL_WHITE);
         disp->draw_text_centered(23, 55, 210, 12, UI_COL_INK, -1, st->scratch);
         if (ed.confirm == GRID_PROMPT_OMIT) st->grid.omit_shown = true;
@@ -5925,30 +6783,36 @@ drawPlotCanvas(UI_Display *disp, CalcState *st, bool accelerate=true) {
         if (!any_valid && !any_pending && first_err != NULL && st->popup == POPUP_NONE) {
             disp->draw_round_rect(22, 34, 212, 42, UI_COL_INK, UI_COL_WHITE);
             disp->draw_text_centered(26, 41, 204, 12, UI_COL_INK, -1, first_err);
-            disp->draw_text_centered(26, 58, 204, 8, UI_COL_MUTED, -1, "Press [SYMB] / [F5] to edit");
+            disp->draw_text_centered(26, 57, 204, 12, UI_COL_MUTED, -1, UI_TR("Press [SYMB] / [F5] to edit","SYMB / F5 编辑"));
         }
     }
 
     /* Transient toast on Plot (e.g. Root / Min / Max / Intersect / Slope result) */
     if (!st->plot_pending && st->popup == POPUP_NONE &&
         st->toast_until_ms != 0U && (int32_t)(ll_get_time_ms() - st->toast_until_ms) < 0) {
-        int tw = disp->measure_text_px(st->toast_msg, 8) + 14;
+        const bool mixed=st->toast_msg[0]==UI_UTF8_MARK[0];
+        const int font=mixed ? 12 : 8;
+        int tw = disp->measure_text_px(st->toast_msg,font)+14;
         if (tw < 92) tw = 92;
         if (tw > 236) tw = 236;
         int tx = (LCD_PIX_W - tw) / 2;
         disp->draw_round_rect(tx, 18, tw, 14, UI_COL_INK, UI_COL_INK);
-        disp->draw_text_centered(tx + 4, 21, tw - 8, 8, UI_COL_WHITE, -1, st->toast_msg);
+        disp->draw_text_centered(tx+4,mixed ? 19 : 21,tw-8,font,UI_COL_WHITE,-1,st->toast_msg);
     }
 
     /* Busy badge during Giac fallback sampling */
-    if (st->plot_pending || (st->engine.isBusy() && st->popup != POPUP_INTEGRAL)) {
+    if (st->popup==POPUP_NONE && (st->plot_pending || st->engine.isBusy())) {
         static const char *const kPlotBusy[3] = {
             "Plotting.   [ON] Cancel",
             "Plotting..  [ON] Cancel",
             "Plotting... [ON] Cancel"
         };
-        disp->draw_round_rect(34, 20, 186, 16, UI_COL_INK, UI_COL_WHITE);
-        disp->draw_text_centered(38, 24, 178, 8, UI_COL_INK, -1, kPlotBusy[st->busy_anim % 3U]);
+        // Top caption may span most of the graph width. The busy badge
+        // owns a separate strip below it, leaving the y scale readable.
+        const int y=PLOT_Y0+12;
+        disp->draw_round_rect(34,y,186,16,UI_COL_INK,UI_COL_WHITE);
+        disp->draw_text_centered(38,y+2,178,12,UI_COL_INK,-1,
+            ui_language_zh ? UI_TR("","绘图中… ON 取消") : kPlotBusy[st->busy_anim % 3U]);
     }
 
     disp->resetClip();
@@ -5980,11 +6844,11 @@ static void openRegion(CalcState *st,bool shade) {
        st->plot_pending || st->plot_compile_queue || st->engine.isBusy() ||
        st->eval_pending || st->vars_pending || st->purge_pending || st->reset_pending ||
        st->follow_root || st->plot_autofit_pending || st->plot_autocenter_pending) {
-        setToast(st,"Wait for plot");return;
+        setToast(st,UI_TR("Wait for plot","请等待绘图完成"));return;
     }
     if(!usableAxis(st->plot_x_min,st->plot_x_max) ||
        !usableAxis(st->plot_y_min,st->plot_y_max,PLOT_H)) {
-        setToast(st,"Use a wider window");return;
+        setToast(st,UI_TR("Use a wider window","请扩大绘图范围"));return;
     }
     auto &r=*new (&st->region) plotregion::Tool{};
     if(shade) {
@@ -5999,7 +6863,7 @@ static void openRegion(CalcState *st,bool shade) {
                 if(y!=plotregion::Missing)r.available|=uint8_t(1U<<i);
             }
         }
-        if(!r.available){setToast(st,"Shade needs y=f(x)");return;}
+        if(!r.available){setToast(st,UI_TR("Shade needs y=f(x)","填色需要曲线 y=f(x)"));return;}
         if(!r.choose(st->plot_trace_fn))r.choose(int(r.next(CALC_PLOT_SLOTS-1,1)));
     }
     st->popup=POPUP_REGION;
@@ -6120,9 +6984,9 @@ static void drawRegion(UI_Display *d,CalcState *st,uint8_t mask) {
 
 static void drawSymbEditHint(UI_Display *disp,const CalcState *st) {
     UI_Chrome::ribbon(disp,
-        !st->plot_edit.wrap ? "ENTER Save  SH:Wrap/Pair  ON Back" :
-        !st->alpha && strchr(st->plot_edit.buf,',') ? "<> Select Comma:Arg SH+(:Copy" :
-        "<> Select  SH+(:Copy  ENTER:()");
+        !st->plot_edit.wrap ? UI_TR("ENTER Save  SH:Wrap/Pair  ON Back","ENTER 保存  SH 选区或跳括号  ON 返回") :
+        !st->alpha && strchr(st->plot_edit.buf,',') ? UI_TR("<> Select Comma:Arg SH+(:Copy","左右键选择  按 , 选参数  SH+( 复制") :
+        UI_TR("<> Select  SH+(:Copy  ENTER:()","左右键选择  SH+( 复制  ENTER 加括号"));
 }
 
 static void drawSymbRow(UI_Display *d, CalcState *st, int s, bool partial) {
@@ -6444,8 +7308,9 @@ static void drawModalToast(UI_Display *disp, const CalcState *st) {
     }
     // Errors must stay visible above modal forms without closing them.
     disp->resetClip();
-    disp->draw_round_rect(8, 16, LCD_PIX_W - 16, 13, UI_COL_WHITE, UI_COL_INK);
-    disp->draw_text_centered(11, 19, LCD_PIX_W - 22, 8, UI_COL_WHITE, -1, st->toast_msg);
+    const bool chinese=st->toast_msg[0]==UI_UTF8_MARK[0];
+    disp->draw_round_rect(8,16,LCD_PIX_W-16,chinese ? 16 : 13,UI_COL_WHITE,UI_COL_INK);
+    disp->draw_text_centered(11,chinese ? 18 : 19,LCD_PIX_W-22,chinese ? 12 : 8,UI_COL_WHITE,-1,st->toast_msg);
 }
 
 static void finishDecisionFrame(CalcState *st, uint8_t mask) {
@@ -6453,9 +7318,10 @@ static void finishDecisionFrame(CalcState *st, uint8_t mask) {
     // Only touch the active member of the Grid / VARS union. The prompt
     // must actually reach the LCD before a fresh Enter or F5 can confirm.
     const bool grid=gridPopup(st->popup);
-    if (!grid && st->popup!=POPUP_PURGE && !st->var_gate) return;
+    if (!grid && st->popup!=POPUP_PURGE && st->popup!=POPUP_DRAFT_EXIT && !st->var_gate) return;
     uint8_t &gate=grid ? st->grid.decisionGate : st->var_gate;
-    const bool prompt=grid ? st->grid.confirm==GRID_PROMPT_DELETE : st->popup==POPUP_PURGE;
+    const bool prompt=grid ? st->grid.confirm==GRID_PROMPT_DELETE :
+                           st->popup==POPUP_PURGE || st->popup==POPUP_DRAFT_EXIT;
     if (gate==GRID_RETURNING) {
         drainKeyFifo();
         gate=0;
@@ -6471,15 +7337,33 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     if (disp == NULL || !disp->hasBuffer() || st == NULL || st->dirty_mask == 0U) return;
 
     uint8_t mask = st->dirty_mask;
+    if (st->natural && st->natural->expanded && st->hist_focus<0 && (mask&CALC_DIRTY_HIST)) mask|=CALC_DIRTY_ED;
+    if (st->natural && st->mode==MODE_CALC && !st->popup && st->hist_focus<0 &&
+        (mask & CALC_DIRTY_ED) && (st->editor.changed_from!=255 || (mask&CALC_DIRTY_HIST))) {
+        auto &n=*st->natural;
+        char hint[sizeof n.hint]{};
+        const char *draft=st->editor.buf;
+        const bool two_lines=strchr(draft,'\n')!=nullptr;
+        const bool auto_solve=config_get_calc_auto_solve();
+        bool menu=false;
+        if (two_lines || (auto_solve && strchr(draft,'='))) {
+            const auto info=calc_eq::analyze(draft);
+            menu=info.rows && auto_solve;
+            equationHint(info,two_lines,auto_solve,hint,sizeof hint);
+        }
+        n.menu=menu;
+        if (strcmp(hint,n.hint)) {
+            copyStrSafe(n.hint,sizeof n.hint,hint);
+            mask|=CALC_DIRTY_TOP;
+        }
+    }
     st->dirty_mask = 0U;
     if (mask==CALC_DIRTY_QUERY && st->popup==POPUP_CATALOG) {
-        disp->beginFrame();
-        drawCatalogQuery(disp,st,true);
-        disp->endFrame();
+        paintCatalogFilter(disp,st);
         return;
     }
     if (st->popup==POPUP_GUIDE) {
-        guidePaint(disp,st);
+        guidePaint(disp,st,mask==CALC_DIRTY_POPUP);
         return;
     }
     if (st->guide_mode==1 && st->mode==MODE_CALC && st->hist_focus<0 &&
@@ -6518,11 +7402,12 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     if (st->mode==MODE_CALC && (mask&CALC_DIRTY_HINT)) {
         mask&=~CALC_DIRTY_HINT;
         if (!(mask&~(CALC_DIRTY_ED|CALC_DIRTY_SOFT)) && st->edit_hint_x &&
+            !(st->natural && st->natural->hint[0]) &&
             (!st->alpha || alphaOnce(st->alpha)) && st->popup==POPUP_NONE && st->hist_focus<0 && st->engine.isReady() &&
             !st->engine.isBusy() && !st->engine.varsReadFailed() && !st->history_read_failed) {
             const int x=st->edit_hint_x;
             disp->beginFrame();
-            disp->fillBand(x,2,94,10,UI_COL_WHITE);
+            disp->fillBand(x,ui_language_zh ? 0 : 2,94,ui_language_zh ? 13 : 10,UI_COL_WHITE);
             drawEditStatus(disp,st,x,x+94);
             disp->endFrame();
             if (!mask) return;
@@ -6544,18 +7429,34 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         CalcEditor *ed = activeEditor(st, &width);
         const bool visible = st->cursor_visible && (st->mode==MODE_SYMB || !st->engine.isBusy());
         const bool wrap=ed->wrap || (st->ink.width&128);
-        if (wrap ? paintEditorDelta<true>(disp,ed,st->ink,width,visible,st->plot_edit_slot) :
-                   paintEditorDelta(disp,ed,st->ink,width,visible,st->plot_edit_slot)) {
+        const bool nat=st->natural && st->mode==MODE_CALC;
+        const bool natural_key_guide=nat && !st->hist_count && !st->natural->expanded &&
+                                     bool(ed->wrap)!=st->natural->wrapPainted;
+        if (nat) naturalPaint(disp,st,true);
+        if (nat || (wrap ? paintEditorDelta<true>(disp,ed,st->ink,width,visible,st->plot_edit_slot) :
+                   paintEditorDelta(disp,ed,st->ink,width,visible,st->plot_edit_slot))) {
             disp->endFrame();
+            if (natural_key_guide) {
+                // Update the empty-history guide only where it is visible.
+                // Its last raster line is clipped above the Natural divider.
+                disp->beginFrame();
+                const int y=calcKeyGuideY();
+                disp->setClip(8,y,247,74);
+                disp->fillBand(8,y,240,75-y,UI_COL_CARD);
+                drawCalcKeys(disp,st);
+                disp->resetClip();
+                disp->endFrame();
+            }
             if (mask&CALC_DIRTY_SOFT) {
-                if (wrap) {
+                if (wrap && !nat) {
                     if (st->mode==MODE_SYMB) {
                         disp->beginFrame();
                         if (!st->toast_until_ms) drawSymbEditHint(disp,st);
                         disp->endFrame();
                     } else if (!st->hist_count) {
                         disp->beginFrame();
-                        disp->fillBand(38,68,180,8,UI_COL_CARD);
+                        disp->fillBand(ui_language_zh ? 8 : 38,calcKeyGuideY(),ui_language_zh ? 240 : 180,
+                                       calcKeyGuideHeight(),UI_COL_CARD);
                         drawCalcKeys(disp,st);
                         disp->endFrame();
                     }
@@ -6660,10 +7561,9 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
     // Movement inside an unchanged opaque overlay cannot affect the hidden
     // graph or history. A completion, dismissal, resize or toast wins instead.
     if ((mask & CALC_DIRTY_POPUP) && !(mask & (CALC_DIRTY_HIST | CALC_DIRTY_ED | CALC_DIRTY_TRACE)) &&
-        (st->popup == POPUP_CHARS || st->popup == POPUP_VIEWS || st->popup == POPUP_RECURRENCE ||
+        (st->popup == POPUP_CHARS || st->popup == POPUP_RECURRENCE ||
          st->popup == POPUP_RESULT_ROWS || gridPopup(st->popup) || plotForm(st->popup) || picker(st))) {
-        if ((st->popup == POPUP_PLOT_CALC || st->popup == POPUP_INTEGRAL || st->popup == POPUP_JUMP_X) &&
-            (mask & CALC_DIRTY_SOFT) && st->marker_x>=0) {
+        if ((st->popup == POPUP_PLOT_CALC || st->popup == POPUP_INTEGRAL || st->popup == POPUP_JUMP_X) && (mask & CALC_DIRTY_SOFT) && st->marker_x>=0) {
             disp->setClip(PLOT_X0, PLOT_Y0, PLOT_X1, PLOT_Y1);
             markerPixels(disp, st, false);
             disp->resetClip();
@@ -6671,7 +7571,15 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         }
         if (st->mode==MODE_PLOT && plotForm(st->popup) && (mask & CALC_DIRTY_SOFT))
             clearPlotCaptions(disp);
-        if (mask & CALC_DIRTY_TOP) drawTopBar(disp, st);
+        if (mask & CALC_DIRTY_TOP) {
+            drawTopBar(disp,st);
+            if (st->popup==POPUP_MODES || st->popup==POPUP_EQUATION) {
+                // Avoid paying for all unchanged rows between the clock and
+                // the touched item. It is deliberately a separate LCD band.
+                disp->endFrame();
+                disp->beginFrame();
+            }
+        }
         // Keep transient forms strictly above the action strip.
         if (plotForm(st->popup)) disp->setClip(0, UI_CONTENT_Y, LCD_PIX_W-1, UI_SOFTKEY_Y-1);
         drawCalcPopup(disp, st, true);
@@ -6697,10 +7605,12 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         if (sheet && (mask & (CALC_DIRTY_HIST|CALC_DIRTY_ED)) &&
             !(mask==CALC_DIRTY_HIST && st->popup==POPUP_PRETTY))
             disp->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,UI_CONTENT_H,UI_COL_WHITE);
-        if (!sheet && (mask & CALC_DIRTY_HIST)) {
+        if (!sheet && (mask & CALC_DIRTY_HIST) && !(st->natural && st->natural->expanded && st->hist_focus<0)) {
             drawCalcHistory(disp, st);
         }
-        if (!sheet && (mask & CALC_DIRTY_ED)) {
+        if (!sheet && st->natural && (mask & CALC_DIRTY_ED)) {
+            naturalPaint(disp,st,false);
+        } else if (!sheet && (mask & CALC_DIRTY_ED)) {
             disp->draw_box(0, CALC_ED_Y0, LCD_PIX_W - 1, CALC_ED_Y1, -1, UI_COL_WHITE);
             bool ed_focused = (st->hist_focus < 0 && st->popup == POPUP_NONE);
             drawEditorBox(disp, &st->editor, st->ink,
@@ -6755,7 +7665,8 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         if (!trace_only) drawSoftkeyBar(disp, st);
     }
     if ((mask & CALC_DIRTY_HIST) && st->toast_until_ms &&
-        (st->popup != POPUP_NONE || st->mode == MODE_SYMB || st->mode == MODE_TABLE)) {
+        (st->popup != POPUP_NONE || st->mode == MODE_SYMB || st->mode == MODE_TABLE ||
+         (st->natural && st->natural->expanded && st->hist_focus<0))) {
         drawModalToast(disp, st);
     }
     disp->endFrame();
@@ -6866,6 +7777,15 @@ static bool handleSimpleCellInput(CalcState *st, char *buf, size_t cap, uint32_t
 }
 
 /* Returns true if key was handled as text/editing input */
+static bool naturalProductBefore(CalcEditor&,int,bool);
+static bool insertAlpha(CalcState *st,CalcEditor *ed,char ch,int width) {
+    const char text[3]={'*',ch,0};
+    const bool implicit=st->natural && ed==&st->editor && st->mode==MODE_CALC &&
+        ch!='e' && ch!='E' && ((ch>='a' && ch<='z') || (ch>='A' && ch<='Z')) &&
+        naturalProductBefore(*ed,ed->cursor,false);
+    return editorInsert(ed,text+(implicit ? 0 : 1),0,width);
+}
+
 static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
                             uint32_t key, bool allow_auto_ans) {
     bool shifted = (st->shift != 0);
@@ -6876,7 +7796,8 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
             editorUpdateScroll(ed, vis_chars);
             st->shift = 0;
         } else {
-            editorMoveCursor(ed, -1, vis_chars);
+            const int target=ed->cursor && ed->buf[ed->cursor-1]==')' ? editorStructureArrow(*ed,-1) : -1;
+            editorMoveCursor(ed,target<0 ? -1 : target-ed->cursor,vis_chars);
         }
         return true;
     }
@@ -6886,7 +7807,8 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
             editorUpdateScroll(ed, vis_chars);
             st->shift = 0;
         } else {
-            editorMoveCursor(ed, 1, vis_chars);
+            const int target=ed->buf[ed->cursor]==',' ? editorStructureArrow(*ed,1) : -1;
+            editorMoveCursor(ed,target<0 ? 1 : target-ed->cursor,vis_chars);
         }
         return true;
     }
@@ -6904,8 +7826,7 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
     if (!shifted && st->alpha != 0) {
         char ch = mapAlphaChar(key, (st->alpha == 1));
         if (ch != 0) {
-            char tmp[2] = { ch, '\0' };
-            if (!editorInsert(ed, tmp, 0, vis_chars)) setToast(st, "Editor full");
+            if (!insertAlpha(st,ed,ch,vis_chars)) setToast(st, UI_TR("Editor full","编辑区已满"));
             return true;
         }
     }
@@ -6942,17 +7863,17 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
             st->shift = 0;
             if (ed->len > 0) {
                 copyStrSafe(st->clipboard, sizeof(st->clipboard), ed->buf);
-                setToast(st, "Copied editor");
+                setToast(st, UI_TR("Copied editor","已复制输入式"));
             } else if (st->hist_count > 0 && !st->hist[st->hist_count - 1].displayError()) {
                 const char *res = st->hist[st->hist_count - 1].visibleResult(st->live_matrix);
                 if (strlen(res) >= sizeof(st->clipboard)) {
-                    setToast(st, "Result too long - use ans");
+                    setToast(st, UI_TR("Result too long - use ans","结果太长，请用 ans"));
                 } else {
                     copyStrSafe(st->clipboard, sizeof(st->clipboard), res);
-                    setToast(st, "Copied last result");
+                    setToast(st, UI_TR("Copied last result","已复制上次结果"));
                 }
             } else {
-                setToast(st, "Nothing to copy");
+                setToast(st, UI_TR("Nothing to copy","没有可复制的内容"));
             }
             st->dirty_mask |= CALC_DIRTY_TOP;
             return true;
@@ -6960,9 +7881,11 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
         if (key == KEY_RIGHTBRACKET) { /* SHIFT+) = Paste */
             st->shift = 0;
             if (st->clipboard[0] != '\0') {
-                if (!editorInsert(ed, st->clipboard, 0, vis_chars)) setToast(st, "Editor full");
+                if (strchr(st->clipboard,'\n') && (!st->natural || ed!=&st->editor || ed->len))
+                    setToast(st,UI_TR("Paste equations in empty Natural","请在空白自然输入区粘贴"));
+                else if (!editorInsert(ed, st->clipboard, 0, vis_chars)) setToast(st, UI_TR("Editor full","编辑区已满"));
             } else {
-                setToast(st, "Clipboard empty");
+                setToast(st, UI_TR("Clipboard empty","没有可粘贴的内容"));
             }
             st->dirty_mask |= CALC_DIRTY_TOP;
             return true;
@@ -6992,7 +7915,7 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
         case KEY_NEGATIVE:       ins = "abs()";       back = 1; break;
         case KEY_DOT:            ins = "=";           break;
         case KEY_PLUS:           ins = kSumTemplate; back = kSumCursorBack; break;
-        case KEY_SUBTRACTION:    ins = "|_";          break;
+        case KEY_SUBTRACTION:    ins = kPolarAngle;    break;
         case KEY_MULTIPLICATION: ins = "!";           break;
         case KEY_DIVISION:       ins = "^(-1)";       break;
         case KEY_1:              ins = ":=";          break;
@@ -7007,8 +7930,7 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
         }
         if (ins != NULL) {
             st->shift = 0;
-            if (!editorType(ed, ins, back, vis_chars)) setToast(st, "Editor full");
-            else if (key == KEY_PLUS) setToast(st, "sum(expr,x,lower,upper)");
+            if (!editorType(ed, ins, back, vis_chars)) setToast(st, UI_TR("Editor full","编辑区已满"));
             return true;
         }
         return false;
@@ -7054,7 +7976,7 @@ static bool handleEditorKey(CalcState *st, CalcEditor *ed, int vis_chars,
     if (auto_ans && allow_auto_ans && ed->len == 0 && st->engine.hasAnswer()) {
         editorInsert(ed, "ans", 0, vis_chars);
     }
-    if (!editorType(ed, ins, back, vis_chars)) setToast(st, "Editor full");
+    if (!editorType(ed, ins, back, vis_chars)) setToast(st, UI_TR("Editor full","编辑区已满"));
     return true;
 }
 
@@ -7072,8 +7994,8 @@ static void applyTemplatePopup(CalcState *st, int idx) {
     CalcEditor *ed = activeEditor(st, &vis_chars);
     closePopup(st);
     st->hist_focus = -1;
-    if (!editorInsert(ed, items[idx].text, items[idx].cursor_back, vis_chars))
-        setToast(st, "Editor full");
+    if (!editorInsert(ed, items[idx].text, items[idx].cursor_back, vis_chars,true))
+        setToast(st, UI_TR("Editor full","编辑区已满"));
     resetCursorBlink(st);
     st->dirty_mask = CALC_DIRTY_FULL;
 }
@@ -7115,16 +8037,16 @@ static void applyMenuAction(CalcState *st, int idx) {
         st->hist_scroll = 0;
         st->hist_hscroll = 0;
         st->history_dirty = true;
-        setToast(st, "History cleared");
+        setToast(st, UI_TR("History cleared","已清空历史"));
         break;
     case 8: /* Restart CAS */
         if (st->engine.isBusy()) {
-            setToast(st, "Wait for CAS");
+            setToast(st, UI_TR("Wait for CAS","请等待 CAS"));
         } else if (st->engine.beginReset()) {
             retireResultView(st);
             st->reset_pending = true;
-            setToast(st, "Resetting CAS...");
-        } else setToast(st, "CAS not ready");
+            setToast(st, UI_TR("Resetting CAS...","正在重启 CAS…"));
+        } else setToast(st, UI_TR("CAS not ready","CAS 未启动完成"));
         break;
     default:
         break;
@@ -7156,7 +8078,7 @@ static void useGrid(CalcState *st, uint32_t key) {
     g.name(name);
     snprintf(expr, sizeof(expr), "%s%s%s", op, name, *op ? ")" : "");
     if (key == KEY_F4 && st->editor.len + strlen(expr) >= sizeof(st->editor.buf)) {
-        setToast(st, "Editor full");
+        setToast(st, UI_TR("Editor full","编辑区已满"));
         return;
     }
     if (ed.editing && (ed.dirty || !g.sizes[g.slot])) {
@@ -7164,14 +8086,14 @@ static void useGrid(CalcState *st, uint32_t key) {
         requestGrid(st, GRID_SAVE);
         return;
     }
-    if (!g.sizes[g.slot]) { setToast(st, "Empty slot"); return; }
+    if (!g.sizes[g.slot]) { setToast(st, UI_TR("Empty slot","此槽为空")); return; }
     if (key == KEY_F4) {
         if (!editorInsert(&st->editor, expr, 0, CALC_ED_VIS_CHARS)) {
-            setToast(st, "Editor full");
+            setToast(st, UI_TR("Editor full","编辑区已满"));
             return;
         }
     } else if (!startEval(st, expr, st->approx_mode)) return;
-    // A catalog can also be reached from a plot/table via VIEWS.
+    // Restore the requested background view when opening a catalog.
     returnToCalc(st);
 }
 
@@ -7285,7 +8207,7 @@ static __attribute__((noinline)) void statsTransfer(CalcState *st,int k) {
         if (k<=3) ok=transfer::number(st->clipboard,k==1?s.slope:k==2?s.intercept:s.r);
         else if (k==4) {
             ok=transfer::line(st->clipboard,s);
-            if (ok) {setToast(st,"Line copied. Paste in SYMB or Calc");return;}
+            if (ok) {setToast(st,UI_TR("Line copied. Paste in SYMB or Calc","已复制该行，在 SYMB 或 Calc 粘贴"));return;}
         } else if (ed.stats==STAT_GRAPH && ed.point<s.n)
             ok=transfer::numbers(st->clipboard,s.pair[ed.point],2);
         else return;
@@ -7322,7 +8244,7 @@ static void statsKey(CalcState *st, uint32_t key) {
             statsTransfer(st,ed.stats==STAT_GRAPH ? 5 : 1);
             return;
         }
-        if (key==KEY_RIGHTBRACKET){setToast(st,"Paste in Calc or an empty cell");return;}
+        if (key==KEY_RIGHTBRACKET){setToast(st,UI_TR("Paste in Calc or an empty cell","请在 Calc 或空单元格粘贴"));return;}
         const int k=study::soft(key);
         if (k && k<6) {statsTransfer(st,k);return;}
     }
@@ -7353,7 +8275,7 @@ static void statsKey(CalcState *st, uint32_t key) {
                 break;
             }
         }
-        if (y < 0) setToast(st, "Need another list of same length");
+        if (y < 0) setToast(st, UI_TR("Need another list of same length","需要另一个等长列表"));
     } else ed.stats = stats_view::select(key,ed.stats,ed.report.ySlot);
     if (y >= 0) {
         ed.data.cols = y;
@@ -7371,7 +8293,7 @@ static bool gridDecision(CalcState *st, uint32_t key, bool repeat) {
     if (yes) {
         if (!(ed.decisionGate & GRID_ARMED) ||
             (ed.decisionGate & (key == KEY_F5 ? GRID_HOLD_F5 : GRID_HOLD_ENTER))) return true;
-    } else if (!leave && key != KEY_F6 && key != KEY_ON && key != KEY_VIEWS) return true;
+    } else if (!leave && key != KEY_F6 && key != KEY_ON) return true;
 
     // A second event in this burst must not evaluate the catalog, save
     // the restored draft, or turn a cancelled question into another one.
@@ -7382,7 +8304,7 @@ static bool gridDecision(CalcState *st, uint32_t key, bool repeat) {
     if (yes) {
         if (ed.editing) ed.dirty = ed.editing = false;
         else requestGrid(st, GRID_CLEAR);
-    } else if (leave && ed.dirty) setToast(st, "F5: Save    F6: Back");
+    } else if (leave && ed.dirty) setToast(st, UI_TR("F5: Save    F6: Back","F5 保存 F6 返回"));
     return true;
 }
 
@@ -7429,8 +8351,8 @@ static void gridKey(CalcState *st, uint32_t key) {
     if (ed.confirm) return;  // destructive choices belong to gridDecision
     if (st->shift && !ed.editing && (key==KEY_F1 || key==KEY_F2 || key==KEY_RIGHTBRACKET)) {
         const char *src=key==KEY_F2 ? lastCard(st) : st->clipboard;
-        if (g.sizes[g.slot]) setToast(st,"Select an empty slot first");
-        else if (!*src) setToast(st,"Nothing to import");
+        if (g.sizes[g.slot]) setToast(st,UI_TR("Select an empty slot first","请先选一个空位"));
+        else if (!*src) setToast(st,UI_TR("Nothing to import","没有可读取的内容"));
         else if (!transfer::grid(src,g))
             setToast(st,g.matrix?"Need numeric matrix up to 5 x 5":"Need list of 1-24 numbers");
         else {
@@ -7438,7 +8360,7 @@ static void gridKey(CalcState *st, uint32_t key) {
             ed.editing=ed.dirty=true;
             ed.after_save=0;
             st->alpha=0;
-            setToast(st,"Draft from text. F5 saves");
+            setToast(st,UI_TR("Draft from text. F5 saves","已读取文本，按 F5 保存"));
         }
         return;
     }
@@ -7481,9 +8403,9 @@ static void gridKey(CalcState *st, uint32_t key) {
         st->last_slot[g.matrix] = g.slot;
         if (key == KEY_F2 || key == KEY_BACKSPACE) {
             if (g.sizes[g.slot]) ed.confirm = GRID_PROMPT_DELETE;
-            else setToast(st, "Empty slot");
+            else setToast(st, UI_TR("Empty slot","此槽为空"));
         } else if (direct || key == KEY_ENTER || key == KEY_F1) {
-            if (g.sizes[g.slot] == 255) setToast(st, "Cannot edit - use VARS");
+            if (g.sizes[g.slot] == 255) setToast(st, UI_TR("Cannot edit - use VARS","无法编辑，请用 VARS"));
             else if (g.sizes[g.slot]) requestGrid(st, GRID_READ);
             else {
                 memset(g.cells, 0, sizeof(g.cells));
@@ -7506,12 +8428,21 @@ static void gridKey(CalcState *st, uint32_t key) {
             setToast(st, st->shift ? "Minimum 1" : "Max 5 - SHIFT to shrink");
             return;
         }
-        n += st->shift ? -1 : 1;
+        if (st->shift) {
+            // Cropping removes cells from the draft. Expanding later in
+            // the same edit must not silently resurrect their old values.
+            --n;
+            if (key == KEY_F1) {
+                for (int col = 0; col < g.cols; ++col) g.cell(n, col)[0] = 0;
+            } else {
+                for (int row = 0; row < g.rows; ++row) g.cell(row, n)[0] = 0;
+            }
+        } else ++n;
         if (ed.r >= g.rows) ed.r = g.rows - 1;
         if (ed.c >= g.cols) ed.c = g.cols - 1;
         ed.dirty = true;
     } else if (!g.matrix && (key == KEY_F1 || (key == KEY_ENTER && ed.r == g.rows-1))) {
-        if (g.rows == 24) { setToast(st, "Max 24 items"); return; }
+        if (g.rows == 24) { setToast(st, UI_TR("Max 24 items","最多 24 项")); return; }
         if (key == KEY_F1 && st->shift) {
             memmove(g.cells[ed.r+1], g.cells[ed.r], (g.rows-ed.r)*sizeof(g.cells[0]));
             ++g.rows;
@@ -7564,33 +8495,25 @@ static void gridKey(CalcState *st, uint32_t key) {
 
 static void switchSymbToPlot(CalcState *st);
 
-static void selectView(CalcState *st, uint32_t key) {
-    const int direct = keyToDigitIndex(key);
-    if (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN) {
-        const int delta = key == KEY_LEFT ? 5 : key == KEY_RIGHT ? 1 : key == KEY_UP ? 4 : 2;
-        markPopupMove(st, st->popup_sel);
-        st->popup_sel = (st->popup_sel + delta) % 6;
+static void insertTableX(CalcState *st) {
+    if (!canInsertTableX(st)) {
+        setToast(st,st->editor.wrap ? UI_TR("Finish Wrap first","请先结束选区") :
+                                     UI_TR("Wait for calculation","请等待计算"));
         return;
     }
-    if (key != KEY_F5 && key != KEY_ENTER && (direct < 0 || direct >= 6)) return;
-    const int choice = direct >= 0 ? direct : st->popup_sel;
-    closePopup(st);
-    // Switching views must not import Calc's draft into f1..f4. Only
-    // pressing PLOT directly from Calc explicitly requests that behavior.
-    switch (choice) {
-    case 0: returnToCalc(st); break;
-    case 1: enterSymbMode(st); break;
-    case 2:
-        if (st->mode == MODE_TABLE) tableToPlot(st);
-        else if (st->mode != MODE_PLOT) switchSymbToPlot(st);
-        break;
-    case 3: if (st->mode != MODE_TABLE) enterTableMode(st); break;
-    case 4: case 5: openGrid(st, choice == 4); break;
+    const double x=tableX(st);
+    char token[32],operand[36];
+    if (!transfer::literal(x,token)) {setToast(st,UI_TR("Cannot insert this x","无法插入这个 x 值")); return;}
+    if (token[0]=='-') snprintf(operand,sizeof operand,"(%s)",token);
+    else strcpy(operand,token);
+    if (strlen(operand)+st->editor.len>=sizeof(st->editor.buf) ||
+        !editorInsert(&st->editor,operand,0,CALC_ED_VIS_CHARS)) {
+        setToast(st,UI_TR("Editor full","编辑区已满")); return;
     }
+    returnToCalc(st);
+    return;
 }
 
-// A key batch may contain more than one focus move. Retain the FIRST
-// painted row/scroll origin, and defer to a full draw on unrelated damage.
 static void movePicker(CalcState *st,int next,int scroll=0) {
     const bool catalog=st->popup==POPUP_CATALOG;
     if (next==st->popup_sel && (!catalog || scroll==st->cat_scroll)) return;
@@ -7617,7 +8540,7 @@ static void jumpPlotX(CalcState *st, double x) {
     const bool outside = x < st->plot_x_min || x > st->plot_x_max;
     const double half = 0.5*(st->plot_x_max - st->plot_x_min);
     if (!isfinite(x) || (outside && !usableAxis(x-half, x+half))) {
-        setToast(st, "X needs a wider window");
+        setToast(st, UI_TR("X needs a wider window","需要更宽的 x 范围"));
         return;
     }
     if (st->popup == POPUP_JUMP_X) closePopup(st);
@@ -7639,14 +8562,14 @@ static void jumpPlotX(CalcState *st, double x) {
 static void openRecurrence(CalcState *st) {
     if (st->engine.isBusy() || !st->engine.isReady() || st->eval_pending ||
         st->vars_pending || st->purge_pending || st->reset_pending) {
-        setToast(st,"Wait for CAS");
+        setToast(st,UI_TR("Wait for CAS","请等待 CAS"));
         return;
     }
     const CalcEditor &ed=st->editor;
     const int at=ed.cursor;
     if (editorInString(ed.buf,at) || (at && !strchr("([{,=+-*/^",ed.buf[at-1])) ||
         (at<ed.len && !strchr(")]},=+-*/^",ed.buf[at]))) {
-        setToast(st,"rsolve: place cursor in a free field");
+        setToast(st,UI_TR("rsolve: place cursor in a free field","rsolve: 请将光标移到空参数"));
         return;
     }
     new (&st->rec) calc_rec::Form{};
@@ -7747,7 +8670,7 @@ static void findHistoryInput(CalcState *st) {
     if (st->popup==POPUP_MENU) closePopup(st);
     if (ed.cursor<=0 || ed.cursor>ed.len || ed.wrap) return;
     if (st->eval_pending || st->engine.isBusy()) {
-        setToast(st,"Find: wait for calculation");
+        setToast(st,UI_TR("Find: wait for calculation","Find: 请等待计算"));
         return;
     }
     if (!st->hist_count) {
@@ -7762,7 +8685,7 @@ static void findHistoryInput(CalcState *st) {
         setToast(st,i<0 ? "Find: no input match" : "Find: only match");
         return;
     }
-    if (st->toast_until_ms && !strncmp(st->toast_msg,"Find:",5)) st->toast_until_ms=0;
+    if (st->toast_until_ms && !strncmp(st->toast_msg+(st->toast_msg[0]==UI_UTF8_MARK[0]),"Find:",5)) st->toast_until_ms=0;
     st->hist_focus=i;
     st->hist_hscroll=0;
     histEnsureVisible(st);
@@ -7774,7 +8697,6 @@ static void toggleAlphaPreference(CalcState *st) {
     config_set_calc_alpha_once(st->quick_alpha);
     st->alpha=0;
     refreshIndicators(st,false);
-    st->dirty_mask=CALC_DIRTY_FULL;
 }
 
 static void handlePopupKey(CalcState *st, uint32_t key) {
@@ -7784,6 +8706,31 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
     }
     if (key == KEY_F6) {
         closePopup(st);
+        return;
+    }
+
+    if (st->popup == POPUP_EQUATION) {
+        const auto info=calc_eq::analyze(st->editor.buf);
+        const unsigned count=equationChoices(info), n=count+1+equationCanAdd(st,info);
+        const int digit=keyToDigitIndex(key);
+        if (key==KEY_ON || key==KEY_LEFT) closePopup(st);
+        else if (key==KEY_UP || key==KEY_DOWN) {
+            movePicker(st,st->shift ? (key==KEY_UP ? 0 : n-1) :
+                (st->popup_sel+n+(key==KEY_UP ? -1 : 1))%n);
+        } else if (key==KEY_F5 || key==KEY_ENTER || (digit>=0 && unsigned(digit)<n)) {
+            const unsigned which=digit>=0 ? digit : st->popup_sel;
+            closePopup(st);
+            if (which<=count) submitEquation(st,which==count,which);
+            else {
+                auto &ed=st->editor;
+                if (ed.len+1>=int(sizeof ed.buf)) setToast(st,UI_TR("No room for another row","没有空间添加方程"));
+                else {
+                    ed.cursor=ed.len;
+                    editorInsert(&ed,"\n",0,CALC_ED_VIS_CHARS);
+                    resetCursorBlink(st);
+                }
+            }
+        }
         return;
     }
 
@@ -7817,17 +8764,11 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
         return;
     }
     if (st->popup==POPUP_MENU && st->mode==MODE_CALC && key==KEY_F4 && !st->shift) {
-        toggleAlphaPreference(st);
-        closePopup(st);
-        setToast(st,st->quick_alpha ? "Alpha: Once" : "Alpha: Lock");
+        equationMenu(st);
         return;
     }
     if (st->popup==POPUP_CAS && st->mode==MODE_CALC && key==KEY_F3) {
         openRecurrence(st);
-        return;
-    }
-    if (st->popup == POPUP_VIEWS) {
-        selectView(st, key);
         return;
     }
     if (st->popup == POPUP_CONFIRM) {
@@ -7853,7 +8794,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             st->hist_focus = -1;
             const char *tmpl = (key == KEY_F3) ? "mksa()" : "convert(,_)";
             const int back = (key == KEY_F3) ? 1 : 3;
-            if (!editorInsert(ed, tmpl, back, vis_chars)) setToast(st, "Editor full");
+            if (!editorInsert(ed, tmpl, back, vis_chars)) setToast(st, UI_TR("Editor full","编辑区已满"));
             resetCursorBlink(st);
             return;
         }
@@ -7876,7 +8817,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             CalcEditor *ed = activeEditor(st, &vis_chars);
             closePopup(st);
             st->hist_focus = -1;
-            if (!editorInsert(ed, tok, 0, vis_chars)) setToast(st, "Editor full");
+            if (!editorInsert(ed, tok, 0, vis_chars)) setToast(st, UI_TR("Editor full","编辑区已满"));
             resetCursorBlink(st);
         }
         return;
@@ -7921,12 +8862,12 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             }
             if (!ok || !(v[0]<v[1]) || !(v[2]<v[3]) ||
                 !isfinite(v[1]-v[0]) || !isfinite(v[3]-v[2])) {
-                setToast(st, "Invalid window range");
+                setToast(st, UI_TR("Invalid window range","绘图范围无效"));
                 return;
             }
-            if (!usableAxis(v[0], v[1])) { setToast(st, "X too narrow: widen range"); return; }
+            if (!usableAxis(v[0], v[1])) { setToast(st, UI_TR("X too narrow: widen range","X 范围太小，请扩大")); return; }
             if (!usableAxis(v[2], v[3], CALC_PLOT_IMPL_H)) {
-                setToast(st, "Y too narrow: widen range");
+                setToast(st, UI_TR("Y too narrow: widen range","Y 范围太小，请扩大"));
                 return;
             }
             st->plot_x_min = v[0];
@@ -8002,7 +8943,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             double x0 = 0.0, dx = 0.0;
             if (!calcEvalSimpleNumeric(st->form_buf[0], st->deg_mode, &x0) ||
                 !calcEvalSimpleNumeric(st->form_buf[1], st->deg_mode, &dx) || !usableTable(x0, dx)) {
-                setToast(st, "Invalid table setup");
+                setToast(st, UI_TR("Invalid table setup","数表设置无效"));
                 return;
             }
             st->table_x0 = x0;
@@ -8023,7 +8964,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
         } else if (key == KEY_ENTER || key == KEY_F5) {
             double tx = 0.0;
             if (!calcEvalSimpleNumeric(st->form_buf[0], st->deg_mode, &tx)) {
-                setToast(st, "Invalid x value");
+                setToast(st, UI_TR("Invalid x value","x 值无效"));
                 return;
             }
             jumpPlotX(st,tx);
@@ -8035,22 +8976,57 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
     }
 
     if (st->popup == POPUP_MODES) {
-        if (key == KEY_F4 && !st->shift) {
-            toggleAlphaPreference(st);
-        } else if (key == KEY_UP) {
-            movePicker(st,st->shift ? 0 : (st->popup_sel + MODE_ROWS - 1) % MODE_ROWS);
-        } else if (key == KEY_DOWN) {
-            movePicker(st,st->shift ? MODE_ROWS-1 : (st->popup_sel + 1) % MODE_ROWS);
-        } else if (key == KEY_ENTER || key == KEY_F5 || key == KEY_LEFT || key == KEY_RIGHT) {
+        const int group=modeGroup(st->popup_sel);
+        if (key==KEY_F1 || key==KEY_F2 || key==KEY_F3) {
+            const int target=key==KEY_F1 ? 0 : key==KEY_F2 ? 1 : 2;
+            if (group!=target) {
+                st->popup_sel=kModeGroupStart[target];
+                // Softkey highlight and group body change together.
+                st->dirty_mask=CALC_DIRTY_FULL;
+            }
+        } else if (key==KEY_UP || key==KEY_DOWN) {
+            const int first=kModeGroupStart[group], end=kModeGroupStart[group+1];
+            const int n=end-first;
+            int next=key==KEY_UP ? -1 : 1;
+            next=st->shift ? (key==KEY_UP ? first : end-1) :
+                 first+(st->popup_sel-first+n+next)%n;
+            const bool toggleLabel=!st->natural && next!=st->popup_sel &&
+                (next==MODE_AUTO_SOLVE || st->popup_sel==MODE_AUTO_SOLVE);
+            movePicker(st,next);
+            if (toggleLabel) st->dirty_mask|=CALC_DIRTY_SOFT;
+        } else if (key==KEY_ENTER || key==KEY_F5 || key==KEY_LEFT || key==KEY_RIGHT) {
+            const uint8_t before=st->dirty_mask;
+            bool redrawTop=false;
             switch (st->popup_sel) {
             case MODE_ANGLE:
                 st->deg_mode = !st->deg_mode;
                 config_set_calc_deg(st->deg_mode);
-                if (st->mode == MODE_TABLE || st->mode == MODE_PLOT) resamplePlot(st);
+                if (st->mode == MODE_TABLE || st->mode == MODE_PLOT) {
+                    resamplePlot(st);
+                    st->dirty_mask=CALC_DIRTY_FULL;
+                }
+                redrawTop=true;
                 break;
             case MODE_FORMAT:
                 st->approx_mode = !st->approx_mode;
                 config_set_calc_approx(st->approx_mode);
+                redrawTop=true;
+                break;
+            case MODE_INPUT:
+                if (!setNaturalInputMode(st, !st->natural)) return;
+                break;
+            case MODE_AUTO_SOLVE:
+                if (!st->natural) return;
+                config_set_calc_auto_solve(!config_get_calc_auto_solve());
+                break;
+            case MODE_ALPHA:
+                toggleAlphaPreference(st);
+                redrawTop=true;
+                break;
+            case MODE_LANGUAGE:
+                config_set_language_zh(!ui_language_zh);
+                st->toast_until_ms=0;
+                st->dirty_mask=CALC_DIRTY_FULL;
                 break;
             case MODE_PRETTY:
                 st->pretty_mode = !st->pretty_mode;
@@ -8082,14 +9058,21 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             default:
                 break;
             }
-            st->dirty_mask = CALC_DIRTY_FULL;
+            // Preserve an already queued redraw. If the same batch also
+            // changed focus, more than two rows could hold stale values.
+            if (st->toast_until_ms || (before & ~CALC_DIRTY_TOP) || st->dirty_mask==CALC_DIRTY_FULL)
+                st->dirty_mask=CALC_DIRTY_FULL;
+            else {
+                markPopupMove(st,st->popup_sel);
+                if (redrawTop) st->dirty_mask|=CALC_DIRTY_TOP;
+            }
         }
         return;
     }
 
     if (st->popup == POPUP_HELP) {
         if (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_F1) {
-            st->help_page ^= 1;
+            st->help_page=(st->help_page+(key==KEY_LEFT ? 2 : 1))%3;
             st->dirty_mask = CALC_DIRTY_FULL;
         } else if (key == KEY_ENTER) {
             closePopup(st);
@@ -8174,7 +9157,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             // A syntax error leaves its editable draft in place. Recalling
             // that same input must not concatenate "1+" twice.
             const bool sameDraft = entry.displayError() && !strcmp(st->editor.buf,entry.expr);
-            if (!sameDraft && !insertEditorResult(st, input ? entry.expr : entry.visibleResult(st->live_matrix))) return;
+            if (!sameDraft && !insertEditorResult(st, input ? entry.expr : entry.visibleResult(st->live_matrix),input)) return;
             closePopup(st);
             st->hist_focus = -1;
             st->hist_hscroll = 0;
@@ -8194,7 +9177,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             st->vars_list.items[st->popup_sel].truncated_name) {
             // A displayed prefix can name a different, shorter CAS variable.
             closePopup(st);
-            setToast(st, "Name too long for VARS");
+            setToast(st, UI_TR("Name too long for VARS","变量名过长，无法使用"));
             return;
         }
         if ((key == KEY_UP || key == KEY_LEFT) && st->vars_list.count > 0) {
@@ -8212,7 +9195,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             int vis_chars = CALC_ED_VIS_CHARS;
             CalcEditor *ed = activeEditor(st, &vis_chars);
             if (!editorInsert(ed, st->vars_list.items[st->popup_sel].name, 0, vis_chars))
-                setToast(st, "Editor full");
+                setToast(st, UI_TR("Editor full","编辑区已满"));
             closePopup(st);
             st->hist_focus = -1;
             resetCursorBlink(st);
@@ -8240,6 +9223,7 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             return;
         }
         if (key == KEY_F3) {
+            if (!st->cat_query_len && !st->popup_sel && !st->cat_scroll) return;
             st->cat_query[0] = '\0';
             st->cat_query_len = 0;
             changeCatalogFilter(st);
@@ -8273,8 +9257,9 @@ static void handlePopupKey(CalcState *st, uint32_t key) {
             closePopup(st);
             st->hist_focus = -1;
             if (e != NULL) {
-                if (!editorInsert(ed, e->tmpl, e->cursor_back, vis_chars))
-                    setToast(st, "Editor full");
+                if (!catalogReuseCall(st,ed,*e,vis_chars) &&
+                    !editorInsert(ed, e->tmpl, e->cursor_back, vis_chars,true))
+                    setToast(st, UI_TR("Editor full","编辑区已满"));
             }
             resetCursorBlink(st);
             return;
@@ -8405,13 +9390,13 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
             return;
         }
         if (key == KEY_F3) {
-            if (!editorInsert(&st->plot_edit, "y", 0, SYMB_VIS)) setToast(st, "Editor full");
+            if (!editorInsert(&st->plot_edit, "y", 0, SYMB_VIS)) setToast(st, UI_TR("Editor full","编辑区已满"));
             resetCursorBlink(st);
             st->dirty_mask |= CALC_DIRTY_ED;
             return;
         }
         if (key == KEY_F4) {
-            if (!editorInsert(&st->plot_edit, "=", 0, SYMB_VIS)) setToast(st, "Editor full");
+            if (!editorInsert(&st->plot_edit, "=", 0, SYMB_VIS)) setToast(st, UI_TR("Editor full","编辑区已满"));
             resetCursorBlink(st);
             st->dirty_mask |= CALC_DIRTY_ED;
             return;
@@ -8427,9 +9412,11 @@ static void handleSymbKey(CalcState *st, uint32_t key) {
             }
         }
         if ((key == KEY_ENTER && st->shift == 0) || key == KEY_F5) {
-            if (rejectEmptyMathField(st,st->plot_edit,SYMB_VIS)) return;
+            char prepared[CALC_EXPR_MAX];
+            int error;
+            const char *s=prepareMathDraft(st->plot_edit,prepared,error);
+            if (showEmptyMathField(st,st->plot_edit,SYMB_VIS,error)) return;
             int slot = st->plot_edit_slot;
-            const char *s = st->plot_edit.buf;
             while (*s == ' ') s++;
             st->plot_editing_fx = false;
             // Confirming an unchanged f1 is intentional. A save elsewhere
@@ -8588,21 +9575,25 @@ static void handleTableKey(CalcState *st, uint32_t key) {
     bool shifted = (st->shift != 0);
     if (shifted) {
         st->shift = 0;
+        // NUM's copied columns can go straight into Lists. These global
+        // keypad chords open a modal over the saved table, not Calc.
+        if (key==KEY_7 || key==KEY_4) { openGrid(st,key==KEY_4); return; }
         const int k=study::soft(key);
         if (k && k<6) {setToast(st,copyTable(st,k));return;}
         if (key==KEY_LEFTBRACKET){setToast(st,copyTable(st,3));return;}
-        if (key==KEY_RIGHTBRACKET){setToast(st,"Paste in Calc or a numeric field");return;}
+        if (key==KEY_RIGHTBRACKET){setToast(st,UI_TR("Paste in Calc or a numeric field","请在计算页或数值栏粘贴"));return;}
         if (key == KEY_NUM)  { openNumSetupPopup(st); return; }
         if (key == KEY_PLOT) { openPlotSetupPopup(st); return; }
         if (key == KEY_SYMB) { openModesPopup(st); return; }
         st->dirty_mask |= CALC_DIRTY_TOP;
     }
 
-    const double step = tableStep(st);
+    if (!shifted && key == KEY_VARS) { insertTableX(st); return; }
+
     if (!shifted && (key == KEY_1 || key == KEY_2 || key == KEY_3 || key == KEY_4)) {
         const int slot = keyToDigitIndex(key);
-        if (plotSlotEnabled(st, slot)) tableChoose(st, slot);
-        else setToast(st, "Curve empty/off (SYMB)");
+        if (plotSlotEnabled(st, slot)) tableChoose(st, slot, true);
+        else setToast(st, UI_TR("Curve empty/off (SYMB)","曲线为空或未启用"));
         return;
     }
     switch (key) {
@@ -8613,9 +9604,10 @@ static void handleTableKey(CalcState *st, uint32_t key) {
         const int delta=key==KEY_UP ? (shifted ? -6 : -1) :
                         key==KEY_DOWN ? (shifted ? 6 : 1) : key==KEY_F1 ? -6 : 6;
         const int64_t next = (int64_t)st->table_row + delta;
+        const double step = tableStep(st);
         if (next < INT32_MIN || next > INT32_MAX-6 ||
             !usableTable(st->table_x0, step, (int)next)) {
-            setToast(st, "Table limit");
+            setToast(st, UI_TR("Table limit","已到数表边界"));
             break;
         }
         st->table_row = (int)next;
@@ -8638,7 +9630,7 @@ static void handleTableKey(CalcState *st, uint32_t key) {
         const int next = (st->table_step_idx + delta) % TABLE_STEP_COUNT;
         const double x = tableX(st);
         if (!usableTable(x, kTableSteps[next])) {
-            setToast(st, "Table limit");
+            setToast(st, UI_TR("Table limit","已到数表边界"));
             break;
         }
         st->table_x0 = x;
@@ -8969,14 +9961,19 @@ static void handleHistoryBrowseKey(CalcState *st, uint32_t key) {
         return;
     }
 
-    case KEY_F1: /* CopyE */
+    case KEY_F1: { /* CopyE; SHIFT+F1 explicitly opens original equation. */
         st->shift = 0;
-        editorSetText(&st->editor, st->hist[st->hist_focus].expr, CALC_ED_VIS_CHARS);
+        const char *stored = st->hist[st->hist_focus].expr;
+        char original[CALC_EXPR_MAX];
+        const bool equation = shifted && st->natural &&
+                              calc_eq::restore(stored, original, sizeof(original));
+        editorSetText(&st->editor, equation ? original : stored, CALC_ED_VIS_CHARS);
         st->hist_focus = -1;
         st->hist_hscroll = 0;
         resetCursorBlink(st);
         st->dirty_mask = CALC_DIRTY_FULL;
         return;
+    }
 
     case KEY_F2: /* CopyR */
         st->shift = 0;
@@ -9101,7 +10098,7 @@ static bool autoCloseParens(CalcState *st) {
     }
     if (quoted || !depth) return true;
     if (ed.len+depth >= (int)sizeof(ed.buf)) {
-        setToast(st, "No room to close brackets");
+        setToast(st, UI_TR("No room to close brackets","空间不足，无法补齐括号"));
         return false;
     }
     ed.changed(ed.len);
@@ -9115,7 +10112,198 @@ static bool autoCloseParens(CalcState *st) {
     return true;
 }
 
-static void handleCalcKey(CalcState *st, uint32_t key) {
+static void naturalSync(CalcState *st,int pos) {
+    auto &e=st->editor;
+    e.len=strlen(e.buf); e.cursor=pos; e.wrap=0; e.changed(0); e.generated.clear(); e.intro.clear();
+    editorUpdateScroll(&e,CALC_ED_VIS_CHARS);
+    resetCursorBlink(st);
+    st->dirty_mask|=CALC_DIRTY_ED;
+}
+static bool naturalInsert(CalcState *st,CalcNaturalEdit::Kind kind) {
+    auto &e=st->editor;
+    auto &n=*st->natural;
+    if (e.wrap) {
+        int a,b;
+        const char *error=editorRange(&e,a,b,0);
+        if (error) { setToast(st,error); return true; }
+    }
+    n.undo=e; n.armed=false;
+    const bool ans=!e.len && st->engine.hasAnswer() &&
+        (kind==CalcNaturalEdit::Kind::Square || kind==CalcNaturalEdit::Kind::Power);
+    if (ans) editorSetText(&e,"ans",CALC_ED_VIS_CHARS);
+    int pos=e.cursor;
+    CalcNaturalEdit::Insertion patch{};
+    if (!CalcNaturalEdit::insert(e.buf,sizeof e.buf,pos,kind,int(e.wrap)-1,&patch)) {
+        e=n.undo;
+        setToast(st,e.wrap ? UI_TR("Wrap: need space or a whole term","选区：请选完整项并保留空间") :
+                              UI_TR("Check space or select an operand","请留出空间或选中一项"));
+        return true;
+    }
+    naturalSync(st,pos);
+    if (!ans) {
+        e.intro=n.undo.intro;
+        e.intro.edit(patch.b,0,patch.tail);
+        e.intro.edit(patch.a,0,patch.front);
+    }
+    // Map each old closer by the two exact insertion spans, never by
+    // matching the spelling of consecutive identical closing parentheses.
+    if (!ans) for (int k=0;k<n.undo.len;k++) if (n.undo.generated.has(k))
+        e.generated.add(k+(k>=patch.a ? patch.front : 0)+(k>=patch.b ? patch.tail : 0));
+    for (int j=patch.b+patch.front;j<patch.b+patch.front+patch.tail;j++)
+        if (editorRight(e.buf[j])) e.generated.add(j);
+    if (n.undo.wrap) st->dirty_mask|=CALC_DIRTY_SOFT|CALC_DIRTY_HINT;
+    n.armed=true;
+    return true;
+}
+// Keypad-only multiplication. Do not infer it in pasted/history text or
+// after a function, subscript, identifier, or quoted run.
+static bool naturalProductBefore(CalcEditor &e,int pos,bool allowGroup) {
+    if (!pos || calcSymbolByte(e.buf[pos]) || editorInString(e.buf,pos)) return false;
+    if (e.buf[pos-1]==')' && allowGroup) {
+        const int open=editorPartner(&e,pos-1);
+        if (open<0) return false;
+        int prev=open;
+        while (prev && (e.buf[prev-1]==' ' || e.buf[prev-1]=='\t')) --prev;
+        return !prev || (!calcSymbolByte(e.buf[prev-1]) && e.buf[prev-1]!=')' &&
+            e.buf[prev-1]!=']' && e.buf[prev-1]!='\'' && e.buf[prev-1]!='^' &&
+            !(prev>1 && e.buf[prev-1]=='*' && e.buf[prev-2]=='*'));
+    }
+    if (e.buf[pos-1]<'0' || e.buf[pos-1]>'9') return false;
+    int at=pos-1;
+    while (at && ((e.buf[at-1]>='0' && e.buf[at-1]<='9') || e.buf[at-1]=='.')) --at;
+    return !at || (!calcSymbolByte(e.buf[at-1]) && e.buf[at-1]!='`' &&
+             e.buf[at-1]!='^' && !(at>1 && e.buf[at-1]=='*' && e.buf[at-2]=='*'));
+}
+
+static void clearNaturalDelete(CalcState *st) {
+    if (!st->natural || st->natural->deleteStart<0) return;
+    auto &n=*st->natural;
+    n.deleteStart=n.deleteEnd=-1;
+    n.deleteShown=n.deleteReleased=false;
+    st->dirty_mask|=CALC_DIRTY_ED|CALC_DIRTY_TOP;
+}
+
+static bool naturalKey(CalcState *st,uint32_t key,bool repeat) {
+    auto &e=st->editor; auto &n=*st->natural;
+    const bool shifted=st->shift!=0;
+    int pos=e.cursor=CalcNaturalTokens::snap(e.buf,e.len,e.cursor,false);
+    if (shifted && key==KEY_F4) {
+        n.expanded=!n.expanded; st->dirty_mask=CALC_DIRTY_FULL; return true;
+    }
+    if (!shifted && (key==KEY_UP || key==KEY_DOWN)) {
+        const int dir=key==KEY_UP ? -1 : 1;
+        int lo,hi,initial;
+        using Scope=CalcNaturalEdit::VerticalScope;
+        auto scope=CalcNaturalEdit::navigationScope(e.buf,e.len,pos,dir,e.intro,lo,hi,initial);
+        const char *nl=strchr(e.buf,'\n');
+        if (scope!=Scope::None) {
+            const int split=nl ? nl-e.buf : -1;
+            const int from=pos;
+            const auto visibleTarget=[&]() {
+                return initial>=lo && initial<=hi ? initial : calcNaturalVerticalTarget(e.buf,from,split,dir,lo,hi);
+            };
+            pos=visibleTarget();
+            if (pos<0 && scope==Scope::InnerEdge) {
+                // An inner call can parse at a depth where the view
+                // intentionally shows raw text, so it cannot own focus.
+                scope=CalcNaturalEdit::navigationScope(e.buf,e.len,from,dir,e.intro,lo,hi,initial,false);
+                if (scope!=Scope::None) pos=visibleTarget();
+            }
+            if (pos<0 && scope==Scope::Field) return true; // keep focus inside this structure
+        } else pos=CalcNaturalEdit::move(e.buf,pos,dir);
+        if (pos<0) {
+            if (!nl) return false;
+            const int at=nl-e.buf;
+            if (key==KEY_UP && e.cursor>at) pos=e.cursor-at-1 < at ? e.cursor-at-1 : at;
+            else if (key==KEY_DOWN && e.cursor<=at) pos=at+1+e.cursor<e.len ? at+1+e.cursor:e.len;
+            else return false;
+        }
+    } else if (!shifted && (key==KEY_LEFT || key==KEY_RIGHT)) {
+        const int dir=key==KEY_LEFT ? -1 : 1;
+        const bool boundary=dir>0 ? e.buf[pos]==',' || e.buf[pos]==')' :
+            pos && (e.buf[pos]==',' || e.buf[pos-1]==',' || e.buf[pos-1]==')' || e.buf[pos-1]=='(');
+        const int target=boundary ? editorStructureArrow(e,dir,true) : -1;
+        pos=target>=0 ? target : CalcNaturalEdit::horizontal(e.buf,pos,dir,e.len);
+        if (pos<0) return false;
+    } else if (!shifted && key==KEY_BACKSPACE) {
+        if (n.deleteStart>=0) {
+            if (repeat || !n.deleteShown || !n.deleteReleased) return true;
+            const int start=n.deleteStart, end=n.deleteEnd;
+            clearNaturalDelete(st);
+            if (pos!=end || CalcNaturalEdit::completeAtomStart(e.buf,pos,e.len)!=start) return true;
+            editorErase(&e,start,end-start);
+            pos=e.cursor=start;
+            // A held confirmation press or an unpaired duplicate event
+            // from this same FIFO drain must not eat a neighbor.
+            n.deleteBlocked=true;
+            e.fresh.added=FreshEdit::Held;
+        } else {
+            if (!pos) return true;
+            const int start=CalcNaturalEdit::completeAtomStart(e.buf,pos,e.len);
+            if (start>=0) {
+                if (!repeat) {
+                    n.deleteStart=start;n.deleteEnd=pos;
+                    n.deleteShown=n.deleteReleased=false;
+                    resetCursorBlink(st);
+                    st->dirty_mask|=CALC_DIRTY_ED|CALC_DIRTY_TOP;
+                }
+                return true;
+            }
+            const char left=e.buf[pos-1];
+            if (left=='\n' && pos<e.len) {
+                setToast(st,UI_TR("Clear second row before joining","请先清空第二行"));
+                return true;
+            }
+            // At a field edge no preceding atom belongs to this field.
+            // Do not jump across separators or turn an empty slot into
+            // an invalid function or truncate a neighboring operand.
+            if (std::strchr("(),[]{}",left) && !calcConstQuoteBefore(e.buf,pos-1)) return true;
+            if (const int bytes=CalcNaturalTokens::before(e.buf,pos)) {
+                editorErase(&e,pos-bytes,bytes);
+                pos=e.cursor=pos-bytes;
+            } else {
+                editorBackspace(&e,CALC_ED_VIS_CHARS);
+                pos=e.cursor;
+            }
+        }
+    } else if (const char *times=[&]() -> const char* {
+        if (!shifted && !st->alpha && key==KEY_LEFTBRACKET) return "*()";
+        if (!shifted && !st->alpha && key==KEY_XTPHIN) return "*x";
+        if (!st->alpha || shifted) {
+            switch (key) {
+            case KEY_SIN: return shifted ? "*asin()" : "*sin()";
+            case KEY_COS: return shifted ? "*acos()" : "*cos()";
+            case KEY_TAN: return shifted ? "*atan()" : "*tan()";
+            case KEY_LN: return shifted ? "*exp()" : "*ln()";
+            case KEY_LOG: return shifted ? "*10^()" : "*log10()";
+            case KEY_X2: return shifted ? "*sqrt()" : nullptr;
+            case KEY_3: return shifted ? "*pi" : nullptr;
+            case KEY_2: return shifted ? "*i" : nullptr;
+            }
+        }
+        return nullptr;
+    }(); times && naturalProductBefore(e,pos,key==KEY_LEFTBRACKET && !shifted)) {
+        const int len=strlen(times), back=times[len-1]==')' ? 1 : 0;
+        if (!editorType(&e,times,back,CALC_ED_VIS_CHARS))
+            setToast(st,UI_TR("Editor full","编辑区已满"));
+        resetCursorBlink(st);st->dirty_mask|=CALC_DIRTY_ED;return true;
+    } else if ((key==KEY_ABC || key==KEY_X2 || key==KEY_XY || key==KEY_NEGATIVE ||
+                (shifted && key==KEY_MULTIPLICATION && !st->alpha)) &&
+               (!st->alpha || shifted) && !editorInString(e.buf,e.cursor)) {
+        using K=CalcNaturalEdit::Kind;
+        if (!shifted && key==KEY_ABC) return naturalInsert(st,K::Fraction);
+        if (!shifted && key==KEY_X2) return naturalInsert(st,K::Square);
+        if (!shifted && key==KEY_XY) return naturalInsert(st,K::Power);
+        if (shifted && key==KEY_X2) return naturalInsert(st,K::Root);
+        if (shifted && key==KEY_NEGATIVE) return naturalInsert(st,K::Abs);
+        if (shifted && key==KEY_MULTIPLICATION) return naturalInsert(st,K::Factorial);
+        return false;
+    } else return false;
+    e.cursor=CalcNaturalTokens::snap(e.buf,e.len,pos,key==KEY_LEFT || key==KEY_UP);
+    editorUpdateScroll(&e,CALC_ED_VIS_CHARS);
+    resetCursorBlink(st);st->dirty_mask|=CALC_DIRTY_ED;return true;
+}
+static void handleCalcKey(CalcState *st, uint32_t key,bool repeat) {
     if (st->popup != POPUP_NONE) {
         handlePopupKey(st, key);
         return;
@@ -9126,6 +10314,7 @@ static void handleCalcKey(CalcState *st, uint32_t key) {
         return;
     }
 
+    if (st->natural && naturalKey(st,key,repeat)) return;
     /* Softkeys in Calc editor mode */
     if (key == KEY_F1) {
         st->shift = 0;
@@ -9232,11 +10421,17 @@ static void handleCalcKey(CalcState *st, uint32_t key) {
 
     if (key == KEY_ENTER && st->shift == 0) {
         const int before=st->editor.len;
-        if (before>0 && !rejectEmptyMathField(st,st->editor,CALC_ED_VIS_CHARS) &&
-            autoCloseParens(st) && (st->editor.len==before ||
-                !rejectEmptyMathField(st,st->editor,CALC_ED_VIS_CHARS))) {
-            startEval(st, st->editor.buf, st->approx_mode);
+        if (!before) return;
+        char prepared[CALC_EXPR_MAX];
+        int error;
+        const char *expr=prepareMathDraft(st->editor,prepared,error,st->natural!=nullptr);
+        if (showEmptyMathField(st,st->editor,CALC_ED_VIS_CHARS,error) || !autoCloseParens(st)) return;
+        if (st->editor.len!=before) {
+            expr=prepareMathDraft(st->editor,prepared,error,st->natural!=nullptr);
+            if (showEmptyMathField(st,st->editor,CALC_ED_VIS_CHARS,error)) return;
         }
+        if (st->natural) submitEquation(st);
+        else startEval(st,expr,st->approx_mode,0,nullptr,nullptr,true);
         return;
     }
 
@@ -9284,19 +10479,47 @@ static const char *wrapPrefix(uint32_t key,bool shifted) {
 // Mark a range, then wrap it or explicitly copy it with SHIFT+(. This
 // mode cannot replace text, run Calc or save a SYMB formula. Only the
 // active nonempty formula uses SHIFT+F1; all other shortcuts keep priority.
+static void clearWrapToast(CalcState *st) {
+    if (!st->toast_until_ms) return;
+    // A bilingual Wrap failure can share this toast buffer with warnings
+    // about variables and storage. Only retire our own previous status.
+    const char *prefix=UI_TR("Wrap:","选区：");
+    if (!strncmp(st->toast_msg,prefix,strlen(prefix))) {
+        st->toast_until_ms=0;
+        st->dirty_mask|=CALC_DIRTY_HIST;
+    }
+}
+
 static bool handleWrapKey(CalcState *st,uint32_t key,bool repeat) {
     if (st->popup!=POPUP_NONE ||
         !((st->mode==MODE_CALC && st->hist_focus<0) ||
           (st->mode==MODE_SYMB && st->plot_editing_fx))) return false;
     int width;
     CalcEditor *ed=activeEditor(st,&width);
+    const bool natural=ed==&st->editor && st->natural;
+    if (natural) ed->cursor=CalcNaturalTokens::snap(ed->buf,ed->len,ed->cursor,false);
     const bool shifted=st->shift!=0, was=ed->wrap!=0;
     const char *error=nullptr;
+    bool naturalAction=false;
     if (!was) {
         if (!shifted || key!=KEY_F1) return false;
-        if (!ed->len) error="Wrap: type an expression first";
-        else if (st->eval_pending || st->engine.isBusy()) error="Wrap: wait for calculation";
+        if (!ed->len) error=UI_TR("Wrap: type an expression first","选区：请先输入算式");
+        else if (st->eval_pending || st->engine.isBusy()) error=UI_TR("Wrap: wait for calculation","选区：请等待计算");
         else ed->wrap=ed->cursor+1;
+    } else if (shifted && key==KEY_PLOT && st->mode==MODE_CALC) {
+        // Reopen saved curves without sending the editor or its selection.
+        st->shift=st->alpha=0;
+        if (plotSlotEnabled(st,st->plot_trace_fn) && plotSamplesMatchView(st,st->plot_trace_fn)) {
+            st->mode=MODE_PLOT;
+            resamplePlot(st);
+        } else switchSymbToPlot(st);
+        refreshIndicators(st,false);
+        return true;
+    } else if (key==KEY_VIEWS && st->mode==MODE_CALC) {
+        return false; // SHIFT+VIEWS help suspends the selection
+    } else if (shifted && key==KEY_HOME && st->mode==MODE_CALC) {
+        // A display/input preference does not change the draft or its range.
+        return false; // the global shortcut opens Modes
     } else if (key==KEY_HOME || key==KEY_APPS || (key==KEY_ON && st->engine.isBusy())) {
         ed->wrap=0;
         st->dirty_mask|=CALC_DIRTY_TOP|CALC_DIRTY_SOFT|CALC_DIRTY_ED;
@@ -9306,16 +10529,16 @@ static bool handleWrapKey(CalcState *st,uint32_t key,bool repeat) {
     } else if (key==KEY_LEFT || key==KEY_RIGHT) {
         editorMoveCursor(ed,(key==KEY_LEFT ? -1 : 1)*(shifted ? ed->len : 1),width);
     } else if (key==KEY_UP || key==KEY_DOWN) {
-        if (!editorJumpArgument(ed,width,key==KEY_DOWN)) error="Wrap: no adjacent argument";
+        if (!editorJumpArgument(ed,width,key==KEY_DOWN)) error=UI_TR("Wrap: no adjacent argument","选区：没有相邻参数");
     } else if (key==KEY_COMMA && !shifted && !st->alpha && !repeat && ed->wrap==ed->cursor+1) {
         // Explicit action only. Up followed by Right is an established
         // way to exclude a separator without dropping a leading minus.
         const int pos=editorBalanced(ed->buf,ed->len) ?
                       editorArgument(ed->buf,ed->len,ed->cursor,ArgMove::Field) : -1;
-        if (pos<0) error="Wrap: mark a field edge";
+        if (pos<0) error=UI_TR("Wrap: mark a field edge","选区：光标须在参数首尾");
         else editorMoveCursor(ed,pos-ed->cursor,width);
     } else if (key==KEY_F2 && shifted) {
-        if (!editorJumpPair(ed,width)) error="Wrap: no matching bracket";
+        if (!editorJumpPair(ed,width)) error=UI_TR("Wrap: no matching bracket","选区：没有配对括号");
     } else if (key==KEY_F5 && !shifted) {
         ed->wrap=1;
         ed->cursor=ed->len;
@@ -9327,20 +10550,28 @@ static bool handleWrapKey(CalcState *st,uint32_t key,bool repeat) {
                 // A queued select+copy can skip the marked frame. The
                 // SYMB fallback redraws the entire body, so include any
                 // live error in this repaint; only supersede old copies.
-                if (!strncmp(st->toast_msg,"Copied ",7)) st->toast_until_ms=0;
+                if (!strncmp(st->toast_msg,"Copied ",7) ||
+                    !strncmp(st->toast_msg,UI_UTF8_MARK "已复制",sizeof(UI_UTF8_MARK "已复制")-1)) st->toast_until_ms=0;
                 st->dirty_mask|=CALC_DIRTY_HIST;
             }
             st->copy_hint=true;
             st->copy_until_ms=ll_get_time_ms()+TOAST_DURATION_MS;
         }
+    } else if (st->mode==MODE_CALC && st->natural && !st->alpha && !repeat &&
+               ((!shifted && (key==KEY_ABC || key==KEY_XY || key==KEY_X2)) ||
+                (shifted && (key==KEY_X2 || key==KEY_NEGATIVE || key==KEY_MULTIPLICATION)))) {
+        using K=CalcNaturalEdit::Kind;
+        clearWrapToast(st);
+        naturalAction=true;
+        naturalInsert(st,shifted ? (key==KEY_X2 ? K::Root : key==KEY_NEGATIVE ? K::Abs : K::Factorial) :
+                      key==KEY_ABC ? K::Fraction : key==KEY_X2 ? K::Square : K::Power);
     } else if (const char *prefix=wrapPrefix(key,shifted)) {
         error=editorWrap(ed,prefix,width);
-    } else if (!repeat) error="Wrap: arrows, function or F6";
+    } else if (!repeat) error=UI_TR("Wrap: arrows, function or F6","选区：方向键选择或F6返回");
+    if (natural) ed->cursor=CalcNaturalTokens::snap(ed->buf,ed->len,ed->cursor,
+                                                   key==KEY_LEFT || key==KEY_UP);
     if (error) setToast(st,error);
-    else if (st->toast_until_ms && !strncmp(st->toast_msg,"Wrap:",5)) {
-        st->toast_until_ms=0;
-        st->dirty_mask|=CALC_DIRTY_HIST;
-    }
+    else if (!naturalAction) clearWrapToast(st);
     if (was!=bool(ed->wrap) || shifted) st->dirty_mask|=CALC_DIRTY_SOFT;
     if (was!=bool(ed->wrap) || shifted)
         st->dirty_mask|=st->mode==MODE_CALC ? CALC_DIRTY_HINT : CALC_DIRTY_TOP;
@@ -9377,6 +10608,8 @@ static bool freshKey(CalcState *st,uint32_t key,bool repeat) {
             if (st->popup==POPUP_MENU && !st->shift && key==KEY_F3) return false;
         }
     }
+    const unsigned guide_undo=st->guide_undo;
+    st->guide_undo=0;
     st->editor.fresh.added=st->plot_edit.fresh.added=0;
     if (!old.added || key!=KEY_BACKSPACE) return false;
     if (old.added==FreshEdit::Held) {
@@ -9387,8 +10620,18 @@ static bool freshKey(CalcState *st,uint32_t key,bool repeat) {
         st->eval_pending || st->engine.isBusy() ||
         !((st->mode==MODE_CALC && st->hist_focus<0) ||
           (st->mode==MODE_SYMB && st->plot_editing_fx))) return false;
-    if (old.added>ed->len) return false;
-    if (old.wrap) {
+    if (old.added==FreshEdit::Guide && guide_undo && ed==&st->editor) {
+        const unsigned prefix_n=(guide_undo&127)-1;
+        const int n=st->guide_inserted;
+        if (prefix_n>old.cursor || prefix_n>32 || old.cursor+n>ed->len) return false;
+        const int start=old.cursor-prefix_n;
+        if (n) editorErase(ed,old.cursor,n);
+        if (guide_undo&128) ed->intro.leave(start);
+        ed->changed(start);
+        for (unsigned j=0;j<prefix_n;++j)
+            if (st->guide_case_bits & (UINT32_C(1)<<j)) ed->buf[start+j]^=32;
+    } else if (old.added>ed->len) return false;
+    else if (old.wrap) {
         // Remove the confirmed closer first, then only the prefix. The
         // selected, possibly nested expression and both sets of pending
         // markers shift back to their exact previous offsets.
@@ -9435,8 +10678,7 @@ static bool takeAlphaOnce(CalcState *st,uint32_t key) {
         if (ch) {
             int width;
             CalcEditor *ed=activeEditor(st,&width);
-            const char text[2]={ch,0};
-            if (!editorInsert(ed,text,0,width)) setToast(st,"Editor full");
+            if (!insertAlpha(st,ed,ch,width)) setToast(st,UI_TR("Editor full","编辑区已满"));
             else if (ch=='"') st->alpha=2;
             resetCursorBlink(st);
             st->dirty_mask|=CALC_DIRTY_ED;
@@ -9449,6 +10691,83 @@ static bool takeAlphaOnce(CalcState *st,uint32_t key) {
     return handled;
 }
 
+static bool parkingWouldLoseDraft(const CalcState *st) {
+    return st->parked && (st->parked->editor.len ||
+                          (st->parked->activeB && st->editor.len));
+}
+
+static void askDraftExit(CalcState *st,int how) {
+    if (st->popup!=POPUP_NONE) {
+        setToast(st,UI_TR("Close this panel first","请先关闭当前面板"));
+    } else {
+        st->popup=POPUP_DRAFT_EXIT;
+        st->popup_sel=how;
+        st->var_gate=0;
+        st->toast_until_ms=0;
+        st->dirty_mask=CALC_DIRTY_FULL;
+    }
+    st->shift=0;
+    refreshIndicators(st,false);
+}
+
+static void finishCalcExit(CalcState *st,int how) {
+    st->exit_code=how;
+    if (how==CALC_EXIT_HOME && st->eval_pending && st->engine.isBusy()) {
+        st->home_wait=true;
+        st->home_cancel=false;
+        SystemDrawCalcHome(KEY_HOME,false);
+    } else st->running=false;
+}
+
+static __attribute__((noinline)) void swapCalcDrafts(CalcState *st) {
+    if (st->eval_pending || st->engine.isBusy() || !st->engine.isReady()) {
+        setToast(st,UI_TR("Wait for calculation","请等待计算"));
+        return;
+    }
+    // Prepare all storage before touching the active draft or its undo.
+    ParkedDraft *p=st->parked;
+    if (!p) {
+        void *memory=malloc(sizeof(ParkedDraft));
+        if (memory) p=new (memory) ParkedDraft{};
+    }
+    NaturalSession *n=st->natural;
+    if (p && n && n->armed && !p->undo)
+        p->undo=static_cast<CalcEditor*>(malloc(sizeof(CalcEditor)));
+    if (!p || (n && n->armed && !p->undo)) {
+        if (p!=st->parked) free(p);
+        setToast(st,UI_TR("No RAM for another draft","内存不足，草稿保留"));
+        return;
+    }
+    st->parked=p;
+    std::swap(st->editor,p->editor);
+    const int oldAlpha=st->alpha;
+    st->alpha=p->alpha;
+    p->alpha=oldAlpha;
+    p->activeB=!p->activeB;
+    if (n) {
+        if (n->armed && p->armed) std::swap(n->undo,*p->undo);
+        else if (n->armed) *p->undo=n->undo;
+        else if (p->armed) n->undo=*p->undo;
+        std::swap(n->armed,p->armed);
+        std::swap(n->expanded,p->expanded);
+        std::swap(n->menu,p->menu);
+        n->cursor=n->anchor=-1;
+        n->hint[0]=0;
+    } else {
+        // A deliberate mode change can retire display-specific undo;
+        // authoritative ASCII, caret and Wrap never depend on the mode.
+        p->armed=p->expanded=p->menu=false;
+    }
+    if (!p->armed) { free(p->undo); p->undo=nullptr; }
+    st->hist_focus=-1;
+    st->hist_hscroll=0;
+    st->editor.changed_from=0;
+    st->toast_until_ms=0;
+    resetCursorBlink(st);
+    refreshIndicators(st,false);
+    st->dirty_mask=CALC_DIRTY_FULL;
+}
+
 static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
     if (st == NULL) return;
     SystemNotifyUserActivity();
@@ -9456,9 +10775,89 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
     if (st->mode != MODE_PLOT) st->plot_trace_slope = false;
     // This advisory must not cover the next popup (especially VARS).
     if (st->toast_until_ms &&
-        (!strcmp(st->toast_msg, RAM_HINT) || !strcmp(st->toast_msg, RAM_LIVE))) {
+        (!strcmp(st->toast_msg, ramToast(false)) || !strcmp(st->toast_msg, ramToast(true)))) {
         st->toast_until_ms = 0;
         st->dirty_mask |= CALC_DIRTY_HIST;
+    }
+    if (st->natural && st->natural->deleteBlocked && key==KEY_BACKSPACE) return;
+    if (st->natural && st->natural->deleteStart>=0 &&
+        (key!=KEY_BACKSPACE || st->shift || st->popup || st->mode!=MODE_CALC ||
+         st->hist_focus>=0 || st->editor.wrap || st->engine.isBusy())) {
+        clearNaturalDelete(st);
+        // ON normally clears; F6 normally opens Plot. While the range is
+        // marked, either physical key cancels just that pending deletion.
+        if (!st->shift && (key==KEY_ON || key==KEY_F6)) {
+            resetCursorBlink(st);
+            return;
+        }
+    }
+    // Modal decisions and view navigation precede editing-key retirement:
+    // changing the caret or draft must not be mistaken for a text edit.
+    if (!st->home_wait && st->var_gate!=GRID_RETURNING) {
+        if (st->popup==POPUP_DRAFT_EXIT) {
+            if (is_repeat) return;
+            if (key==KEY_F6 || key==KEY_ON) {
+                closePopup(st);
+                st->var_gate=GRID_RETURNING;
+                refreshIndicators(st,false);
+            } else if (key==KEY_F5 && (st->var_gate&GRID_ARMED) && !(st->var_gate&GRID_HOLD_F5))
+                finishCalcExit(st,st->popup_sel);
+            return;
+        }
+        if (st->popup==POPUP_NONE && !is_repeat && parkingWouldLoseDraft(st) &&
+            ((key==KEY_HOME && !st->shift) || (key==KEY_ON && st->shift))) {
+            askDraftExit(st,key==KEY_HOME ? CALC_EXIT_HOME : CALC_EXIT_SHUTDOWN);
+            return;
+        }
+        if (!st->popup && key==KEY_VIEWS &&
+            (st->mode==MODE_CALC || (st->mode==MODE_SYMB && st->plot_editing_fx))) {
+            if (is_repeat) return;
+            if (st->mode==MODE_CALC && st->shift) {
+                st->shift=0;
+                st->dirty_mask|=CALC_DIRTY_HINT|CALC_DIRTY_SOFT;
+                refreshIndicators(st,false);
+                swapCalcDrafts(st);
+                return;
+            }
+            if (!st->shift) {
+                if ((st->mode==MODE_CALC && st->hist_focus>=0) ||
+                    st->engine.isBusy() || st->eval_pending) return;
+                int width;
+                CalcEditor *ed=activeEditor(st,&width);
+                if (!ed->len) return;
+                const int slot=st->natural && ed==&st->editor ?
+                    CalcNaturalEdit::nextSlot(ed->buf,ed->cursor) : -1;
+                bool moved=slot>=0 && slot!=ed->cursor;
+                if (moved) {
+                    ed->cursor=slot;
+                    ed->fresh.added=0;
+                    editorUpdateScroll(ed,width);
+                } else if (slot<0) {
+                    const int previous=ed->fresh.added;
+                    moved=editorJumpArgument(ed,width,true);
+                    if (!moved) ed->fresh.added=previous;
+                }
+                if (moved) {
+                    // Undo's pre-edit caret is meaningful only until navigation.
+                    if (st->natural && ed==&st->editor) st->natural->armed=false;
+                    resetCursorBlink(st);
+                    st->dirty_mask|=CALC_DIRTY_ED;
+                }
+                return;
+            }
+        }
+    }
+    if (st->natural && st->natural->armed && key!=KEY_SHIFT) {
+        st->natural->armed=false;
+        if (!is_repeat && key==KEY_BACKSPACE && !st->shift && !st->popup &&
+            st->mode==MODE_CALC && st->hist_focus<0 && !st->engine.isBusy() && !st->eval_pending &&
+            (st->natural->undo.wrap ||
+             CalcNaturalEdit::completeAtomStart(st->editor.buf,st->editor.cursor,st->editor.len)<0)) {
+            st->editor=st->natural->undo;
+            st->editor.changed_from=0; st->editor.fresh.added=FreshEdit::Held;
+            resetCursorBlink(st);st->dirty_mask|=CALC_DIRTY_ED|CALC_DIRTY_SOFT|CALC_DIRTY_HINT;
+            return;
+        }
     }
     if ((st->editor.fresh.added || st->plot_edit.fresh.added) &&
         freshKey(st,key,is_repeat)) return;
@@ -9500,8 +10899,8 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
                 (st->var_gate&(key==KEY_F5 ? GRID_HOLD_F5 : GRID_HOLD_ENTER))) return;
             const auto &item=st->vars_list.items[st->popup_sel];
             if (!item.truncated_name && st->engine.beginPurgeVar(item.name)) st->purge_pending=true;
-            else setToast(st,"Variable unchanged");
-        } else if (key!=KEY_F6 && key!=KEY_ON && key!=KEY_VIEWS && key!=KEY_APPS && key!=KEY_HOME) return;
+            else setToast(st,UI_TR("Variable unchanged","变量未改动"));
+        } else if (key!=KEY_F6 && key!=KEY_ON && key!=KEY_APPS && key!=KEY_HOME) return;
         st->popup=POPUP_VARS;
         st->var_gate=GRID_RETURNING;
         st->dirty_mask=CALC_DIRTY_FULL;
@@ -9512,7 +10911,7 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
     // cell edit; dismiss only after its explanation has been drawn.
     if (gridPopup(st->popup) && st->grid.inputError) {
         if (st->grid.errorShown && !is_repeat &&
-            (key == KEY_F6 || key == KEY_ON || key == KEY_VIEWS)) {
+            (key == KEY_F6 || key == KEY_ON)) {
             st->grid.inputError = nullptr;
             st->dirty_mask = CALC_DIRTY_FULL;
         }
@@ -9535,21 +10934,21 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
         // Never display "F5: Save" while F5 still means discard.
         st->grid.confirm = GRID_PROMPT_NONE;
         st->grid.after_save = 0;
-        setToast(st, "F5: Save    F6: Back");
+        setToast(st, UI_TR("F5: Save    F6: Back","F5 保存 F6 返回"));
         refreshIndicators(st, false);
         st->dirty_mask |= CALC_DIRTY_TOP | CALC_DIRTY_SOFT;
         return;
     }
-    if (gridPopup(st->popup) && !st->shift && (key == KEY_ON || key == KEY_VIEWS)) {
+    if (gridPopup(st->popup) && !st->shift && key == KEY_ON) {
         gridKey(st, KEY_F6);
         return;
     }
 
     /* Global SHIFT + ON -> Shutdown */
     if (!is_repeat && key == KEY_ON && st->shift != 0) {
-        st->shift = 0;
-        st->exit_code = CALC_EXIT_SHUTDOWN;
-        st->running = false;
+        st->shift=0;
+        if (parkingWouldLoseDraft(st)) askDraftExit(st,CALC_EXIT_SHUTDOWN);
+        else finishCalcExit(st,CALC_EXIT_SHUTDOWN);
         return;
     }
 
@@ -9640,7 +11039,7 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
          st->popup == POPUP_RECURRENCE)) {
         st->shift = 0;
         if (softbarHasShift(st)) st->dirty_mask |= CALC_DIRTY_SOFT;
-        setToast(st, "Finish editing or press F6");
+        setToast(st, UI_TR("Finish editing or press F6","请完成编辑或按 F6"));
         refreshIndicators(st, false);
         st->dirty_mask |= CALC_DIRTY_TOP;
         return;
@@ -9653,14 +11052,8 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
             refreshIndicators(st, false);
             return;
         }
-        st->exit_code = CALC_EXIT_HOME;
-        if (st->eval_pending && st->engine.isBusy()) {
-            st->home_wait = true;
-            st->home_cancel = false;
-            SystemDrawCalcHome(KEY_HOME, false);
-        } else {
-            st->running = false;
-        }
+        if (parkingWouldLoseDraft(st)) askDraftExit(st,CALC_EXIT_HOME);
+        else finishCalcExit(st,CALC_EXIT_HOME);
         return;
     }
 
@@ -9684,7 +11077,7 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
             st->plot_compile_queue = 0U;
             st->plot_autocenter_pending = st->plot_autofit_pending = false;
             st->engine.abortCurrent();
-            setToast(st, "Cancelling...");
+            setToast(st, UI_TR("Cancelling...","正在取消…"));
         } else if (st->popup != POPUP_NONE) {
             closePopup(st);
         } else if (st->plot_editing_fx) {
@@ -9709,22 +11102,13 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
         return;
     }
 
-    /* VIEWS chooses a view; modal Back and SHIFT+VIEWS help remain local. */
-    if (!is_repeat && key == KEY_VIEWS) {
-        if (st->shift != 0) {
-            openHelpPopup(st);
-            refreshIndicators(st, false);
-        } else if (st->popup != POPUP_NONE) {
-            closePopup(st);
-        } else if (st->plot_editing_fx) {
-            setToast(st, "ENTER: Save    F6: Cancel");
-        } else {
-            st->popup = POPUP_VIEWS;
-            st->popup_sel = st->mode == MODE_CALC ? 0 : st->mode == MODE_SYMB ? 1 :
-                            st->mode == MODE_PLOT ? 2 : 3;
-            st->toast_until_ms = 0;
-            st->dirty_mask = CALC_DIRTY_FULL;
-        }
+    // Outside Calc, the existing physical view keys and F6 already
+    // provide direct navigation. Do not put another picker or Back here.
+    if (!is_repeat && key==KEY_VIEWS) {
+        if (st->shift && st->popup==POPUP_NONE) openHelpPopup(st);
+        else st->shift=0;
+        refreshIndicators(st,false);
+        st->dirty_mask|=CALC_DIRTY_TOP;
         return;
     }
 
@@ -9740,13 +11124,19 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
         ((st->mode==MODE_CALC && st->hist_focus<0) || (st->mode==MODE_SYMB && st->plot_editing_fx))) {
         int width;
         CalcEditor *ed=activeEditor(st,&width);
-        const bool moved=argument ? editorJumpArgument(ed,width,key==KEY_DOWN) : editorJumpPair(ed,width);
+        const int slot=(argument && key==KEY_DOWN && st->natural && ed==&st->editor)
+                       ? CalcNaturalEdit::nextSlot(ed->buf,ed->cursor) : -1;
+        if (slot>=0) { ed->cursor=slot; editorUpdateScroll(ed,width); }
+        const bool moved=slot>=0 || (argument ? editorJumpArgument(ed,width,key==KEY_DOWN) : editorJumpPair(ed,width));
+        const char *const pairMissing=UI_TR("Pair: no matching bracket","没有配对括号");
+        const char *const nextMissing=UI_TR("Arg: no next argument","没有下一个参数");
+        const char *const prevMissing=UI_TR("Arg: no previous argument","没有上一个参数");
         if (!moved) {
-            setToast(st,!argument ? "Pair: no matching bracket" :
-                     key==KEY_DOWN ? "Arg: no next argument" : "Arg: no previous argument");
+            setToast(st,!argument ? pairMissing : key==KEY_DOWN ? nextMissing : prevMissing);
         } else {
             if (st->toast_until_ms &&
-                (!strncmp(st->toast_msg,"Pair:",5) || !strncmp(st->toast_msg,"Arg:",4))) {
+                (!strcmp(st->toast_msg,pairMissing) || !strcmp(st->toast_msg,nextMissing) ||
+                 !strcmp(st->toast_msg,prevMissing))) {
                 st->toast_until_ms=0;
                 st->dirty_mask|=CALC_DIRTY_HIST;
             }
@@ -9760,7 +11150,7 @@ static void dispatchKey(CalcState *st, uint32_t key, bool is_repeat) {
     } else if (st->mode == MODE_PLOT) {
         handlePlotKey(st, key, is_repeat);
     } else {
-        handleCalcKey(st, key);
+        handleCalcKey(st,key,is_repeat);
     }
     // SHIFT is one-shot even if the popup ignores this key. Otherwise
     // pressing ON to dismiss the popup can unexpectedly power off.
@@ -9794,11 +11184,13 @@ static void pollEngineResults(CalcState *st) {
         st->editor.fresh.added=st->plot_edit.fresh.added=0;
         context_changed = true;
         st->eval_pending = false;
-        if (!strncmp(st->toast_msg,"F<>D:",5)) st->toast_until_ms=0;
+        if (!strncmp(st->toast_msg+(st->toast_msg[0]==UI_UTF8_MARK[0]),"F<>D:",5)) st->toast_until_ms=0;
         if (st->hist_focus>=0 || st->popup==POPUP_PRETTY) st->dirty_mask|=CALC_DIRTY_SOFT;
         if (st->tmp_eval.status == CALC_ERR_ABORTED) {
             setToast(st, st->engine.cancelledStoreHint() ?
                      "Stopped; vars may have changed" : "Cancelled");
+        } else if (st->tmp_eval.status == CALC_ERR_SOLVE_TARGET) {
+            setToast(st, st->tmp_eval.output);
         } else {
             bool is_err = (st->tmp_eval.status != CALC_OK);
             const char *out_str = st->tmp_eval.output;
@@ -9816,12 +11208,10 @@ static void pollEngineResults(CalcState *st) {
                        is_err, out.is_approx, false, out.matrix, out.matrix_digits);
             if (matrix) st->live_shape=out.matrix_shape;
             if (pages) st->dirty_mask|=CALC_DIRTY_SOFT;
-            if (st->engine.ramHint()) setToast(st, matrix && is_err ? RAM_LIVE : RAM_HINT);
+            if (st->engine.ramHint()) setToast(st, ramToast(matrix && is_err));
             else if (matrix && is_err) setToast(st,pages ? "F3: rows; Ans kept" : "F3: preview; Ans kept");
             st->history_dirty = true;
-            const char *current = st->editor.buf;
-            while (*current == ' ') current++;
-            if (st->eval_from_editor && !is_err && strcmp(current, st->pending_expr) == 0) {
+            if (st->eval_from_editor && !is_err && evalDraftUnchanged(st)) {
                 editorClear(&st->editor);
             }
         }
@@ -9837,7 +11227,7 @@ static void pollEngineResults(CalcState *st) {
     /* Detect async CAS context init completion */
     if (!st->cas_was_ready && st->engine.isReady()) {
         st->cas_was_ready = true;
-        if (st->engine.varsReadFailed()) setToast(st, "VARS read failed - session only");
+        if (st->engine.varsReadFailed()) setToast(st, UI_TR("VARS read failed - session only","变量读取失败，仅本次有效"));
         st->dirty_mask |= CALC_DIRTY_TOP;
     }
 
@@ -9872,7 +11262,7 @@ static void pollEngineResults(CalcState *st) {
         if (plotSlotEnabled(st, slot) && !plotSlotPending(st, slot) &&
             st->plot_pending_revision == st->plot_revision[slot]) {
             if (result->aborted) {
-                setToast(st, "Plot cancelled");
+                setToast(st, UI_TR("Plot cancelled","已取消绘图"));
             } else if (st->plot_pending_deg == st->deg_mode &&
                        result->x_min == st->plot_x_min && result->x_max == st->plot_x_max &&
                        (!result->is_implicit ||
@@ -9925,7 +11315,7 @@ static void pollEngineResults(CalcState *st) {
         context_changed = true;
         st->reset_pending = false;
         for (int slot = 0; slot < CALC_PLOT_SLOTS; ++slot) invalidatePlotSlot(st, slot);
-        setToast(st, "CAS restarted");
+        setToast(st, UI_TR("CAS restarted","CAS 已重启"));
         refreshIndicators(st, false);
         st->dirty_mask |= (CALC_DIRTY_TOP | CALC_DIRTY_HIST);
     }
@@ -9970,6 +11360,7 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
     }
 
     loadHistory(st);
+    if (config_get_calc_natural()) setNaturalInputMode(st,true);
     drainKeyFifo();
 
     st->last_sec = ll_rtc_get_sec();
@@ -10052,7 +11443,11 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
                     held_key = 0xFFFFU;
                 }
             } else {
-                if (st->popup==POPUP_PURGE) {
+                if (key==KEY_BACKSPACE && st->natural) {
+                    st->natural->deleteBlocked=false;
+                    if (st->natural->deleteStart>=0) st->natural->deleteReleased=true;
+                }
+                if (st->popup==POPUP_PURGE || st->popup==POPUP_DRAFT_EXIT) {
                     if (key==KEY_F5) st->var_gate&=~GRID_HOLD_F5;
                     if (key==KEY_ENTER) st->var_gate&=~GRID_HOLD_ENTER;
                 }
@@ -10067,6 +11462,14 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
         }
 
         if (!st->running) break;
+        // A release can be coalesced with a bitmap update. Requiring an
+        // already presented range also prevents same-FIFO confirm.
+        if (st->natural && (st->natural->deleteBlocked ||
+            (st->natural->deleteStart>=0 && !st->natural->deleteReleased)) &&
+            !ll_vm_is_key_down(KEY_BACKSPACE)) {
+            st->natural->deleteBlocked=false;
+            if (st->natural->deleteStart>=0) st->natural->deleteReleased=true;
+        }
 
         /* Smooth key-repeat (260 ms initial delay, 45 ms repeat cadence) */
         if (held_key != 0xFFFFU) {
@@ -10168,8 +11571,9 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
                                                        "Check M/L size and storage");
         vTaskDelay(pdMS_TO_TICKS(1500));
     } else if (st->engine.varsOmittedAfterStop()) {
-        UI_Modal::drawCard(disp, "Calculator", "Some variables not saved",
-                           "Size or 24-name limit");
+        UI_Modal::drawCard(disp, UI_TR("Calculator", "计算"),
+                           UI_TR("Some new values not saved", "部分新值未保存"),
+                           UI_TR("Previously saved values kept", "原有记录保留"));
         vTaskDelay(pdMS_TO_TICKS(1500));
     }
     saveHistory(st);
@@ -10182,6 +11586,11 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0) {
     drainKeyFifo();
 
     int ret = st->exit_code;
+    free(st->natural);
+    if (st->parked) {
+        free(st->parked->undo);
+        free(st->parked);
+    }
     st->~CalcState();
     free(st);
     calcPrettyReleaseCache();

@@ -39,7 +39,10 @@ class Form(Meter):
                 bottom = c.read32(u.reg_read(UC_ARM_REG_SP))
                 assert x <= right < 256 and y <= bottom < 127
                 self.rect += (right+1-x)*(bottom+1-y)
-            if pc == label and u.reg_read(UC_ARM_REG_R0+2) == 85:
+            # The signed-integral footer has fixed horizontal geometry
+            # on both old (8px) and Datum-polished (12px) fonts.
+            if (pc == label and u.reg_read(UC_ARM_REG_R0+1)==17 and
+                u.reg_read(UC_ARM_REG_R0+2) in (83,85) and u.reg_read(UC_ARM_REG_R0+3)==222):
                 ptr = c.read32(u.reg_read(UC_ARM_REG_SP)+12)
                 text = bytes(u.mem_read(ptr, 46)).split(b'\0')[0]
                 assert 6*len(text) <= u.reg_read(UC_ARM_REG_R0+3)
@@ -137,9 +140,14 @@ def check(path, control):
     assert direct.work[0] < menu.work[0]
     if old:
         # New pending message no longer leaves a second plot banner sticking
-        # out of the form. Final results, fields and restored plot are identical.
-        for i in (0, 2, 3, 5, 6, 8, 9):
+        # out of the form. Keep byte-for-byte matching outside the title and
+        # result-footer text bands, whose shared line height is intentional.
+        for i in (0,9):
             assert old.frames[i] == menu.frames[i], i
+        unchanged = (slice(0,27*128),slice(39*128,83*128),slice(95*128,127*128))
+        for i in (2,3,5,6,8):
+            for rows in unchanged:
+                assert old.frames[i][rows] == menu.frames[i][rows], (i,rows)
         assert menu.work[0]*2 < old.work[0]
     frames = list(menu.frames)
     up = drive(path, second('X X2'), 'MATH UP ENTER F3 ENTER . F6')

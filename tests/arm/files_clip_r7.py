@@ -11,7 +11,7 @@ def main(elf):
         for k in seq.split():d.verify(k)
     keys('F2 9 SH LP 0 ENTER VARS 4')
     assert v.files[b'/box/src.txt']==v.files[b'/src.txt']==b'data'
-    keys('VIEWS 9 VARS 3 0 DOWN ENTER SH RP')
+    keys('LEFT 9 VARS 3 0 DOWN ENTER SH RP')
     assert v.files[b'/next/src.txt']==b'data' and b'/src.txt' not in v.files
     keys('SH RP')
     assert d.text('fm_notice')==b'Nothing to paste'

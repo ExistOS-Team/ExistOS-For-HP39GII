@@ -3,6 +3,7 @@
 #include "hp_factorial_scope.h"
 #ifdef HP39
 #include <new>
+#include "DegreeAngle.h"
 #endif
 
 /*
@@ -2006,6 +2007,16 @@ namespace giac {
 	return series(*e._SPOL1ptr,*at_tan,0,contextptr);
     }
     if (e.type==_DOUBLE_){
+#ifdef HP39
+      // Match the real DEG graph kernel without changing symbolic infinity,
+      // RAD, grad, or complex evaluation. Convert only the reduced angle.
+      if (angle_degree(contextptr) && std::isfinite(e._DOUBLE_val)) {
+        const double degrees=e._DOUBLE_val;
+        if (std::fabs(degrees)<45.) return std::tan(hp39_degree::radians(degrees));
+        double t;
+        return hp39_degree::tangent(hp39_degree::reduce(degrees),t) ? gen(t) : unsigned_inf;
+      }
+#endif
       double d;
       if (angle_radian(contextptr)) 
 	d=e._DOUBLE_val;

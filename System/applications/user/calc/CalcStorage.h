@@ -40,3 +40,13 @@ CalcLoadStatus calcStorageLoad(FIL *file, const CalcStoragePaths &paths, char *&
 bool calcStorageSave(FIL *file, const CalcStoragePaths &paths, const char *data,
                      size_t size, size_t max_payload, char *scratch = nullptr,
                      UINT capacity = 0);
+
+// A streamed rewrite of the newest checksummed generation. Consume stages
+// provisional data during CRC verification; prepare runs only after the
+// verified snapshot and both handles are safely closed. The caller may
+// certify byte identity (not just CRC equality) to avoid an unnecessary write.
+enum class CalcRewriteStatus : unsigned char { Failed, Saved, LegacyOrMissing };
+CalcRewriteStatus calcStorageRewrite(FIL *file, const CalcStoragePaths &paths,
+                                     size_t limit, const CalcStorageReader &reader,
+                                     const char *data,
+                                     bool (*prepare)(void *, size_t &, bool &));

@@ -45,7 +45,7 @@ def check(elf):
     assert not d.num('viewer_active') and not d.volume.writes
     print('PASS sticky alpha and reader page equivalents')
     for cols,prefix in [(1,''),(2,'SYMB ENTER ENTER DOWN X X2 ENTER . . ')]:
-        ticks,hist=replay(elf,prefix+'NUM . . '+'DOWN '*8+'UP '*8+'VIEWS F6')
+        ticks,hist=replay(elf,prefix+'NUM . . '+'DOWN '*8+'UP '*8+'SH VIEWS F6')
         frames=ticks[-19:-2]
         assert not hist and len(frames)==17
         for i,t in enumerate(frames):

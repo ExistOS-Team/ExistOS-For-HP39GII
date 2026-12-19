@@ -1,10 +1,9 @@
 #pragma once
 #include <stdint.h>
 
-// Shared MSB-first masters for calculator constants. The
-// editor paints all twelve rows; math/ribbon views omit blank padding.
-// Keep the ink identical so an entered, stored or typeset constant never
-// changes shape. Layout, foreground and background belong to the caller.
+// Shared MSB-first masters for calculator symbols. Full editing cells
+// include the 6x12 font's paper and use the same 9px baseline as Pretty.
+// Compact faces trim blank rows. Layout/ink/paper belong to the caller.
 namespace ui_math_ink {
 constexpr int Width=6, InfinityWidth=7, CellRows=12;
 inline const uint8_t *pi() {
@@ -14,5 +13,82 @@ inline const uint8_t *pi() {
 inline const uint8_t *infinity() {
     static constexpr uint8_t rows[CellRows]={0,0,0,0,0x6C,0x92,0x92,0x92,0x6C,0,0,0};
     return rows;
+}
+
+enum SymId : uint8_t {
+    MATH_SYM_PI = 0,
+    MATH_SYM_INF,
+    MATH_SYM_THETA,
+    MATH_SYM_ALPHA,
+    MATH_SYM_BETA,
+    MATH_SYM_GAMMA,
+    MATH_SYM_DELTA,
+    MATH_SYM_UDELTA,
+    MATH_SYM_LAMBDA,
+    MATH_SYM_MU,
+    MATH_SYM_SIGMA,
+    MATH_SYM_OMEGA,
+    MATH_SYM_LE,
+    MATH_SYM_GE,
+    MATH_SYM_NE,
+    MATH_SYM_PM,
+    MATH_SYM_DOT,
+    MATH_SYM_ARROW,
+    MATH_SYM_TIMES,
+    MATH_SYM_ANGLE,
+    MATH_SYM_MINUS,
+    MATH_SYM_COUNT
+};
+
+// The draw width equals the advance: no hidden overhang.
+inline constexpr int symbolWidth(uint8_t sym) {
+    return sym==MATH_SYM_INF ? ui_math_ink::InfinityWidth : ui_math_ink::Width;
+}
+using OtherRows = uint8_t[MATH_SYM_COUNT-MATH_SYM_THETA][CellRows];
+inline const OtherRows &otherRows() {
+    static constexpr OtherRows rows = {
+    /* theta */  { 0, 0x00, 0x70, 0x88, 0x88, 0xF8, 0x88, 0x88, 0x70, 0x00, 0x00, 0 },
+    /* alpha */  { 0, 0x00, 0x00, 0x64, 0x98, 0x88, 0x88, 0x98, 0x64, 0x00, 0x00, 0 },
+    /* beta */   { 0, 0x00, 0x70, 0x88, 0x88, 0xF0, 0x88, 0x88, 0xF0, 0x80, 0x80, 0 },
+    /* gamma */  { 0, 0x00, 0x00, 0x88, 0x88, 0x50, 0x50, 0x20, 0x20, 0x20, 0x00, 0 },
+    /* delta */  { 0, 0x00, 0x30, 0x40, 0x30, 0x48, 0x88, 0x88, 0x70, 0x00, 0x00, 0 },
+    /* Delta */  { 0, 0x00, 0x20, 0x20, 0x50, 0x50, 0x88, 0x88, 0xF8, 0x00, 0x00, 0 },
+    /* lambda */ { 0, 0x00, 0x40, 0x20, 0x20, 0x50, 0x50, 0x88, 0x88, 0x00, 0x00, 0 },
+    /* mu */     { 0, 0x00, 0x00, 0x88, 0x88, 0x88, 0x88, 0xD8, 0xA4, 0x80, 0x80, 0 },
+    /* sigma */  { 0, 0x00, 0x00, 0x7C, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00, 0 },
+    /* omega */  { 0, 0x00, 0x00, 0x88, 0x88, 0xA8, 0xA8, 0xA8, 0x50, 0x00, 0x00, 0 },
+    /* <= */     { 0, 0x00, 0x10, 0x20, 0x40, 0x20, 0x10, 0x00, 0x78, 0x00, 0x00, 0 },
+    /* >= */     { 0, 0x00, 0x40, 0x20, 0x10, 0x20, 0x40, 0x00, 0x78, 0x00, 0x00, 0 },
+    /* != */     { 0, 0x00, 0x00, 0x08, 0x10, 0xF8, 0x20, 0xF8, 0x40, 0x80, 0x00, 0 },
+    /* +- */     { 0, 0x00, 0x20, 0x20, 0xF8, 0x20, 0x20, 0x00, 0xF8, 0x00, 0x00, 0 },
+    /* dot */    { 0, 0x00, 0x00, 0x00, 0x00, 0x30, 0x30, 0x00, 0x00, 0x00, 0x00, 0 },
+    /* -> */     { 0, 0x00, 0x00, 0x00, 0x10, 0x08, 0xFC, 0x08, 0x10, 0x00, 0x00, 0 },
+    /* times */  { 0, 0x00, 0x00, 0x00, 0x88, 0x50, 0x20, 0x50, 0x88, 0x00, 0x00, 0 },
+    /* angle */  { 0, 0x00, 0x00, 0x08, 0x10, 0x20, 0x40, 0x80, 0xFC, 0x00, 0x00, 0 },
+    /* minus */  { 0, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x00, 0x00, 0x00, 0x00, 0 }
+    };
+    return rows;
+}
+
+// The shared masters retain the original Pretty baseline. Start after
+// one blank row for the full mask, and two more for the small mask.
+inline const uint8_t *cellFace(uint8_t sym) {
+    if (sym==MATH_SYM_PI) return pi();
+    if (sym==MATH_SYM_INF) return infinity();
+    return otherRows()[sym-MATH_SYM_THETA];
+}
+inline const uint8_t *symbolRows(uint8_t sym) { return cellFace(sym)+1; }
+
+// An eight-row cell cannot hold both loops and a two-pixel descender
+// of the nine-row beta. Retain the two bowls and one row below the line.
+inline const uint8_t *smallBeta() {
+    static constexpr uint8_t rows[8]={0x70,0x88,0x88,0xf0,0x88,0x88,0xf0,0x80};
+    return rows;
+}
+
+// Compact glyphs retain significant top strokes and beta's lower bowl.
+inline const uint8_t *face(uint8_t id,bool small) {
+    const uint8_t *g=symbolRows(id);
+    return small ? (id==MATH_SYM_BETA ? smallBeta() : g+(g[1] ? 1 : 2)) : g;
 }
 }

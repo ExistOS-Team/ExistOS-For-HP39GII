@@ -238,7 +238,7 @@ print("done")''')
         w.tick('F5')
         assert expected in w.interact(commands)
         help_screen=w.tick('F4')
-        assert help_screen==w.tick('F6 VIEWS') and len(seen.rows)==t
+        assert help_screen==w.tick('F6 MATH') and len(seen.rows)==t
         w.tick('F6')
     w.tick('F5')
     assert b'done' in w.interact(['1 ENTER'])

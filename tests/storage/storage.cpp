@@ -15,14 +15,14 @@ static int handles;
 static size_t reads, bytes, opens, creates;
 static int failAt, calls;
 static size_t writeBudget = SIZE_MAX;
-static bool shortRead;
+static bool shortRead, syncFailed;
 
 static void reset(int failure = 0) {
     assert(!handles);
     reads = bytes = opens = creates = calls = 0;
     failAt = failure;
     writeBudget = SIZE_MAX;
-    shortRead = false;
+    shortRead = syncFailed = false;
 }
 
 static bool fail() { return ++calls == failAt; }
@@ -77,13 +77,21 @@ FRESULT f_write(FIL *file, const void *buf, UINT count, UINT *written) {
     return FR_OK;
 }
 
-FRESULT f_sync(FIL *) { return fail() ? FR_DISK_ERR : FR_OK; }
+FRESULT f_sync(FIL *) {
+    if (!fail()) return FR_OK;
+    // The generic one-call fault matrix below tests errors which stay
+    // unresolved. A sync fault also fails the implicit close retry.
+    syncFailed = true;
+    return FR_DISK_ERR;
+}
 
 FRESULT f_close(FIL *file) {
     assert(file->flag && handles);
     file->flag = 0;
     --handles;
-    return fail() ? FR_DISK_ERR : FR_OK;
+    const bool error = fail() || syncFailed;
+    syncFailed = false;
+    return error ? FR_DISK_ERR : FR_OK;
 }
 
 // Independent bitwise CRC reference for the existing on-disk format.

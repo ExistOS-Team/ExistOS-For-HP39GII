@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "UIFont.h"
+
+#ifdef EXISTOS_UI_ZH
+#include "UIFontData.inc"
+#ifndef EXISTOS_UI_FONT_TEST
+#include "FreeRTOS.h"
+#include "task.h"
+#include "sys_llapi.h"
+#endif
+#include "SystemUI.h"
+#include "UICore.h"
+
+namespace {
+constexpr unsigned kCoreGlyphs=sizeof(ui_font_codepoints)/sizeof(ui_font_codepoints[0]);
+constexpr bool kBmpCore=sizeof(ui_font_codepoints[0])==2;
+static_assert(kCoreGlyphs==sizeof(ui_font_rows)/sizeof(ui_font_rows[0]), "Glyph table mismatch");
+
+template<unsigned N>
+struct GlyphPageIndex {
+    // Offset of the first entry on each high-byte page (and one sentinel).
+    // The sorted low bytes replace the old 16-bit array, not a second copy.
+    uint16_t start[257]={};
+    uint8_t low[N]={};
+    constexpr GlyphPageIndex() {
+        static_assert(N<=UINT16_MAX, "BMP glyph offsets do not fit");
+        unsigned i=0;
+        for (unsigned page=0; page<256; ++page) {
+            start[page]=i;
+            while (i<N && ui_font_codepoints[i]>>8==page) {
+                low[i]=uint8_t(ui_font_codepoints[i]);
+                ++i;
+            }
+        }
+        start[256]=i;
+    }
+};
+constexpr GlyphPageIndex<kBmpCore ? kCoreGlyphs : 1> kPages;
+}
+
+const uint8_t *UIFontCoreGlyph(uint32_t cp) {
+    // Indexing is read-only: no cache state, no heap and no disk touches.
+    // A future font with supplementary-plane glyphs keeps the wide path.
+    unsigned lo, hi;
+    if (kBmpCore) {
+        if (cp>0xffffU) return nullptr;
+        const unsigned page=cp>>8;
+        lo=kPages.start[page];
+        hi=kPages.start[page+1];
+        const unsigned end=hi, key=cp&255U;
+        while (lo<hi) {
+            const unsigned mid=lo+((hi-lo)>>1);
+            if (kPages.low[mid]<key) lo=mid+1;
+            else hi=mid;
+        }
+        return lo<end && kPages.low[lo]==key ? ui_font_rows[lo] : nullptr;
+    }
+    lo=0;
+    hi=kCoreGlyphs;
+    while (lo<hi) {
+        const unsigned mid=lo+((hi-lo)>>1);
+        if (ui_font_codepoints[mid]<cp) lo=mid+1;
+        else hi=mid;
+    }
+    return lo<kCoreGlyphs && ui_font_codepoints[lo]==cp ? ui_font_rows[lo] : nullptr;
+}
+
+int UIFontMeasure(const char *s, uint8_t size, unsigned limit) {
+    unsigned width=0;
+    if (!s) return 0;
+    for (uint32_t cp; (cp=UIFontNext(s))!=0; ) {
+        width+=UIFontAdvance(cp,size);
+        if (width>limit) return int(limit+1);
+    }
+    return (int)width;
+}
+#ifdef __arm__
+__attribute__((target("arm"),optimize("O2")))
+#endif
+void UI_Display::draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8_t *g) {
+    if (x>clip_x1 || y>clip_y1 || x<clip_x0-11 || y<clip_y0-11) return;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    // Fully visible transparent glyph: brush only the covered nibbles
+    // in up to three aligned words. Reuse the ASCII 6px-to-4bpp masks;
+    // the core and external pack still use the same 18-byte bitmap.
+    if (bg==-1 && g && x>=clip_x0 && x<=clip_x1-11 &&
+        y>=clip_y0 && y<=clip_y1-11 && !(disp_stride&3) &&
+        !(reinterpret_cast<uintptr_t>(disp_buf)&3)) {
+        const PixelWord *tab=textMasks(x&1);
+        const unsigned sh=unsigned(x&6)*4, back=32-sh;
+        const auto fullInk=pack_pair(fg)*UINT32_C(0x01010101);
+        auto *q=disp_buf+y*disp_stride+(x>>3)*4;
+        auto blend=[=](uint8_t *dst,unsigned bits) {
+            const PixelWord a=tab[bits>>6], b=tab[bits&63];
+            const PixelWord lo=a|(b<<24), hi=b>>8;
+            auto op=[=](unsigned off,PixelWord m) {
+                if (m) {
+                    auto &v=*reinterpret_cast<PixelWord *>(dst+off);
+                    v^=(v^fullInk)&m;
+                }
+            };
+            // ARM/C++ do not share the language semantics of a shift by
+            // 32. Masked carry never accesses a fourth or off-row word.
+            const auto carry=[=](PixelWord v) { return (v>>1)>>(back-1); };
+            op(0,lo<<sh); op(4,(hi<<sh)|carry(lo)); op(8,carry(hi));
+        };
+        for (unsigned i=0;i<6;++i,g+=3) {
+            const unsigned a=(unsigned(g[0])<<4)|(g[1]>>4);
+            const unsigned b=(unsigned(g[1]&15)<<8)|g[2];
+            blend(q,a); q+=disp_stride;
+            blend(q,b);
+            if (i!=5) q+=disp_stride;
+        }
+        mark_dirty(x,y,x+11,y+11);
+        return;
+    }
+#endif
+    const int l=x<clip_x0 ? clip_x0 : x;
+    const int r=x+11>clip_x1 ? clip_x1 : x+11;
+    const int top=y<clip_y0 ? clip_y0 : y;
+    const int bottom=y+11>clip_y1 ? clip_y1 : y+11;
+    if (l>r || top>bottom) return;
+    // Peel odd left / even right pixels once. Interior byte stores cannot
+    // affect neighbours, including a transparent glyph at odd coordinates.
+    static const uint8_t masks[4] = {0, 15, 240, 255};
+    const uint8_t ink=pack_pair(fg), paper=pack_pair((uint8_t)bg);
+    const int pair0=(l+1)&~1;
+    for (int j=top;j<=bottom;++j) {
+        const unsigned bits=UIFontRow(g,(unsigned)(j-y));
+        if (!bits && bg==-1) continue;
+        if (l&1) {
+            if (bits & (0x800U>>(l-x))) buf_set(l,j,fg);
+            else if (bg!=-1) buf_set(l,j,(uint8_t)bg);
+        }
+        if (!(r&1)) {
+            if (bits & (0x800U>>(r-x))) buf_set(r,j,fg);
+            else if (bg!=-1) buf_set(r,j,(uint8_t)bg);
+        }
+        uint8_t *row=disp_buf+j*disp_stride;
+        unsigned packed=bits<<(pair0-x);
+        for (int i=pair0;i<r;i+=2,packed<<=2) {
+            uint8_t m=masks[(packed>>10)&3U];
+            if (bg==-1 && !m) continue;
+            uint8_t &dst=row[i>>1];
+            dst=(uint8_t)((ink&m)|((bg==-1 ? dst : paper)&~m));
+        }
+    }
+    mark_dirty(l,top,r,bottom);
+}
+
+void UI_Display::draw_utf8(int x, int y, int width, uint8_t size, uint8_t fg, int16_t bg,
+                           const char *s, bool ellipsis, Utf8Lookup extension, bool centered) {
+    if (!s || !disp_buf || width<=0 || x>clip_x1) return;
+    const int adv=UIFontAdvance('A',size);
+    const int dotWidth=3*adv;
+    const int measured=(centered || (ellipsis && width>=dotWidth))
+        ? UIFontMeasure(s,size,unsigned(width>0x7ffffff0 ? 0x7ffffff0 : width)) : 0;
+    const bool addDots=ellipsis && width>=dotWidth && measured>width;
+    if (centered && measured<=width) x+=(width-measured)/2;
+    int left=width-(addDots ? dotWidth : 0);
+    // A transparent mixed label anchored to the first physical scanline
+    // must keep the whole 12px Han glyph. Negative positions are still
+    // intentional scrolling/clipping; opaque 8px cells stay strictly 8px.
+    const int gy=bg==-1 && size==8 && y>=0 && y<2 ? 0 : y+(int(size)-12)/2;
+    // Transparent legacy 8px mixed labels use a 12px Han envelope. For an
+    // opaque label the caller owns exactly one requested-height line.
+    const int clipTop=clip_y0, clipBottom=clip_y1;
+    if (bg!=-1 && size==8) {
+        if (clip_y0<y) clip_y0=y;
+        if (clip_y1>y+7) clip_y1=y+7;
+        if (clip_y0>clip_y1) { clip_y0=clipTop; clip_y1=clipBottom; return; }
+    }
+    beginFrame();
+    for (uint32_t cp; left>0 && x<=clip_x1 && (cp=UIFontNext(s))!=0;) {
+        const int dx=UIFontAdvance(cp,size);
+        if (left<dx) break;
+        if (cp>=32 && cp<=126) {
+            int count=1;
+            const int cap=left/adv;
+            while (count<cap && (unsigned char)s[count-1]>=32 &&
+                   (unsigned char)s[count-1]<=126) ++count;
+            textSpan(x,y,adv,size,fg,bg,s-1,count);
+            s+=count-1;
+            x+=adv*count;
+            left-=adv*count;
+            continue;
+        }
+        if (cp<128) textSpan(x,y,adv,size,fg,bg,s-1,1);
+        else if (x>=clip_x0-11) {
+            const uint8_t *glyph=UIFontCoreGlyph(cp);
+            if (!glyph && extension) glyph=extension(cp);
+            if (bg!=-1 && size==16) {
+                draw_rect(x,y,12,2,-1,bg);
+                draw_rect(x,y+14,12,2,-1,bg);
+            }
+            draw_ui_glyph(x,gy,fg,bg,glyph);
+        }
+        left-=dx;
+        x+=dx;
+    }
+    if (addDots && x<=clip_x1) textSpan(x,y,adv,size,fg,bg,"...",3);
+    clip_y0=clipTop; clip_y1=clipBottom;
+    endFrame();
+}
+#endif

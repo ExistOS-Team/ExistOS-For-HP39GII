@@ -63,8 +63,12 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
 
     def pop():
         nonlocal press
-        u.reg_write(UC_ARM_REG_R0, 0xffffffff if press is None else (press if physical else (0x10000 | press)))
-        press = None
+        if isinstance(press,list):
+            u.reg_write(UC_ARM_REG_R0,0x10000|press.pop(0) if press else 0xffffffff)
+            if not press: press=None
+        else:
+            u.reg_write(UC_ARM_REG_R0, 0xffffffff if press is None else (press if physical else (0x10000 | press)))
+            press = None
 
     def stop(which):
         nonlocal event
@@ -103,6 +107,10 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
         # the worker exists. Its queue send is not a Calc request.
         if 'config_get_calc_alpha_once' in sym:
             hook('config_get_calc_alpha_once')
+        if 'config_get_calc_natural' in sym:
+            hook('config_get_calc_natural')
+        if 'config_get_calc_auto_solve' in sym:
+            hook('config_get_calc_auto_solve', result=1)
         hook('config_set_calc_approx')
         hook('config_get_calc_digits')
         hook('config_get_calc_scientific')
@@ -231,7 +239,7 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
             if physical:
                 press, tick_ms, held = physical(key)
             else:
-                press = KEYS.get(key)
+                press = [KEYS[k] for k in key.split("|")] if "|" in key else KEYS.get(key)
                 assert press is not None or key == '.'
     raise AssertionError('UI did not exit')
 
@@ -240,7 +248,7 @@ def numeric_keys(path):
     v = FatFs()
     run(path, v, 'SH PLUS X SH DOWN SH DOWN 1 SH DOWN 1 0 ENTER . . SH PLUS X X2 SH DOWN SH DOWN 1 SH DOWN 1 0 ENTER . . '
         'MATH F2 DOWN DOWN DOWN DOWN ENTER X SH DOWN SH DOWN 1 SH DOWN 1 0 0 1 ENTER . . '
-        'SH HOME DOWN RIGHT UP UP RIGHT UP RIGHT F6 1 SLASH 7 ENTER . . HOME', settings=True)
+        'SH HOME DOWN RIGHT DOWN RIGHT DOWN RIGHT F6 1 SLASH 7 ENTER . . HOME', settings=True)
     history = (b'E\tsum(x,x,1,10)\t55\nE\tsum(x^2,x,1,10)\t385\n'
                b'E\tsum(x,x,1,1001)\t501501\nA\t1/7\t1.42857e-1\t1/7\n')
     assert v.files['/calc_history.txt'] == snapshot(1, history), v.files
@@ -292,10 +300,10 @@ def keypad(path):
     run(path, v, '4 PLUS 3 ENTER HOME')
     assert v.files['/calc_history.txt'] == snapshot(1, b'E\t4+3\t7\n')
     v = FatFs()
-    run(path, v, 'APPS VIEWS 5 9 1 ENTER 2 ENTER 3 ENTER 4 F5 . APPS HOME')
+    run(path, v, 'APPS SH 4 9 1 ENTER 2 ENTER 3 ENTER 4 F5 . APPS HOME')
     assert v.committed == b'M9\t[[1,2],[3,4]]\n' and v.writes == 1
     v = FatFs(v.files)
-    run(path, v, 'SH 4 9 BS 7 F5 . APPS VIEWS 6 8 3 ENTER 7 ENTER 8 F5 . APPS HOME')
+    run(path, v, 'SH 4 9 BS 7 F5 . APPS SH 7 8 3 ENTER 7 ENTER 8 F5 . APPS HOME')
     data = b'L8\t[3,7,8]\nM9\t[[7,2],[3,4]]\n'
     assert v.committed == data and v.writes == 2, v.files
     original = v.files.copy()
@@ -303,18 +311,18 @@ def keypad(path):
     run(path, v, 'SH 4 9 BS 2 F6 F5 F2 F6 APPS SH 7 8 F2 F6 F5 APPS HOME')
     assert v.files == original and not v.writes
     v.fail_save = True
-    run(path, v, 'VIEWS 5 9 BS 8 F5 . APPS HOME F6 F5 APPS HOME')
+    run(path, v, 'SH 4 9 BS 8 F5 . APPS HOME F6 F5 APPS HOME')
     assert v.files == original and v.writes == 1
     v = FatFs(original)
     run(path, v, 'SH 4 9 . F6 F2 ENTER . APPS HOME')
     assert v.writes == 1 and v.committed == b'L8\t[3,7,8]\n'
     v = FatFs(v.files)
-    run(path, v, 'VIEWS 6 8 . F3 SH F5 . . APPS HOME')
+    run(path, v, 'SH 7 8 . F3 SH F5 . . APPS HOME')
     history = v.files['/calc_history.txt']
     assert history == snapshot(1, b'E\tmean(L8)\t6\n')
     v = FatFs({PRIMARY: snapshot(2, data)})
     v.read_error = PRIMARY
-    run(path, v, 'SH 4 . APPS VIEWS 6 . APPS HOME')
+    run(path, v, 'SH 4 . APPS SH 7 . APPS HOME')
     assert v.files == {PRIMARY: snapshot(2, data)} and v.writes == 0
     # History is streamed before the first frame. A later FAT recovery
     # cannot make this session's incomplete history safe to overwrite.
@@ -344,7 +352,7 @@ def keypad(path):
     run(path, v, '7 ENTER . . HOME')
     assert v.files[ha] == snapshot(9, b'A\t3/2\t1.5\t3/2\nE\t1+1\t2\nE\t7\t7\n')
     print('PASS history I/O protection, CRC fallback, 9000 bytes, alternate and final line')
-    print('PASS desktop APPS -> native calculator, VIEWS, both catalogs, edit, cancel, I/O error, clear, CAS and HOME')
+    print('PASS desktop APPS -> native calculator, both direct catalogs, edit, cancel, I/O error, clear, CAS and HOME')
 
 
 if __name__ == '__main__':

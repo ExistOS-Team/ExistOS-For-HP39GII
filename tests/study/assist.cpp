@@ -42,6 +42,18 @@ static void badges() {
     assert(token("a_b",3).matches("a_b","a_b5"));
     assert(!token("a_b",3).matches("a_b","a_b"));
     assert(token("sum(,x,0,2)",4).scan.options==count);
+    auto picker=[](const string &t,unsigned at){return Token::get(t.data(),t.size(),at,true);};
+    auto upper=picker("SIN  (1)",3);
+    assert(upper.ok && upper.scan.options==1 && upper.scan.forward==3);
+    assert(!token("SIN  (1)",3).ok);
+    const string longName="rectangular_coordinates";
+    const string withArgs=longName+"([2,3])";
+    auto longer=picker(withArgs,longName.size());
+    assert(longer.ok && longer.n==longName.size() && longer.scan.forward==1);
+    assert(!picker(withArgs,longName.size()-1).ok); // inside a name
+    for (auto suffix:{":=2","[2]",".x","xyz"}) assert(!picker(string("nint")+suffix,4).ok);
+    for (auto prefix:{"2nint","a.nint","//nint","\"nint","πnint"}) assert(!picker(prefix,strlen(prefix)).ok);
+    assert(!picker(string(255,'x'),255).ok && !picker("nint",999).ok);
     printf("Guide: %u bounded labels; tokens, scope and existing openers OK\n",n);
 }
 
@@ -83,6 +95,11 @@ int main() {
     field(end("limit(sin(x)/x,x,"),"at");
     field(end("solve(unknown(x,2,3), [x,"),"var");
     field(end("int(diff(x^3,"),"var");
+    field(end("fsolve(x^2-4,"),"var");
+    field(end("fsolve(x^2-4,x,"),"guess");
+    field(end("diff(x^4,x,"),"n?");
+    field(end("limit(sin(x)/x,x,0,"),"dir?");
+
     field(end("subst(z,\"x,\\\"y\","),"new");
     assert(end("x//si").obscured && end("\"si").obscured && end("# sin(").obscured);
     assert(end("x=2\nsi").options>=1);
@@ -129,6 +146,13 @@ int main() {
         text+="ei";
         const auto c=at(text+tail,text.size());
         assert(!c.obscured && c.options==2 && c.call==id && c.arg==num);
+        for (bool fold:{false,true}) {
+            const auto all=inspect((text+tail).c_str(),text.size()+tail.size(),text.size(),fold);
+            const auto shortPath=inspect((text+tail).c_str(),text.size()+tail.size(),text.size(),fold,false);
+            assert(all.obscured==shortPath.obscured && all.forward==shortPath.forward &&
+                   all.first==shortPath.first && all.options==shortPath.options &&
+                   all.call==shortPath.call && all.arg==shortPath.arg);
+        }
         const auto all=text+tail;
         for(unsigned k=0;k<openings.size();++k) {
             const auto p=at(all,openings[k]);assert(p.mark==int(openings[k]) && p.mate==int(all.size()-k-1));

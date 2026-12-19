@@ -1,17 +1,29 @@
-# ExistOS for HP 39gII `v3.7.1` (Gemini + GPT Refactored Edition)
+# ExistOS for HP 39gII `v4.0 Datum` (GPT + Gemini Refactored Edition)
 
-> **Current Release: `v3.7.1 EN Datum` (2026-12-18)** — builds atop the hardware-verified `v3.7` baseline with **`OSLoader` post-panel `panel_retry` RTC recovery, pre-cut `SUPPRESS_COPY2ANALOG` guard, desktop `SHIFT + ON` clockless `QuickOff` shutdown (`0xee36`), and coalesced boot splash progress**, alongside **`System` `Alpha Once` one-shot letter entry, omitted-comma parser diagnostics, `DEC` divergent integral & `betad_cdf` fixes, 7-column `∞` atomic symbol editing, and `Files` in-place `F2` refresh / fast sort** (USB charging remains OFF by default). [v3.7.1 & Cumulative Release Notes](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [RTC Recovery Details](./docs/RTC_RECOVERY.md) · [Hardware Validation](./docs/DEVICE_VALIDATION.md#v371-device)
+> **Current release: `v4.0 Datum` (2026-12-19, hardware-verified on HP 39gII)** — compared with `v3.7` / `v3.7.1`, adds **live English / Simplified Chinese switching** (built-in core glyphs + optional `/DATUM12.FNT`), **`Calc` Natural Input & Auto Solve**, **339-entry `MATH` catalog with contiguous mid-name pinyin-initial search**, **unified parameter-template completion on `SHIFT + F6`**, **`VIEWS` next-field jump / `SHIFT + VIEWS` A/B dual drafts**, **`NUM → VARS` insert X**, and **`Files` delete confirmation**; retains the matching `v3.7.1` `OSLoader.sb` (`QuickOff`, `panel_retry` RTC rescue, `LATE_COPY`, `pager-next`; USB charging remains OFF by default). [v4.0 Notes & v3.7 Comparison](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Natural Input Guide](./docs/NATURAL_INPUT.en.md) · [Validation Ledger](./docs/DEVICE_VALIDATION.md)
 
-[中文文档 (`README.md`)](./README.md) | [v3.7.1 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Release & Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
+[中文文档 (`README.md`)](./README.md) | [v4.0 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Natural Input](docs/NATURAL_INPUT.en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-![ExistOS v3.7 EN Datum Feature Showcase](Image/showcase_v37.png)
+![ExistOS v4.0 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
 
-`v3.7.1` preserves the complete `Datum` 16-level grayscale suite (312-entry `MATH` catalog + 91 native Giac units, 64-entry Calc history, `Files` manager `VARS → 1–6`, Apps `SHIFT + 7/4/1/0`, universal `SHIFT + (` / `SHIFT + )` Copy/Paste, dual-slot config recovery, Study Lab, 2D 3-mode plotting, 3D Surface Plotter, and MicroPython 1.28.0), while adding **`Alpha Once` & 19 F1/F2 templates**, **omitted-field lexer guards, divergent affine-pole `undef` & `betad_cdf` tail precision fixes**, **7-col `∞` / 6-col `π` atomic glyph editing**, **`Files` in-place `F2` reload & sort speedups**, **`OSLoader` `panel_retry` recovery + `SHIFT + ON` clockless `QuickOff`**, and all `v3.7` RTC/`pager-next` improvements. [v3.7.1 & Cumulative Notes since v3.0](./RELEASE_NOTES.md) · [Datum UI Design Spec](./docs/UI_DESIGN.md) · [Release & Validation Ledger](./docs/DEVICE_VALIDATION.md)
+> **Hardware verification**: `v4.0 Datum` (`existos-v40-templates-candidate`, GCC 10.3.1, System-only with matching `v3.7.1` `OSLoader.sb`) has **passed physical HP 39gII hardware verification**; GCC 14.2.1 passed offline dual-toolchain checks. Unreferenced legacy archives and superseded images (~14.6 MiB) have been removed from the repository.
 
-Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **Gemini + GPT** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
+Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **GPT + Gemini** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
+
+### `v4.0 Datum` vs. `v3.7` / `v3.7.1`
+
+| Area | `v3.7` / `v3.7.1 EN Datum` | **`v4.0 Datum` (Current)** |
+| :--- | :--- | :--- |
+| **UI Language** | English only | **English / Simplified Chinese** live toggle (English default; built-in 12px core glyphs + optional `/DATUM12.FNT` for UTF-8 TXT) |
+| **Input & Equations** | Linear input only | Adds **`Natural` input** (stacked fractions, roots, slot navigation), direct top-level equation solving, `F5 → F4 → 4` 2-row systems & domain checks |
+| **`MATH` Catalog & Search** | 312 entries, English/prefix | **339 entries (+27)**, bilingual parameter notes, and contiguous mid-name **Chinese pinyin-initial** search (`ls`→`det`, `lmc`→`lname`, `ljgl`→14 CDFs) |
+| **`SHIFT + F6` Completion & Templates** | 43 standalone examples | Searches all **339 commands**, sharing **exact templates, commas, default args, bracket layers, caret & undo** with `MATH` (`zip([],[])` `VIEWS` jump, `fourier_an/bn/cn` `(,x,,)`, 43 examples when blank) |
+| **Drafts, Data & Files** | Single draft, no `NUM` Insert X | Adds **`VIEWS` next-field jump**, **`SHIFT + VIEWS` A/B RAM drafts**, **`NUM → VARS` Insert X**, and **`Files` delete type/name confirmation** |
+| **`OSLoader` & Safety** | `v3.7` `LATE_COPY` + `pager-next`; `v3.7.1` adds `QuickOff` / `panel_retry` | **Unchanged `v3.7.1` `OSLoader.sb`** (zero Loader diff; read-only `RO=1` EDB & USB charging OFF by default) |
+| **Reference Size (GCC 10.3.1)** | `v3.7`: `3,785,004 B`; `v3.7.1`: `3,795,396 B` (`OSLoader.sb`: `101,456 B`) | `ExistOS.sys`: **`3,909,008 B`** (`~+111 KiB` vs `v3.7.1`); `OSLoader.sb`: `101,456 B` (unchanged) |
 
 ---
 
@@ -66,9 +78,9 @@ Replaces legacy `System/applications/user/khicas/` and `Libs/libkcasgui.libcpp` 
 - **Async Instant-On & Anti-Fragmentation**: Pressing `ENTER` on `Calc` (or auto-booting into `Calc`) renders the UI while `CalcEval` initializes Giac on a dedicated `28 KB` static stack (`g_cas_stack`). `System/CMakeLists.txt` compiles pruned `giac_cas` and ARM `-O2` `tommath_hp39` directly from source (`HP39` builds `input_parser.cc` with `YYINITDEPTH=200`, cutting `giac_yyparse()`'s stack frame from `40.5 KB` down to `~2.4 KB`).
 - **Root-Cause Source Fixes, Radical `rref` Hardening & Semantics**: Fixed directly in `Libs/src/khicas`: `identificateur.cc` emits `"pi"` instead of UTF-8 `"π"`, `global.cc` defaults `python_compat` to `0` (`false`) for caret `^` power output and calculus `int()`, `gen.cc`/`rpn.cc` serialize polar complex values natively as `polar_complex(r,theta)` while eliminating `delete_ref_vecteur()` buffer leaks, and `vecteur.cc`/`sym2poly.cc`/`alg_ext.cc`/`gausspol.cc`/`modfactor.cc`/`subst.cc`/`poly.h` harden radical `rref` against ≥4-root extension overflow crashes, composite-radicand blowups, and async `ON/C` interrupt hazards. Together with `autosimplify("regroup")`, `wrapAutoSimplify()`, post-eval integral simplification, `formatGiacSafe()`, and `calcNormalizeMathUtf8()`, stored expressions preserve lossless `list[...]`/`set[...]`/`poly1[...]`/`oo` round-trip semantics on `CopyR` and `/calc_vars.txt` reload.
 - **Inline & Full-Screen 2D Natural Math Display**: History cards default to adaptive inline 2D rendering with per-card layout caching (`layout_inner_w`) and scratch `PrettyCtx` reuse (toggleable via `SHIFT+HOME` and persisted in config; tall matrices use tightened `2 px` row gaps and expand card height up to `77 px`), supporting integrals `∫` (bounds + `dx`), sums `∑`, products `∏`, limits `lim`, derivatives `d/dx`, n-th roots, fractions, matrices (unwrapped `matrix[...]`), lists/solve tuples (unwrapped `list[...]`), sets (`set[...]`/`set[ ]` → `{}`), polar `∠`, `oo`/`-oo` (`∞`/`−∞`, with both loops closed at either font size), subscripts/indexing (`poly1[...]`/`a[0]`), absolute values, `e^u`, binomials, Greek symbols, top-level comma sequences, implicit multiplication, and adaptive parentheses. Any long formula opens in a pan-capable full-screen 2D viewer (`Both` / `Res` / `In`, `<Prev` / `Next>`).
-- **[312 searchable `MATH` entries](docs/MATH_RELEASE.md)**: Opens with `fsolve`, `linsolve`, `inv`, `gcd`, `mean` and covers polynomials, submatrices, `map`, regressions, negative binomial/Weibull distributions, and native Giac units. Typing ranks prefixes before substrings; use `←/→` for categories (`→` enters `Calc` for `diff`/`int`/`limit`/`series`/`sum`), `F4` / `SHIFT+F4` to page by 5, `SHIFT+↑/↓` for first/last, `F3` to clear, and `F5` to insert.
-- **System-Wide Dynamic `SHIFT` Softkey Layer & Universal Keycap Copy/Paste (`SHIFT + (` / `SHIFT + )`)**: Pressing `SHIFT` keeps the header clean (`SH`) and flips the bottom `F1–F6` softkey bar with a dark top border cue. `SHIFT + F1` opens clean gray-shaded `Wrap` selection (corner ticks removed) where `SHIFT + (` or `SHIFT + F3` copies any substring without mutating the draft. Keycap `SHIFT + (` / `SHIFT + )` also works across selected Calc history results, Study Lab (Units, Constants, Solver, Probability, Algebra), `NUM` tables (`[x,y]`), List stats/cells, and Files path clipboard.
-- **Command Guide (`SHIFT + F6`), Study Lab (`SHIFT + F5`) & CAS Acceleration**: Context-aware completion/argument-jump/demo `Guide` (`SHIFT + F6`), built-in `Study Lab` (Units & CODATA 2022 Constants, 91 verified Giac unit tags, Base-N register, Equation Solver, Probability distributions with shaded charts, Complex ops), plus dual-GCC CAS acceleration and accuracy fixes (uniform/exponential CDF domain bounds, negative binomial/Weibull boundaries, high-offset linear-fit intercepts, faster one-sample t-test 95% intervals, and non-integrable symmetric pole rejection).
+- **Natural Input & Auto Solve (`SHIFT + HOME → F2 Input`)**: Switch **Layout** to **Natural** in `Calc` to build stacked fractions (`a b/c`), roots (`SHIFT + x²`), and slot-navigated integrals/sums/derivatives using `↑/↓`; top-level equations (e.g. `2x+3=7`) display `Solve x` and solve directly on `ENTER`. Add a second equation via **`F5 Menu → F4 Eq opts → Add second equation`** (with domain-risk guards). **`VIEWS`** jumps to the next field in `Calc`/`SYMB`; **`SHIFT + VIEWS`** switches RAM-only **A/B dual drafts** in `Calc`. [Natural Input guide & practice](docs/NATURAL_INPUT.en.md)
+- **339-entry searchable `MATH` catalog with contiguous pinyin-initial search**: Opens with `fsolve`, `linsolve`, `inv`, `gcd`, `mean`; adds **27 entries over `v3.7`** (`nInt`, `piecewise`, `complex`, `sortd`, `choice`, `shuffle`, `left`, `right`, `find`, `select`, `zip`, `mRowAdd`, `rectangular_coordinates`, `realroot`, `linspace`, `range`, `prepend`, `rotate`, `shift`, `mRow`, `rowspace`, `pivot`, `classes`, `randNorm`, `randbinomial`, `evalb`, `romberg`, plus `convert` set-dedup help). Supports contiguous Chinese pinyin initials (≥2 letters) directly without `ALPHA`; `fourier_an/bn/cn` now use `(,x,,)` empty slots.
+- **Unified-Template Completion (`SHIFT + F6`), Study Lab (`SHIFT + F5`) & CAS Acceleration**: Typing a prefix (e.g. `nin`, `normal_c`, `tr`) and pressing **`SHIFT + F6`** searches all **339 `MATH` command names** case-insensitively and inserts the **exact same template, default arguments, bracket layers, initial caret, and undo mark as `MATH`** (e.g. `normal_cdf(0,1,)` lands in argument 3; `zip([],[])` lets `VIEWS` jump out of a filled list into the second empty `[]`; empty prefix retains 43 curated examples; `F3` switches to variables). Includes `Study Lab` (Units & CODATA 2022 Constants, 91 verified Giac unit tags, Base-N, Equation Solver, Probability distributions, Complex ops) and dual-GCC CAS acceleration and accuracy fixes.
 - **64-Entry Expanded History, Persistent Variables & Number Formatting (`VARS`)**: Calc history uses an 8,960 B compact circular pool holding up to **64 short entries** (or 20 max-length entries), automatically migrating to dual-slot CRC `/history5.txt`/`.bak` beyond 20 entries without altering `/calc_history.txt`. `M1..M9` and `L1..L9` commit immediately on save/clear. Includes live-only **`F3 F<>D`** previews (scalars, real matrices up to 8×8, flat lists up to 24 entries), configurable significant digits & `Auto`/`SCI`, `0b`/`0o`/`0x` base output, live bracket pairing + `SHIFT + F2` jumps, and `ON/C` interrupt.
 
 Default exact `rref` uses a bounded elimination routine for matrices up to 5×6 with integers, fractions and simple square roots with rational coefficients. Unsupported inputs and arithmetic overflow fall back to Giac. Implicit plots redraw in the background and can be cancelled with `ON/C`. See [Hardening & Architecture Guide](docs/HARDENING_GUIDE.md) and [Release & Validation Ledger](docs/DEVICE_VALIDATION.md) for bounds and benchmark baselines.
@@ -94,7 +106,7 @@ Default exact `rref` uses a bounded elimination routine for matrices up to 5×6 
 
 ### 2.4 Modern Grayscale Desktop & Low-Latency Pipeline
 
-- **English-only UI**: 16 gray levels, a 16,256-byte 4bpp framebuffer and dirty rectangles. No language selector or Chinese glyph tables. Legacy settings open in English without losing other preferences. Files displays non-ASCII name bytes as `\xHH`; FatFs receives the original paths without renaming.
+- **Bilingual English / Simplified Chinese UI**: Retains 16 gray levels, the 16,256-byte 4bpp framebuffer, dirty rectangles, and built-in core Chinese glyphs (**English by default**). Toggle live with **`F5 Set → Language / 语言`** or inside `Calc` via **`SHIFT + HOME → F3 System → Language`** (press `HOME → F5 → SHIFT → 0` to jump back to English from anywhere). `Files` previews UTF-8 Chinese TXT and optionally reads **`/DATUM12.FNT`** from the drive root for extended glyphs (missing/corrupt packs fall back safely without altering filenames or program output).
 - **`Datum` Launcher & `Files` Manager**: The left column opens Calc (`1`) and 3D Plot (`3`), the right grid holds Files, Term, Python (`2`), and Set, the bottom rail launches Study Lab (`4`–`9`), `0` opens Keys, and **`SHIFT + 7 / 4 / 1 / 0`** jump directly to **List / Matrix / Python / Files**. `Files` adds in-app `VARS → 1–6` (Rename, Copy, Cut, Paste, New folder, New file), `SHIFT + (` / `SHIFT + )` path clipboard, 128 B bookmark text previews (`→` pages forward), and Python subfolder return. [Launcher & Files controls](USER_GUIDE_en.md#launcher)
 - **Power, Clock UI Fix & VRAM Efficiency**: TopBar updates only on minute or `0.1V` battery changes; `v3.7` renders `--:--` consistently across Apps, Calc, and Study Lab whenever RTC seconds are unavailable (`UINT32_MAX`, eliminating bogus `06:28`) and repaints `F5 Clock` from a single sampled `cur_sec`; `Calc` and `SYMB` update changed cells and scroll marks; fixed double-WFI idle sleep bug in `OSLoader`.
 
@@ -123,14 +135,15 @@ ExistOS-For-HP39GII/
 ├── toolchain.cmake               # arm-none-eabi cross-toolchain file
 ├── 99-hp39gii.rules              # Linux udev permissions (066f:3770, 03f0:d507, cafe:*)
 ├── llapi_code.h                  # OSLoader <-> System SWI / Fast-SWI ABI definitions
-├── RELEASE_NOTES.md                   # v3.7 (+ cumulative v3.0→v3.6.1) bilingual release notes & quick start
+├── RELEASE_NOTES.md                   # v4.0 (+ cumulative v3.0→v3.7.1) bilingual release notes & quick start
 ├── USER_GUIDE.md / USER_GUIDE_en.md   # Chinese & English user operation manuals (attached to GitHub Releases)
 ├── docs/                              # Consolidated technical & reference docs
+│   ├── NATURAL_INPUT.zh.md / .en.md   # v4.0 Natural Input & Auto Solve key-by-key guide
 │   ├── UI_DESIGN.md                   # Consolidated Datum 16-grayscale UI design specification
 │   ├── HARDENING_GUIDE.md             # Deep refactoring, hardening, memory ABI & Loader pipeline guide
 │   ├── DEVICE_VALIDATION.md           # Release SHA-256 ledger, historical baselines & hardware checklist
-│   ├── RTC_RECOVERY.md                # v3.7 non-resetting LATE_COPY RTC recovery & CDC diagnostics
-│   ├── MATH_RELEASE.md / .tsv         # 312-entry MATH catalog & probability bounds
+│   ├── RTC_RECOVERY.md                # Non-resetting LATE_COPY RTC recovery, QuickOff & CDC diagnostics
+│   ├── MATH_RELEASE.md / .tsv         # v3.6 R3 312-entry catalog audit (extended to 339 in v4.0)
 │   └── HISTORY_AND_STORAGE_RECOVERY.md # /history5 split & VARS! ambiguous-integer recovery guide
 ├── examples/python/                   # MicroPython examples (hello.py / scale.py / fit.py)
 ├── tests/                             # Host ASan/UBSan & ARM926 simulation test suites
@@ -148,7 +161,7 @@ ExistOS-For-HP39GII/
 │   ├── applications/user/surface/ # 3D Plot (incl. 13×13 hold-to-orbit preview & 2D slices)
 │   ├── applications/user/python/  # MicroPython UI & Code Lens (PythonLens.h)
 │   ├── third_party/micropython/   # v1.28.0 embed + HP39_SCRIPT_CORE (MIT)
-│   ├── graphics/                  # 4bpp UI, HomeDeck, FileSpot, ASCII
+│   ├── graphics/                  # 4bpp Datum UI, UILang, core CJK UIFont, HomeDeck, FileSpot
 │   ├── filesystem/               # FatFs R0.14b + POSIX wrappers (littlefs retained unbuilt)
 │   ├── crush/                    # Crash capture & zero-heap panic screen
 │   └── emu48/, gb/, applications/system/clockman.c  # Legacy unbuilt experimental modules
@@ -168,13 +181,13 @@ ExistOS-For-HP39GII/
 
 ### 4.1 Safety Prerequisites
 
-1. **Choose the installation route first**: For a first-time install or cross-version upgrade, download a matched `v3.7` **`OSLoader.sb`** and **`ExistOS.sys`** pair from [Releases](../../releases) and flash `OSLoader.sb` first. Devices already running a matching GCC 10.3.1 `v3.5`–`v3.7` Loader can follow [Section 4.3](#43-upgrading-an-existing-existos-install) for a System-only update.
+1. **Choose the installation route first**: `v4.0 Datum` **does not modify `OSLoader`** and retains the matching `v3.7.1` `OSLoader.sb`. Devices already running a matching GCC 10.3.1 `v3.5`–`v3.7.1` Loader can follow [Section 4.3](#43-upgrading-an-existing-existos-install) for a System-only update. For a first-time install or older upgrade, flash the matched `OSLoader.sb` first, then `ExistOS.sys`.
 2. **Use the hardened Linux host tools**: Build `tools/edb`, `tools/sbtools/sbloader`, and `tools/sysigner` from this repo (or download them from the [Releases](../../releases) page).
 3. **Read-Only Boot Protection**: Normal boot mounts the EDB volume read-only (`RO=1`). Hold **`F3`** at boot until `USB EDB Maintenance` (`RO=0`) appears before flashing.
 
 ### 4.2 First-Time Install from Stock HP Firmware (Linux / Windows)
 
-1. Download the matched `OSLoader.sb`, `ExistOS.sys`, and accompanying `RELEASE_NOTES.md` / `USER_GUIDE_en.md` from the latest `v3.7` [Releases](../../releases) (Windows users can use `tools/sbtools_win/sb_loader.exe` and `tools/edb.exe`).
+1. Download the matched `OSLoader.sb`, `ExistOS.sys`, and accompanying `RELEASE_NOTES.md` / `USER_GUIDE_en.md` from [Releases](../../releases) (Windows users can use `tools/sbtools_win/sb_loader.exe` and `tools/edb.exe`).
 2. **Enter STMP3770 HID Recovery Mode**:
    - Remove all batteries from the calculator.
    - **Hold `ON/C`** and plug in the USB cable, then release `ON/C`.
@@ -203,7 +216,7 @@ ExistOS-For-HP39GII/
 
 ### 4.3 Upgrading an Existing ExistOS Install
 
-- **System-only update (device already runs matching GCC 10.3.1 `v3.5`–`v3.7` Loader)**:
+- **System-only update (`v4.0` recommended route when already on GCC 10.3.1 `v3.5`–`v3.7.1` Loader)**:
   1. Back up user files (`/calc_vars.txt`, `/calc_history.txt`, `/history5.txt`, `/existos_config.json`, and `.bak` copies) in `F2` USB MSC mode, safely eject, and keep the previous `ExistOS.sys` for rollback.
   2. Verify the `ExistOS.sys` SHA-256 against the [Release & Rollback Ledger](docs/DEVICE_VALIDATION.md).
   3. Hold `F3` while pressing `ON + F6`. Wait for `USB EDB Maintenance` (`RO=0`) and run:
@@ -211,7 +224,7 @@ ExistOS-For-HP39GII/
      ./tools/edb -r -s -f ExistOS.sys 1984
      ```
      The calculator verifies each written page and reboots automatically.
-- **Full `v3.7` upgrade (recommended) or uncertain Loader version**: Follow Step 4 in [Section 4.2](#42-first-time-install-from-stock-hp-firmware-linux--windows) to flash `OSLoader.sb` first, then `ExistOS.sys`.
+- **Need `v3.7.1` `OSLoader` (`QuickOff` / `panel_retry`) or uncertain Loader version**: Follow Step 4 in [Section 4.2](#42-first-time-install-from-stock-hp-firmware-linux--windows) to flash `OSLoader.sb` first, then `ExistOS.sys`.
 
 ### 4.4 Accessing Internal Storage (USB MSC Data Mode)
 
@@ -246,14 +259,19 @@ ExistOS-For-HP39GII/
 | `F1`–`F6` (Desktop) | Jump to `Apps` / `Files` / `Term` / `Sys` / `Set` / `Info` (`Files`: `VARS → 1–6` file actions, `SHIFT+(`/`)` path clipboard) |
 | `SHIFT` (any screen) | Bottom `F1–F6` softkey bar flips dynamically to shifted actions (Calc editor: `Wrap / Pair / Find / 2D / Lab / Guide`) |
 | `SHIFT + (` / `SHIFT + )` | Universal keycap Copy / Paste across Calc draft/Wrap/history, Study Lab, `NUM` table, List stats, and Files |
+| `F5 Set → Language` / `HOME → F5 → SHIFT → 0` | Switch **English / Simplified Chinese** live (default English; second combo always restores English) |
+| `SHIFT + HOME → F2` (inside Calc) | Switch **Natural / Linear** layout, **Auto solve**, and **Alpha mode (Once/Lock)** |
+| `VIEWS` / `SHIFT + VIEWS` (inside Calc) | Jump to next field (empty slots first in Natural) / switch RAM-only **A/B dual drafts** |
+| `MATH` / `SHIFT + F6` | 339-entry catalog (incl. contiguous pinyin initials) / **unified-template** prefix completion (43 examples when blank) |
+| `NUM → VARS` (Insert X) | Insert the highlighted table row's `x` at the Calc caret |
 | `F3` (Calc `F<>D`) / `SHIFT + F2` | Toggle latest result (incl. real matrices & lists, leaving `ans` unchanged) / jump to matching bracket in Calc & SYMB |
 | `SHIFT + 4` / `SHIFT + 7` | 5×5 Matrix catalog (`M1..M9`, `MATH` opens Matrix tools) / 24-item List catalog (`L1..L9`, `MATH` Vector tools, `NUM` stats/boxplot) |
 | `SYMB` / `PLOT` / `NUM` | 2D plotter trinity (`SYMB`/`PLOT` cycles **`Func ↔ Param ↔ Polar`**; `PLOT`: `0`/`6` pin x, `5` slope, `7` Box, `8` Shade, `9` integral, `MATH`/`SH+F4` 9 actions) |
-| `SHIFT + ON` / `ON + [+]/[-]` | Persist config/history/vars & safe power-off / live LCD contrast |
-| Boot + `F2` / `F3` | `USB MSC` data drive (copy `.py` or backups) / `USB EDB` writable flash mode (`RO=0`) |
+| `SHIFT + ON` / `ON + [+]/[-]` | Persist config/history/vars & safe power-off (incl. `QuickOff`) / live LCD contrast |
+| Boot + `F2` / `F3` | `USB MSC` data drive (copy `.py`, `/DATUM12.FNT`, or backups) / `USB EDB` writable flash mode (`RO=0`) |
 
-For complete keybinding tables, examples, and limits, see the **[v3.7 User Guide (`USER_GUIDE_en.md`)](USER_GUIDE_en.md)**:
-[Quick start](USER_GUIDE_en.md#quick-start) · [v3.7 & v3.6 Highlights](USER_GUIDE_en.md#v36-highlights) · [Global & Boot Keys](USER_GUIDE_en.md#keys) · [Launcher, 3D Plot & Files](USER_GUIDE_en.md#launcher) · [Study Lab](USER_GUIDE_en.md#study-lab) · [Calc, Matrix/List, Stats & 2D Plot](USER_GUIDE_en.md#calc) · [MicroPython](USER_GUIDE_en.md#python) · [Precision, Limits & Recovery](USER_GUIDE_en.md#limits)
+For complete keybinding tables, examples, and limits, see the **[`v4.0` User Guide (`USER_GUIDE_en.md`)](USER_GUIDE_en.md)**:
+[Quick start](USER_GUIDE_en.md#quick-start) · [Natural Input & Auto Solve](docs/NATURAL_INPUT.en.md) · [Global & Boot Keys](USER_GUIDE_en.md#keys) · [Launcher, 3D Plot & Files](USER_GUIDE_en.md#launcher) · [Study Lab](USER_GUIDE_en.md#study-lab) · [Calc, Completion, Matrix/List & 2D Plot](USER_GUIDE_en.md#calc) · [MicroPython](USER_GUIDE_en.md#python) · [Precision, Limits & Recovery](USER_GUIDE_en.md#limits)
 
 [File manager](USER_GUIDE_en.md#files-workflows) · [Copy and paste](USER_GUIDE_en.md#clipboard) · [USB backup and recovery](USER_GUIDE_en.md#usb-archive)
 
@@ -305,7 +323,7 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-Mainline `v3.7.1` GCC 10.3.1 reference sizes: `OSLoader.sb` **`101,456 B`**, `ExistOS.sys` **`3,795,396 B`**; GCC 14.2.1 reference: `OSLoader.sb` **`99,456 B`**, `ExistOS.sys` **`3,849,952 B`** (prior `v3.7` mainline reference: `101,520 B` / `3,785,004 B`). Compiler flags, build paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v3.7.1 Release Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release & Validation Ledger](docs/DEVICE_VALIDATION.md)
+Hardware-verified `v4.0 Datum` reference sizes (retaining `v3.7.1` `OSLoader.sb`): GCC 10.3.1 `ExistOS.sys` **`3,909,008 B`** (`OSLoader.sb` `101,456 B`); GCC 14.2.1 `ExistOS.sys` **`3,961,364 B`** (`OSLoader.sb` `99,456 B`). Build stamps (`GPT+Gemini v4.0 Datum` in this repo), flags, paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v4.0 Notes & v3.7 Comparison](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release & Validation Ledger](docs/DEVICE_VALIDATION.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh
@@ -338,4 +356,4 @@ Distributed under the **[GNU General Public License v3.0](./LICENSE)**.
 ### Acknowledgments
 - **Upstream**: [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) contributors
 - **Libraries & Tools**: [Giac / Xcas](http://www-fourier.ujf-grenoble.fr/~parisse/giac.html) ([parisseb](https://github.com/parisseb)), [MicroPython 1.28.0](https://micropython.org/) ([MIT License](System/third_party/micropython/vendor/LICENSE)), [FreeRTOS](https://github.com/FreeRTOS/FreeRTOS), [TinyUSB](https://github.com/hathach/tinyusb), [FatFs](http://elm-chan.org/fsw/ff/00index_e.html), [dhara](https://github.com/dlbeer/dhara), [MiniLZO](https://www.oberhumer.com/opensource/lzo/), [TLSF](http://www.gii.upv.es/tlsf/), [GMP](https://gmplib.org/), [LibTomMath](https://github.com/libtom/libtommath), and [edb-unix](https://github.com/ExistOS-Team/edb-unix) ([yuuki410](https://github.com/yuuki410))
-- **AI-Assisted Engineering Disclosure**: Architecture overhaul, security hardening, cross-review, unit tests, and hardware verification documentation were developed collaboratively with **Gemini + GPT**.
+- **AI-Assisted Engineering Disclosure**: Architecture overhaul, security hardening, cross-review, unit tests, and hardware verification documentation were developed collaboratively with **GPT + Gemini**.

@@ -14,7 +14,10 @@ KEYS.update(AL=56, COMMA=48)
 frames=[]
 
 O='AL COMMA COMMA AL AL '
-I='F1 2 1 SLASH LP 1 PLUS X X2 RP RIGHT RIGHT COMMA MINUS '+O+'COMMA '+O+'RP '
+# Current F1 2 already owns the commas and both empty bound fields.
+# Leave the denominator, then navigate to the two bounds by parameter.
+I='F1 2 1 SLASH LP 1 PLUS X X2 RP RIGHT SH DOWN NEG '+O+'SH DOWN '+O
+LEGACY_I='F1 2 1 SLASH LP 1 PLUS X X2 RP RIGHT RIGHT COMMA MINUS '+O+'COMMA '+O+'RP ' 
 TYPED=[
     ('1 SLASH 0 ','1/0','infinity',0,1),
     ('PLUS '+O,'+oo','oo',1,1),
@@ -49,6 +52,7 @@ def infinity(frame, old=False, panel=False):
 def entered(path, old):
     seen=0
     for keys,expr,out,n,m in TYPED:
+        if old and keys==I: keys=LEGACY_I
         t,h=replay(path,keys+'ENTER . . UP F4 F2 F2',True)
         assert h==snapshot(1,('E\t'+expr+'\t'+out+'\n').encode()),(expr,h)
         # Input uses small symbols, the result uses normal symbols; the

@@ -1,13 +1,38 @@
 # HP 39gII · 发布校验台账、历史基线与真机验收清单
 
-> **当前发布：`v3.7.1 EN Datum`（2026-12-18）**（基于已通过 HP 39gII 真机核验的 `v3.7` `rtc-field-11/followup-gcc10` 基线）—— 合入 **`rtc-clockless-quickoff-candidate`**（桌面 `SHIFT + ON` 孤立秒失效无时钟快速关机 `QuickOff` + 启动条合并）、**`rtc-b21-field-candidate`**（LCD 初始化后一次性 `panel_retry` RTC 补救 + 断电前写回抑制复核），以及 **`v3.7` System 全面修订**（`Alpha Once` 单次字母、19 项 F1/F2、空逗号词法检查、`DEC` 发散积分/`betad_cdf` 修复、7 列 `∞` 整符号编辑、`Files` `F2` 就地刷新/排序加速），USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）。
+> **当前版本：`v4.0 Datum`（2026-12-19，System 更新 · 沿用 `v3.7.1` `OSLoader`）** —— 相对 `v3.7` / `v3.7.1` 新增简体中文/英文双语界面（内置核心点阵 + 可选 `/DATUM12.FNT`）、自然输入与方程直解、**339 项 `MATH`** 连续拼音检索、**`SHIFT + F6` 统一参数模板补全**、`VIEWS` 下一项跳格 / `SHIFT + VIEWS` 双草稿、`NUM → VARS` 插 X 与 `Files` 删除对象确认；**USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）**。
 >
-> [v3.7.1 更新说明](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [RTC 技术详单](RTC_RECOVERY.md) · [架构与加固指南](HARDENING_GUIDE.md)
+> **实机验证状态**：`existos-v40-templates-candidate`（GCC 10.3.1，System-only，沿用同工具链 `v3.7.1` `OSLoader.sb`）**已通过 HP 39gII 实机验证**；GCC 14.2.1 已通过双工具链离线全门禁对照。
+>
+> [v4.0 更新与 v3.7 对比](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [自然输入详单](NATURAL_INPUT.zh.md) · [RTC 技术详单](RTC_RECOVERY.md) · [架构与加固指南](HARDENING_GUIDE.md)
+
+<a id="v40-candidate"></a>
+## 0. 当前版本：`v4.0 Datum`（339 项统一模板，GCC 10.3.1 已实机验证，System-only）
+
+| 镜像（`existos-v40-templates-candidate`） | 字节 | 较 326 项包 | 较 `v3.7.1` | SHA-256 | 说明 |
+| --- | ---: | ---: | ---: | --- | --- |
+| **GCC 10.3.1 `ExistOS.sys`** | **3,909,008** | `+2,188 B` | `+113,612 B` | `62eae4f4a0b5f3b4905f54bd46848fb7041520f520d5293ee6bdc0f41a6317e9` | **实机验证通过**（保留同链 `v3.7.1` `OSLoader.sb`） |
+| GCC 14.2.1 `ExistOS.sys` | 3,961,364 | `+2,188 B` | `+111,412 B` | `9d5efab9c5f38c92491d5f5a65e22ca179d4312571067bd04018f63ab285e08d` | 仅离线双工具链对照（`HP39_TEXT6=OFF`） |
+
+> 注：本仓库已将 `UI_build_stamp.h` 统一更新为 `GPT+Gemini v4.0 Datum`（同为 21 字符）；重新编译生成的本地/CI 镜像 SHA-256 会随版本戳与构建时间变化，请以对应 GitHub Release 或构建日志中的哈希为准。
+
+- **沿用的 `OSLoader.sb`（本轮零源码改动）**：GCC 10.3.1 `v3.7.1` 里程碑基准（`101,456 B`，SHA-256 `cb819c42c8726ead7efbb79670155cd7720c97ddea7514a9b430f339636ff7f0`）；GCC 14.2.1 离线对照（`99,456 B`，SHA-256 `b6534ccdd0792611fa23588c3705b5f6b06b60473986721d80eeef9e8ea72a3e`）。
+- **相对 `v3.7` / `v3.7.1` 的离线与实机验证摘要**：双工具链洁净重编 ELF / System / 符号表逐字节一致；原 326 项逐项核查绑定/主槽/首光标 + 每链 74 个实值重载对照；新增 13 项（至 **339 项**）通过 45 个确定性/错误边界、32 次随机属性与 99 条物理键码回放；EN/Linear 与 ZH/Natural 每链 1,356 次 `MATH` / `SHIFT + F6` 插入对齐验证；每链 30 项宽门禁 + 47 项跨应用回放 + 93 题答案与 326 项一致。
+
+| 历史 `v4.0` 离线中间包（仅供追溯） | GCC 10.3.1 `ExistOS.sys` | GCC 14.2.1 `ExistOS.sys` |
+| --- | --- | --- |
+| `v4.0` 326 项补全候选 | `3,906,820 B` · `92293dcf...` | `3,959,176 B` · `d193655d...` |
+| `v4.0` 318 项 MATH 候选 | `3,902,256 B` · `87b78870...` | `3,954,612 B` · `87f788ad...` |
+
+### `v4.0` 重点核对项
+1. **统一模板与 `VIEWS` 跳格**：`MATH` 输 `normalcdf` 与 `ALPHA` 输 `normal_c` 按 `SHIFT + F6` 均插 `normal_cdf(0,1,)`，填 `0` 得 `1/2`；`zip` 填 `1,2` 按 `VIEWS` 直入第二个空 `[]`；`fouriercn` 周期与序号为空槽 `(,x,,)`，无 `T2`/`n0`。
+2. **中文与自然输入**：`F5 Set → Language / 语言` 切中文（`HOME → F5 → SHIFT → 0` 一键回英文），Calc `SHIFT + HOME → F2 输入` 切「自然」，验证 `a b/c`、根式、`2x+3=7` 直解与 `F5 → F4 → 4` 双行方程组。
+3. **跨视图与文件**：验证 `SHIFT + VIEWS` A/B 双草稿、`NUM → VARS` 插 X、`Files` 预览 `tools/viewer-font/DEMO.TXT` 及退格删除对象确认弹窗。
 
 ---
 
 <a id="v371-device"></a>
-## 1. 当前版本：`v3.7.1 EN Datum`（2026-12-18）与 `v3.7` 真机核验基线
+## 1. 历史版本：`v3.7.1 EN Datum`（2026-12-18）与 `v3.7` 真机核验基线
 
 ### 1.1 `v3.7.1` 主线洁净构建产物与离线校验（USB 充电 `OFF`）
 
@@ -123,3 +148,11 @@
 1. **标准斐波那契（86 键）**：输入 `rsolve(u(n+2)=u(n+1)+u(n),u(n),[u(1)=1,u(2)=1])` → `ENTER`，得通式 `[(((1+sqrt(5))/2)^n-((1-sqrt(5))/2)^n)/sqrt(5)]`。
 2. **前缀求和**：在 v3.7 输入候选上，紧接按 `S + S ENTER S 5 0 S 6 S ↓ BS A ÷ A A S ↓ 0 S ↓ 1 0 ENTER`（字母偏好 Lock）。在本页 §1 的原实机包上按 `F2 7 S ENTER S 5 0 S 6 S ↓ BS A ÷ A A S ↓ BS 0 ENTER`（即 `sum(ans[0],n,0,10)`），应得 **`143`**。
 3. **常数项 + 反向等式（32 键）**：按 `↑ ↑ F1` 调回第 1 式，编辑为 `rsolve(u(n+2)=u(n+1)-u(n)+1,u(n),[u(1)=1,1=u(2)])`，预期得 **`[1]`**（旧版误报长复根式）；再试 `[u(1)=1,1=u(4)]` 得含 `rsolve_x0` 通式，改为 `[u(1)=1,2=u(4)]` 得 **`[]`**。
+
+
+## 离线双语候选补充
+本文中原有 v3.7.1 实机台账不等于本次双语候选的实机认证。双工具链分开，保留同链 Loader，使用交接包 README.zh.md、COVERAGE.zh.md 和 evidence 核对实际测试与待上机项。
+
+### VIEWS／中文 R2 候选
+
+从双 GCC 匹配的离线证据开始，实际换包仅考虑已确认原同链 Loader、原用户盘备份和维护流程。单测按键停留、旧图回到原草稿、中文长按目录边缘、英文回切和目录删除取消，再测打光角度、等待时间与可选字库异常。VIEWS R2、中文 R2 及外置字库未实机验收；模型指令、缓存模型读页和矩形提交不得换算真机毫秒。

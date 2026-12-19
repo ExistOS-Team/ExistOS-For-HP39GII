@@ -76,13 +76,13 @@ static void glyphRows() {
     assert(!calcPrettyHasRichMath("info") && !calcPrettyHasRichMath("infinite"));
     // Prove there are no set bits outside the measured horizontal advance,
     // and each eight-row window keeps all ink except beta's compact redraw.
-    static_assert(sizeof(kOtherSymGlyphs)/sizeof(*kOtherSymGlyphs)==SYM_COUNT-SYM_THETA,"glyph table");
-    for (int i=0;i<SYM_COUNT;++i) {
+    static_assert(sizeof(otherRows())/sizeof(*otherRows())==MATH_SYM_COUNT-MATH_SYM_THETA,"glyph table");
+    for (int i=0;i<MATH_SYM_COUNT;++i) {
         const auto *g=symbolRows(i);
         const int w=symbolWidth(i);
-        assert(w==(i==SYM_INF ? 7 : 6) && g[0]==0);
+        assert(w==(i==MATH_SYM_INF ? 7 : 6) && g[0]==0);
         for (int row=0;row<10;++row) assert(!(g[row] & (255U>>w)));
-        if (g[1] && i!=SYM_BETA) assert(!g[9]);
+        if (g[1] && i!=MATH_SYM_BETA) assert(!g[9]);
         for (bool small:{false,true}) {
             UI_Display display;
             display.setClip(0,0,w-1,small?7:11);
@@ -91,7 +91,7 @@ static void glyphRows() {
             display.resetClip();
         }
     }
-    assert(kSmallBeta[0] && kSmallBeta[7] && symbolRows(SYM_MU)[9]);
+    assert(smallBeta()[0] && smallBeta()[7] && symbolRows(MATH_SYM_MU)[9]);
     puts("PASS math glyphs: 20 masks at both sizes, all infinity spellings and side bearings");
 }
 
@@ -183,8 +183,46 @@ static void layoutArena() {
     calcPrettyReleaseCache();
 }
 
+static void operatorAliases() {
+    for (bool small:{false,true}) {
+        auto derivative=render("diff(x^3,x,2)",small,0);
+        auto alias=render("derive(x^3,x,2)",small,0);
+        assert(derivative.trace==alias.trace && derivative.chars==alias.chars);
+        assert(derivative.chars.find("d2dx2")!=std::string::npos);
+        const auto mixed=render("diff(x^2*y^2,x,y)",small,0);
+        const auto vector=render("diff(x^2*y^2,[x,y])",small,0);
+        const auto symbolicOrder=render("diff(x^2,x,n)",small,0);
+        for (auto d:{mixed,vector,symbolicOrder}) assert(d.chars.find("diff")!=std::string::npos);
+        assert(mixed.chars.find('y')!=std::string::npos && symbolicOrder.chars.find('n')!=std::string::npos);
+        for (auto op:{"sum","product"}) for (auto body:{"x+y","x-y","-x","+x"}) {
+            CalcPrettyBounds unwrapped, explicitlyGrouped;
+            const auto raw=std::string(op)+"("+body+",x,1,3)";
+            const auto group=std::string(op)+"(("+body+"),x,1,3)";
+            assert(calcPrettyMeasure(raw.c_str(),small,&unwrapped));
+            assert(calcPrettyMeasure(group.c_str(),small,&explicitlyGrouped));
+            assert(unwrapped.width==explicitlyGrouped.width);
+        }
+        auto radix=render("int(\"ff\",16)",small,0);
+        assert(radix.chars.find("int")!=std::string::npos);
+        auto malformed=render("limit(sin(x),x,0,-2)",small,0);
+        assert(malformed.chars.find("limit")!=std::string::npos && malformed.chars.find('2')!=std::string::npos);
+        auto symbolic=render("limit(sin(x),x,0,k)",small,0);
+        assert(symbolic.chars.find("limit")!=std::string::npos && symbolic.chars.find('k')!=std::string::npos);
+        auto left=render("limit(sin(x),x,0,-1)",small,0);
+        auto right=render("limit(sin(x),x,0,+1)",small,0);
+        auto both=render("limit(sin(x),x,0,0)",small,0);
+        assert(left.trace!=right.trace && right.trace!=both.trace && left.trace!=both.trace);
+    }
+    puts("PASS derivative alias, string-to-integer and lossless limit direction display");
+}
+
 int main() {
     layoutArena();
+    operatorAliases();
+    for (const char *s : {"2^2(3+4)", "2^2 x", "2^2pi", "2^(3)(4)", "2**2 (3+4)"})
+        render(s,true,0,false);
+    for (const char *s : {"(2^2)*(3+4)", "2^(2*(3+4))", "(x^2)(x+1)", "x^2*(x+1)"})
+        render(s,true,0);
     glyphRows();
     CalcPrettyBounds b;
     const char *formula = "sqrt(x^2+1)+sum(a/k,k=1..n)";
@@ -265,7 +303,59 @@ int main() {
     calcPrettyRenderEx(&end,digits.c_str(),0,0,236,54,1032,0,
                        PRETTY_ALIGN_CENTER,false,4,&b);
     assert(!end.clipped && end.trace!=plain.trace && !s_scratch_ctx);
+    const std::string longTail=std::string(300,'8')+"9817";
+    UI_Display longfb;
+    calcPrettyRenderEx(&longfb,longTail.c_str(),0,0,236,54,1600,0,
+                       PRETTY_ALIGN_CENTER,false,4,&b);
+    assert(!b.ok && b.width==6*(int)longTail.size() && longfb.chars==longTail);
     deny_arena = false;
+    assert(calcPrettyHasRichMath("x_12") && !calcPrettyHasRichMath("x_name"));
+    assert(calcPrettyMeasure("3+-2",false,&b));
+    auto &plusctx=*s_scratch_ctx;
+    auto plusRoot=plusctx.nodes[plusctx.cached_root];
+    assert(plusRoot.kind==NK_BINOP && plusRoot.sym_or_op=='+');
+    assert(plusctx.nodes[plusRoot.b].kind==NK_UNARY && plusctx.nodes[plusRoot.b].sym_or_op=='-');
+    assert(calcPrettyMeasure("3±2",false,&b) && plusctx.nodes[plusctx.cached_root].sym_or_op==(0x80|MATH_SYM_PM));
+    const auto isPolar=[](const PrettyNode &n) {
+        return n.kind==NK_BINOP && n.sym_or_op==(0x80|MATH_SYM_ANGLE);
+    };
+    assert(calcPrettyMeasure("3∡2",false,&b) && isPolar(plusctx.nodes[plusctx.cached_root]));
+    for (const char *notPolar : {"3∠2","3|_2","3∡2∡1","3∡2 mod 1","3∡2 % 1"}) {
+        assert(!calcPrettyMeasure(notPolar,false,&b) || !b.ok);
+    }
+    const auto rootFor=[&](const char *expr) {
+        assert(calcPrettyMeasure(expr,false,&b) && b.ok);
+        return plusctx.nodes[plusctx.cached_root];
+    };
+    auto angleFrac=rootFor("2∡pi/2");
+    assert(angleFrac.kind==NK_FRAC && isPolar(plusctx.nodes[angleFrac.a]));
+    auto groupedAngle=rootFor("2∡(pi/2)");
+    assert(isPolar(groupedAngle) && plusctx.nodes[groupedAngle.b].kind==NK_PAREN &&
+           plusctx.nodes[plusctx.nodes[groupedAngle.b].a].kind==NK_FRAC);
+    auto product=rootFor("2*3∡pi/2");
+    assert(product.kind==NK_BINOP && product.sym_or_op==(0x80|MATH_SYM_DOT));
+    assert(plusctx.nodes[product.b].kind==NK_FRAC && isPolar(plusctx.nodes[plusctx.nodes[product.b].a]));
+    auto quotient=rootFor("2/3∡pi*4");
+    assert(quotient.kind==NK_BINOP && quotient.sym_or_op==(0x80|MATH_SYM_DOT));
+    assert(plusctx.nodes[quotient.a].kind==NK_FRAC && isPolar(plusctx.nodes[plusctx.nodes[quotient.a].b]));
+    auto signedFrac=rootFor("-2∡-pi/2");
+    assert(signedFrac.kind==NK_FRAC);
+    auto signedPolar=plusctx.nodes[signedFrac.a];
+    assert(isPolar(signedPolar) && plusctx.nodes[signedPolar.a].kind==NK_UNARY &&
+           plusctx.nodes[signedPolar.b].kind==NK_UNARY);
+    auto nestedAngle=rootFor("2∡(3∡4)");
+    assert(isPolar(nestedAngle) && plusctx.nodes[nestedAngle.b].kind==NK_PAREN &&
+           isPolar(plusctx.nodes[plusctx.nodes[nestedAngle.b].a]));
+    auto symbolicAngle=rootFor("polar_complex(2,1+2)");
+    assert(isPolar(symbolicAngle) && plusctx.nodes[symbolicAngle.b].kind==NK_PAREN);
+    char opaque[64];
+    calcFormatPlainDisplay("polar_complex(2,1+2)",opaque,sizeof opaque);
+    assert(!strcmp(opaque,"polar_complex(2,1+2)"));
+    char fallback[128];calcFormatPlainDisplay("1234567890",fallback,7);assert(!strcmp(fallback,"123..."));
+    std::string nested;
+    for (int i=0;i<20;++i) nested+="set[";
+    nested+="1"+std::string(20,']');calcFormatPlainDisplay(nested.c_str(),fallback,sizeof fallback);assert(nested==fallback);
+    calcPrettyReleaseCache();
 
     // Shared baseline is the union, not just max(height). For each pair,
     // measure both cells independently, then check both matrix rows.

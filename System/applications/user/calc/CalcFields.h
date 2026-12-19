@@ -6,13 +6,14 @@
 // One bounded lexical check for Calc/SYMB drafts. This is not a parser:
 // it does not infer arity, execute text, or count parentheses inside quoted
 // values. Giac recognizes contiguous ",]" as a trailing delimiter.
-static inline int calcEmptyMathField(const char *s,int len) {
+static inline int calcEmptyMathField(const char *s,int len,const EditorClosers *omit=nullptr) {
     if (!memchr(s,',',len)) return -1;
     char prev=0;
     int prevAt=-1;
     char closers[CALC_EXPR_MAX];
     int depth=0;
     for (int i=0;i<len;++i) {
+        if (omit && omit->has(i)) continue;
         const char c=s[i], next=i+1<len ? s[i+1] : 0;
         if (c==' ' || c=='\t' || c=='\n' || c=='\r' || c=='\f' || c=='\v') continue;
         if (c=='/' && next=='/') {

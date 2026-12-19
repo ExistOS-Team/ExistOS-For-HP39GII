@@ -96,7 +96,7 @@ def play(path, old=False):
     assert r==[(RREF.encode(),0),(VIEW.encode(),0)] and not m
     # Restore the natural view after visiting 1D. The latest answer keeps
     # the same two natural layouts and settings writes stay user-initiated.
-    mode='SH HOME DOWN DOWN RIGHT F6 '
+    mode='SH HOME SH DOWN RIGHT F6 '
     v=FatFs()
     r,m,_=session(path,TYPE+mode+'F3 F3 '+mode+'F3',v)
     assert r==[(RREF.encode(),0)] and not m and json.loads(v.files[CFG])['calc_pretty']

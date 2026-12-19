@@ -201,9 +201,12 @@ SECTIONS
 		*(.rodata._ZN4giac*zeroE .rodata._ZN4giac*cst_pi* .rodata._ZN4giac*ref_x38* .rodata._ZN4giac*sqrt*_symb*)
 		*vgafont.c.obj(.rodata .rodata.*)
 
-		*CalcPretty.cpp.obj(.rodata .rodata.*)
-		*CalcCatalog.cpp.obj(.rodata .rodata.*)
+		/* UI code may change without interleaving its bulk read-only constants
+		 * into the rest of the image. Earlier pinned aliases stay untouched. */
+		EXCLUDE_FILE (*UICore.cpp.obj *UIFont.cpp.obj *CalcApp.cpp.obj *CalcPretty.cpp.obj *CalcCatalog.cpp.obj *CalcNaturalView.cpp.obj *CalcNaturalEdit.cpp.obj *SurfaceApp.cpp.obj *PythonApp.cpp.obj) *(.rodata .rodata.* .gnu.linkonce.r.*)
 		*(.rodata .rodata.* .gnu.linkonce.r.*)
+		/* Keep Chinese help beyond ordinary rodata; neither heap nor page padding. */
+		*(.ui_zh_index .ui_zh_pool)
 		. = ALIGN(4);
 	} >vmROM
 

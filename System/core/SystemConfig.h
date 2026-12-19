@@ -26,6 +26,8 @@ extern "C" {
 #define DEFAULT_CALC_DEG        false
 #define DEFAULT_CALC_APPROX     false
 #define DEFAULT_CALC_PRETTY     true
+#define DEFAULT_CALC_NATURAL    false
+#define DEFAULT_CALC_AUTO_SOLVE true
 #define DEFAULT_CALC_ALPHA_ONCE false
 
 // System configuration structure
@@ -37,6 +39,7 @@ typedef struct {
     bool mem_swap;          // Runtime memory swap status
     uint8_t calc_digits;    // 0 follows Giac (default 12), or a fixed display cap
     bool calc_scientific;   // Force scientific notation for scalar decimal results
+    bool language_zh;       // Display only; old and unknown values use English
     bool calc_alpha_once;   // Opt in to one letter (lower or upper case); never persist a lock
     int auto_start;         // Boot auto-start mode (AUTO_START_OFF / AUTO_START_CALC)
     int contrast;           // LCD contrast (20..110)
@@ -44,6 +47,8 @@ typedef struct {
     bool calc_deg;          // Persisted Calc angle mode (false=RAD, true=DEG)
     bool calc_approx;       // Persisted Calc numeric mode (false=EXACT, true=DEC)
     bool calc_pretty;       // Persisted Calc inline 2D natural display (default true)
+    bool calc_natural;      // Input layout, independent of 2D answer display
+    bool calc_auto_solve;   // Auto equation solving when Natural is active
     bool dirty;             // Modified since last save
 } SystemConfig;
 
@@ -77,10 +82,15 @@ void config_set_calc_approx(bool approx);
 uint8_t config_get_calc_digits(void);
 bool config_get_calc_scientific(void);
 void config_set_calc_display(uint8_t digits, bool scientific);
+void config_set_language_zh(bool zh);
 bool config_get_calc_alpha_once(void);
 void config_set_calc_alpha_once(bool once);
 bool config_get_calc_pretty(void);
 void config_set_calc_pretty(bool pretty);
+bool config_get_calc_natural(void);
+void config_set_calc_natural(bool enabled);
+bool config_get_calc_auto_solve(void);
+void config_set_calc_auto_solve(bool enabled);
 
 #ifdef __cplusplus
 }

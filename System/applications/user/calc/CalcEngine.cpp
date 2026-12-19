@@ -226,9 +226,14 @@ void calcNormalizeMathUtf8(const char *src, char *dst, size_t cap, bool *truncat
             if (b1 == 0x86U && b2 == 0x92U) { emitStr("->"); p += 3; continue; }       /* → */
             if (b1 == 0x88U && b2 == 0x92U) { emitChar('-'); p += 3; continue; }       /* − */
             if (b1 == 0x88U && b2 == 0x9EU) { emitStr("infinity"); p += 3; continue; } /* ∞ */
-            if (b1 == 0x88U && (b2 == 0xA1U || b2 == 0xA2U)) {                         /* ∠ / ∡ */
-                emitStr("|_"); p += 3; continue;
+            if (b1 == 0x88U && b2 == 0xA1U) {                                        /* ∡ */
+                // Giac accepts U+2221, but has no ASCII "|_" alias. Keep
+                // all three bytes together on history/result normalization.
+                if (out+3U<cap) emitStr("\xe2\x88\xa1");
+                else truncated=true;
+                p += 3; continue;
             }
+            if (b1 == 0x88U && b2 == 0xA2U) { emitStr("|_"); p += 3; continue; }
             if (b1 == 0x89U && b2 == 0xA0U) { emitStr("!="); p += 3; continue; }       /* ≠ */
             if (b1 == 0x89U && b2 == 0xA4U) { emitStr("<="); p += 3; continue; }       /* ≤ */
             if (b1 == 0x89U && b2 == 0xA5U) { emitStr(">="); p += 3; continue; }       /* ≥ */
@@ -266,10 +271,13 @@ void calcNormalizeMathUtf8(const char *src, char *dst, size_t cap, bool *truncat
     }
 
     if (truncated && cap >= 4U) {
-        dst[cap - 4U] = '.';
-        dst[cap - 3U] = '.';
-        dst[cap - 2U] = '.';
-        out = cap - 1U;
+        // Keep the ellipsis from splitting an already-emitted angle.
+        size_t end=out<cap-4U ? out : cap-4U;
+        while (end && end<out && (static_cast<unsigned char>(dst[end])&0xc0U)==0x80U) --end;
+        dst[end++]='.';
+        dst[end++]='.';
+        dst[end++]='.';
+        out=end;
     }
     if (truncated_out != NULL) *truncated_out = truncated;
     dst[out] = '\0';
@@ -439,11 +447,25 @@ bool CalcEngine::canSubmit() const {
 }
 
 bool CalcEngine::beginEval(const char *expr, bool approx_mode, bool deg_mode) {
+    return submitEval(expr, approx_mode, deg_mode, nullptr, nullptr);
+}
+
+bool CalcEngine::beginEquationEval(const char *expr, bool approx_mode, bool deg_mode,
+                                  const char *solve_first, const char *solve_second) {
+    return submitEval(expr, approx_mode, deg_mode, solve_first, solve_second);
+}
+
+bool CalcEngine::submitEval(const char *expr, bool approx_mode, bool deg_mode,
+                            const char *solve_first, const char *solve_second) {
     if (!canSubmit() || !expr || !*expr || strlen(expr) >= sizeof(m_req_expr)) {
         return false;
     }
 
+    if ((solve_first && strlen(solve_first) >= sizeof(m_req_solve_vars[0])) ||
+        (solve_second && strlen(solve_second) >= sizeof(m_req_solve_vars[1]))) return false;
     strcpy(m_req_expr, expr);
+    strcpy(m_req_solve_vars[0], solve_first ? solve_first : "");
+    strcpy(m_req_solve_vars[1], solve_second ? solve_second : "");
     m_req_approx = approx_mode;
     m_req_deg = deg_mode;
     m_eval_ready = false;
@@ -1266,28 +1288,72 @@ struct IntegerFormatGuard {
     ~IntegerFormatGuard() { mode = saved; }
 };
 
-// Preserve the fast integer path. Compose ordinary dense vectors from
-// individual cells so mixed fractions and floats keep their own precision.
-static std::string snapshotText(const giac::gen &value, giac::context *ctx, bool slot, bool matrix) {
-    if (value.type == giac::_DOUBLE_) return decimalText(value);
-    if (!slot || value.subtype || gridSize(value, matrix) == 255) return formatGiacSafe(value, ctx);
-    std::string text("[");
-    for (const auto &row : *value._VECTptr) {
-        if (matrix && row.subtype) return formatGiacSafe(value, ctx);
-        if (text.size() > 1) text += ',';
-        if (matrix) text += '[';
-        size_t n = matrix ? row._VECTptr->size() : 1;
-        for (size_t i=0; i<n; ++i) {
-            if (i) text += ',';
-            const auto &cell = matrix ? (*row._VECTptr)[i] : row;
-            std::string field = cell.type == giac::_DOUBLE_ ? decimalText(cell) : formatGiacSafe(cell, ctx);
-            if (field.empty() || text.size()+field.size() >= GRID_TEXT_MAX) return "";
-            text += field;
-        }
-        if (matrix) text += ']';
+// The display printer deliberately rounds DOUBLE leaves. Look through
+// supported tree nodes before reusing its text for a durable binding.
+static bool snapshotNeedsDigits(const giac::gen &v, unsigned depth = 0) {
+    if (depth >= 24) return true; // do not guess past the bounded walk
+    switch (v.type) {
+    case giac::_DOUBLE_:
+        return std::isfinite(v._DOUBLE_val);
+    case giac::_CPLX:
+        return snapshotNeedsDigits(v._CPLXptr[0], depth + 1) ||
+               snapshotNeedsDigits(v._CPLXptr[1], depth + 1);
+    case giac::_VECT:
+        for (const auto &item : *v._VECTptr)
+            if (snapshotNeedsDigits(item, depth + 1)) return true;
+        return false;
+    case giac::_SYMB:
+        return snapshotNeedsDigits(v._SYMBptr->feuille, depth + 1);
+    case giac::_FRAC:
+        return snapshotNeedsDigits(v._FRACptr->num, depth + 1) ||
+               snapshotNeedsDigits(v._FRACptr->den, depth + 1);
+    default:
+        return false;
     }
-    text += ']';
-    return text;
+}
+
+// Emit ordinary containers and rectangular complex numbers without display
+// rounding, including irregular nested lists and mixed exact/real cells.
+// Keep the engine's spelling/subtypes for exact leaves. For unsupported
+// approximate objects fail rather than silently writing the display preview.
+static bool snapshotAppend(const giac::gen &v, giac::context *ctx,
+                           std::string &out, size_t limit, unsigned depth,
+                           bool knownPrecise = false) {
+    auto add = [&](const std::string &part) {
+        if (part.empty() || part.size() > limit - out.size()) return false;
+        out += part;
+        return true;
+    };
+    if (depth >= 24) return false;
+    if (v.type == giac::_DOUBLE_ && std::isfinite(v._DOUBLE_val))
+        return add(decimalText(v));
+    if (v.type == giac::_VECT && (!v.subtype || v.subtype == giac::_SET__VECT)) {
+        if (!add(v.subtype ? "set[" : "[")) return false;
+        bool first = true;
+        for (const auto &item : *v._VECTptr) {
+            if ((!first && !add(",")) ||
+                !snapshotAppend(item, ctx, out, limit, depth + 1)) return false;
+            first = false;
+        }
+        return add("]");
+    }
+    if (knownPrecise || snapshotNeedsDigits(v, depth)) {
+        if (v.type != giac::_CPLX) return false;
+        return add("(") && snapshotAppend(v._CPLXptr[0], ctx, out, limit, depth + 1) &&
+               add(")+(") && snapshotAppend(v._CPLXptr[1], ctx, out, limit, depth + 1) &&
+               add(")*i");
+    }
+    return add(formatGiacSafe(v, ctx));
+}
+
+static std::string snapshotText(const giac::gen &v, giac::context *ctx, bool slot, bool precise) {
+    // Slots previously emitted doubles by cell even when display rounding
+    // happened to be invisible. Keep that invariant for every shape.
+    if (v.type == giac::_DOUBLE_) return decimalText(v);
+    if (!precise) return formatGiacSafe(v, ctx);
+    std::string out;
+    out.reserve(96);
+    return snapshotAppend(v, ctx, out, slot ? GRID_TEXT_MAX - 1U : 96U, 0, true) ? out : "";
 }
 
 static bool unpackGrid(CalcGrid &g, const giac::gen &v, giac::context *ctx) {
@@ -1318,10 +1384,17 @@ static bool unpackGrid(CalcGrid &g, const giac::gen &v, giac::context *ctx) {
                 g.error = GRID_BAD_CELL;
                 return false;
             }
-            std::string text = cell.type == giac::_DOUBLE_ ? decimalText(cell) : formatGiacSafe(cell, ctx);
+            const bool precise = cell.type == giac::_DOUBLE_ || snapshotNeedsDigits(cell);
+            // A rounded complex cell would be resubmitted when saving an
+            // unrelated edit. Refuse to open it if exact text cannot fit.
+            std::string text = precise ? snapshotText(cell, ctx, true, true) : formatGiacSafe(cell, ctx);
             if (text.size() >= sizeof(g.cells[0]) && cell.type != giac::_DOUBLE_) {
                 IntegerFormatGuard hex(ctx, 16);
-                text = formatGiacSafe(cell, ctx);
+                text = precise ? snapshotText(cell, ctx, true, true) : formatGiacSafe(cell, ctx);
+            }
+            if (precise && (text.empty() || text.size() >= sizeof(g.cells[0]))) {
+                g.error = GRID_TOO_LONG;
+                return false;
             }
             bool cut = false;
             calcNormalizeMathUtf8(text.c_str(), dest, sizeof(g.cells[0]), &cut);
@@ -1500,7 +1573,7 @@ void CalcEngine::runGridJob() {
         if (!exists) {
             memset(g.cells, 0, sizeof(g.cells));
             g.rows = g.cols = g.matrix ? 2 : 1;
-        } else if (!unpackGrid(g, old, ctx)) g.error = GRID_BAD_SHAPE;
+        } else if (!unpackGrid(g, old, ctx) && g.error == GRID_OK) g.error = GRID_BAD_SHAPE;
         return;
     }
     if (g.cmd == GRID_SAVE || g.cmd == GRID_CLEAR) {
@@ -1707,15 +1780,16 @@ static bool snapshotValue(const giac::gen &v, giac::context *ctx, bool slot, boo
             return normalize(snapshotText(v, ctx, false, false));
         }
     }
+    const bool precise = v.type != giac::_DOUBLE_ && snapshotNeedsDigits(v);
     std::string printed;
-    if (!preview) {
-        printed = snapshotText(v, ctx, slot, matrix);
+    if (!preview || precise) {
+        printed = snapshotText(v, ctx, slot, precise);
         preview = &printed;
     }
     if (!preview->empty() && preview->size() <= limit) return normalize(*preview);
     if (v.type == giac::_DOUBLE_) return false;
     IntegerFormatGuard hex(ctx, 16);
-    return normalize(snapshotText(v, ctx, slot, matrix));
+    return normalize(snapshotText(v, ctx, slot, precise));
 }
 
 static bool sessionOnly(const char *name, const giac::gen &v, giac::context *ctx,
@@ -1744,6 +1818,120 @@ static bool sessionOnly(const char *name, const giac::gen &v, giac::context *ctx
     return !snapshotValue(v, ctx, false, matrix, clean, preview);
 }
 
+// Revisit the last verified snapshot only if the normal pass omitted
+// an ordinary binding. Keep its previous spelling, not its display value.
+struct PriorOrdinaryVars {
+    struct Record { const char *name; char *text; };
+    Record rows[CALC_VAR_MAX];
+    unsigned count = 0, oldCount = 0, used = 0;
+    size_t scanned = 0;
+    char chunk[256], line[GRID_TEXT_MAX + 8];
+    const char *previous = nullptr;
+    const giac::sym_tab &bindings;
+    const char *const provisional;
+    const size_t provisionalSize;
+    const uint16_t (&slotOffsets)[18];
+    bool ok = true, identical = true, bytesMatch = true;
+    uint32_t sameSlots = 0;
+
+    PriorOrdinaryVars(const giac::sym_tab &b, const char *buf, size_t len, const uint16_t (&slots)[18])
+        : bindings(b), provisional(buf), provisionalSize(len), slotOffsets(slots) {}
+    ~PriorOrdinaryVars() { reset(); }
+
+    static unsigned slotIndex(const char *name) {
+        return (*name == 'M' ? 9U : 0U) + unsigned(name[1] - '1');
+    }
+    void reset() {
+        while (count) free(rows[--count].text);
+        oldCount = used = sameSlots = 0;
+        scanned = 0;
+        previous = nullptr;
+        ok = identical = bytesMatch = true;
+    }
+    void record(bool lf) {
+        ++oldCount;
+        if (!lf) identical = false;
+        if (lf && used && line[used - 1] == '\r') {
+            --used;
+            identical = false;
+        }
+        line[used] = 0;
+        char *tab = strchr(line, '\t');
+        if (!tab || tab == line || !tab[1] || strchr(tab+1, '\t') || strchr(line, '\r')) {
+            ok = false;
+            return;
+        }
+        *tab = 0;
+        const auto binding = writableName(line) ? bindings.find(line) : bindings.end();
+        if (binding == bindings.end()) { identical = false; return; }
+        const char *name = binding->first;
+        if (previous && strcmp(name, previous) <= 0) identical = false;
+        previous = name;
+        const size_t bytes = used - size_t(tab+1 - line);
+        if (gridName(name)) {
+            const unsigned slot = slotIndex(name);
+            const char *p = provisional + slotOffsets[slot];
+            // Every currently bound slot already has its own provisional row.
+            // Slots are deterministic and never use an old-record fallback.
+            if (size_t(strchr(p, '\n') - p) == bytes + 3 &&
+                !memcmp(p + 3, tab + 1, bytes)) sameSlots |= 1u << slot;
+            return;
+        }
+        if (count >= CALC_VAR_MAX || bytes >= CALC_EXPR_MAX) { ok = false; return; }
+        char *text = (char *)malloc(bytes + 1);
+        if (!text) { ok = false; return; }
+        memcpy(text, tab + 1, bytes + 1);
+        rows[count++] = {name, text};
+    }
+    bool sort() {
+        if (used && ok) record(false);
+        if (!ok) return false;
+        // There are at most 24 ordinary bindings, normally already ordered.
+        for (unsigned i = 1; i < count; ++i) {
+            const Record r = rows[i];
+            unsigned j = i;
+            while (j && strcmp(r.name, rows[j-1].name) < 0) {
+                rows[j] = rows[j-1];
+                --j;
+            }
+            rows[j] = r;
+        }
+        for (unsigned i = 1; i < count; ++i)
+            if (rows[i-1].name == rows[i].name) return false;
+        return true;
+    }
+    void consume(const char *data, size_t size) {
+        if (!data) { reset(); return; } // CRC fallback starts a new candidate
+        if (bytesMatch && (size > provisionalSize - scanned ||
+                           memcmp(provisional + scanned, data, size))) bytesMatch = false;
+        scanned += size;
+        if (memchr(data, 0, size)) { ok = false; return; }
+        while (size && ok) {
+            const char *lf = static_cast<const char *>(memchr(data, '\n', size));
+            const size_t bytes = lf ? size_t(lf - data) : size;
+            if (bytes >= sizeof(line) - used) { ok = false; return; }
+            memcpy(line + used, data, bytes);
+            used += bytes;
+            if (!lf) break;
+            record(true);
+            used = 0;
+            data = lf + 1;
+            size -= bytes + 1;
+        }
+    }
+    const char *find(const char *name) const {
+        unsigned first = 0, end = count;
+        while (first < end) {
+            const unsigned mid = (first + end) / 2;
+            const int order = strcmp(name, rows[mid].name);
+            if (!order) return rows[mid].text;
+            if (order < 0) end = mid;
+            else first = mid + 1;
+        }
+        return nullptr;
+    }
+};
+
 CalcGridError CalcEngine::saveVarsToDisk(bool grid_commit) {
     auto *ctx = static_cast<giac::context *>(m_ctx);
     if (varsReadFailed()) return GRID_RESTORE_FAILED;
@@ -1752,9 +1940,13 @@ CalcGridError CalcEngine::saveVarsToDisk(bool grid_commit) {
     // Ordinary bindings keep their original 4 KiB budget. Reserve up to
     // 436 B per present slot, not 4 KiB when there are no ordinary names.
     size_t ordinary = 0, slots = 0;
+    bool slotsArePrefix = true;
     for (const auto &entry : *ctx->tabptr) {
         if (!writableName(entry.first)) continue;
-        if (gridName(entry.first)) slots += GRID_TEXT_MAX + 4;
+        if (gridName(entry.first)) {
+            slots += GRID_TEXT_MAX + 4;
+            if (ordinary) slotsArePrefix = false;
+        }
         else if (ordinary < 4096U) ordinary += strlen(entry.first) + 98;
     }
     const size_t capacity = slots + (ordinary > 4096U ? 4096U : ordinary);
@@ -1762,50 +1954,127 @@ CalcGridError CalcEngine::saveVarsToDisk(bool grid_commit) {
     if (!buf) return GRID_NO_MEMORY;
 
     size_t pos = 0;
-    int saved = 0;
     bool omitted = false;
     IntegerFormatGuard decimal(ctx, 0);
-    CalcGridError error = GRID_OK;
-    for (const auto &entry : *ctx->tabptr) {
-        const char *nm = entry.first;
-        if (!writableName(nm)) continue;
-        const bool slot = gridName(nm);
-        if (!slot && (saved >= CALC_VAR_MAX || strlen(nm) >= CALC_EXPR_MAX)) {
-            omitted = true;
-            continue;
+    uint16_t offsets[18]{};
+    size_t slotEnd = 0;
+    bool identical = false;
+    const auto serialize = [&](const PriorOrdinaryVars *previous) {
+        // When all slots precede all ordinary names, no prior name can
+        // insert between slots. Their first pass bytes are already final.
+        // For mixed ordering (e.g. an uppercase ordinary name), retain
+        // the normal full merge and reserialize in symbol-table order.
+        const bool reuseSlots = previous && slotsArePrefix;
+        pos = reuseSlots ? slotEnd : 0;
+        unsigned saved = 0, records = 0, pending = previous ? previous->count : 0;
+        identical = previous && previous->identical;
+        for (const auto &entry : *ctx->tabptr) {
+            const char *nm = entry.first;
+            if (!writableName(nm)) continue;
+            const bool slot = gridName(nm);
+            if (slot && reuseSlots) {
+                if (!(previous->sameSlots & (1u << PriorOrdinaryVars::slotIndex(nm))))
+                    identical = false;
+                ++records;
+                continue;
+            }
+            const char *prior = !slot && previous ? previous->find(nm) : nullptr;
+            if (prior) --pending;
+            if (!slot && !prior && (saved + pending >= CALC_VAR_MAX || strlen(nm) >= CALC_EXPR_MAX)) {
+                omitted = true;
+                continue;
+            }
+            char clean[GRID_TEXT_MAX];
+            const giac::gen &v = entry.second;
+            const bool matrix = slot ? *nm == 'M' : v.type == giac::_VECT &&
+                !v._VECTptr->empty() && v._VECTptr->front().type == giac::_VECT;
+            const char *text = clean;
+            if (!snapshotValue(v, ctx, slot, matrix, clean, nullptr)) {
+                // Never erase a durable slot while committing another slot.
+                if (slot) return GRID_SLOT_LIMIT;
+                omitted = true;
+                if (!prior) continue;
+                text = prior;
+            }
+            const size_t key = strlen(nm), length = strlen(text);
+            if (key + length + 2 > capacity - pos) return GRID_IO;
+            if (slot) {
+                const unsigned index = PriorOrdinaryVars::slotIndex(nm);
+                if (!previous) offsets[index] = uint16_t(pos);
+                else if (!(previous->sameSlots & (1u << index))) identical = false;
+            } else if (previous && (!prior || strcmp(prior, text))) identical = false;
+            ++records;
+            memcpy(buf + pos, nm, key);
+            pos += key;
+            buf[pos++] = '\t';
+            memcpy(buf + pos, text, length);
+            pos += length;
+            buf[pos++] = '\n';
+            if (!slot) ++saved;
+            else if (!previous && slotsArePrefix) slotEnd = pos;
         }
-        char clean[GRID_TEXT_MAX];
-        const giac::gen &v = entry.second;
-        const bool matrix = slot ? *nm == 'M' : v.type == giac::_VECT &&
-            !v._VECTptr->empty() && v._VECTptr->front().type == giac::_VECT;
-        if (!snapshotValue(v, ctx, slot, matrix, clean, nullptr)) {
-            // Never erase a durable slot while committing another slot.
-            if (slot) { error = GRID_SLOT_LIMIT; break; }
-            omitted = true;
-            continue;
-        }
-        const size_t key = strlen(nm), length = strlen(clean);
-        if (key + length + 2 > capacity - pos) { error = GRID_IO; break; }
-        memcpy(buf + pos, nm, key);
-        pos += key;
-        buf[pos++] = '\t';
-        memcpy(buf + pos, clean, length);
-        pos += length;
-        buf[pos++] = '\n';
-        if (!slot) ++saved;
-    }
-    if (error == GRID_OK) {
-        // Last safe cancellation point: a FatFs sync already in flight must
-        // finish and report its actual outcome, not a fictitious rollback.
-        if (grid_commit && (m_aborted || m_stop_requested || giac::ctrl_c || giac::interrupted))
-            error = GRID_CANCELLED;
+        if (previous && records != previous->oldCount) identical = false;
+        return GRID_OK;
+    };
+    CalcGridError error = serialize(nullptr);
+    const auto cancelled = [&] {
+        return grid_commit && (m_aborted || m_stop_requested || giac::ctrl_c || giac::interrupted);
+    };
+    bool saved = false;
+    if (error == GRID_OK && omitted) {
+        auto *prior = new (std::nothrow) PriorOrdinaryVars(*ctx->tabptr, buf, pos, offsets);
+        if (!prior) error = GRID_NO_MEMORY;
         else {
             FIL file{};
-            if (calcStorageSave(&file, CALC_VARS_FILES, buf, pos, CALC_VARS_FILE_MAX)) {
-                m_snapshot = omitted ? Snapshot::Partial : Snapshot::Ready;
-                m_vars_dirty = false;
-            } else error = GRID_IO;
+            struct WriteContext {
+                PriorOrdinaryVars &prior;
+                const decltype(serialize) &serializeRows;
+                const decltype(cancelled) &isCancelled;
+                CalcGridError &status;
+                size_t &len;
+                bool &same;
+            } write{*prior, serialize, cancelled, error, pos, identical};
+            const CalcStorageReader reader{prior->chunk, sizeof(prior->chunk), &write,
+                [](void *user, const char *data, size_t size) {
+                    static_cast<WriteContext *>(user)->prior.consume(data, size);
+                }};
+            const auto res = calcStorageRewrite(&file, CALC_VARS_FILES, CALC_VARS_FILE_MAX,
+                reader, buf, [](void *user, size_t &size, bool &same) {
+                    auto &w = *static_cast<WriteContext *>(user);
+                    if (!w.prior.sort()) w.status = GRID_IO;
+                    else if (w.prior.count) w.status = w.serializeRows(&w.prior);
+                    else w.same = w.prior.bytesMatch && w.prior.scanned == w.len;
+                    if (w.status == GRID_OK && w.isCancelled()) w.status = GRID_CANCELLED;
+                    size = w.len;
+                    same = w.same;
+                    return w.status == GRID_OK;
+                });
+            if (res == CalcRewriteStatus::Saved) saved = true;
+            else if (res == CalcRewriteStatus::LegacyOrMissing) {
+                const auto result = calcStorageStream(&file, CALC_VARS_FILES, CALC_VARS_FILE_MAX,
+                                                      reader);
+                if (result == CalcLoadStatus::Failed) error = GRID_IO;
+                else if (result == CalcLoadStatus::Loaded) {
+                    if (!prior->sort()) error = GRID_IO;
+                    else if (prior->count) error = serialize(prior);
+                }
+            } else if (error == GRID_OK) error = GRID_IO;
+            delete prior;
         }
+    }
+    if (error == GRID_OK && !saved) {
+        // Last safe cancellation point: a FatFs sync already in flight must
+        // finish and report its actual outcome, not a fictitious rollback.
+        if (cancelled()) error = GRID_CANCELLED;
+        else {
+            FIL file{};
+            saved = calcStorageSave(&file, CALC_VARS_FILES, buf, pos, CALC_VARS_FILE_MAX);
+            if (!saved) error = GRID_IO;
+        }
+    }
+    if (saved) {
+        m_snapshot = omitted ? Snapshot::Partial : Snapshot::Ready;
+        m_vars_dirty = false;
     }
     free(buf);
     return error;
@@ -2386,6 +2655,25 @@ void CalcEngine::runEvalJob() {
         return;
     }
 
+    // Check bindings on the CAS thread, before parsing the actual request or
+    // committing any result. In particular, never purge an assigned/assumed x.
+    for (const auto &name : m_req_solve_vars) {
+        if (!*name) continue;
+        if (ctx->tabptr && ctx->tabptr->find(name) != ctx->tabptr->end()) {
+            m_eval_res.status = CALC_ERR_SOLVE_TARGET;
+            snprintf(m_eval_res.output, sizeof(m_eval_res.output), "%s is set; use Original", name);
+            return;
+        }
+        giac::first_error_line(0, ctx);
+        const giac::gen id(name, ctx);
+        if (giac::first_error_line(ctx) || id.type != giac::_IDNT ||
+            strcmp(id._IDNTptr->id_name, name)) {
+            m_eval_res.status = CALC_ERR_SOLVE_TARGET;
+            snprintf(m_eval_res.output, sizeof(m_eval_res.output), "%s is not a variable", name);
+            return;
+        }
+    }
+
     giac::HpFactorialScope factorialScope(ctx);
     giac::angle_radian(!m_req_deg, ctx);
     giac::approx_mode(m_req_approx, ctx);
@@ -2752,12 +3040,11 @@ void CalcEngine::runEvalJob() {
             unsigned left = CALC_EXPR_MAX;
             m_cancelled_store = interruptedStore(g_sto, CALC_EXPR_MAX / 2U, left);
         }
-        // Give a chance to reuse the value *before* HOME. For direct,
-        // conspicuously large assignments inspect the actual binding,
-        // not a potentially different DEC answer or the typed formula.
-        // Do not walk the whole catalog on every request.
+        // Direct assignments can be RAM-only even when rounding makes the
+        // printed answer appear short. Inspect the stored value, not the
+        // display or the input spelling; never walk the entire catalog.
         if (!varsReadFailed() && factorialScope.bindingChanged() &&
-            ((m_eval_res.status == CALC_OK && strlen(m_eval_res.output) > 96) ||
+            (m_eval_res.status == CALC_OK ||
              (m_eval_res.status == CALC_ERR_RESULT_TOO_LARGE && m_has_answer)) &&
             ctx->tabptr && g_sto.is_symb_of_sommet(giac::at_sto)) {
             const auto &args = g_sto._SYMBptr->feuille;
@@ -2766,8 +3053,13 @@ void CalcEngine::runEvalJob() {
                 const char *name = args._VECTptr->back()._IDNTptr->id_name;
                 if (writableName(name)) {
                     const auto it = ctx->tabptr->find(name);
-                    if (it != ctx->tabptr->end())
-                        m_ram_hint = sessionOnly(name, it->second, ctx, nullptr);
+                    if (it != ctx->tabptr->end()) {
+                        const auto &binding = it->second;
+                        if (strlen(m_eval_res.output) > 96 ||
+                            m_eval_res.status == CALC_ERR_RESULT_TOO_LARGE ||
+                            snapshotNeedsDigits(binding))
+                            m_ram_hint = sessionOnly(name, binding, ctx, nullptr);
+                    }
                 }
             }
         }
@@ -2819,6 +3111,7 @@ bool CalcEngine::compileRpn(int slot, const char *expr, bool allow_y) {
         return false;
     }
 
+    foldPlotLiterals(comp);
     m_rpn_const_cnt[slot] = (uint8_t)comp.const_cnt;
     m_rpn_len[slot] = comp.len;
     __asm volatile("" ::: "memory");

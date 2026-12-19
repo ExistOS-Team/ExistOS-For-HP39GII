@@ -63,9 +63,14 @@ static CALC_PLOT_ARM_O2 bool calcRpnSlope(const uint8_t *ops, const uint8_t *arg
         case OP_SIN:
         case OP_COS: {
             const double k = M_PI / 180.0;
-            const double angle = deg ? a.y * k : a.y;
-            if (deg) a.d *= k;
-            const double s = sin(angle), c = cos(angle);
+            double s,c;
+            if (deg) {
+                a.d *= k;
+                degreeTrig(OP_SIN,a.y,s);
+                degreeTrig(OP_COS,a.y,c);
+            } else {
+                s=sin(a.y); c=cos(a.y);
+            }
             a.d *= op == OP_SIN ? c : -s;
             a.y = op == OP_SIN ? s : c;
             break;

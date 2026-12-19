@@ -1,0 +1,92 @@
+# command	term	one ASCII syllable/initial per character
+diff	导数	dao shu
+diff	微分	wei fen
+diff	求微分	qiu wei fen
+int	定积分	ding ji fen
+int	不定积分	bu ding ji fen
+int	原函数	yuan han shu
+integrate	定积分	ding ji fen
+integrate	不定积分	bu ding ji fen
+integrate	原函数	yuan han shu
+sum	累加	lei jia
+sum	求总和	qiu zong he
+product	连乘积	lian cheng ji
+product	求乘积	qiu cheng ji
+cumSum	前缀和	qian zhui he
+cumSum	累计求和	lei ji qiu he
+desolve	解微分方程	jie wei fen fang cheng
+taylor	泰勒级数	tai lei ji shu
+solve	求解方程	qiu jie fang cheng
+fsolve	数值解方程	shu zhi jie fang cheng
+rsolve	递推求解	di tui qiu jie
+rsolve	递推数列	di tui shu lie
+linsolve	解方程组	jie fang cheng zu
+det	求行列式	qiu xing lie shi
+inv	矩阵求逆	ju zhen qiu ni
+rref	行最简阶梯形	xing zui jian jie ti xing
+matrix	创建矩阵	chuang jian ju zhen
+rank	矩阵秩	ju zhen zhi
+rank	求秩	qiu zhi
+trace	矩阵的迹	ju zhen de ji
+sqrt	开平方	kai ping fang
+surd	开n次方	kai n ci fang
+abs	取绝对值	qu jue dui zhi
+ln	对数	dui shu
+log10	对数	dui shu
+log10	十进对数	shi jin dui shu
+logb	换底对数	huan di dui shu
+logb	任意底数对数	ren yi di shu dui shu
+logb	对数	dui shu
+comb	组合	zu he
+perm	排列	pai lie
+mean	平均值	ping jun zhi
+mean	平均数	ping jun shu
+median	中值	zhong zhi
+stddev	标准差	biao zhun cha
+stddevp	标准差	biao zhun cha
+normald	正态分布	zheng tai fen bu
+normal_cdf	正态分布累积概率	zheng tai fen bu lei ji gai lu
+normal_icdf	正态分布分位数	zheng tai fen bu fen wei shu
+binomial	二项分布	er xiang fen bu
+chisquare	卡方分布	ka fang fen bu
+logarithmic_regression	对数拟合	dui shu ni he
+polynomial_regression	多项式回归	duo xiang shi hui gui
+polynomial_regression	多项式拟合	duo xiang shi ni he
+linear_regression	线性拟合	xian xing ni he
+power_regression	幂函数拟合	mi han shu ni he
+exponential_regression	指数拟合	zhi shu ni he
+purge	清除变量	qing chu bian liang
+Gamma	伽马函数	jia ma han shu
+Psi	双伽马函数	shuang jia ma han shu
+polygamma	多伽马函数	duo jia ma han shu
+gammad	伽马密度	jia ma mi du
+gammad_cdf	伽马累积概率	jia ma lei ji gai lu
+gammad_icdf	伽马分位数	jia ma fen wei shu
+limit	求极限	qiu ji xian
+subst	变量替换	bian liang ti huan
+partfrac	部分分式分解	bu fen fen shi fen jie
+csolve	复数求解	fu shu qiu jie
+texpand	三角展开	san jiao zhan kai
+tsimplify	三角化简	san jiao hua jian
+tcollect	三角合并	san jiao he bing
+dot	数量积	shu liang ji
+sum	列表求和	lie biao qiu he
+product	列表求积	lie biao qiu ji
+product	列表乘积	lie biao cheng ji
+nInt	数值定积分	shu zhi ding ji fen
+sortd	逆序排序	ni xu pai xu
+choice	随机选择	sui ji xuan ze
+shuffle	随机排列	sui ji pai lie
+convert	列表去重	lie biao qu chong
+select	条件筛选	tiao jian shai xuan
+rectangular_coordinates	极坐标转直角	ji zuo biao zhuan zhi jiao
+realroot	求实根	qiu shi gen
+mRowAdd	行倍加	hang bei jia
+linspace	等距点	deng ju dian
+range	等差数列	deng cha shu lie
+rotate	循环移位	xun huan yi wei
+pivot	主元消元	zhu yuan xiao yuan
+classes	分组频数	fen zu pin shu
+evalb	判断真假	pan duan zhen jia
+romberg	龙贝格积分	long bei ge ji fen
+romberg	罗姆贝格积分	luo mu bei ge ji fen

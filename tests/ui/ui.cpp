@@ -11,6 +11,7 @@
 #define LCD_PIX_W 256
 #define LCD_PIX_H 127
 enum { INDICATE_LEFT=1, INDICATE_A__Z=2, INDICATE_a__z=4, INDICATE_BUSY=8 };
+extern "C" { bool ui_language_zh=false; }
 static uint8_t framebuffer[LCD_PIX_W * LCD_PIX_H / 2];
 extern "C" uint8_t *SystemGetSharedUiBuffer() { return framebuffer; }
 extern "C" void SystemNotifyUserActivity() {}
@@ -41,9 +42,15 @@ bool calcEvalRpnXY(const uint8_t *ops, const uint8_t *args, const double *consta
 
 
 void config_set_calc_deg(bool) {}
+void config_set_language_zh(bool zh) {ui_language_zh=zh;}
 void config_set_calc_pretty(bool) {}
 bool config_get_calc_alpha_once() { return false; }
 void config_set_calc_alpha_once(bool) {}
+static bool calc_natural=false, calc_auto_solve=true;
+bool config_get_calc_natural() { return calc_natural; }
+bool config_get_calc_auto_solve() { return calc_auto_solve; }
+void config_set_calc_natural(bool enable) { calc_natural=enable; }
+void config_set_calc_auto_solve(bool enable) { calc_auto_solve=enable; }
 static unsigned format_writes;
 void config_set_calc_approx(bool) { ++format_writes; }
 static uint8_t display_digits;
@@ -66,6 +73,7 @@ bool CalcEngine::beginPlotCompile(const char *,bool,double,double,double,double,
     return accept;
 }
 bool CalcEngine::beginEval(const char *,bool,bool) { return accept; }
+bool CalcEngine::beginEquationEval(const char *,bool,bool,const char *,const char *) { return accept; }
 bool CalcEngine::evalPlotFast(double,double,int,bool,CalcPlotData *,int,uint32_t *) const { return false; }
 bool CalcEngine::evalPlotPointFast(double,bool,double *,int) const { return false; }
 bool CalcEngine::evalImplicitPointFast(double,double,bool,double *,int) const { return false; }
@@ -122,7 +130,7 @@ bool CalcEngine::beginReset() { return false; }
 void CalcEngine::abortCurrent() {}
 
 static void keys(CalcState &s, std::initializer_list<Keys_t> seq) {
-    for (auto k : seq) dispatchKey(&s, k, false);
+    for (auto k : seq) dispatchKey(&s,k,false);
 }
 static int area, frames;
 static uint32_t last_dirty;
@@ -166,7 +174,7 @@ static void templatesAndModes(UI_Display &d) {
         const char *start = s.editor.buf;
         const char *slot = strchr(start,'(') + 1;
         if (slot[0]=='[' && slot[1]==']') ++slot;
-        if (!strncmp(item.name,"rand",4)) slot = start + strlen(start);
+        if (!strcmp(item.name,"rand")) slot = start + strlen(start);
         if (!strncmp(item.name,"normald",7) || !strcmp(item.name,"normal_cdf") ||
             !strcmp(item.name,"normal_icdf"))
             slot = strchr(start,')');
@@ -179,11 +187,15 @@ static void templatesAndModes(UI_Display &d) {
             assert(!strcmp(s.editor.buf,"sum(x,x,2,4)"));
         } else if (!strcmp(item.name,"product") || !strcmp(item.name,"seq")) {
             keys(s,{KEY_XTPHIN});
-            assert(strstr(s.editor.buf,"(x,x,1,10)"));
+            const bool product=!strcmp(item.name,"product");
+            assert(!strcmp(s.editor.buf,product ? "product(x,x,,)" : "seq(x,x,,)"));
+            keys(s,{KEY_SHIFT,KEY_DOWN,KEY_SHIFT,KEY_DOWN,KEY_1,
+                    KEY_SHIFT,KEY_DOWN,KEY_4});
+            assert(!strcmp(s.editor.buf,product ? "product(x,x,1,4)" : "seq(x,x,1,4)"));
         }
     }
     const struct { Keys_t key; const char *text; int back; } shortcuts[] = {
-        {KEY_1,"approx()",1}, {KEY_2,"round()",1}, {KEY_3,"floor()",1},
+        {KEY_1,"approx()",1}, {KEY_2,"round(,)",2}, {KEY_3,"floor()",1},
         {KEY_4,"ceil()",1}, {KEY_5,"lcm(,)",2}, {KEY_6,"median([])",2},
         {KEY_7,"det()",1}, {KEY_8,"rref()",1}, {KEY_9,"rank()",1},
         {KEY_0,"infinity",0}
@@ -195,11 +207,13 @@ static void templatesAndModes(UI_Display &d) {
         assert(s.editor.cursor==s.editor.len-item.back);
     }
     CalcState s;
-    keys(s,{KEY_SHIFT,KEY_PLUS,KEY_XTPHIN});
+    keys(s,{KEY_SHIFT,KEY_PLUS});
+    assert(!s.toast_until_ms);
+    keys(s,{KEY_XTPHIN});
     assert(!strcmp(s.editor.buf,"sum(x,x,,)"));
     keys(s,{KEY_SHIFT,KEY_DOWN,KEY_SHIFT,KEY_DOWN,KEY_2,
             KEY_SHIFT,KEY_DOWN,KEY_4});
-    keys(s,{KEY_SHIFT,KEY_HOME,KEY_UP});
+    keys(s,{KEY_SHIFT,KEY_HOME,KEY_UP,KEY_UP});
     assert(s.popup==POPUP_MODES && s.popup_sel==MODE_DIGITS);
     for (int n : {6,9,12,13,0}) {
         keys(s,{KEY_RIGHT});
@@ -434,7 +448,7 @@ static void drafts(UI_Display &d) {
     assert(!strcmp(s.editor.buf, "_"));
 }
 
-static void viewsAndSlots(UI_Display &d) {
+static void draftsAndSlots(UI_Display &d) {
     CalcState s;
     int full = 0, partial = 0, moves = 0;
     auto move = [&](Keys_t key) {
@@ -457,34 +471,54 @@ static void viewsAndSlots(UI_Display &d) {
         renderScreen(&d, &s);
     };
     keys(s, {KEY_8, KEY_APPS, KEY_APPS, KEY_VIEWS});
-    assert(s.running && s.popup == POPUP_VIEWS && !s.popup_sel);
-    renderScreen(&d, &s);
-    move(KEY_RIGHT);
-    keys(s, {KEY_ENTER});
+    assert(s.running && !s.popup && !s.parked && !strcmp(s.editor.buf,"8"));
+    keys(s, {KEY_SHIFT, KEY_VIEWS});
+    assert(s.running && !s.popup && s.parked && s.parked->activeB &&
+           !s.editor.len && !strcmp(s.parked->editor.buf,"8"));
+    keys(s, {KEY_6, KEY_LEFT, KEY_SHIFT, KEY_VIEWS});
+    assert(!s.parked->activeB && !strcmp(s.editor.buf,"8") && s.editor.cursor==1);
+    keys(s, {KEY_SHIFT, KEY_VIEWS});
+    assert(s.parked->activeB && !strcmp(s.editor.buf,"6") && s.editor.cursor==0);
+    keys(s, {KEY_HOME, KEY_F5, KEY_VIEWS, KEY_ENTER});
+    assert(s.running && s.popup==POPUP_DRAFT_EXIT && !s.var_gate);
+    renderScreen(&d,&s);
+    assert(s.var_gate&GRID_ARMED);
+    keys(s, {KEY_F6});
+    renderScreen(&d,&s);
+    assert(s.running && !s.popup && !strcmp(s.editor.buf,"6") && s.editor.cursor==0);
+    keys(s, {KEY_ON, KEY_SHIFT, KEY_VIEWS});
+    assert(!s.parked->activeB && !s.parked->editor.len && !strcmp(s.editor.buf,"8"));
+    // Keep the ordinary partial popup paint check even though the old
+    // redundant VIEWS grid no longer exists.
+    keys(s, {KEY_F5});
+    renderScreen(&d,&s);
+    move(KEY_DOWN);
+    assert(s.popup==POPUP_MENU && s.popup_sel==1);
+    keys(s, {KEY_F6, KEY_SYMB});
     assert(s.mode == MODE_SYMB && !s.popup && !strcmp(s.editor.buf, "8"));
     keys(s, {KEY_ENTER, KEY_F1, KEY_2, KEY_VIEWS});
     assert(s.plot_editing_fx && !strcmp(s.plot_edit.buf,"2") && !s.popup);
-    keys(s, {KEY_F6, KEY_VIEWS, KEY_3});
+    keys(s, {KEY_F6, KEY_PLOT});
     assert(s.mode == MODE_PLOT && !strcmp(s.plot_expr[0], "sin(x)") && !s.plot_expr[1][0]);
-    keys(s, {KEY_VIEWS});
-    assert(s.popup_sel == 2);
-    renderScreen(&d, &s);
-    move(KEY_RIGHT);
-    keys(s, {KEY_F5});
-    assert(s.mode == MODE_TABLE);
-    keys(s, {KEY_VIEWS, KEY_F6, KEY_VIEWS, KEY_VIEWS});
-    assert(!s.popup && s.mode == MODE_TABLE);
-    keys(s, {KEY_VIEWS, KEY_1, KEY_SHIFT, KEY_VIEWS});
+    keys(s, {KEY_VIEWS, KEY_SHIFT, KEY_VIEWS});
+    assert(s.mode==MODE_PLOT && s.popup==POPUP_HELP);
+    keys(s, {KEY_F6, KEY_NUM, KEY_VIEWS, KEY_VIEWS});
+    assert(!s.popup && s.mode==MODE_TABLE);
+    keys(s, {KEY_F6});
+    assert(!s.popup && s.mode==MODE_PLOT);
+    keys(s, {KEY_NUM});
+    assert(!s.popup && s.mode==MODE_TABLE);
+    keys(s, {KEY_APPS, KEY_SHIFT, KEY_0});
     assert(s.popup == POPUP_HELP && s.mode == MODE_CALC && !strcmp(s.editor.buf,"8"));
     keys(s, {KEY_APPS});
     assert(s.running && !s.popup);
     grid_error = GRID_RESTORE_FAILED;
-    keys(s, {KEY_VIEWS, KEY_5});
+    keys(s, {KEY_SHIFT, KEY_4});
     assert(s.popup == POPUP_MATRIX && s.grid.pending);
     renderScreen(&d, &s);
     poll();
     assert(!s.popup && strstr(s.toast_msg, "read failed"));
-    keys(s, {KEY_VIEWS, KEY_5});
+    keys(s, {KEY_SHIFT, KEY_4});
     poll();
     assert(s.popup == POPUP_MATRIX && !s.grid.editing);
     for (int i=0; i<18; ++i) move(i%2 ? KEY_DOWN : KEY_RIGHT);
@@ -519,8 +553,12 @@ static void viewsAndSlots(UI_Display &d) {
     keys(s, {KEY_ENTER});
     poll();
     assert(!strcmp(s.grid.data.cell(0,0), "1") && !strcmp(s.grid.data.cell(1,1), "4"));
-    keys(s, {KEY_BACKSPACE, KEY_9, KEY_VIEWS, KEY_F6});
+    keys(s, {KEY_BACKSPACE, KEY_9, KEY_VIEWS});
     assert(s.grid.editing && s.grid.dirty && !s.grid.confirm);
+    keys(s, {KEY_F6, KEY_VIEWS});
+    assert(s.grid.editing && s.grid.dirty && s.grid.confirm && grid_writes==writes);
+    keys(s, {KEY_F6});
+    assert(s.grid.editing && s.grid.dirty && !s.grid.confirm && grid_writes==writes);
     renderScreen(&d, &s);
     keys(s, {KEY_HOME, KEY_SHIFT, KEY_ON});
     assert(s.running && s.grid.dirty && grid_writes == writes);
@@ -548,9 +586,15 @@ static void viewsAndSlots(UI_Display &d) {
     renderScreen(&d, &s);
     poll();
     assert(!s.grid.data.sizes[8] && grid_writes == ++writes);
-    keys(s, {KEY_APPS, KEY_VIEWS, KEY_3, KEY_VIEWS, KEY_6});
+    keys(s, {KEY_APPS, KEY_SHIFT, KEY_7});
     poll();
-    assert(s.mode == MODE_PLOT && s.popup == POPUP_LIST);
+    assert(s.mode==MODE_CALC && s.popup==POPUP_LIST);
+    keys(s, {KEY_F6, KEY_SYMB, KEY_PLOT});
+    // The public shortcut is now on Calc. Also retain the existing unit
+    // coverage of grid mailbox/paint while the backing view is Plot.
+    openGrid(&s,false);
+    poll();
+    assert(s.mode==MODE_PLOT && s.popup==POPUP_LIST);
     keys(s, {KEY_8, KEY_5, KEY_ENTER, KEY_7});
     renderScreen(&d, &s);
     for (int i=0; i<10; ++i) move(KEY_DOWN);
@@ -585,7 +629,10 @@ static void viewsAndSlots(UI_Display &d) {
     pollEngineResults(&again);
     assert(again.grid.data.sizes[7] == 1 && !strcmp(saved_grids[0][7].cells[0], "7"));
     assert(partial < full/3);
-    printf("VIEWS + M/L: %d moves, identical frames, submitted pixels %d -> %d\n", moves, full, partial);
+    free(s.parked->undo);
+    free(s.parked);
+    s.parked=nullptr;
+    printf("Draft A/B + M/L: %d moves, identical frames, submitted pixels %d -> %d\n", moves, full, partial);
 }
 
 // The fit belongs to the viewport, not to whichever slot completes last.
@@ -2267,6 +2314,76 @@ static void editFrames(UI_Display &d) {
     printf("Editor: %d mixed keys/blinks, exact frames, pixels %d -> %d\n",edits,full,partial);
 }
 
+static void naturalEditFrames(UI_Display &d) {
+    CalcState s;
+    s.pretty_mode=true;
+    histAppend(&s,"1+2","3","",false,false);
+    histAppend(&s,"-3-4","-7","",false,false);
+    histAppend(&s,"1256/4713","1256/4713","",false,false);
+    histAppend(&s,"[[1,2],[3,4]]","[[1,2],[3,4]]","",false,false);
+    assert(setNaturalInputMode(&s,true) && s.natural);
+    renderScreen(&d,&s);
+    constexpr int stride=128, top=14, bottom=75;
+    unsigned char history[(bottom-top)*stride], actual[sizeof framebuffer];
+    std::memcpy(history,framebuffer+top*stride,sizeof history);
+    int count=0, partial=0, full=0;
+    auto check=[&]() {
+        area=0;
+        renderScreen(&d,&s);
+        partial+=area;
+        std::memcpy(actual,framebuffer,sizeof actual);
+        assert(!std::memcmp(history,framebuffer+top*stride,sizeof history));
+        area=0;
+        s.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&s);
+        full+=area;
+        if (std::memcmp(actual,framebuffer,sizeof actual)) {
+            for (unsigned p=0;p<sizeof actual;++p) if (actual[p]!=framebuffer[p]) {
+                std::fprintf(stderr,"Natural frame %d: %u,%u, %x/%x, source %s\n",
+                    count,p%stride*2,p/stride,actual[p],framebuffer[p], s.editor.buf);
+                break;
+            }
+            assert(false);
+        }
+        ++count;
+    };
+    for (auto k : {KEY_1,KEY_ABC,KEY_2,KEY_PLUS,KEY_3,KEY_ABC,KEY_4,KEY_UP,
+                   KEY_DOWN,KEY_BACKSPACE,KEY_5,KEY_RIGHT,KEY_PLUS,KEY_SHIFT,KEY_X2,KEY_9,
+                   KEY_RIGHT,KEY_LEFT,KEY_BACKSPACE,KEY_8}) {
+        keys(s,{k});
+        check();
+    }
+    editorSetText(&s.editor,"x+y",CALC_ED_VIS_CHARS);
+    s.dirty_mask|=CALC_DIRTY_ED;
+    check();
+    keys(s,{KEY_SHIFT,KEY_DOT,KEY_5});
+    assert(!std::strcmp(s.editor.buf,"x+y=5"));
+    check();
+    keys(s,{KEY_F6});
+    assert(s.mode==MODE_PLOT && !s.popup && !std::strcmp(s.editor.buf,"x+y=5"));
+    keys(s,{KEY_APPS,KEY_F5,KEY_F4});
+    assert(s.mode==MODE_CALC);
+    assert(s.popup==POPUP_EQUATION && s.popup_sel==0 && !std::strchr(s.editor.buf,'\n'));
+    keys(s,{KEY_4}); // solve x, solve y, raw CAS, add second equation
+    assert(!s.popup && !std::strcmp(s.editor.buf,"x+y=5\n"));
+    check();
+    for (auto k : {KEY_2,KEY_BACKSPACE,KEY_UP,KEY_DOWN}) {
+        keys(s,{k});
+        check();
+    }
+    keys(s,{KEY_SHIFT,KEY_F4});
+    assert(s.natural->expanded);
+    renderScreen(&d,&s); // Explicit overlay is allowed to replace history.
+    keys(s,{KEY_SHIFT,KEY_F4});
+    assert(!s.natural->expanded);
+    check();
+    editorSetText(&s.editor,"3/7",CALC_ED_VIS_CHARS);
+    assert(setNaturalInputMode(&s,false));
+    assert(!s.natural && !std::strcmp(s.editor.buf,"3/7"));
+    std::printf("Natural Calc: %d incremental/full frames, %d/%d pixels, history y14..74 unchanged\n",
+                count,partial,full);
+}
+
 static void pairEditing() {
     CalcEditor e{};
     auto reset=[&](const char *s,int cursor) {
@@ -2563,19 +2680,19 @@ static void menuMoves(UI_Display &d) {
     check({KEY_SHIFT,KEY_UP});
     assert(!s.popup_sel && !s.cat_scroll && !s.shift);
     check({KEY_DOWN,KEY_F4});
-    assert(s.popup_sel==6 && s.cat_scroll==5);
+    assert(s.popup_sel==1+CATALOG_ROWS && s.cat_scroll==CATALOG_ROWS);
     check({KEY_SHIFT,KEY_F4});
     assert(s.popup_sel==1 && s.cat_scroll==0 && !s.shift);
     for (int cat=0;cat<CAT_COUNT;cat++) {
         check({KEY_SHIFT,KEY_DOWN});
-        assert(s.popup_sel==s.cat_match_count-1 && s.cat_scroll==std::max(s.cat_match_count-5,0));
+        assert(s.popup_sel==s.cat_match_count-1 && s.cat_scroll==std::max(s.cat_match_count-CATALOG_ROWS,0));
         check({KEY_F4}); check({KEY_SHIFT,KEY_UP});
         check({KEY_F4,KEY_F4,KEY_UP});
         for (int i=0;i<8;++i) check({KEY_SHIFT,KEY_F4});
         assert(!s.popup_sel && !s.cat_scroll);
         check({KEY_RIGHT,KEY_F4});
     }
-    check({KEY_XTPHIN,KEY_XTPHIN,KEY_XTPHIN});
+    check({KEY_XTPHIN,KEY_XTPHIN,KEY_XTPHIN,KEY_XTPHIN});
     assert(!s.cat_match_count);
     check({KEY_F4});
     check({KEY_SHIFT,KEY_DOWN});
@@ -2616,7 +2733,7 @@ static void stableCard(UI_Display &d) {
             const int scroll=s.hist_scroll;
             // Defeat BOTH layers of caching. A full repaint from stale
             // geometry would miss bad width/owner/face invalidation.
-            for (int i=0;i<s.hist_count;++i) s.hist[i].layout_valid=false;
+            for (int i=0;i<s.hist_count;++i) s.hist[i].layout_inner_w=0;
             s.live_layout={};
             calcPrettyReleaseCache();
             s.dirty_mask=CALC_DIRTY_FULL;
@@ -2648,7 +2765,7 @@ static void stableCard(UI_Display &d) {
             int top=77;
             if (natural) {
                 const auto &lay=e.layout;
-                assert(e.layout_valid && lay.card_h==lay.top_h+lay.res_h+4 && lay.card_h<=77);
+                assert(e.layout_inner_w>0 && lay.card_h==lay.top_h+lay.res_h+4 && lay.card_h<=77);
                 top=92-lay.card_h+3+lay.top_h;
             }
             memcpy(before,framebuffer,sizeof(before));
@@ -3694,10 +3811,11 @@ static void guideEntry(UI_Display &d) {
         assert(!memcmp(prior,framebuffer,sizeof(prior)));
     };
     raw("2+sol");
+    assert(!c.guide_mode);
     popup();pair();
-    keys(c,{KEY_1});
-    assert(!c.popup && !strcmp(c.editor.buf,"2+solve()") && c.editor.cursor==8);
-    assert(c.editor.generated.has(8));pair();
+    keys(c,{KEY_F4,KEY_1});
+    assert(!c.popup && !strcmp(c.editor.buf,"2+solve(,x)") && c.editor.cursor==8);
+    assert(c.editor.generated.has(10));pair();
     assert(c.guide_mode==1 && c.guide_hint);
     keys(c,{KEY_BACKSPACE});pair();
     assert(!strcmp(c.editor.buf,"2+sol"));
@@ -3712,7 +3830,7 @@ static void guideEntry(UI_Display &d) {
     char tag[16];assert(guide::caption(c.guide_hint,tag,15) && !strcmp(tag,"int: hi?"));
     popup();keys(c,{KEY_F1});pair();
     assert(!c.popup && c.editor.cursor==14);
-    popup();keys(c,{KEY_F4,KEY_F6});pair();assert(c.guide_mode==2);
+    popup();keys(c,{KEY_F4,KEY_F6});pair();assert(!c.guide_mode);
     raw("2+\"sol\"+x",6);popup();keys(c,{KEY_F4,KEY_1,KEY_F5});pair();
     assert(c.popup==POPUP_GUIDE && !strcmp(c.editor.buf,"2+\"sol\"+x"));
     raw("sol:=9",3);popup();keys(c,{KEY_ENTER});pair();
@@ -3733,15 +3851,20 @@ static void guideEntry(UI_Display &d) {
     for (unsigned i=0;i<guide::count;++i) {
         const auto &e=guide::catalog[i];
         for (int n=1;n<=int(strlen(e.name));++n) {
-            char base[32],expect[32];
+            char base[32],expect[64];
             snprintf(base,sizeof(base),"3+%.*s",n,e.name);
-            snprintf(expect,sizeof(expect),"3+%s()",e.name);
             raw(base);popup();pair();
             GuideList g(&c);
             const unsigned k=i-g.span.scan.first;
-            assert(g.n>k);
+            assert(unsigned(g.n)>k);
+            const auto *cat=strcmp(e.name,"log") ? calcCatalogGet(g.id(k)) : nullptr;
+            const char *tmpl=cat ? cat->tmpl : "log()";
+            const int back=cat ? cat->cursor_back : 1;
+            snprintf(expect,sizeof(expect),"3+%s",tmpl);
             c.popup_sel=k;keys(c,{KEY_ENTER});
-            assert(!c.popup && !strcmp(c.editor.buf,expect) && c.editor.generated.has(c.editor.cursor));
+            assert(!c.popup && !strcmp(c.editor.buf,expect) &&
+                   c.editor.cursor==c.editor.len-back &&
+                   c.editor.generated.has(c.editor.len-1));
             pair();++options;
             raw(base);popup();c.popup_sel=k;
             keys(c,{KEY_SHIFT,KEY_F5});
@@ -3912,9 +4035,15 @@ static void chrome(UI_Display &d) {
 static void phase3Navigation(UI_Display &d) {
     CalcState s;
     keys(s,{KEY_SHIFT,KEY_HOME,KEY_SHIFT,KEY_DOWN});
-    assert(s.popup==POPUP_MODES && s.popup_sel==MODE_ROWS-1 && !s.shift);
-    keys(s,{KEY_SHIFT,KEY_UP});
-    assert(s.popup_sel==0 && !s.shift);
+    assert(s.popup==POPUP_MODES && s.popup_sel==MODE_PRETTY && !s.shift);
+    for (const auto &group : {std::pair{KEY_F1,0},std::pair{KEY_F2,1},std::pair{KEY_F3,2}}) {
+        keys(s,{group.first,KEY_SHIFT,KEY_UP});
+        assert(s.popup_sel==kModeGroupStart[group.second] && !s.shift);
+        keys(s,{KEY_SHIFT,KEY_DOWN});
+        assert(s.popup_sel==kModeGroupStart[group.second+1]-1 && !s.shift);
+    }
+    keys(s,{KEY_F1});
+    assert(s.popup_sel==MODE_ANGLE && !s.shift);
     keys(s,{KEY_F6,KEY_F1,KEY_RIGHT,KEY_SHIFT,KEY_DOWN});
     assert(s.popup==POPUP_CAS && s.popup_sel==CAS_TEMPLATE_COUNT-1 && !s.shift);
     keys(s,{KEY_SHIFT,KEY_UP});
@@ -3969,6 +4098,7 @@ static void phase3Navigation(UI_Display &d) {
 }
 
 int main() {
+    setvbuf(stdout,nullptr,_IOLBF,0);
     UI_Display d(256,127,flush);
     chrome(d);
     // An independent scalar readback of the opaque two-bit art format,
@@ -3993,7 +4123,7 @@ int main() {
     navigation(d);
     limits();
     drafts(d);
-    viewsAndSlots(d);
+    draftsAndSlots(d);
     autoFit(d);
     adoption();
     trace(d);
@@ -4014,6 +4144,7 @@ int main() {
     pairEditing();
     localPairsAndArguments(d);
     editFrames(d);
+    naturalEditFrames(d);
     menuMoves(d);
     stableCard(d);
     resultView(d);

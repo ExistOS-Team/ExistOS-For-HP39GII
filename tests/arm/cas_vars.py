@@ -65,9 +65,9 @@ def ui(elf,expr,*,keys='UP F1 ENTER . . VARS . . F6 HOME',initial=OLD,short=Fals
 
 from calc import SAVE, READ, GRID_IO, GRID_CANCELLED
 from argparse import ArgumentParser
-A=b'Large variable: RAM only'
+A=b'New value only in RAM'
 B=b'VARS: *RAM only'
-C=(b'Calculator',b'Some variables not saved',b'Size or 24-name limit')
+C=(b'Calculator',b'Some new values not saved',b'Previously saved values kept')
 def table(data):
     return dict(row.split(b'\t',1) for row in data.splitlines())
 def memory(p):
@@ -110,14 +110,14 @@ def memory(p):
     assert v.files=={PRIMARY:OLD} and not v.writes
     data=c.shutdown()
     t=table(data)
-    assert [(k.encode() in t)for k,e,ok in terms] == [ok for k,e,ok in terms]
+    assert [(k.encode() in t)for k,e,ok in terms] == [ok or k=='q' for k,e,ok in terms]
     assert t[b'a']==b'1' and len(t[b'i2'])==96 and len(t[b'i4'])==96 and len(t[b'i6'])==96
     assert t[b'i3'].startswith(b'0x') and t[b'i6'].startswith(b'-0x')
     assert v.files[PRIMARY]==OLD and v.files[ALTERNATE]==snapshot(5,data)
     c=Calc(p,volume=FatFs(v.files))
     for k,e,ok in terms:
         if not ok:
-            assert ev(c,k)[1]==k, k
+            assert ev(c,k)[1]==('19' if k=='q' else k), k
         elif k in ('i1','i2','i3','i4','i6','i8','i9','r1','f1','l1a','m1a','M1'):
             answer=ev(c,'('+k+')==('+e+')')
             assert answer[1] in ('1','true'), (k,answer)
@@ -129,11 +129,11 @@ def grids(p):
     assert ev(c,'q:=2^376')[0]==0
     c.grid(SAVE,'M1',[['1']])
     one=v.committed
-    assert table(one)=={b'a':b'1',b'M1':b'[[1]]'}
+    assert table(one)=={b'a':b'1',b'M1':b'[[1]]',b'q':b'19'}
     assert catalog(c)[b'q'][1]==2
     c.grid(SAVE,'L2',[['1'],['2']])
     two=v.committed
-    assert table(two)[b'L2']==b'[1,2]' and b'q' not in table(two)
+    assert table(two)[b'L2']==b'[1,2]' and table(two)[b'q']==b'19'
     v.fail_save=True
     c.grid(SAVE,'M1',[['77']],error=GRID_IO)
     assert v.committed==two and ev(c,'M1')[1]=='[[1]]'
@@ -154,16 +154,18 @@ def cards(p,baseline):
     expr='q:=2^3800'
     v,asked,d,cards,frames,_=ui(p,expr)
     assert asked==[expr.encode()] and d.count(A)==1 and d.index(A)<d.index(B) and b'*q = <large>' in d
-    assert cards==[C] and v.files[ALTERNATE]==snapshot(5,b'a\t1\n')
+    assert cards==[C] and v.files[PRIMARY]==OLD and not v.files.get(ALTERNATE)
     o,ao,do,co,_,_=ui(p,expr,keys='UP F1 ENTER . . VARS . . ON HOME')
     assert o.files==v.files and ao==asked and co==cards and B in do
     if baseline:
         x,ar,dr,cr,fr,_=ui(baseline,expr)
-        assert ar==asked and x.files==v.files and not cr and A not in dr and B not in dr
+        assert ar==asked and x.files[ALTERNATE]==snapshot(5,b'a\t1\n') and not cr and A not in dr and B not in dr
         assert b'q = <large>' in dr and any(a!=b for a,b in zip(fr,frames))
     for mode in ('short','read','save'):
-        w,aa,dd,cc,_,_=ui(p,expr,**{mode:True})
-        assert w.files[PRIMARY]==OLD and aa==asked and cc[0][1]==b'Variables not saved' and C not in cc
+        # An older but valid payload order ensures a physical save is needed.
+        ordered_differently=snapshot(4,b'q\t19\na\t1\n')
+        w,aa,dd,cc,_,_=ui(p,expr,initial=ordered_differently,**{mode:True})
+        assert w.files[PRIMARY]==ordered_differently and aa==asked and cc[0][1]==b'Variables not saved' and C not in cc
         if mode=='read':
             assert b'VARS: session only' in dd and A not in dd and B not in dd and not w.files.get(ALTERNATE)
         else:
@@ -178,8 +180,8 @@ def cards(p,baseline):
         assert (A in dd)==(B in dd)==any(z.startswith(b'*q = ')for z in dd)==flag
         if baseline:
             r,a,d,c,b,_=ui(baseline,expr,**args)
-            assert r.files==w.files and aa==a
-            if not flag:assert b==f and d==dd and c==cc
+            assert aa==a
+            if not flag:assert r.files==w.files and b==f and d==dd and c==cc
     _,a,d,c,_,_=ui(p,'q:=2^3800',keys='UP F1 ENTER . . VARS . . DOWN BS ENTER . . . F6 HOME')
     assert B in d and d[-1]==b'a = 1' and c==[(b'Delete variable?',b'q',b'ENTER / F5: Delete    F6: Cancel')]
     for invoke,cancel in (('BS','F6'),('F4','ON')):
@@ -203,15 +205,15 @@ def series(p,baseline):
         assert asked==[expr.encode()]
         if ok:
             assert d.count(live)==1 and d.index(live)<d.index(B) and b'*q = <large>' in d
-            assert cards==[C] and v.files[ALTERNATE]==snapshot(5,b'a\t1\n')
+            assert cards==[C] and v.files[PRIMARY]==OLD and not v.files.get(ALTERNATE)
         else:
             assert live not in d and B not in d and b'q = 19' in d
             assert not cards and not v.files.get(ALTERNATE)
         if baseline:
             o,aa,dd,cc,ff,_=ui(baseline,expr,keys='UP F1 ENTER . . F3 VARS . . F6 HOME')
-            assert aa==asked and not cc and v.files==o.files
+            assert aa==asked and not cc
             assert live not in dd
-            if not ok:assert dd==d and ff==frames
+            if not ok:assert v.files==o.files and dd==d and ff==frames
             # Only the transient guidance changes, not the live F3 result.
             else:assert frames[5]==ff[5],(expr,[i for i,(a,b) in enumerate(zip(frames,ff)) if a!=b])
     print('PASS wide F3 and RAM-only notice coexist; rejected series keeps the previous variable')
