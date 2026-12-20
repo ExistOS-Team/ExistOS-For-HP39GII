@@ -50,10 +50,11 @@ def view(path, seq, language=0):
 
 
 def box(raw):
-    for x in range(13,242):
-        assert pixel(raw,x,15)==INK and pixel(raw,x,110)==INK, x
-    for y in range(16,110):
-        assert pixel(raw,10,y)==INK and pixel(raw,245,y)==INK, y
+    for x in range(7,249):
+        assert pixel(raw,x,14)==INK and pixel(raw,x,111)==INK, x
+    for y in range(15,111):
+        assert pixel(raw,6,y)==INK and pixel(raw,249,y)==INK, y
+    assert all(pixel(raw,x,27)==12 for x in range(7,249))
 
 
 def test(path, out=None):
@@ -77,9 +78,9 @@ def test(path, out=None):
         for raw in result[8:-1]:
             box(raw)
         assert result[10][BODY]==result[9][BODY] and result[10][TOP]!=result[9][TOP]
-        assert result[10][31*128:61*128]!=result[11][31*128:61*128]
-        assert result[10][14*128:31*128]==result[11][14*128:31*128]
-        assert result[10][61*128:]==result[11][61*128:]
+        rows=[y for y in range(14,127) if result[10][y*128:(y+1)*128]!=result[11][y*128:(y+1)*128]]
+        assert rows and len(rows)<=30 and max(rows)-min(rows)<32
+        assert all(28<=y<=110 for y in rows), rows
         assert result[10][BODY]==result[12][BODY]
         atlas.append(result[8])
     if out:

@@ -29,7 +29,7 @@ mp=System/third_party/micropython
 for unit in complex slots worksheet curves geometry session measure controls assist transfers;do
     "${CXX:-c++}" -std=c++11 -O2 -ffp-contract=off -Wall -Wextra -Werror \
         -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all \
-        -ISystem/applications/user/workbench "tests/study/$unit.cpp" -o "$tmp/test"
+        -ISystem/applications/user/workbench -ISystem/graphics "tests/study/$unit.cpp" -o "$tmp/test"
     "$tmp/test"
 done
 "${CXX:-c++}" -std=c++11 -O2 -Wall -Wextra -Werror \

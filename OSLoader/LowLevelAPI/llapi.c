@@ -317,7 +317,17 @@ void LLAPI_init(TaskHandle_t upSys)
     }
 }
 
-static uint32_t data_page_buffer[2048U / sizeof(uint32_t)];
+
+
+static bool g_ui_first_frame_seen = false;
+
+static inline void llapi_mark_ui_ready(void)
+{
+    if (!g_ui_first_frame_seen && g_boot_events != NULL) {
+        g_ui_first_frame_seen = true;
+        (void)xEventGroupSetBits(g_boot_events, EVT_UI_READY);
+    }
+}
 
 void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
 {
@@ -551,6 +561,7 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
 
                 /* Block until LCDIF DMA finishes reading vrambuf so VM cannot tear/evict it */
                 DisplayFlushArea(x0, y0, x1, y1, (uint8_t *)currentCall.para0, true);
+                llapi_mark_ui_ready();
                 *currentCall.pRet = 0U;
                 break;
             }
@@ -582,6 +593,7 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 }
 
                 DisplayFlushArea4bpp(x0, y0, x1, y1, (const uint8_t *)currentCall.para0, true);
+                llapi_mark_ui_ready();
                 *currentCall.pRet = 0U;
                 break;
             }
@@ -661,12 +673,11 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                            (unsigned long)currentCall.para1,
                            (unsigned long)currentCall.para2);
                 while (pages > 0U) {
-                    ret = FTL_ReadSector(FLASH_FTL_DATA_SECTOR + spage, 1U, (uint8_t *)data_page_buffer);
+                    ret = FTL_ApiPage(false, FLASH_FTL_DATA_SECTOR + spage, (uint8_t *)buffer);
                     if (ret != 0) {
                         INFO("LL_SWI_FLASH_PAGE_READ FAIL:%d\n", ret);
                         break;
                     }
-                    memcpy(buffer, data_page_buffer, 2048U);
                     buffer += 2048U;
                     spage++;
                     pages--;
@@ -703,8 +714,7 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                            (unsigned long)currentCall.para1,
                            (unsigned long)currentCall.para2);
                 while (pages > 0U) {
-                    memcpy(data_page_buffer, buffer, 2048U);
-                    ret = FTL_WriteSector(FLASH_FTL_DATA_SECTOR + spage, 1U, (uint8_t *)data_page_buffer);
+                    ret = FTL_ApiPage(true, FLASH_FTL_DATA_SECTOR + spage, (uint8_t *)buffer);
                     if (ret != 0) {
                         INFO("LL_SWI_FLASH_PAGE_WRITE FAIL:%d\n", ret);
                         break;

@@ -12,7 +12,7 @@
 #define DISP_SCREEN_HEIGHT (127U)
 #define DISP_FONT_WIDTH    (8U)
 #define DISP_FONT_HEIGHT   (16U)
-#define DISP_BLOCK_TIMEOUT pdMS_TO_TICKS(1000)
+#define DISP_BLOCK_TIMEOUT pdMS_TO_TICKS(1500)
 
 uint32_t g_lcd_contrast = 62;
 
@@ -551,7 +551,13 @@ void DisplayTask(void) {
     }
 }
 
+void DisplayQueueInit(void) {
+    if (DisplayOpaQueue == NULL) {
+        DisplayOpaQueue = xQueueCreate(8, sizeof(DisplayOpaQueue_t));
+    }
+}
+
 void DisplayInit(void) {
-    DisplayOpaQueue = xQueueCreate(4, sizeof(DisplayOpaQueue_t));
+    DisplayQueueInit();
     portDispDeviceInit();
 }

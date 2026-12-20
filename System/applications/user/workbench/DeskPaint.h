@@ -3,6 +3,7 @@
 #include "Desk.h"
 #include "UICore.h"
 #include "UI_Config.h"
+#include "UIClock.h"
 #include <stdio.h>
 
 namespace study {
@@ -31,27 +32,20 @@ struct Paint {
         UI_SoftBar::paint(d,keys,active,shiftCue);
     }
     void title(const char *name,uint32_t hm,uint32_t dv,bool shift) const {
-        char status[28];
+        char battery[12], time[7];
         if (dv>99) dv=0;
         // Same left-to-right order and time anchor as Calc and Apps.
-        char time[6] = "--:--";
-        if (hm < 1440U) {
-            time[0] = char('0' + hm/600U);
-            time[1] = char('0' + hm/60U%10U);
-            time[3] = char('0' + hm/10U%6U);
-            time[4] = char('0' + hm%10U);
-        }
-        if (dv) snprintf(status,sizeof(status),"%u.%uV %s",
-                         unsigned(dv/10),unsigned(dv%10),time);
-        else snprintf(status,sizeof(status),"USB %s",time);
+        const int clock_w = 6 * UIClockMinuteText(time,hm);
+        if (dv) snprintf(battery,sizeof(battery),"%u.%uV",unsigned(dv/10),unsigned(dv%10));
+        else strcpy(battery,"USB");
+        const int battery_w = 6 * int(strlen(battery));
+        const int tx = UI_Chrome::right - clock_w;
+        const int bx = tx - 6 - battery_w;
         UI_Chrome::topBar(d);
         label(5,0,144,name,UI_COL_INK,12);
-        const int x=UI_Chrome::right-6*int(strlen(status));
-        if (shift) UI_Chrome::modifier(d,x-21,true);
-        const int n=int(strlen(status))-6;
-        status[n]=0;
-        label(x,3,n*6,status,UI_COL_SECONDARY);
-        label(UI_Chrome::right-30,3,30,status+n+1,UI_COL_INK);
+        if (shift) UI_Chrome::modifier(d,bx-21,true);
+        label(bx,3,battery_w,battery,UI_COL_SECONDARY);
+        label(tx,3,clock_w,time,UI_COL_INK);
     }
     void hint(const char *text,bool error=false) const {
         UI_Chrome::ribbon(d,text,error);
@@ -238,11 +232,12 @@ struct Paint {
         static const char *const labels[]={"DEC","HEX","OCT","BIN"};
         static const char *const ops[]={"","AND","OR","XOR","+","-","*","/"};
         char top[32],v[65];
-        snprintf(top,sizeof(top),"%u bit  /  %s",unsigned(w.width),w.signedView?"signed":"unsigned");
+        snprintf(top,sizeof(top),w.signedView ? UI_TR("%u bit  /  signed","%u 位  /  有符号") :
+                    UI_TR("%u bit  /  unsigned","%u 位  /  无符号"),unsigned(w.width));
         label(8,17,152,top,UI_COL_HELP);
         if (w.pending!=Op::None) {
             badge(166,15,42,ops[unsigned(w.pending)],UI_COL_SECONDARY);
-            label(213,17,39,w.rhs ? "RHS" : "...");
+            label(213,17,39,w.rhs ? UI_TR("RHS","右项") : "...");
         }
         for (int i=0;i<4;++i) {
             const int y=29+16*i;
@@ -669,9 +664,9 @@ struct Paint {
         char name[12];snprintf(name,sizeof(name),"%c : %c%u",second?'B':'A',g.matrix?'M':'L',slot+1);
         center(x,39,w,name,UI_COL_INK,12);
         char size[24];
-        if (!a.usable(g.matrix)) strcpy(size,a.empty()?"Empty":"Other");
+        if (!a.usable(g.matrix)) strcpy(size,a.empty()?UI_TR("Empty","空"):UI_TR("Other","其他"));
         else if (g.matrix) snprintf(size,sizeof(size),"%u x %u",a.rows,a.columns);
-        else snprintf(size,sizeof(size),"%u entries",a.rows);
+        else snprintf(size,sizeof(size),UI_TR("%u entries","%u 项"),a.rows);
         center(x,56,w,size,UI_COL_SECONDARY);
     }
     void slotTools(const CalcGrid &g,const workbook::Picker &p,uint32_t hm,uint32_t dv,
@@ -680,7 +675,15 @@ struct Paint {
         title(g.matrix?UI_TR("Matrix tools","矩阵工具"):UI_TR("Vector tools","向量工具"),hm,dv,sh);
         bg(0,14,256,98,UI_COL_WHITE);
         const auto &item=p.choice(g.matrix);
-        progress(p.item,p.count(g.matrix),item.name);
+        static const char *const matZh[]={"行列式","逆矩阵","行化简","转置","秩","迹","特征值","特征向量",
+                                         "LU 分解","QR 分解","相乘","相加","相减"};
+        static const char *const vecZh[]={"点积","叉积","长度","相加","相减","求和","取绝对值"};
+        static_assert(countOf(matZh)==countOf(workbook::matrices) && countOf(vecZh)==countOf(workbook::vectors));
+        const char *label=ui_language_zh ? (g.matrix ? matZh[p.item] : vecZh[p.item]) : item.name;
+        // The mark enables mixed rendering for LU and QR as well as Han.
+        char name[32];
+        if (ui_language_zh) snprintf(name,sizeof(name),UI_UTF8_MARK "%s",label);
+        progress(p.item,p.count(g.matrix),ui_language_zh ? name : label);
         slotCard(g,p,false,item.two());
         if (item.two()) slotCard(g,p,true,true);
         char text[32];
@@ -688,7 +691,7 @@ struct Paint {
         const char *issue=slotIssue(g,p);
         if (toast || issue) hint(toast?toast:issue,true);
         else hint(UI_TR("L/R or 1-9: slot   Up/Down: operation","左右或 1–9 选槽，上下选运算"));
-        softbar(item.two()?"A / B":"",sh?"Op -":"Op +",UI_TR("Edit","编辑"),UI_TR("Insert","插入"),UI_TR("Eval","求值"),UI_TR("Slots","槽位"),sh);
+        softbar(item.two()?"A / B":"",sh?UI_TR("Op -","上运算"):UI_TR("Op +","下运算"),UI_TR("Edit","编辑"),UI_TR("Insert","插入"),UI_TR("Eval","求值"),UI_TR("Slots","槽位"),sh);
         d->resetClip();d->endFrame();
     }
     void render(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const {

@@ -83,8 +83,8 @@ uint32_t HCLK_Freq = 0U;
 extern uint32_t g_page_vram_fault_cnt;
 extern uint32_t g_page_vrom_fault_cnt;
 
-volatile int32_t g_core_temp = 0;
-volatile uint32_t g_batt_volt = 0U;
+volatile int32_t g_core_temp __attribute__((section(".cached_bss.g_core_temp"))) = 0;
+volatile uint32_t g_batt_volt __attribute__((section(".cached_bss.g_batt_volt"))) = 0U;
 volatile uint32_t g_core_cur_freq_mhz = 1U;
 
 static void __attribute__((target("thumb"))) update_cpu_freq(void)
@@ -229,16 +229,6 @@ bool usb_maintenance_enabled(void)
     return usb_maintenance;
 }
 
-static void __attribute__((target("thumb"))) osloaderDrawBootSplash(uint32_t bar_fill_x1)
-{
-    DisplayPutStr(100, 38, "ExistOS", 17, 255, 16);
-    DisplayFillBox(96, 54, 159, 55, 17);
-    DisplayBox(74, 70, 181, 78, 170);
-    if (bar_fill_x1 >= 76U) {
-        DisplayFillBox(76, 72, bar_fill_x1, 76, 34);
-    }
-}
-
 /* This is a mode/status page, not a flash progress indicator. */
 static void __attribute__((target("thumb"))) osloaderDrawRecoveryText(bool maintenance)
 {
@@ -296,12 +286,12 @@ void __attribute__((target("thumb"))) System(void *par)
     (void)par;
 
     /* The higher-priority key scanner runs throughout panel/FTL init.
-     * Give it the full 100 ticks, then join the other boot prerequisites.
-     * Check F2 (held, or latest press) only after all three are ready. */
+     * Give it the full 100 ticks (overlapped with the 130 ms LCD reset wait),
+     * then wait only for LLAPI before checking F2/F3 or starting System. */
     vTaskDelay(pdMS_TO_TICKS(100));
     if (g_boot_events != NULL) {
         (void)xEventGroupWaitBits(g_boot_events,
-                                  EVT_LLAPI_READY | EVT_DISP_READY,
+                                  EVT_LLAPI_READY,
                                   pdFALSE,
                                   pdTRUE,
                                   portMAX_DELAY);
@@ -309,11 +299,16 @@ void __attribute__((target("thumb"))) System(void *par)
 
     bootAddr = (uint32_t *)VM_ROM_BASE;
 
-    osloaderDrawBootSplash(102U);
-
     uint32_t k = 0U, kp = 0U;
     getKey(&k, &kp);
     if (!usb_maintenance && (portIsKeyDown(KEY_F2) || ((k == KEY_F2) && (kp != 0U)))) {
+        if (g_boot_events != NULL) {
+            (void)xEventGroupWaitBits(g_boot_events,
+                                      EVT_DISP_READY,
+                                      pdFALSE,
+                                      pdTRUE,
+                                      portMAX_DELAY);
+        }
         slowDownEnable(false);
         tud_disconnect();
 
@@ -341,7 +336,6 @@ void __attribute__((target("thumb"))) System(void *par)
                 }
 
                 DisplayFillBox(28, 8, 227, 112, 255);
-                osloaderDrawBootSplash(102U);
 
                 g_MSC_Configuration = MSC_CONF_OSLOADER_EDB;
                 vTaskDelay(pdMS_TO_TICKS(10));
@@ -351,9 +345,14 @@ void __attribute__((target("thumb"))) System(void *par)
         }
     }
 
-    DisplayFillBox(102, 72, 128, 76, 34);
-
     if (usb_maintenance || *bootAddr != 0xEF5AE0EFU || *(bootAddr + 1) != 0xFECDAFDEU) {
+        if (g_boot_events != NULL) {
+            (void)xEventGroupWaitBits(g_boot_events,
+                                      EVT_DISP_READY,
+                                      pdFALSE,
+                                      pdTRUE,
+                                      portMAX_DELAY);
+        }
         slowDownEnable(false);
 
         /* Recovery owns the whole panel; discard every previous screen. */
@@ -393,19 +392,19 @@ void __attribute__((target("thumb"))) System(void *par)
         vTaskSuspend(NULL);
     }
 
-    DisplayFillBox(128, 72, 154, 76, 34);
+    if (!portPowerCanOverlapBoot() && g_boot_events != NULL) {
+        (void)xEventGroupWaitBits(g_boot_events,
+                                  EVT_DISP_READY,
+                                  pdFALSE,
+                                  pdTRUE,
+                                  portMAX_DELAY);
+    }
 
     setCPUDivider(CPU_DIVIDE_NORMAL);
     bootAddr += 4;
     atagsAddr = (uint32_t *)(VM_ROM_BASE + (4234 - 1984) * 2048);
 
     g_vm_status = VM_STATUS_RUNNING;
-
-    DisplayFillBox(154, 72, 179, 76, 34);
-
-    if (pDispTask != NULL) {
-        vTaskPrioritySet(pDispTask, configMAX_PRIORITIES - 4);
-    }
 
     enterSystem(bootAddr, atagsAddr);
 }
@@ -889,7 +888,7 @@ static void __attribute__((target("thumb"))) battery_mon_step(bool verbose_log)
 
     bool has_5v = (HW_POWER_STS.B.VDD5V_GT_VDDIO != 0U) &&
                   (HW_POWER_STS.B.VDD5V_FAULT == 0U);
-    if (!has_5v && (batt_voltage >= 400U) && (batt_voltage < 880U)) {
+    if (!has_5v && !portPowerIsShuttingDown() && (batt_voltage >= 400U) && (batt_voltage < 880U)) {
         low_batt_shutdown_streak++;
         if (low_batt_shutdown_streak >= 3U) {
             portBoardPowerOff();
@@ -973,12 +972,35 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
 
     printf("FTL Code:%ld\n", (long)(int32_t)g_FTL_status);
 
+    TickType_t disp_ready_tick = xTaskGetTickCount();
     (void)portLRADCConvCh(7, 2);
+    g_batt_volt = portGetBatterVoltage_mv();
+    portPowerCheckBootDowngrade(g_batt_volt);
 
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    /* Defer full-speed unlock and VDDD ramp until System's first frame finishes flushing
+     * (bounded timeout for F2/F3/No-System recovery). Zero fixed wait on healthy battery. */
+    if (g_boot_events != NULL) {
+        TickType_t ui_wait = portPowerFastUnlockOK() ? pdMS_TO_TICKS(1000) : pdMS_TO_TICKS(1500);
+        (void)xEventGroupWaitBits(g_boot_events,
+                                  EVT_UI_READY,
+                                  pdFALSE,
+                                  pdTRUE,
+                                  ui_wait);
+    }
+
+    (void)portLRADCConvCh(7, 2);
+    g_batt_volt = portGetBatterVoltage_mv();
+    portPowerNoteBootLoad(g_batt_volt);
+    if (!portPowerFastUnlockOK()) {
+        TickType_t elapsed = xTaskGetTickCount() - disp_ready_tick;
+        if (elapsed < pdMS_TO_TICKS(1000)) {
+            vTaskDelay(pdMS_TO_TICKS(1000) - elapsed);
+        }
+    }
 
     /* Keep charger disabled via safe HAL helper without disturbing battery-only DC-DC power rails.
-     * Release boot clock floor only after LCD charge pump + FTL + System init have settled. */
+     * Release boot clock floor immediately on strong battery / steady USB 5V; keep the full
+     * 1000 ms floor on weak batteries or after any brownout. */
     portChargeEnable(false);
     portPowerCompleteBoot();
     battery_mon_step(false);
@@ -989,6 +1011,7 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(100));
         tick100++;
+        rtc_check_seconds();
 
         if (portPowerService100ms()) {
             update_cpu_freq();
@@ -998,7 +1021,6 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
             flush_usb_log_once();
         }
         if ((tick100 % 10U) == 0U) {
-            rtc_check_seconds();
             update_cpu_freq();
             battery_mon_step(false);
         }
@@ -1024,7 +1046,7 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
                 next_contrast = 255;
             }
             g_lcd_contrast = (uint32_t)next_contrast;
-            portDispSetContrast((uint8_t)g_lcd_contrast);
+            DisplaySetContrast((uint8_t)g_lcd_contrast);
         }
 
         if (eraseDataMenu) {
@@ -1173,7 +1195,7 @@ void __attribute__((target("arm"), noinline)) waitIRQ(int r)
 {
     (void)r;
 
-    HW_CLKCTRL_CPU.B.INTERRUPT_WAIT = 1;
+    HW_CLKCTRL_CPU_SET(BM_CLKCTRL_CPU_INTERRUPT_WAIT);
     __asm volatile(
         "mov    r0, #0                  \n\t"
         "mcr    p15, 0, r0, c7, c0, 4   \n\t"
@@ -1182,7 +1204,7 @@ void __attribute__((target("arm"), noinline)) waitIRQ(int r)
         :
         : "r0", "memory"
     );
-    HW_CLKCTRL_CPU.B.INTERRUPT_WAIT = 0;
+    HW_CLKCTRL_CPU_CLR(BM_CLKCTRL_CPU_INTERRUPT_WAIT);
 }
 
 void vApplicationIdleHook(void)
@@ -1224,6 +1246,7 @@ void __attribute__((target("thumb"))) _startup(void)
     if (g_boot_events == NULL) {
         PANIC("Failed to create g_boot_events\n");
     }
+    DisplayQueueInit();
 
     create_task_or_panic(vMTDSvc, "MTD Svc", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 2, NULL);
     create_task_or_panic(vFTLSvc, "FTL Svc", configMINIMAL_STACK_SIZE + 64U, NULL, configMAX_PRIORITIES - 3, NULL);

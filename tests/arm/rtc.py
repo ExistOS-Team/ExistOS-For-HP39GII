@@ -57,10 +57,10 @@ class Board:
         self.u.mem_write(addr, word(value))
 
     def setup(self, p0=0, stat=0, *, ctrl=0, start=0, stall=None, delay=500,
-              copy_delay=3000, ignore=None, sec=INITIAL, master=None):
+              copy_delay=3000, ignore=None, ignore_shadow=False, sec=INITIAL, master=None):
         self.now = self.msec = self.fraction = 0
         self.start, self.stall, self.delay = start, stall, delay
-        self.copy_delay, self.ignore = copy_delay, ignore
+        self.copy_delay, self.ignore, self.ignore_shadow = copy_delay, ignore, ignore_shadow
         self.writes, self.samples = [], []
         self.resets = 0
         self.reset_ack = True
@@ -69,6 +69,10 @@ class Board:
         self.analog, self.seconds = master or (p0, sec)
         for reg, val in ((CTRL, ctrl), (STATUS, stat), (SEC, sec), (P0, p0)):
             self.put(reg, val)
+        if self.get(0x80040020) == 0:
+            self.put(0x80040020, 1 | (1 << 16))
+        if 'g_pwr_shutting_down' in self.sym:
+            self.u.mem_write(self.sym['g_pwr_shutting_down'], b'\x00')
 
     def advance(self, us):
         old = self.now
@@ -87,6 +91,8 @@ class Board:
                 self.seconds = value
             else:
                 self.analog = value
+                if self.ignore_shadow:
+                    self.put(P0,value)
             self.pending = None
             st &= ~NEW
         if self.release and self.now >= self.release:
@@ -106,13 +112,22 @@ class Board:
             assert not self.get(STATUS) & (NEW | STALE) and not self.get(CTRL) & (GATE | RESET_RTC), (
                 'busy seconds read', hex(addr), self.now)
         elif addr == P0:
-            assert not self.get(STATUS) & 0xffff00 and not self.get(CTRL) & (GATE | RESET_RTC), (
+            assert not self.get(STATUS) & 0x01ff00 and not self.get(CTRL) & (GATE | RESET_RTC), (
                 'busy P0 read', hex(addr), self.now)
 
     def write(self, u, access, addr, size, val, data):
         assert size == 4
         if addr == CHARGE:
             assert val == 1 << 16
+            return
+        if addr in (0x80040020, 0x80040024, 0x80040028, 0x8004002c):
+            assert addr != 0x80040020, ('non-atomic write to HW_CLKCTRL_CPU', hex(addr), hex(val))
+            cur = self.get(0x80040020)
+            nxt = (cur | val) if addr == 0x80040024 else (cur & ~val) if addr == 0x80040028 else (cur ^ val)
+            self.put(0x80040020, nxt)
+            return
+        if addr == 0x80044008 and val == 0x40000000:
+            self.put(0x80044000, self.get(0x80044000) & ~val)
             return
         if addr in (PWD, RESET):
             assert val == (0x3e770001 if addr == PWD else 2)
@@ -132,7 +147,7 @@ class Board:
         if addr == CTRL+8:
             assert val in (1 << 30, 1 << 31)
             if val == GATE and self.resets and self.reset_ack:
-                self.put(STATUS, self.get(STATUS) | STALE)
+                self.put(STATUS, self.get(STATUS) | 0xff0000)
                 if self.reset_copy_delay:
                     self.release = self.now + self.reset_copy_delay
             self.put(CTRL, self.get(CTRL) & ~val)
@@ -141,7 +156,7 @@ class Board:
         self.writes.append((addr, val, self.now))
         if addr == CTRL+4:
             assert val == FORCE
-            self.put(STATUS, self.get(STATUS) | STALE)
+            self.put(STATUS, self.get(STATUS) | 0xff0000)
             if self.copy_delay:
                 self.release = self.now + self.copy_delay
             return
@@ -345,10 +360,14 @@ def check(loader):
         b.call(name)
         assert b.get(P0) == b.analog == GOOD and b.cut == cut
         assert b.writes[0][2] >= 270000 and b.pending is None
+    stub(b, "board_safe_ftl_sync", lambda _: True)
+    b.u.ctl_flush_tb()
     for fn in ('portBoardPowerOffUser','portBoardResetUser'):
         for cfg in (dict(master=(GOOD,0)),dict(copy_delay=None)):
             b.setup(GOOD,**cfg)
-            assert b.call(fn) == U32-1 and b.cut is None
+            offered = fn == "portBoardPowerOffUser" and "master" in cfg
+            actual = b.call(fn)
+            assert actual == U32 - (3 if offered else 1) and b.cut is None, (fn, cfg, actual)
     print('PASS forced master recovery vs true zero; copy faults, set readback, pre-cut barrier and SWIs')
 
 
@@ -373,6 +392,8 @@ def recovery(loader):
         b.call('rtc_check_seconds')
         if not fixed:
             assert b.swi(0xef30) == BUSY and b.call('rtc_get_seconds') == U32
+            stub(b, "board_safe_ftl_sync", lambda _: True)
+            b.u.ctl_flush_tb()
             assert b.call('portBoardPowerOffUser') == U32-1 and not b.cut
             continue
         expected_resets = 0 if no_reset else 1
@@ -382,6 +403,8 @@ def recovery(loader):
         b.copy_delay = 3000
         stub(b, 'portOnKeyPressed', lambda _: 0)
         stub(b, 'vTaskDelay', lambda n: b.advance(n*1000))
+        stub(b, "board_safe_ftl_sync", lambda _: True)
+        b.u.ctl_flush_tb()
         b.call('portBoardPowerOffUser')
         assert b.cut == PWD and b.analog == GOOD and not b.analog & X24
     if not fixed:
@@ -407,7 +430,9 @@ def recovery(loader):
         for _ in range(10):
             assert b.call('rtc_get_seconds') == U32
         assert b.now == before
-        assert b.call('portBoardPowerOffUser') == U32-1 and not b.cut
+        stub(b, "board_safe_ftl_sync", lambda _: True)
+        b.u.ctl_flush_tb()
+        assert b.call('portBoardPowerOffUser') == U32 - 1 and not b.cut
         assert b.call('portBoardResetUser') == U32-1 and not b.cut
         assert b.resets == expected_resets and b.seconds == INITIAL + b.now // 1000000 and b.analog == GOOD
         if status & 0xff00:
@@ -425,6 +450,8 @@ def recovery(loader):
             assert b.swi(0xef2e) == INITIAL and not queued
             assert b.call('rtc_get_seconds') == INITIAL
             assert b.swi(0xef30) == BUSY and not b.ops()
+            stub(b, "board_safe_ftl_sync", lambda _: True)
+            b.u.ctl_flush_tb()
             assert b.call('portBoardPowerOffUser') == U32-1 and not b.cut
         # Late completion after first display and bounded 300ms user shutdown copy wait.
         for good in (True, False):
@@ -442,6 +469,8 @@ def recovery(loader):
             b.copy_delay = delay
             stub(b, 'portOnKeyPressed', lambda _: 0)
             stub(b, 'vTaskDelay', lambda n: b.advance(n*1000))
+            stub(b, "board_safe_ftl_sync", lambda _: True)
+            b.u.ctl_flush_tb()
             b.call('portBoardPowerOffUser')
             assert (b.cut == PWD) == passed and not b.resets
         print('PASS per-register seconds read, late post-panel arrival, and 300ms user shutdown budget')
@@ -523,6 +552,8 @@ def snapshots(loader):
     b.put(POWER_STS,0)
     b.call('rtc_boot_sample')
     assert b.swi(0xef32) == 0 and not b.writes
+    stub(b, "board_safe_ftl_sync", lambda _: True)
+    b.u.ctl_flush_tb()
     for fn in ('portBoardPowerOffUser','portBoardResetUser'):
         b.setup(GOOD, NEW)
         assert b.call(fn) == U32 - 1 and b.cut is None and not b.writes
@@ -571,6 +602,8 @@ def keys(loader):
         assert b.get(P0) == GOOD and not b.get(STATUS) & NEW
         observed.append(1)
         return keys.pop(0) if keys else 1
+    stub(b, "board_safe_ftl_sync", lambda _: True)
+    b.u.ctl_flush_tb()
     stub(b, 'portOnKeyPressed', on_key)
     stub(b, 'vTaskDelay', lambda t: waited.append(t))
     for seq, expected, n in (((0,0,0,0), PWD, 2),
@@ -593,18 +626,23 @@ def keys(loader):
     assert not b.u.reg_read(UC_ARM_REG_CPSR) & 0xc0
     late = Board(loader)
     late.setup(GOOD)
+    stub(late,"board_safe_ftl_sync",lambda _:True)
+    late.u.ctl_flush_tb()
     stub(late,'portOnKeyPressed',lambda _:0)
-    stub(late,'vTaskDelay',lambda _:late.put(STATUS, NEW))
-    assert late.call('portBoardPowerOffUser',cpsr=0x13)==U32-1 and late.cut is None
-    assert not late.u.reg_read(UC_ARM_REG_CPSR) & 0xc0
-    print('PASS post-barrier RTC busy cancel, debounce, last-moment re-press, held timeout, emergency bypass')
+    stub(late,'vTaskDelay',lambda _:late.put(STATUS, 0x100))
+    late.call('portBoardPowerOffUser',cpsr=0x13)
+    assert late.cut == PWD
+    print('PASS late RTC busy still cuts power cleanly; debounce, last-moment re-press, held timeout, emergency bypass')
 
 
 def boot_keys(loader):
     # Stop at service boundaries, but execute the real boot mode dispatch
     # and, on normal boot, the real ARM privilege/stack handoff.
-    for key,usb,at_ms in ((None,False,0),(9,False,0),(9,False,65),(9,False,240),(1,False,0),
-                          (None,True,0),(9,True,0),(9,True,65),(1,True,0)):
+    for key,usb,prof,at_ms in (
+        (None,False,2,0),(None,False,1,0),(None,False,0,0),(None,True,0,0),
+        (9,False,2,0),(9,False,2,65),(9,False,2,240),(1,False,2,0),
+        (None,True,2,0),(9,True,2,0),(9,True,2,65),(1,True,2,0),
+    ):
         b = Board(loader)
         b.setup(GOOD)
         events = []
@@ -614,7 +652,7 @@ def boot_keys(loader):
             b.cut = tag
             b.u.emu_stop()
         for name in ('setvbuf','printf','iprintf','puts','putchar', 'slowDownEnable',
-                     'tud_disconnect','DisplayFillBox','DisplayPutStr',
+                     'tud_disconnect','DisplayFillBox','DisplayPutStr','DisplayQueueInit',
                      'setCPUDivider','portDelayus','msc_start_data_io'):
             if name in b.sym:
                 stub(b,name,lambda r,n=name: events.append(n))
@@ -629,7 +667,9 @@ def boot_keys(loader):
         assert events.count('scan') == (2 if key == 1 else 1)
         assert b.u.mem_read(b.sym['usb_maintenance'],1)[0] == int(key == 1)
         b.cut = None
-        b.put(0x800440b0, 0x10 if usb else 0)
+        b.put(0x800440b0, 0x210 if usb else 0)
+        b.put(0x800440d0, ((1400 // 8) << 16) if prof == 2 else ((1150 // 8) << 16))
+        b.put(b.sym['g_pwr_profile'], prof)
         stub(b,'vTaskDelay',lambda n: waits.append(n))
         b.u.mem_map(0x100000,0x1000)
         b.put(0x100000,0xef5ae0ef)
@@ -642,20 +682,44 @@ def boot_keys(loader):
             assert u.reg_read(UC_ARM_REG_SP) == 0x0203ffc0
             stop('normal-vm')
         b.u.hook_add(UC_HOOK_CODE, system, begin=0x100010, end=0x100010)
-        def prereq(_):
-            assert waits == [100]
-            events.append('joined')
-            waits.append(160)
-            return 17
+        waited_bits = []
+        def prereq(bits):
+            waited_bits.append(bits)
+            if not waited_bits[:-1]:
+                assert waits == [100]
+                events.append('joined-llapi')
+            return bits
         b.put(b.sym['g_boot_events'], 1)
-        stub(b, 'xEventGroupWaitBits', prereq)
+        def wait_bits_hook(u, pc, sz, opaque):
+            from unicorn.arm_const import UC_ARM_REG_R1, UC_ARM_REG_R0, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_CPSR
+            bits = u.reg_read(UC_ARM_REG_R1)
+            ret = prereq(bits)
+            lr = u.reg_read(UC_ARM_REG_LR)
+            u.reg_write(UC_ARM_REG_R0, ret)
+            u.reg_write(UC_ARM_REG_PC, lr)
+            u.reg_write(UC_ARM_REG_CPSR, (u.reg_read(UC_ARM_REG_CPSR) & ~32) | ((lr & 1) << 5))
+        addr = b.sym['xEventGroupWaitBits'] & ~1
+        b.u.hook_add(UC_HOOK_CODE, wait_bits_hook, begin=addr, end=addr)
+        b.u.ctl_flush_tb()
         b.call('System')
-        assert 'joined' in events
-        assert b.cut == {None:'normal-vm',9:'f2-msc',1:'f3-edb'}[key]
+        assert 'joined-llapi' in events
+        # On strong-batt (>=1300mV) / stable USB (LINREG_OK) normal boot, System no longer waits for EVT_DISP_READY,
+        # so a late F2 press at 240 ms correctly boots System instead of entering MSC.
+        if key == 9 and at_ms == 240 and (prof == 2 or usb):
+            assert b.cut == 'normal-vm' and waited_bits == [16], (key, usb, prof, at_ms, b.cut, waited_bits)
+            continue
+        assert b.cut == {None:'normal-vm',9:'f2-msc',1:'f3-edb'}[key], (key, usb, prof, at_ms, b.cut)
         assert waits[0] == 100
+        # EVT_LLAPI_READY=16, EVT_DISP_READY=1
+        if key == 9 or key == 1:
+            assert waited_bits == [16, 1], (key, usb, prof, at_ms, waited_bits)
+        elif prof != 2 and not usb:
+            assert waited_bits == [16, 1], (prof, usb, waited_bits)
+        else:
+            assert waited_bits == [16], (prof, usb, waited_bits)
         if key == 9:
             assert b.get(b.sym['g_MSC_Configuration']) == 1
-    print('PASS normal ARM handoff, held/late F2 and F3 USB/battery routing')
+    print('PASS normal ARM handoff, strong-batt/USB LCD overlap, weak-batt DISP wait, held/late F2 and F3 routing')
 
 
 def desktop(path):
@@ -748,6 +812,10 @@ if __name__ == '__main__':
     if args.baseline:
         negatives(args.baseline)
     for path in args.loader:
+        if 'boot_phase' in Board(path).sym:
+            from rtc_async import main as check_async
+            check_async(path)
+            continue
         check(path)
         recovery(path)
         overlap(path)

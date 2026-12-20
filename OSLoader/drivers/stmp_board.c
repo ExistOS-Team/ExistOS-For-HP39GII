@@ -309,16 +309,12 @@ static int board_reset(bool user)
     g_chargeEnable = false;
 
     /* Flush FTL journal only when safely in task context with IRQs enabled */
-    board_safe_ftl_sync();
+    (void)board_safe_ftl_sync();
 
-    /* Ensure pending RTC seconds/persistent shadow writes commit before chip reset */
-    if (!rtc_sync_before_poweroff(user) && user) return -2;
+    /* Best-effort RTC commit & standby cleanup; never block reboot on RTC busy */
+    rtc_prepare_poweroff(user);
+
     uint32_t saved = board_disable_irqs();
-    /* Re-check RTC and ON with IRQs masked, immediately before CHIP_RESET. */
-    if (user && !rtc_cut_ready()) {
-        board_restore_irqs(saved);
-        return -2;
-    }
     if (user && portOnKeyPressed()) {
         /* This path can only be called from a schedulable user command. */
         board_restore_irqs(saved);

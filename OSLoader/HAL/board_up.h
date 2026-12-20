@@ -44,6 +44,12 @@ uint32_t portBoardGetTime_ms(void);
 uint32_t portBoardGetTime_s(void);
 
 bool portPowerFastBootOK(void);
+bool portPowerCanOverlapBoot(void);
+bool portPowerFastUnlockOK(void);
+void portPowerNoteBootLoad(uint32_t loaded_mv);
+void portPowerCheckBootDowngrade(uint32_t batt_mv);
+bool portPowerIsShuttingDown(void);
+bool portPowerNeedsDisplayThrottle(void);
 uint32_t board_disable_irqs(void);
 void board_restore_irqs(uint32_t saved);
 bool board_safe_ftl_sync(void);

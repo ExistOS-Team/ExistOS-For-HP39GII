@@ -18,8 +18,9 @@
                               (1U << 5) | (1U << 4) | (1U << 3) | (1U << 2))
 #define KBD_KEYON_BANK0_MASK (1U << 14)
 
-volatile uint8_t key_matrix[5][11] = {0};
-uint8_t key_matrix_last[5][11] = {0};
+volatile uint8_t key_matrix[5][11] __attribute__((section(".key_scan_bss"))) = {0};
+/* CPU-only live and previous scan matrices share the unused pre-pager gap. */
+uint8_t key_matrix_last[5][11] __attribute__((section(".key_scan_bss"))) = {0};
 
 static void release_all_row_lines(void) {
     /* Keep all unselected keypad row lines Hi-Z (input) to prevent push-pull shorts */

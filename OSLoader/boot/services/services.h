@@ -15,6 +15,7 @@ extern "C" {
 #define EVT_FTL_READY    (1UL << 2)
 #define EVT_VM_READY     (1UL << 3)
 #define EVT_LLAPI_READY  (1UL << 4)
+#define EVT_UI_READY     (1UL << 5)
 
 extern EventGroupHandle_t g_boot_events;
 extern volatile bool g_vm_inited;

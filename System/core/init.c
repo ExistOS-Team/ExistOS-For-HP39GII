@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 
 extern uint8_t _sbss[];
 extern uint8_t _ebss[];
@@ -30,9 +31,14 @@ extern int main(void);
 const char __attribute__((section(".sysinfo.data"), used)) system_build_time[] = _TIMEZ_;
 
 void _c_init(void) {
-    /* Zero .bss */
-    for (uint8_t *p = _sbss; p < _ebss; p++) {
-        *p = 0;
+    /* Read header metadata before touching .bss/.data. */
+    const bool in_emu = (_init[2] != 0U);
+    /* On real HP39gII hardware, OSLoader's vmMgr_ReleaseAllPage() + vmMgr.c
+     * zram_private_zero() guarantees every fresh VRAM page is zero-filled on
+     * first fault. Skipping the 60 KiB loop eliminates ~60 VRAM page faults
+     * and preserves the idle VROM L2 cache during boot. */
+    if (in_emu) {
+        memset(_sbss, 0, (size_t)(_ebss - _sbss));
     }
 
     /* Copy initialized .data from vmROM to vmRAM */
@@ -41,8 +47,8 @@ void _c_init(void) {
         *dst = *src;
     }
 
-    /* Read header metadata populated by emulator / sysigner */
-    g_system_in_emulator = (_init[2] != 0U);
+    /* Populate header metadata */
+    g_system_in_emulator = in_emu;
     g_system_symtab_hash = _init[3];
 
     /* Run preinit_array and global C++ constructors */

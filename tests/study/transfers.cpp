@@ -7,6 +7,8 @@
 #include <string>
 #include <initializer_list>
 
+extern "C" { bool ui_language_zh = false; }
+
 namespace {
 void transfers() {
     using namespace transfer;

@@ -1,7 +1,10 @@
+#include "SystemConfig.h"
 #include "board_up.h"
+#include "clkctrl_up.h"
 #include "rtc_up.h"
 #include "llapi_code.h"
 #include "display_up.h"
+#include "task.h"
 
 #include "regsapbh.h"
 #include "regsclkctrl.h"
@@ -216,8 +219,10 @@ static void LCDIF_RecoverStall(void) {
 
 static bool LCDIF_WaitIdleFast(void) {
     uint32_t start = HW_DIGCTL_MICROSECONDS_RD();
+    uint32_t polls = 1000000U;
     while (!LCDIF_checkDMAFin() || !LCDIF_checkSendFinish()) {
-        if ((uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= (LCDIF_DMA_TIMEOUT_MS * 1000U)) {
+        if (--polls == 0U ||
+            (uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= (LCDIF_DMA_TIMEOUT_MS * 1000U)) {
             LCDIF_RecoverStall();
             return false;
         }
@@ -243,8 +248,11 @@ static void LCDIF_WriteCMD(uint8_t *dat, uint32_t len) {
         return;
     }
 
-    driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
-    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    if (driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
+        driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
+        LCDIF_RecoverStall();
+        return;
+    }
 
     chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);
     chains_wr.PioWord.B.DATA_SELECT = 0; // 0:command mode   1:data mode
@@ -257,8 +265,11 @@ static void LCDIF_WriteCMD(uint8_t *dat, uint32_t len) {
     BF_WRn(APBH_CHn_NXTCMDAR, 0, CMD_ADDR, (reg32_t)&chains_wr);
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
 
-    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
-    driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    if (driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
+        driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
+        LCDIF_RecoverStall();
+        return;
+    }
 }
 
 static void LCDIF_WriteDAT(uint8_t *dat, uint32_t len) {
@@ -266,8 +277,11 @@ static void LCDIF_WriteDAT(uint8_t *dat, uint32_t len) {
         return;
     }
 
-    driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
-    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    if (driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
+        driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
+        LCDIF_RecoverStall();
+        return;
+    }
 
     chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);
     chains_wr.PioWord.B.DATA_SELECT = 1; // 0:command mode   1:data mode
@@ -280,8 +294,11 @@ static void LCDIF_WriteDAT(uint8_t *dat, uint32_t len) {
     BF_WRn(APBH_CHn_NXTCMDAR, 0, CMD_ADDR, (reg32_t)&chains_wr);
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
 
-    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
-    driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    if (driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
+        driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
+        LCDIF_RecoverStall();
+        return;
+    }
 }
 
 static void LCDIF_ReadDAT(uint8_t *dat, uint32_t len) {
@@ -289,8 +306,11 @@ static void LCDIF_ReadDAT(uint8_t *dat, uint32_t len) {
         return;
     }
 
-    driverWaitTrueF(LCDIF_checkReceiveFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
-    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    if (driverWaitTrueF(LCDIF_checkReceiveFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
+        driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
+        LCDIF_RecoverStall();
+        return;
+    }
 
     chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_WRITE);
     chains_wr.PioWord.B.DATA_SELECT = 1; // 0:command mode   1:data mode
@@ -303,8 +323,11 @@ static void LCDIF_ReadDAT(uint8_t *dat, uint32_t len) {
     BF_WRn(APBH_CHn_NXTCMDAR, 0, CMD_ADDR, (reg32_t)&chains_wr);
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
 
-    driverWaitTrueF(LCDIF_checkReceiveFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
-    driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS));
+    if (driverWaitTrueF(LCDIF_checkReceiveFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
+        driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
+        LCDIF_RecoverStall();
+        return;
+    }
 }
 
 static void LCDIF_CMD8(uint8_t x) {
@@ -525,6 +548,20 @@ void portDispFillArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32
     }
 }
 
+static void lcdif_bo_pace_if_needed(bool *disp_throttled) {
+    const uint32_t bo_mask = BM_POWER_STS_VDDD_BO | BM_POWER_STS_VDDA_BO |
+                             BM_POWER_STS_VDDIO_BO | BM_POWER_STS_BATT_BO;
+    if (!portPowerHas5V() && (HW_POWER_STS_RD() & bo_mask) != 0U) {
+        *disp_throttled = true;
+        clkctrl_set_display_floor(4U);
+        if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+            vTaskDelay(1);
+        } else {
+            portDelayus(200);
+        }
+    }
+}
+
 #if defined(HP39_LCD_STRIPS)
 /* Expand four consecutive pixels at once. Read only requested source
  * bytes. dst may have any alignment in a multi-row strip. Store whole
@@ -614,6 +651,10 @@ void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end
     LCDIF_CMD8(0x2B);
     LCDIF_DAT32(((y_start + SCREEN_START_Y)<<8) | ((y_end + SCREEN_START_Y)<<24));
     LCDIF_CMD8(0x2C);
+    bool disp_throttled = ((y_end - y_start) >= 15U) && portPowerNeedsDisplayThrottle();
+    if (disp_throttled) {
+        clkctrl_set_display_floor(CPU_DIVIDE_PWRSAVE);
+    }
     uint8_t *cur = first;
     bool busy = false;
     first[limit] = second[limit] = 0x5AU;
@@ -630,6 +671,7 @@ void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end
                 busy=false;
                 break;
             }
+            lcdif_bo_pace_if_needed(&disp_throttled);
             LCDIF_StartDAT_Async(cur,n);
             busy=true;
             n=0;
@@ -637,6 +679,9 @@ void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end
         }
     }
     if (busy) (void)LCDIF_WaitIdleFast();
+    if (disp_throttled) {
+        clkctrl_set_display_floor(1U);
+    }
     if (first[limit]!=0x5AU || second[limit]!=0x5AU)
         INFO("LineBuffer Error.\n");
 }
@@ -679,6 +724,10 @@ portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uin
     LCDIF_CMD8(0x2B);
     LCDIF_DAT32(BigEnd16(ystart) | (BigEnd16(yend) << 16));
     LCDIF_CMD8(0x2C);
+    bool disp_throttled = ((y_end - y_start) >= 15U) && portPowerNeedsDisplayThrottle();
+    if (disp_throttled) {
+        clkctrl_set_display_floor(CPU_DIVIDE_PWRSAVE);
+    }
 
     uint32_t cur = 0U;
     bool dma_inflight = false;
@@ -732,6 +781,7 @@ portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uin
                 break;
             }
         }
+        lcdif_bo_pace_if_needed(&disp_throttled);
         LCDIF_StartDAT_Async(lineBuffers[cur], row_bytes);
         dma_inflight = true;
         cur ^= 1U;
@@ -739,6 +789,9 @@ portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uin
 
     if (dma_inflight) {
         (void)LCDIF_WaitIdleFast();
+    }
+    if (disp_throttled) {
+        clkctrl_set_display_floor(1U);
     }
 
     if (lineBuffers[0][sizeof(lineBuffers[0]) - 1U] != 0x5AU ||
@@ -781,8 +834,9 @@ static bool panel_fast_ok(void) {
         (rtc_boot_diag & (15U << LL_RTC_PRE_BO_SHIFT)) ||
         portGetBatterVoltage_mv() < 1300U || !portLRADCConvCh(7, 1)) return false;
     portDelayus(50); /* match the regulator's BATTMONITOR update margin */
-    return portPowerFastBootOK() && !(HW_POWER_STS_RD() & bo_mask) &&
-           portGetBatterVoltage_mv() >= 1300U;
+    uint32_t mv = portGetBatterVoltage_mv();
+    portPowerNoteBootLoad(mv);
+    return portPowerFastBootOK() && !(HW_POWER_STS_RD() & bo_mask) && mv >= 1300U;
 }
 
 void portDispDeviceInit(void) {

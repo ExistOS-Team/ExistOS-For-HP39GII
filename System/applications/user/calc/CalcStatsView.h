@@ -1,4 +1,5 @@
 #pragma once
+#include "UILang.h"
 
 #include "CalcResidual.h"
 #include "CalcDecimal.h"
@@ -23,7 +24,7 @@ struct Trace {
 
 inline bool isPlot(StatsPage p) { return p==STAT_GRAPH || p==STAT_RESIDUAL; }
 
-inline const char *plotKey(StatsPage p) { return p==STAT_GRAPH ? "Resid" : "Plot"; }
+inline const char *plotKey(StatsPage p) { return p==STAT_GRAPH ? UI_TR("Resid","残差") : UI_TR("Plot","绘图"); }
 
 // Shared key semantics and soft-key labels for the List and Python views.
 // The caller owns F5 (another dataset / run again) and F6 (return).
@@ -41,9 +42,9 @@ inline StatsPage select(unsigned key,StatsPage p,bool paired) {
 }
 
 inline const char *axisKey(int i,StatsPage p,bool paired) {
-    if (!paired) return i ? "Box" : "Stats";
+    if (!paired) return i ? UI_TR("Box","箱线") : UI_TR("Stats","统计");
     return select(i ? KEY_F2 : KEY_F1,p,true)==(i ? STAT_BOX_Y : STAT_BOX_X)
-        ? (i ? "Box Y" : "Box X") : (i ? "Y" : "X");
+        ? (i ? UI_TR("Box Y","Y箱线") : UI_TR("Box X","X箱线")) : (i ? "Y" : "X");
 }
 
 inline int px(unsigned t) { return 15 + (t*225+127)/255; }
@@ -157,8 +158,8 @@ inline void residual(UI_Display *d,const CalcStats &s,unsigned point,Trace &t,ch
     if (!calc_stats::residuals(s,r)) {
         t.valid=false;
         d->draw_text_centered(9,55,238,12,UI_COL_INK,-1,
-            s.n<2 ? "Need at least two rows" : "Constant X: no unique fit");
-        d->draw_text_centered(9,99,238,8,UI_COL_MUTED,-1,"F4: scatter     F3: fit");
+            s.n<2 ? UI_TR("Need at least two rows","至少需要两行") : UI_TR("Constant X: no unique fit","X 为常量，拟合不唯一"));
+        d->draw_text_centered(9,ui_language_zh ? 97 : 99,238,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,UI_TR("F4: scatter     F3: fit","F4 散点图  F3 拟合"));
         return;
     }
     t.peak=uint8_t(r.peakForCursor());
@@ -167,16 +168,16 @@ inline void residual(UI_Display *d,const CalcStats &s,unsigned point,Trace &t,ch
     d->draw_hline(13,242,57,UI_COL_BORDER);
     for (int i=0; i<s.n; ++i)
         d->draw_rect(px(s.point[i][0])-1,r.height(r.raw[i])-1,3,3,-1,UI_COL_INK);
-    const char *hint=s.n==2 ? "Two points define the line" :
-        s.y.low==s.y.high ? "Constant Y: all residuals zero" :
-        r.uncertain(r.peak) ? "Near roundoff: no reliable peak" :
-        !r.raw[r.peak] ? "All residuals zero" : nullptr;
-    char buf[40];
+    const char *hint=s.n==2 ? UI_TR("Two points define the line","两点确定直线") :
+        s.y.low==s.y.high ? UI_TR("Constant Y: all residuals zero","Y 为常量，残差全为零") :
+        r.uncertain(r.peak) ? UI_TR("Near roundoff: no reliable peak","接近舍入误差，峰值不可靠") :
+        !r.raw[r.peak] ? UI_TR("All residuals zero","残差全为零") : nullptr;
+    char buf[64];
     if (!hint) {
-        snprintf(buf,sizeof(buf),"UP: max |e| #%d   < >: row",r.peak+1);
+        snprintf(buf,sizeof(buf),UI_TR("UP: max |e| #%d   < >: row","上键最大 |e| #%d   左右换行"),r.peak+1);
         hint=buf;
     }
-    d->draw_text_centered(9,87,238,8,UI_COL_MUTED,-1,hint);
+    d->draw_text_centered(9,ui_language_zh ? 85 : 87,238,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,hint);
     residualCursor(d,s,point,t,r,false);
 }
 
@@ -220,12 +221,12 @@ inline void distribution(UI_Display *d,const CalcStats &s,bool second) {
     for (int i=0; i<3; ++i) {
         const int y=58+i*13;
         if (i==1) d->draw_rect(8,y-1,240,13,-1,UI_COL_ALT_ROW);
-        d->draw_text_raw(13,y,12,UI_COL_TEXT,-1,i==0 ? "Q1" : i==1 ? "Median" : "Q3");
+        d->draw_text_raw(13,y,12,UI_COL_TEXT,-1,i==0 ? "Q1" : i==1 ? UI_TR("Median","中位数") : "Q3");
         number(a,box.value[i]);
-        if (i==1 && box.belowRange) strcpy(a,"below range");
-        d->draw_text_raw(242-6*int(strlen(a)),y,12,UI_COL_INK,-1,a);
+        const char *value=(i==1 && box.belowRange) ? UI_TR("below range","低于范围") : a;
+        d->draw_text_raw(242-d->measure_text_px(value,12),y,12,UI_COL_INK,-1,value);
     }
-    d->draw_text_centered(9,99,238,8,UI_COL_MUTED,-1,"Q1/3 ceil(np)  Med avg  ends min/max");
+    d->draw_text_centered(9,ui_language_zh ? 97 : 99,238,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,UI_TR("Q1/3 ceil(np)  Med avg  ends min/max","Q1/3 向上取整，中位数取中间值"));
 }
 
 inline void draw(UI_Display *d,const CalcStats &s,StatsPage page,unsigned point,int slot,Trace &t,char *cache) {
@@ -237,21 +238,21 @@ inline void draw(UI_Display *d,const CalcStats &s,StatsPage page,unsigned point,
     t.peak=255;
     UI_Chrome::sheet(d,6,15,244,96);
     char title[48];
-    const char *heading=page==STAT_RESIDUAL ? "Resid e=Y-fit" :
-                        page==STAT_GRAPH ? "Plot < >" : "Y = aX + b (dec)";
+    const char *heading=page==STAT_RESIDUAL ? UI_TR("Resid e=Y-fit","残差") :
+                        page==STAT_GRAPH ? UI_TR("Plot < >","散点图") : UI_TR("Y = aX + b (dec)","小数拟合");
     if (!slot && pair)
         snprintf(title,sizeof(title),"%s   X, Y   n=%d",
                  heading,s.n);
     else if (!slot)
-        snprintf(title,sizeof(title),"%s   %c   n=%d",box ? "Box (dec)" : "Stats (dec)",
+        snprintf(title,sizeof(title),"%s   %c   n=%d",box ? UI_TR("Box (dec)","箱线图") : UI_TR("Stats (dec)","小数统计"),
                  second ? 'Y' : 'X',s.n);
     else if (pair)
         snprintf(title,sizeof(title),"%s   X:L%d   Y:L%d   n=%d",
                  heading,slot,s.ySlot,s.n);
     else
-        snprintf(title,sizeof(title),"%s   %c:L%d   n=%d",box ? "Box (dec)" : "Stats (dec)",
+        snprintf(title,sizeof(title),"%s   %c:L%d   n=%d",box ? UI_TR("Box (dec)","箱线图") : UI_TR("Stats (dec)","小数统计"),
                  second ? 'Y' : 'X',second ? s.ySlot : slot,s.n);
-    d->draw_text_raw(14,19,8,UI_COL_TEXT,-1,title);
+    d->draw_text_clipped(14,ui_language_zh ? 16 : 19,228,ui_language_zh ? 12 : 8,UI_COL_TEXT,-1,title);
     if (page==STAT_RESIDUAL) { residual(d,s,point,t,cache); return; }
     if (box) { distribution(d,s,second); return; }
     if (page==STAT_GRAPH) {
@@ -265,6 +266,8 @@ inline void draw(UI_Display *d,const CalcStats &s,StatsPage page,unsigned point,
     }
     static const char *const one[]={"Mean","Population SD","Sample SD","Minimum","Maximum"};
     static const char *const fit[]={"Slope a","Intercept b","Pearson r","Mean X","Mean Y"};
+    static const char *const oneZh[]={"均值","总体标准差","样本标准差","最小值","最大值"};
+    static const char *const fitZh[]={"斜率 a","截距 b","皮尔逊 r","X 均值","Y 均值"};
     const auto &c=second ? s.y : s.x;
     const double values[]={pair ? s.slope : c.mean, pair ? s.intercept : c.population,
                            pair ? s.r : c.sample, pair ? s.x.mean : c.low,
@@ -272,16 +275,21 @@ inline void draw(UI_Display *d,const CalcStats &s,StatsPage page,unsigned point,
     for (int i=0; i<5; ++i) {
         const int y=32+i*13;
         if (i&1) d->draw_rect(8,y-1,240,13,-1,UI_COL_ALT_ROW);
-        d->draw_text_raw(13,y,12,UI_COL_TEXT,-1,pair ? fit[i] : one[i]);
+        const char *label=ui_language_zh ? (pair?fitZh[i]:oneZh[i]) : (pair?fit[i]:one[i]);
+        if (ui_language_zh && pair && i>=3) {
+            char mixed[20];
+            snprintf(mixed,sizeof(mixed),UI_UTF8_MARK "%s",label);
+            d->draw_text_raw(13,y,12,UI_COL_TEXT,-1,mixed);
+        } else d->draw_text_raw(13,y,12,UI_COL_TEXT,-1,label);
         char buf[32];
         number(buf,values[i]);
         d->draw_text_raw(242-6*int(strlen(buf)),y,12,UI_COL_INK,-1,buf);
     }
-    const char *hint=pair && flatX ? "Constant X: no unique fit" :
-                     pair && flatY ? "Constant Y: r is undefined" :
-                     !pair && s.n==1 ? "Sample SD needs at least 2 points" :
-                     slot ? "1-9: choose Y list    F6: catalog" :
-                            "NUM: box plot     F6: output";
-    d->draw_text_centered(9,99,238,8,UI_COL_MUTED,-1,hint);
+    const char *hint=pair && flatX ? UI_TR("Constant X: no unique fit","X 为常量，拟合不唯一") :
+                     pair && flatY ? UI_TR("Constant Y: r is undefined","Y 为常量，r 无定义") :
+                     !pair && s.n==1 ? UI_TR("Sample SD needs at least 2 points","样本标准差至少需两点") :
+                     slot ? UI_TR("1-9: choose Y list    F6: catalog","1-9 选 Y 列表，F6 返回") :
+                            UI_TR("NUM: box plot     F6: output","NUM 箱线图，F6 返回");
+    d->draw_text_centered(9,ui_language_zh ? 97 : 99,238,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,hint);
 }
 } // namespace stats_view

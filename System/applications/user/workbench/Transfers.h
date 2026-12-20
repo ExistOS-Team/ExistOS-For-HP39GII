@@ -127,10 +127,10 @@ template<size_t N> inline Read field(const char *s,char (&out)[N]) {
     }
     return Read::Invalid;
 }
-inline const char *feedback(Read r) {
-    return r==Read::Empty ? "Nothing to import" :
-           r==Read::Invalid ? "Need a number or fraction" :
-           r==Read::Approx ? "Approx: using displayed digits" : "Number imported";
+inline const char *feedback(Read r,bool zh=false) {
+    return r==Read::Empty ? (zh ? "\x1f" "没有可导入的数值" : "Nothing to import") :
+           r==Read::Invalid ? (zh ? "\x1f" "请输入数值或分数" : "Need a number or fraction") :
+           r==Read::Approx ? (zh ? "\x1f" "近似：使用显示位数" : "Approx: using displayed digits") : (zh ? "\x1f" "已导入数值" : "Number imported");
 }
 
 // Source: bounded clipboard or visible last result. Record small offsets

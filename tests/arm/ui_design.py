@@ -35,9 +35,9 @@ def verify(elf,baseline=False):
         assert group[-1].frame==first,(name,'return')
         if not baseline:
             if name=='Chars':
-                # c0 at x=17 snaps left to 15; c1 starts aligned at 54.
-                # RIGHT/LEFT touch both 37px and 35px; DOWN/UP touch c1 twice.
-                assert [t.pixels for t in group]==[72*16,70*16,70*16,72*16]*4
+                # R2: cells start at x=11 and x=50. Left alignment adds
+                # two pixels to the 37px body in both cells.
+                assert [t.pixels for t in group]==[78*15]*16
             if name=='Symb':
                 # x=4 snaps to the ST7586 3-pixel boundary at x=3.
                 assert all(t.pixels==2*249*19 for t in group)

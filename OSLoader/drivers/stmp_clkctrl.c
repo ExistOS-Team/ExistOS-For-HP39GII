@@ -25,9 +25,11 @@
 static volatile int g_slowdown_enable = 0;
 static uint8_t min_cpu_frac_sd = CPU_DIVIDE_IDLE_INTIAL;
 static uint32_t g_slowdown_depth = 0;
-static volatile uint32_t g_boot_div_floor = 2U;
-static volatile uint32_t g_power_div_floor = 1U;
-static volatile uint32_t g_brownout_div_floor = 1U;
+static volatile uint8_t g_boot_div_floor = 2U;
+static volatile uint8_t g_power_div_floor = 1U;
+static volatile uint8_t g_brownout_div_floor = 1U;
+static volatile uint8_t g_shutdown_div_floor = 1U;
+static volatile uint8_t g_display_div_floor = 1U;
 static uint32_t g_target_cpu_div = CPU_DIVIDE_NORMAL;
 
 /*
@@ -85,6 +87,8 @@ static uint32_t clkctrl_min_div_locked(void)
     uint32_t b = g_boot_div_floor;
     uint32_t p = g_power_div_floor;
     uint32_t bo = g_brownout_div_floor;
+    uint32_t sd = g_shutdown_div_floor;
+    uint32_t disp = g_display_div_floor;
 
     if (b > floor) {
         floor = b;
@@ -94,6 +98,12 @@ static uint32_t clkctrl_min_div_locked(void)
     }
     if (bo > floor) {
         floor = bo;
+    }
+    if (sd > floor) {
+        floor = sd;
+    }
+    if (disp > floor) {
+        floor = disp;
     }
     if (floor > CLKCTRL_CPU_DIV_MAX) {
         floor = CLKCTRL_CPU_DIV_MAX;
@@ -243,15 +253,15 @@ void setCPUDivider(uint32_t div)
     clkctrl_irq_restore(irq_state);
 }
 
-static bool clkctrl_update_floor(volatile uint32_t *slot, uint32_t min_div)
+static bool clkctrl_update_floor(volatile uint8_t *slot, uint32_t min_div)
 {
     if (min_div < CLKCTRL_CPU_DIV_MIN) {
         min_div = CLKCTRL_CPU_DIV_MIN;
-    } else if (min_div > CLKCTRL_CPU_DIV_MAX) {
-        min_div = CLKCTRL_CPU_DIV_MAX;
+    } else if (min_div > 255U) {
+        min_div = 255U;
     }
     uint32_t irq_state = clkctrl_irq_save();
-    *slot = min_div;
+    *slot = (uint8_t)min_div;
     bool ok = clkctrl_reapply_div_locked();
     clkctrl_irq_restore(irq_state);
     return ok;
@@ -265,6 +275,16 @@ void clkctrl_set_boot_floor(uint32_t min_div)
 bool clkctrl_set_power_floor(uint32_t min_div)
 {
     return clkctrl_update_floor(&g_power_div_floor, min_div);
+}
+
+void clkctrl_set_shutdown_floor(uint32_t min_div)
+{
+    clkctrl_update_floor(&g_shutdown_div_floor, min_div);
+}
+
+void clkctrl_set_display_floor(uint32_t min_div)
+{
+    clkctrl_update_floor(&g_display_div_floor, min_div);
 }
 
 void clkctrl_set_brownout_floor_isr(uint32_t min_div)
@@ -284,7 +304,7 @@ void clkctrl_set_brownout_floor_isr(uint32_t min_div)
 void clkctrl_brownout_throttle_isr(void)
 {
     uint32_t cur = g_brownout_div_floor;
-    uint32_t next = (cur < 2U) ? 2U : ((cur == 2U) ? 3U : 4U);
+    uint32_t next = (cur < 3U) ? 3U : 4U;
     g_brownout_div_floor = next;
     uint32_t floor = clkctrl_min_div_locked();
     setCPUDivider_isr_fast(floor);
@@ -310,21 +330,22 @@ bool setCPUFracDivider(uint32_t div)
     bool ok = false;
     if (!cpu_ref_ready(BM_CLKCTRL_CPU_BUSY_REF_XTAL | BM_CLKCTRL_CPU_BUSY_REF_CPU,
                        CLKCTRL_BUSY_TIMEOUT_ITERS)) goto out;
+    volatile uint8_t *const cpu_frac_reg = (volatile uint8_t *)HW_CLKCTRL_FRAC_ADDR;
+    uint8_t cur = *cpu_frac_reg;
     bool bypass = BF_RD(CLKCTRL_CLKSEQ, BYPASS_CPU) != 0U;
-    if (!bypass && HW_CLKCTRL_FRAC.B.CPUFRAC == div && HW_CLKCTRL_FRAC.B.CLKGATECPU == 0U) {
+    if (!bypass && (cur & 0x3FU) == div && (cur & 0x80U) == 0U) {
         ok = true;
         goto out;
     }
 
     BF_SET(CLKCTRL_CLKSEQ, BYPASS_CPU);
     if (!cpu_ref_ready(BM_CLKCTRL_CPU_BUSY_REF_XTAL, CLKCTRL_BUSY_TIMEOUT_ITERS)) goto out;
-    uint32_t frac = HW_CLKCTRL_FRAC_RD();
-    HW_CLKCTRL_FRAC_WR((frac & ~(BM_CLKCTRL_FRAC_CPUFRAC | BM_CLKCTRL_FRAC_CLKGATECPU)) |
-                      BF_CLKCTRL_FRAC_CPUFRAC(div));
+    uint8_t prev = *cpu_frac_reg;
+    *cpu_frac_reg = (uint8_t)(div & 0x3FU); /* byte write: updates ONLY CPUFRAC + clears CLKGATECPU */
     uint32_t polls = CLKCTRL_BUSY_TIMEOUT_ITERS;
-    while (((HW_CLKCTRL_FRAC_RD() ^ frac) & BM_CLKCTRL_FRAC_CPU_STABLE) == 0U)
+    while (((*cpu_frac_reg ^ prev) & 0x40U) == 0U)
         if (--polls == 0U) goto out;  /* Stay on XTAL, never select an unverified PLL clock. */
-    if (HW_CLKCTRL_FRAC.B.CPUFRAC != div) goto out;
+    if ((*cpu_frac_reg & 0x3FU) != div) goto out;
 
     BF_CLR(CLKCTRL_CLKSEQ, BYPASS_CPU);
     ok = cpu_ref_ready(BM_CLKCTRL_CPU_BUSY_REF_CPU, CLKCTRL_BUSY_TIMEOUT_ITERS);
@@ -371,11 +392,13 @@ void portCLKCtrlInit(void)
     g_boot_div_floor = 2U;
     g_power_div_floor = (prof == PWR_PERF_LOW) ? 2U : 1U;
     g_brownout_div_floor = 1U;
+    g_shutdown_div_floor = 1U;
+    g_display_div_floor = 1U;
     g_target_cpu_div = CPU_DIVIDE_NORMAL;
 
     PLLEnable(true);
 
-    BF_CLR(CLKCTRL_FRAC, CLKGATECPU);
+    *(volatile uint8_t *)(HW_CLKCTRL_FRAC_CLR_ADDR + 0U) = 0x80U;
 
     setCPUDivider(5U);
     setHCLKDivider(4U);

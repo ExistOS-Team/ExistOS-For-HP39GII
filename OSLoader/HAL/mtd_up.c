@@ -165,7 +165,7 @@ void MTD_Task()
                 }
             }
 #endif
-            retry_cnt = 5;
+            retry_cnt = 2;
 retry:
             MTD_INFO("MTD REC OPA\n");
             mtd_opa_done = false;
@@ -255,7 +255,7 @@ retry:
                 continue;
             }
 
-            if (xSemaphoreTake(MTD_OpaDoneSem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+            if (xSemaphoreTake(MTD_OpaDoneSem, pdMS_TO_TICKS(500)) != pdTRUE) {
                 INFO("MTD Waiting Timeout! %lu\n", (unsigned long)retry_cnt);
                 INFO("Cur opa:%d\n", curOpa.opa);
                 INFO("Cur opa.page:%lu\n", (unsigned long)curOpa.page);

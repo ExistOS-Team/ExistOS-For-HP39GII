@@ -75,7 +75,7 @@ SECTIONS
 		*(.lcd_strip_bss)
 		/* Pack the USB work buffers and RTC boot flag in the remaining
 		 * uncached gap, without moving the aligned page pool or heap. */
-		*(.usb_work_bss .rtc_boot_bss)
+		*(.usb_work_bss .rtc_boot_bss .key_scan_bss)
 		. = ALIGN(4096);
 		*(.vm_nocache_bss .vm_nocache_bss.*)
 		/* Pack the pager and display/NAND DMA buffers into the uncached gap

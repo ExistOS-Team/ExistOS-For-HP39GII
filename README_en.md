@@ -1,28 +1,27 @@
-# ExistOS for HP 39gII `v4.1 Datum` (GPT + Gemini Refactored Edition)
+# ExistOS for HP 39gII `v4.2 Datum` (GPT + Gemini Refactored Edition)
 
-> **Current release: `v4.1 Datum` (2026-12-20, System + OSLoader both hardware-verified on HP 39gII)** — a milestone polish release building on `v4.0 Datum`: **auto-growing Natural Input editor (`36→82→97 px`) with vertical scrolling**, **History `F2` exact-fraction recall as native stacked fractions**, **batched rich-expression caret erasure**, **localized Parametric/Polar plots & `DEG` negative-radius fix**, **`UI_SoftBar` divider rounding & 12 px glyph fast path**, and **`OSLoader R3` horizontal USB-A maintenance plug icon** (USB charging remains OFF by default). [v4.1 Notes & Comparison](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Natural Input Guide](./docs/NATURAL_INPUT.en.md) · [Validation Ledger](./docs/DEVICE_VALIDATION.md)
+> **Current release: `v4.2 Datum` (2026-12-20, paired System + OSLoader milestone `existos-rtc-availability-r7`, GCC 10.3.1 hardware-verified on HP 39gII)** — builds on `v4.1 Datum` with **unified Datum dialog geometry & full bilingual localization** (shared 5-row + footer `MATH`/`SHIFT+F6` template, `SHIFT+VARS` expanded to 6×5=30 items, localized Python/Stats/Files/3D notices), **RTC fault availability & `~HH:MM` session clock** (async non-blocking boot, bad RTC never vetoes shutdown/reboot, monotonic-tick low-battery & Auto Off), and **end-to-end low-battery/high-ESR cold-boot & anti-hang shutdown protection** (boot `VDDD` capped at 1375 mV until first UI frame, `ΔV >= 64 mV` sag detection, throttle-first centered shutdown modal, weak-battery large LCDIF flush throttling, atomic `waitIRQ`, byte-only `HW_CLKCTRL_FRAC`, bounded LLAPI/FTL/MTD/LCDIF timeouts, and 4x hardware power-cut retries; USB charging remains OFF by default). [v4.2 Notes & Comparison](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Natural Input Guide](./docs/NATURAL_INPUT.en.md) · [Validation Ledger](./docs/DEVICE_VALIDATION.md)
 
-[中文文档 (`README.md`)](./README.md) | [v4.1 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Natural Input](docs/NATURAL_INPUT.en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
+[中文文档 (`README.md`)](./README.md) | [v4.2 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Natural Input](docs/NATURAL_INPUT.en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-![ExistOS v4.0/v4.1 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
+![ExistOS v4.2 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
 
-> **Hardware verification**: `v4.1 Datum` System (`existos-v40-natural-r3-candidate`, GCC 10.3.1) and Loader (`existos-daily-loader-r3`, GCC 10.3.1) have **both passed physical HP 39gII hardware verification**; GCC 14.2.1 passed offline dual-toolchain checks. Unreferenced `Image/42.png` has been removed alongside the earlier `v4.0` archive cleanup (~14.7 MiB total freed in the repo).
+> **Hardware verification**: `v4.2 Datum` paired candidate (`existos-rtc-availability-r7`, GCC 10.3.1 `OSLoader.sb` + `ExistOS.sys`) has **passed physical HP 39gII hardware verification**; GCC 14.2.1 passed offline dual-toolchain checks. Unreferenced `Image/43.png` and obsolete upstream `Libs/src/{khicas,libtommath-0.39}` docs/CVS/bitmaps have been removed (~2.1 MiB more freed; ~16.8 MiB total freed since `v3.7`).
 
 Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **GPT + Gemini** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
 
-### `v4.1 Datum` vs. `v4.0` / `v3.7`
+### `v4.2 Datum` vs. `v4.1` / `v4.0` / `v3.7`
 
-| Area | `v3.7` / `v3.7.1` | `v4.0 Datum` | **`v4.1 Datum` (Current Milestone)** |
+| Area | `v3.7.1` | `v4.0` / `v4.1 Datum` | **`v4.2 Datum` (Current Milestone, R7)** |
 | :--- | :--- | :--- | :--- |
-| **Language & Font** | English only | Live EN / ZH toggle (+ optional `/DATUM12.FNT`) | **Bilingual** + 12 px aligned fast path & word-aligned viewer ASCII skip |
-| **Natural Input & Recall** | Linear only | `Natural` input & Auto Solve | **Auto-height (`36→82→97 px`) + scroll**, `SH+F4` pin/auto-fit, **History `F2` exact fractions → native stacked fractions**, batched caret erase |
-| **2D / Param / Polar Plots** | English labels | Same as `v3.7` | **Localized ZH labels/notices**, `F3`/`F5` both zoom at corner 2, Param→Polar `SYMB` focuses `R(t)`, **`DEG` negative-radius `±45°` fix** |
-| **`MATH` & Completion** | 312 / 43 examples | 339 + pinyin + unified templates | Same as `v4.0` (339 + unified templates + `VIEWS` jump + A/B drafts + `NUM→VARS`) |
-| **SoftBar & `OSLoader`** | `v3.7.1` vertical plug | Unchanged `v3.7.1` Loader | **`UI_SoftBar` rounded dividers & pressed hide**; **`OSLoader R3` full-screen clear + horizontal USB-A plug** (charging OFF) |
-| **Reference Size (GCC 10.3.1)** | `Sys`: `3,795,396 B` / `Ldr`: `101,456 B` | `Sys`: `3,909,008 B` / `Ldr`: `101,456 B` | **`Sys`: `3,915,392 B`** / **`Ldr`: `101,552 B`** |
+| **Dialogs & Localization** | English only | Live EN/ZH + Param/Polar ZH | **Unified Datum row contracts** (`MATH`/`SH+F6` shared, `SH+VARS` 6×5=30 items); **full Python/Stats/Files/3D localization** (user data & raw tracebacks untouched) |
+| **Natural Input & `MATH`** | Linear / 312 entries | Auto-height Natural, `F2` fraction recall, 339 pinyin | Retains all `v4.1` Natural Input, 339 `MATH`, and 2D Plot features |
+| **RTC Availability & Clock** | Isolated-sec `QuickOff` | Same as `v3.7.1` | **Async RTC boot + `~HH:MM` session clock** (editable in `F5 Clock`); **bad RTC never vetoes shutdown/reboot**; monotonic-tick Auto Off & low-batt |
+| **Cold Boot & Anti-Hang Shutdown** | Full-screen clear before throttle | `OSLoader R3` USB-A icon | **Boot `VDDD` cap 1375 mV + `ΔV>=64 mV` high-ESR detect + post-first-frame boost**; **throttle-first centered shutdown modal**; weak-batt LCDIF throttle; atomic `waitIRQ`, byte `FRAC`, bounded timeouts, 4x PWD retries (zero overhead on healthy cells / USB 5V) |
+| **Boot Config & Size** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `Sys`: `3,915,392 B` / `Ldr`: `101,552 B` | **Temporary boot config key index**; **`Sys`: `3,932,592 B`** / **`Ldr`: `101,616 B`** (GCC 10.3.1, SRAM cap `0x76000` intact) |
 
 ---
 
@@ -339,7 +338,7 @@ CDC telemetry uses 14400 bps on `/dev/ttyACM0`.
 
 ## 7. Experimental Features & Scope Notes
 
-- **USB NiMH Battery Charging (Compile-Time Disabled by Default)**: Stepped down internally to ~1.4V. **Never enable with non-rechargeable alkaline batteries.** Protected with VBUS, fault detection, and `STOP_ILIMIT`, and locked off via `-DEXISTOS_ENABLE_USB_CHARGING=OFF`. Enable only if you exclusively use 1.2V NiMH rechargeable cells and pass `-DEXISTOS_ENABLE_USB_CHARGING=ON` (`Image/41.png`–`43.png`).
+- **USB NiMH Battery Charging (Compile-Time Disabled by Default)**: Stepped down internally to ~1.4V. **Never enable with non-rechargeable alkaline batteries.** Protected with VBUS, fault detection, and `STOP_ILIMIT`, and locked off via `-DEXISTOS_ENABLE_USB_CHARGING=OFF`. Enable only if you exclusively use 1.2V NiMH rechargeable cells and pass `-DEXISTOS_ENABLE_USB_CHARGING=ON` (`Image/41.png`).
 
   ![Charging Test](Image/41.png)
 

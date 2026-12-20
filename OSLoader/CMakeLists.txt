@@ -65,6 +65,7 @@ set_property(TARGET rom.elf APPEND PROPERTY LINK_DEPENDS "${LINKER_SCRIPT}")
 set_source_files_properties(./boot/core/boot_asm.S PROPERTIES COMPILE_OPTIONS "-marm")
 set_source_files_properties(
     ./msc_disk.c
+    ./start.c
     ./stmp37xxNandConf.c
     ./utilities.c
     ./boot/core/boot_manager.c

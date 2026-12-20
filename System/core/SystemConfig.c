@@ -60,13 +60,48 @@ static void config_unlock(void) {
     }
 }
 
-static int find_json_value(const char *json, const char *key, char *value, int max_len) {
-    if (json == NULL || key == NULL || value == NULL || max_len <= 1) {
-        return -1;
-    }
+/* The config reader used to scan the entire record for every missing
+ * optional setting. Index pairs of consecutive quotes once per candidate.
+ * Store the first occurrence; a hash collision falls back to the original
+ * substring search, preserving legacy, duplicate and malformed inputs. */
+typedef struct {
+    const char *json;
+    uint16_t offsets[32];
+} ConfigKeys;
 
+static unsigned key_bucket(const char *quoted, size_t len) {
+    return (len + 25U * (unsigned char)quoted[len - 2] +
+            (unsigned char)quoted[len - 4]) & 31U;
+}
+
+static void index_keys(ConfigKeys *keys) {
+    const char *p = strchr(keys->json, '"');
+    while (p) {
+        const char *end = strchr(p + 1, '"');
+        if (!end) break;
+        size_t len = (size_t)(end - p) + 1;
+        if (len >= 5 && p[1] >= 'a' && p[1] <= 'z') {
+            unsigned slot = key_bucket(p, len);
+            if (!keys->offsets[slot]) keys->offsets[slot] = (uint16_t)(p - keys->json);
+        }
+        p = end;
+    }
+}
+
+static const char *find_key(const ConfigKeys *keys, const char *key, size_t len) {
+    /* The record starts with '{', and every key queried here starts with
+     * a lowercase letter and contains at least three letters. Offset 0 is empty. */
+    unsigned pos = keys->offsets[key_bucket(key, len)];
+    if (!pos) return NULL;
+    const char *p = keys->json + pos;
+    for (size_t i = 0; i < len; ++i)
+        if (p[i] != key[i]) return strstr(p, key);
+    return p;
+}
+
+static int find_json_value(const ConfigKeys *keys, const char *key, char *value, int max_len) {
     const size_t key_len = strlen(key);
-    const char *key_pos = strstr(json, key);
+    const char *key_pos = find_key(keys, key, key_len);
     if (key_pos == NULL) {
         return -1;
     }
@@ -205,7 +240,13 @@ static void read_choices(const char *json, bool *alpha, int *lang) {
  * may still be the newest valid generation. Keep those states separate. */
 typedef enum { SLOT_VALID, SLOT_EMPTY, SLOT_UNREADABLE } SlotState;
 
-static SlotState read_config_file(const char *path, SystemConfig *config, uint32_t *generation) {
+static bool newer_generation(uint32_t candidate, uint32_t latest) {
+    const uint32_t distance = candidate - latest;
+    return distance != 0U && distance < UINT32_C(0x80000000);
+}
+
+static SlotState read_config_file(const char *path, SystemConfig *config,
+                                 uint32_t *generation, int selected, uint32_t latest) {
     FRESULT res = f_open(&g_config_file, path, FA_READ);
     if (res != FR_OK) {
         return res == FR_NO_FILE || res == FR_NO_PATH ? SLOT_EMPTY : SLOT_UNREADABLE;
@@ -237,8 +278,10 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
 
     char value[32];
     *generation = 0;
-    bool versioned = find_json_value(json, "\"generation\"", value, sizeof(value)) == 0;
-    if (!versioned && strstr(json, "\"generation\"") != NULL) {
+    ConfigKeys keys = {.json = json};
+    index_keys(&keys);
+    bool versioned = find_json_value(&keys, "\"generation\"", value, sizeof(value)) == 0;
+    if (!versioned && find_key(&keys, "\"generation\"", sizeof("\"generation\"") - 1) != NULL) {
         return SLOT_EMPTY;
     }
     if (versioned) {
@@ -252,9 +295,15 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
         *generation = (uint32_t)number;
     }
 
+    /* All I/O and failure detection is already complete. When a valid
+     * slot was selected, a record that cannot replace it cannot affect
+     * either settings or the durability flag. Treat it as noncompetitive,
+     * without interpreting the remaining fields in the older snapshot. */
+    if (selected >= 0 && !newer_generation(*generation, latest)) return SLOT_EMPTY;
+
     unsigned fields = 0;
     unsigned core_fields = 0;
-    if (find_json_value(json, "\"power_save\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"power_save\"", value, sizeof(value)) == 0) {
         if (value[0] == '\0' || value[1] != '\0') {
             return SLOT_EMPTY;
         }
@@ -263,7 +312,7 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
         ++fields;
         ++core_fields;
     }
-    if (find_json_value(json, "\"enable_charge\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"enable_charge\"", value, sizeof(value)) == 0) {
         if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
             return SLOT_EMPTY;
         }
@@ -271,7 +320,7 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
         ++fields;
         ++core_fields;
     }
-    if (find_json_value(json, "\"enable_mem_swap\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"enable_mem_swap\"", value, sizeof(value)) == 0) {
         if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
             return SLOT_EMPTY;
         }
@@ -279,17 +328,17 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
         ++fields;
         ++core_fields;
     }
-    if (find_json_value(json, "\"auto_khicas\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"auto_khicas\"", value, sizeof(value)) == 0) {
         if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0) {
             return SLOT_EMPTY;
         }
         /* Legacy flag mapped gracefully to Calc auto-start */
         config->auto_start = (strcmp(value, "true") == 0) ? AUTO_START_CALC : AUTO_START_OFF;
         ++fields;
-    } else if (strstr(json, "\"auto_khicas\"") != NULL) {
+    } else if (find_key(&keys, "\"auto_khicas\"", sizeof("\"auto_khicas\"") - 1) != NULL) {
         return SLOT_EMPTY;
     }
-    if (find_json_value(json, "\"auto_start\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"auto_start\"", value, sizeof(value)) == 0) {
         char *end = NULL;
         long mode = strtol(value, &end, 10);
         if (end == value || *end != '\0' || mode < 0 || mode > 2) {
@@ -297,43 +346,43 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
         }
         config->auto_start = (mode == AUTO_START_OFF) ? AUTO_START_OFF : AUTO_START_CALC;
         ++fields;
-    } else if (strstr(json, "\"auto_start\"") != NULL) {
+    } else if (find_key(&keys, "\"auto_start\"", sizeof("\"auto_start\"") - 1) != NULL) {
         return SLOT_EMPTY;
     }
-    if (find_json_value(json, "\"contrast\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"contrast\"", value, sizeof(value)) == 0) {
         char *end = NULL;
         long c = strtol(value, &end, 10);
         if (end != value && *end == '\0' && c >= 20 && c <= 110) {
             config->contrast = (int)c;
         }
     }
-    if (find_json_value(json, "\"auto_off_min\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"auto_off_min\"", value, sizeof(value)) == 0) {
         char *end = NULL;
         long m = strtol(value, &end, 10);
         if (end != value && *end == '\0' && (m == 0 || m == 5 || m == 10 || m == 15)) {
             config->auto_off_min = (int)m;
         }
     }
-    if (find_json_value(json, "\"calc_deg\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"calc_deg\"", value, sizeof(value)) == 0) {
         config->calc_deg = (strcmp(value, "true") == 0);
         if (!strcmp(value,"true") || !strcmp(value,"false")) ++fields;
     }
-    if (find_json_value(json, "\"calc_approx\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"calc_approx\"", value, sizeof(value)) == 0) {
         config->calc_approx = (strcmp(value, "true") == 0);
     }
-    if (find_json_value(json, "\"calc_pretty\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"calc_pretty\"", value, sizeof(value)) == 0) {
         config->calc_pretty = (strcmp(value, "true") == 0);
     }
 
     // Older configurations have neither field. A malformed optional
     // display preference must not invalidate the other system settings.
-    if (find_json_value(json, "\"calc_digits\"", value, sizeof(value)) == 0) {
+    if (find_json_value(&keys, "\"calc_digits\"", value, sizeof(value)) == 0) {
         char *end = NULL;
         long n = strtol(value, &end, 10);
         if (end != value && *end == '\0' && valid_display_digits(n))
             config->calc_digits = (uint8_t)n;
     }
-    if (find_json_value(json, "\"calc_scientific\"", value, sizeof(value)) == 0)
+    if (find_json_value(&keys, "\"calc_scientific\"", value, sizeof(value)) == 0)
         config->calc_scientific = strcmp(value, "true") == 0;
     int lang;
     read_choices(json, &config->calc_alpha_once, &lang);
@@ -342,9 +391,9 @@ static SlotState read_config_file(const char *path, SystemConfig *config, uint32
         ++fields;
     }
     /* Optional non-core fields: missing or malformed values keep old-file defaults. */
-    if (find_json_value(json, "\"calc_natural\"", value, sizeof(value)) == 0)
+    if (find_json_value(&keys, "\"calc_natural\"", value, sizeof(value)) == 0)
         config->calc_natural = strcmp(value, "true") == 0;
-    if (find_json_value(json, "\"calc_auto_solve\"", value, sizeof(value)) == 0)
+    if (find_json_value(&keys, "\"calc_auto_solve\"", value, sizeof(value)) == 0)
         config->calc_auto_solve = strcmp(value, "false") != 0;
 
     /* Legacy files may omit settings. Versioned files must contain the 3 core fields
@@ -361,15 +410,12 @@ static bool read_config_slots(SystemConfig *config, uint32_t *generation, int *l
     for (int i = 0; i < 2; ++i) {
         SystemConfig candidate = default_config();
         uint32_t number;
-        const SlotState state = read_config_file(config_slots[i], &candidate, &number);
+        const SlotState state = read_config_file(config_slots[i], &candidate, &number, slot, latest);
         if (state == SLOT_VALID) {
             /* Adjacent generations differ by one, including after wraparound. */
-            uint32_t distance = number - latest;
-            if (slot < 0 || (distance != 0 && distance < UINT32_C(0x80000000))) {
-                latest = number;
-                slot = i;
-                *config = candidate;
-            }
+            latest = number;
+            slot = i;
+            *config = candidate;
         } else if (state == SLOT_UNREADABLE) {
             complete = false;
         }
@@ -379,7 +425,7 @@ static bool read_config_slots(SystemConfig *config, uint32_t *generation, int *l
          * A read failure on the only possible snapshot still blocks writes. */
         SystemConfig candidate = default_config();
         uint32_t number;
-        const SlotState state = read_config_file(CONFIG_TMP_FILE_PATH, &candidate, &number);
+        const SlotState state = read_config_file(CONFIG_TMP_FILE_PATH, &candidate, &number, -1, 0U);
         if (state == SLOT_VALID) {
             latest = number;
             *config = candidate;

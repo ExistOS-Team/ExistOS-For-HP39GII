@@ -10,7 +10,7 @@ void vVMMgrSvc(void *pvParameters)
 
     if (g_boot_events != NULL) {
         (void)xEventGroupWaitBits(g_boot_events,
-                                  EVT_FTL_READY | EVT_DISP_READY,
+                                  EVT_FTL_READY,
                                   pdFALSE,
                                   pdTRUE,
                                   portMAX_DELAY);

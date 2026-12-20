@@ -59,6 +59,7 @@ int FTL_ReadSector(uint32_t sector, uint32_t num, uint8_t *buf);
 int FTL_WriteSector(uint32_t sector, uint32_t num, uint8_t *buf);
 int FTL_TrimSector(uint32_t sector);
 int FTL_Sync(void);
+int FTL_ApiPage(bool write, uint32_t sector, uint8_t *data);
 void FTL_ClearAllSector(void);
 
 bool FTL_ScanPartition(void);

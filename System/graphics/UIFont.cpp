@@ -167,6 +167,34 @@ void UI_Display::draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8
     mark_dirty(l,top,r,bottom);
 }
 
+bool UI_Display::updateTaggedLabel12(int x,int y,int width,const char *old,const char *text) {
+    if (!disp_buf || width<=0 || !old || !text || *old!='\x1f' || *text!='\x1f')
+        return false;
+    ++old; ++text;
+    const char *from=nullptr;
+    int left=0,right=0,a=0,b=0;
+    bool sameColumns=true;
+    // A matching prefix/suffix can remain in the framebuffer. Once a
+    // glyph changes width, repaint the tail from the first difference:
+    // later matching bytes need not line up to the same pixels.
+    while (*old || *text) {
+        const char *at=text;
+        const uint32_t u=UIFontNext(old),v=UIFontNext(text);
+        const int aw=u ? UIFontAdvance(u) : 0,bw=v ? UIFontAdvance(v) : 0;
+        if (!from && u!=v) { from=at; left=b; }
+        a+=aw; b+=bw;
+        if (a>width || b>width) return false;
+        sameColumns= sameColumns && aw==bw;
+        if (from && (u!=v || !sameColumns)) right=a>b ? a : b;
+    }
+    if (!from) return true;
+    beginFrame();
+    fillBand(x+left,y,right-left,12,UI_COL_WHITE);
+    draw_utf8(x+left,y,right-left,12,UI_COL_INK,-1,from,false);
+    endFrame();
+    return true;
+}
+
 void UI_Display::draw_utf8(int x, int y, int width, uint8_t size, uint8_t fg, int16_t bg,
                            const char *s, bool ellipsis, Utf8Lookup extension, bool centered) {
     if (!s || !disp_buf || width<=0 || x>clip_x1) return;

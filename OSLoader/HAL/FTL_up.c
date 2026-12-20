@@ -296,6 +296,88 @@ int FTL_init() {
     return ret;
 }
 
+/* A timeout cannot revoke a buffer already owned by the worker. Slot 0
+ * leases the single LLAPI staging page through completion. Slots 1..9
+ * cover a full queue and one executing bufferless barrier/trim. Other
+ * clients (VM, MSC) retain their synchronous, borrowed-buffer contract. */
+typedef struct {
+    TaskHandle_t waiter;
+    bool busy;
+    bool done;
+    int16_t result; /* Dhara returns 0 or -1 */
+} FtlReply;
+static volatile FtlReply replies[10];
+static volatile uint8_t outstanding_timeouts;
+static uint8_t api_page[2048] __attribute__((aligned(4)));
+
+static int bounded_request(FTL_OPAS op, uint32_t sector, uint8_t *data)
+{
+    const bool page = op == FTL_SECTOR_READ || op == FTL_SECTOR_WRITE;
+    TaskHandle_t self = xTaskGetCurrentTaskHandle();
+    unsigned i = page ? 0 : 1;
+    taskENTER_CRITICAL();
+    while (i < 10 && replies[i].busy && !page) ++i;
+    if (outstanding_timeouts || i == 10 || replies[i].busy) {
+        taskEXIT_CRITICAL();
+        return -1;
+    }
+    volatile FtlReply *reply = &replies[i];
+    reply->busy = true;
+    reply->done = false;
+    reply->waiter = self;
+    taskEXIT_CRITICAL();
+
+    if (op == FTL_SECTOR_WRITE) memcpy(api_page, data, sizeof(api_page));
+    /* NULL task tags a ticket. The worker decodes num before doing I/O. */
+    FTL_Operates req = {.opa = op, .sector = sector, .num = i,
+                        .buf = page ? api_page : NULL, .task = NULL};
+    xTaskNotifyStateClear(NULL);
+    int result = -1;
+    if (xQueueSend(FTL_Operates_Queue, &req, pdMS_TO_TICKS(250)) == pdPASS) {
+        uint32_t wake;
+        (void)xTaskNotifyWait(0, UINT32_MAX, &wake, pdMS_TO_TICKS(5000));
+        taskENTER_CRITICAL();
+        if (!reply->done) {
+            ++outstanding_timeouts;
+            reply->waiter = NULL; /* worker owns release; never notify a later call */
+            taskEXIT_CRITICAL();
+            return -1;
+        }
+        result = reply->result;
+        taskEXIT_CRITICAL();
+        if (!result && op == FTL_SECTOR_READ) memcpy(data, api_page, sizeof(api_page));
+    }
+    taskENTER_CRITICAL();
+    reply->busy = false;
+    taskEXIT_CRITICAL();
+    return result;
+}
+
+int FTL_ApiPage(bool write, uint32_t sector, uint8_t *data)
+{
+    if (!FTL_inited() || !data || sector >= max_ftl_pages ||
+        pMtdinfo->PageSize_B != sizeof(api_page)) return -1;
+    return bounded_request(write ? FTL_SECTOR_WRITE : FTL_SECTOR_READ, sector, data);
+}
+
+static void complete_request(volatile FtlReply *reply, int result)
+{
+    if (!reply) {
+        xTaskNotify(curOpa.task, (uint32_t)result, eSetValueWithOverwrite);
+        return;
+    }
+    taskENTER_CRITICAL();
+    if (reply->waiter) {
+        reply->result = result;
+        reply->done = true;
+        xTaskNotify(reply->waiter, (uint32_t)result, eSetValueWithOverwrite);
+    } else {
+        --outstanding_timeouts;
+        reply->busy = false;
+    }
+    taskEXIT_CRITICAL();
+}
+
 void FTL_task() {
     dhara_error_t err;
     int ret = 0;
@@ -309,6 +391,12 @@ void FTL_task() {
             ret = 0;
             err = DHARA_E_NONE;
 
+            volatile FtlReply *reply = NULL;
+            if (!curOpa.task) {
+                if (curOpa.num >= 10) continue;
+                reply = &replies[curOpa.num];
+                curOpa.num = 1;
+            }
             switch (curOpa.opa) {
             case FTL_SECTOR_READ:
                 for (uint32_t i = 0; i < curOpa.num; i++) {
@@ -331,7 +419,7 @@ void FTL_task() {
                         break;
                     }
                 }
-                xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
+                complete_request(reply, ret);
                 break;
 
             case FTL_SECTOR_WRITE:
@@ -349,12 +437,12 @@ void FTL_task() {
                         break;
                     }
                 }
-                xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
+                complete_request(reply, ret);
                 break;
 
             case FTL_SECTOR_TRIM:
                 ret = dhara_map_trim(&FTLmap, curOpa.sector, &err);
-                xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
+                complete_request(reply, ret);
                 break;
 
             case FTL_SYNC:
@@ -362,7 +450,7 @@ void FTL_task() {
                 if (ret) {
                     FTL_WARN("FTL SYNC FAIL:%d,%s\n", ret, dhara_strerror(err));
                 }
-                xTaskNotify(curOpa.task, (uint32_t)ret, eSetValueWithOverwrite);
+                complete_request(reply, ret);
                 break;
 
             case FTL_CLEAR_ALL:
@@ -460,48 +548,13 @@ int FTL_WriteSector(uint32_t sector, uint32_t num, uint8_t *buf) {
 }
 
 int FTL_TrimSector(uint32_t sector) {
-    FTL_Operates newOpa = {0};
-    int retVal = -1;
-    uint32_t cap;
-
-    if (!FTL_inited()) {
-        INFO("FTL Not Inited.\n");
-        return -1;
-    }
-
-    cap = dhara_map_capacity(&FTLmap);
-    if (sector >= cap) {
-        return -1;
-    }
-
-    newOpa.opa = FTL_SECTOR_TRIM;
-    newOpa.sector = sector;
-    newOpa.task = xTaskGetCurrentTaskHandle();
-
-    xTaskNotifyStateClear(NULL);
-    xQueueSend(FTL_Operates_Queue, &newOpa, portMAX_DELAY);
-
-    xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
-    return retVal;
+    if (!FTL_inited() || sector >= max_ftl_pages) return -1;
+    return bounded_request(FTL_SECTOR_TRIM, sector, NULL);
 }
 
-int FTL_Sync() {
-    FTL_Operates newOpa = {0};
-    int retVal = -1;
-
-    if (!FTL_inited()) {
-        return -1;
-    }
-
-    newOpa.opa = FTL_SYNC;
-    newOpa.task = xTaskGetCurrentTaskHandle();
-    xTaskNotifyStateClear(NULL);
-    xQueueSend(FTL_Operates_Queue, &newOpa, portMAX_DELAY);
-
-    xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
-    INFO("Sync.\n");
-
-    return retVal;
+int FTL_Sync(void) {
+    if (!FTL_inited()) return -1;
+    return bounded_request(FTL_SYNC, 0, NULL);
 }
 
 PartitionInfo_t *FTL_GetPartitionInfo() {

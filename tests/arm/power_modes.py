@@ -13,22 +13,38 @@ class SoC(Board):
     def __init__(self,path):
         super().__init__(path)
         self.frac_pending = self.stall_frac = self.drop_cpu_set = False
+        self.frac_stable = 0
         self.u.hook_add(UC_HOOK_MEM_WRITE, self.write, begin=0x80030000, end=0x80030fff)
         self.u.hook_add(UC_HOOK_MEM_READ, self.frac_latch, begin=FRAC, end=FRAC)
     def frac_latch(self,*args):
         if self.frac_pending:
             self.frac_pending = False
-            self.put(FRAC,self.get(FRAC)^0x40)
+            self.frac_stable ^= 0x40
+        self.put(FRAC,(self.get(FRAC)&~0x40)|self.frac_stable)
 
     def write(self, u, access, addr, size, val, opaque):
         if BASE <= addr < BASE+256 or addr in (CHARGE, PWD, RESET):
             return super().write(u, access, addr, size, val, opaque)
+        if (addr & ~15) == FRAC:
+            assert size == 1, ('HW_CLKCTRL_FRAC must be byte-accessed', hex(addr), size)
+            lane = addr & 3
+            alias = addr & 12
+            v = self.get(FRAC)
+            shift = lane * 8
+            cur = (v >> shift) & 0xff
+            nxt = val if alias == 0 else cur | val if alias == 4 else cur & ~val if alias == 8 else cur ^ val
+            # Bit 6 (*_STABLE) is read-only hardware status on STMP3770
+            nxt = (nxt & ~0x40) | (cur & 0x40)
+            value = (v & ~(0xff << shift)) | ((nxt & 0xff) << shift)
+            if lane == 0 and alias == 0:
+                self.frac_pending = not self.stall_frac
+            self.put(FRAC, value)
+            self.trace.append((FRAC, value))
+            return
         assert size == 4, (hex(addr), size)
         reg, alias = addr & ~15, addr & 15
         v = self.get(reg)
         value = val if alias == 0 else v | val if alias == 4 else v & ~val if alias == 8 else v ^ val
-        if reg == FRAC:
-            self.frac_pending = not self.stall_frac
         if reg == CPU and alias == 4 and self.drop_cpu_set:
             value = v  # write rejected or lost while the reference stalls
         if reg == CPU:
@@ -122,6 +138,8 @@ def same_shutdown(path):
         for mode in range(3):
             b = high_board(path)
             b.call('slowDownEnable',mode)
+            stub(b,"board_safe_ftl_sync",lambda _:True)
+            b.u.ctl_flush_tb()
             stub(b,'vTaskDelay',lambda _: None)
             stub(b,'portOnKeyPressed',lambda _: False)
             b.setup((0x10121 & ~LOCK) | AUTO)
@@ -134,6 +152,9 @@ def same_shutdown(path):
             # Model a still-powered analog domain; don't fabricate retention.
             b.setup(b.get(P0),sec=b.get(SEC)+elapsed)
             b.call('rtc_boot_sample')
+            if 'boot_phase' in b.sym:
+                b.call('rtc_begin_refresh')
+                b.advance(5000)
             b.call('portRTC_init')
             assert b.swi(0xef2e) == INITIAL+elapsed and all(a==BASE+4 for a,v in b.ops()) and b.now <= 20000
     print('PASS identical controlled input and RTC writes across all three modes, software reset and off/wake')
@@ -233,28 +254,39 @@ def integrated(path,old=None):
                 b.put(STS,power)
                 b.put(b.sym['g_pwr_profile'],2 if mv>=1220 or power else 0)
                 b.call('rtc_boot_sample')
+                async_boot = 'boot_phase' in b.sym
+                if async_boot:
+                    b.call('rtc_begin_refresh')
+                    b.advance(5000)
                 b.call('portRTC_init')
                 waits=[]
                 for name in b.sym:
                     if name.startswith('LCDIF_ReadDAT') or name in ('portEnableIRQ', 'printf','iprintf',
-                            'portDispClean','DisplaySetIndicate','LCDIF_CMD8','LCDIF_DAT8'):
+                            'portDispClean','portDispSetIndicate','DisplaySetIndicate',
+                            'vTaskPrioritySet','LCDIF_CMD8','LCDIF_DAT8'):
                         stub(b,name,lambda _: 0)
                 stub(b,'portLRADCConvCh',lambda _:1)
                 stub(b,'xQueueGenericCreate',lambda _:1)
                 def delay(n):
                     if b.phase=='main':
-                        if sum(waits)>=3000:
+                        if sum(waits)>=(5000 if async_boot else 3000):
                             b.cut='done'
                             b.u.emu_stop()
                             return
-                        assert n==(1000 if not waits else 100)
+                        fast_unlock = 'portPowerFastUnlockOK' in b.sym and (mv >= 1300 or ((power & 0x10) and (power & 0x200)))
+                        if fast_unlock:
+                            assert n == 100, (mv, power, waits, n)
+                        else:
+                            assert n==(1000 if not waits else 100), (mv, power, waits, n)
                     waits.append(n)
                     b.advance(n*1000)
                 b.phase='panel'
                 stub(b,'vTaskDelay',delay)
                 b.put(b.sym['g_boot_events'],1)
                 def ready(_):
-                    assert b.analog == (0x10121 if image==old else 0x121)
+                    if not async_boot:
+                        assert b.analog == (0x10121 if image==old else 0x121)
+                    assert b.resets == 0
                     b.cut='ready'
                     b.u.emu_stop()
                 stub(b,'xEventGroupSetBits',ready)
@@ -279,10 +311,15 @@ def integrated(path,old=None):
                 b.u.ctl_flush_tb()
                 b.call('vMainThread')
                 assert b.cut=='done'
-                assert b.swi(0xef30)==0x121 and b.get(SEC)==sec+3
+                if async_boot:
+                    assert b.analog == b.get(P0) == 0x121
+                    assert b.swi(0xef30)==0x121 and b.get(SEC)==b.seconds==sec+b.msec//1000000
+                    assert b.resets==0 and not any(a==SEC or a==P0+4 and v&X24 for a,v in b.ops())
+                else:
+                    assert b.swi(0xef30)==0x121 and b.get(SEC)==sec+3
             print('RTC + LCD + F2 wait model',tag,mv,'mV:',*results,'us')
             assert len(results)==1 or results[-1] < results[0]
-    print('PASS linked vDispSvc -> DISP_READY, then vMainThread nonblocking real-second check')
+    print('PASS linked vDispSvc -> DISP_READY, then vMainThread fast unlock (>=1300mV/USB) or 1000ms floor (<=1296mV)')
 
 
 if __name__ == '__main__':

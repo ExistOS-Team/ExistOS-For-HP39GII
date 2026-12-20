@@ -167,6 +167,8 @@ SECTIONS
 		*UICore.cpp.obj(.text .text.*)
 		*CalcApp.cpp.obj(.text .text.*)
 		*CalcPretty.cpp.obj(.text .text.*)
+		. = ALIGN(2048);
+		*(.text.startup .text.startup.*)
 		*(.text .text.* .gnu.linkonce.t.*)
 	} >vmROM
 

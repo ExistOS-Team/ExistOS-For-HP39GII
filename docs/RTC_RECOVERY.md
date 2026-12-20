@@ -1,10 +1,25 @@
-# HP 39gII · RTC BUSY 恢复、无时钟安全关机与时钟显示修复（`v3.7` → `v3.7.1`）
+# HP 39gII · RTC 可用性、会话时钟与安全关机加固（`v3.7` → `v4.2`）
 
-> **当前状态（`v3.7.1 EN Datum` · 2026-12-18）**：在已通过真机核验的 `v3.7`（`rtc-field-11/followup-gcc10`）之上，`v3.7.1` 叠加 **`rtc-b21-field-candidate`**（LCD 初始化后一次性 `panel_retry` 启动补救 + 断电/重启最终 `SUPPRESS_COPY2ANALOG` 防护）与 **`rtc-clockless-quickoff-candidate`**（桌面 `SHIFT + ON` 孤立秒失效无时钟快速安全关机 `QuickOff` + 启动条合并）。升级完整 `v3.7.1` 须**成对**刷写 `OSLoader.sb` 与 `ExistOS.sys`（USB 充电保持 `OFF`）。
+> **当前状态（`v4.2 Datum` · `existos-rtc-availability-r7` · 2026-12-20，GCC 10.3.1 已实机验证）**：在 `v3.7` / `v3.7.1` 无复位 `LATE_COPY` 与孤立秒 `QuickOff` 基础上，`v4.2`（累计 R1–R7）全面升级为 **异步非阻塞 RTC 启动**、**`~HH:MM` 会话时钟**、**故障 RTC 绝不否决关机/重启**、**单调节拍低电/自动关机**，以及 **低电/高内阻冷启与关机刷屏防卡死全链路保护**。升级 `v4.2` 须**成对**刷写 `OSLoader.sb` 与 `ExistOS.sys`（USB 充电保持 `OFF`）。
 
 ---
 
-## 一、现场症状与根因定位
+## 零、`v4.2 Datum`（R1–R7）新增演进摘要
+
+1. **异步 RTC 启动与 `~HH:MM` 会话时钟（R1–R3）**：
+   - 启动期 RTC 事务改为分步非阻塞，慢时钟或停振不再阻塞 LCD 与桌面就绪；保留无复位 `LATE_COPY` 与 `F6 Info` 原始诊断。
+   - 读秒不可用或有效读数停止推进约 3.5 s 后，`UIClock.h` / `UICore.cpp` 为桌面、`Calc`、补全和 `Study Lab` 提供带 `~` 前缀的会话时钟（`F5 Set → Clock` 可调临时时间，不写故障 RTC、不冒充文件日期）。
+   - 桌面、`Calc`、Python 与 3D 改用独立系统节拍检测低电与空闲自动关机；时钟故障、忙或停走不再否决 `SHIFT + ON` 正常关机或重启（前提仍是存储同步成功、无 USB/VBUS 且松开 `ON`）。
+2. **消除关机竞态、有界超时与 4 次断电重试（R4–R5）**：
+   - `waitIRQ()` 改为原子 `HW_CLKCTRL_CPU_SET/CLR`；`HW_CLKCTRL_FRAC` 严格按字节访问避免 GPMI/IOFRAC 毛刺；欠压中断无条件屏蔽至冷却期恢复；`driverWaitTrueF/FalseF` 改用 `DIGCTL` 微秒计数与 RTC 解耦。
+   - MTD 失败重试收敛至 `retry_cnt=2`（500 ms）；LLAPI 单页读写与 FTL 同步增加有界队列/等待上限（入队 250 ms、执行 5000 ms），主动关机同步失败绝不强断电；`POWER_RESET.PWD` 最多重试 4 次（首次成功零新增延时），失败时恢复中断掩码、频率与互斥状态并给出明确桌面提示。
+3. **低电 / 高内阻冷启与关机刷屏护航（R6–R7）**：
+   - 电池冷启将 `VDDD` 封顶 1375 mV，通过带载压降 `ΔV ≥ 64 mV` 识别静置虚高/高内阻电池并锁定保守 LCD 时序与降档（`<1180 mV` 锁 `LOW` 且阻止反弹，接入 USB 5V 解除），全速解锁推迟至首帧同步刷屏（`EVT_UI_READY`）之后，健康电池零固定等待。
+   - `performShutdown()` 先 `ll_cpu_slowdown_enable(2)` 再仅刷居中 `224×72` 弹窗（去掉全屏刷白电流尖峰）；弱电/高内阻/`<1260 mV` 下 `>=16` 行 LCDIF 刷屏自动降频至 `DIV=3`（遇实时 BO 退避 `DIV=4` + `vTaskDelay(1)`；健康电池与 USB 5V 零开销）；`LCDIF_WaitIdleFast()` 增加 100 万次轮询兜底；冷启 `<860 mV` 双采样与运行期连续 300 ms `<900 mV` 主动安全断电；屏幕无响应时保留 **`ON + F3`** Loader 直接关机通道。
+
+---
+
+## 一、`v3.7` / `v3.7.1` 历史背景与根因定位
 
 早期版本中，部分设备偶发出现三个并存现象：
 1. 桌面顶栏时间显示 `--:--`、`F6 Info` 显示 `RTC:BUSY S27/28:0/0 P0:-----`、`PRE:?????`，且 `SHIFT + ON` 拒绝断电；

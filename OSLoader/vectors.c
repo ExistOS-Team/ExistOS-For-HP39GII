@@ -176,11 +176,7 @@ void arm_do_swi(uint32_t *pRegFram)
             break;
 
         case LL_FAST_SWI_RTC_GET_SEC:
-            if (rtc_seconds_available()) {
-                pRegFram[0 + 2] = HW_RTC_SECONDS_RD();
-            } else {
-                enqueue_llapi_from_swi(SWINum, pRegFram);
-            }
+            pRegFram[0 + 2] = rtc_get_seconds();
             break;
 
         case LL_FAST_SWI_RTC_PRE:

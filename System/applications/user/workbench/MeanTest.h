@@ -1,4 +1,5 @@
 #pragma once
+#include "UILang.h"
 #include "ChanceMath.h"
 #include "Measures.h"
 #include "../calc/CalcStats.h"
@@ -45,20 +46,20 @@ struct MeanTest {
     const char *hypothesis() const {return side==Two?"!=":side==Left?"<":">";}
     void next() {side=Side((side+1)%3);}
     static const char *unavailable(const CalcStatsColumn &a,unsigned n) {
-        if (n<2) return "Need at least two rows";
-        if (n>24) return "Too many rows";
-        if (a.low==a.high) return "Constant sample: no t test";
+        if (n<2) return UI_TR("Need at least two rows","至少需要两行");
+        if (n>24) return UI_TR("Too many rows","行数过多");
+        if (a.low==a.high) return UI_TR("Constant sample: no t test","常量样本不能做 t 检验");
         if (!(a.sample>=1e-140 && a.sample<=1e140) ||
-            fabs(a.low)>1e140 || fabs(a.high)>1e140) return "Rescale the sample";
+            fabs(a.low)>1e140 || fabs(a.high)>1e140) return UI_TR("Rescale the sample","请调整样本量级");
         return nullptr;
     }
     const char *run(const CalcStats &s,bool second,bool (*stop)()) {
         result=false;fresh=true;
-        if ((second && !s.ySlot) || s.n>24) return "Check list";
+        if ((second && !s.ySlot) || s.n>24) return UI_TR("Check list","请检查列表");
         const auto &a=second?s.y:s.x;
         if (const char *reason=unavailable(a,s.n)) return reason;
         double mu;
-        if (!parseDecimal(nullMean,mu) || fabs(mu)>1e140) return "Check H0 mean";
+        if (!parseDecimal(nullMean,mu) || fabs(mu)>1e140) return UI_TR("Check H0 mean","请检查 H0 均值");
         const double se=a.sample/sqrt(double(s.n));
         // The true mean can fall between representable doubles. Form the
         // numerator as a compensated sum, not rounded_mean - null_mean.
@@ -81,7 +82,7 @@ struct MeanTest {
         // Present 13 significant digits. Refuse collapsed or misleading
         // intervals rather than quietly displaying identical endpoints.
         if (!(p>0 && p<=1) || !(radius>1e-11*fabs(a.mean)))
-            return "Center data or check H0";
+            return UI_TR("Center data or check H0","请对数据去均值或检查 H0");
         result=true;
         return nullptr;
     }

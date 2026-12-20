@@ -171,7 +171,7 @@
     static uint8_t vrom_l2_next[VROM_L2_CAPACITY] __attribute__((section(".cached_bss")));
     static uint8_t vrom_l2_head = CACHE_IDX_NONE;
     static uint8_t vrom_l2_tail = CACHE_IDX_NONE;
-    uint32_t g_page_vrom_l2_hit_cnt = 0U;
+    uint32_t g_page_vrom_l2_hit_cnt __attribute__((section(".cached_bss.g_page_vrom_l2_hit_cnt"))) = 0U;
 #if defined(HP39_PAGER_DIAGNOSTICS)
     /* Snapshot with the loader's existing status, never print in the pager.
      * [probe: 0 pending, 1 passed, 2 mismatch (byte fallback), active KiB,
@@ -251,8 +251,8 @@ static volatile uint8_t vm_abt_idle;
 static volatile uint8_t vm_abt_enable __attribute__((section(".data.vm_abt_enable"),used))=HP39_ABT_ENABLE_BYTE;
 #endif
 
-uint32_t g_page_vram_fault_cnt = 0U;
-uint32_t g_page_vrom_fault_cnt = 0U;
+uint32_t g_page_vram_fault_cnt __attribute__((section(".cached_bss.g_page_vram_fault_cnt"))) = 0U;
+uint32_t g_page_vrom_fault_cnt __attribute__((section(".cached_bss.g_page_vrom_fault_cnt"))) = 0U;
 volatile bool g_vm_in_pagefault = false;
 
 QueueHandle_t PageFaultQueue = NULL;
@@ -2124,12 +2124,6 @@ void VROM_INIT VROM_SMALL vmMgr_init(void)
     mmu_init();
 
     vmMgr_ReleaseAllPage();
-
-    DisplayFillBox(48, 80, 208, 96, 200);
-    DisplayFillBox(50, 82, 206, 94, 255);
-    /* These overlapping progress strips had no delay between them.
-     * Draw their exact union once instead of queuing 37 repaints. */
-    DisplayFillBox(52, 84, 90, 92, 72);
 
     if (mapList_AddPartitionMap(MAP_PART_RAWFLASH, PERM_R, VM_ROM_BASE, FLASH_SYSTEM_BLOCK * 64U, VM_ROM_SIZE) != 0U) {
         VM_ERR("FATAL: Failed to register VM_ROM partition map!\n");

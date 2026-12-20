@@ -27,18 +27,27 @@ static uint32_t ticks_to_ms_clamped(TickType_t ticks)
     return (uint32_t)ticks * period_ms;
 }
 
+static uint32_t ticks_to_us_clamped(TickType_t ticks)
+{
+    uint32_t ms = ticks_to_ms_clamped(ticks);
+    if (ms > (UINT32_MAX / 1000U)) {
+        return UINT32_MAX;
+    }
+    return ms * 1000U;
+}
+
 bool driverWaitTrueF(bool (*f)(), TickType_t timeout)
 {
     if (f == NULL) {
         return true;
     }
 
-    uint32_t start_ms = portBoardGetTime_ms();
-    uint32_t timeout_ms = ticks_to_ms_clamped(timeout);
+    uint32_t start_us = portBoardGetTime_us();
+    uint32_t timeout_us = ticks_to_us_clamped(timeout);
 
     while (((*f)()) == false) {
         if (timeout != portMAX_DELAY) {
-            if ((uint32_t)(portBoardGetTime_ms() - start_ms) >= timeout_ms) {
+            if ((uint32_t)(portBoardGetTime_us() - start_us) >= timeout_us) {
                 return true;
             }
         }
@@ -53,12 +62,12 @@ bool driverWaitFalseF(bool (*f)(), TickType_t timeout)
         return true;
     }
 
-    uint32_t start_ms = portBoardGetTime_ms();
-    uint32_t timeout_ms = ticks_to_ms_clamped(timeout);
+    uint32_t start_us = portBoardGetTime_us();
+    uint32_t timeout_us = ticks_to_us_clamped(timeout);
 
     while (((*f)()) == true) {
         if (timeout != portMAX_DELAY) {
-            if ((uint32_t)(portBoardGetTime_ms() - start_ms) >= timeout_ms) {
+            if ((uint32_t)(portBoardGetTime_us() - start_us) >= timeout_us) {
                 return true;
             }
         }

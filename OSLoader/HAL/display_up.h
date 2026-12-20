@@ -51,6 +51,7 @@ void DisplaySetIndicate(int Indicate, int batInd);
 void DisplayClean(void);
 
 void Display_InterfaceInit(void);
+void DisplayQueueInit(void);
 void DisplayInit(void);
 void DisplayTask(void);
 

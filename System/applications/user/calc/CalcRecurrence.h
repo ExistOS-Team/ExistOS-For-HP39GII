@@ -1,4 +1,5 @@
 #pragma once
+#include "UILang.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -51,16 +52,16 @@ inline const char *validate(const Form &f,int &at,int &a,int &b,int &c) {
         if (!f.visible(i)) continue;
         at=i;
         if (!number(f.cells[i],i<C,v[i]))
-            return i<C ? "Use an integer from -127 to 127" : "Integer or p/q: |p|,q <= 32767; q>0";
+            return i<C ? UI_TR("Use an integer from -127 to 127","-127 至 127 的整数") : UI_TR("Integer or p/q: |p|,q <= 32767; q>0","整数或分数：|p|、q<=32767，q>0");
         if (!v[i] && i==(f.second ? B : A))
-            return f.second ? "B must be nonzero. F1 for order 1" : "A must be nonzero";
+            return f.second ? UI_TR("B must be nonzero. F1 for order 1","B 不能为零，F1 切一阶") : UI_TR("A must be nonzero","A 不能为零");
     }
     a=v[A]; b=v[B]; c=v[C];
     // Do not steer entries to the generic complex-root path. The exact
     // periodic cases have separate handling in the existing ARM solver.
     if (a*a+4*b<0 && !(b==-1 && (a==-1 || a==1))) {
         at=B;
-        return "Other complex roots: MATH > rsolve";
+        return UI_TR("Other complex roots: MATH > rsolve","其他复根：MATH 中选 rsolve");
     }
     return nullptr;
 }
@@ -101,6 +102,6 @@ inline const char *compose(const Form &f,int &at,char *dst,size_t cap) {
         put(f.cells[Next]);
     }
     put("])");
-    return cap ? nullptr : "Template too long";
+    return cap ? nullptr : UI_TR("Template too long","模板太长");
 }
 } // namespace calc_rec

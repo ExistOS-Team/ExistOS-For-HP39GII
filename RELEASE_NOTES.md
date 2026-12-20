@@ -1,84 +1,87 @@
-# ExistOS for HP 39gII `v4.1 Datum`（GPT + Gemini 重构版）更新说明
+# ExistOS for HP 39gII `v4.2 Datum`（GPT + Gemini 重构版）更新说明
 
-> **版本状态**：`v4.1 Datum`（2026-12-20，**System + OSLoader 成对里程碑**）· **简体中文 / English 双语界面（默认英文）** · **USB 充电默认关闭** · **System（`existos-v40-natural-r3-candidate`）与 OSLoader（`existos-daily-loader-r3`）GCC 10.3.1 构建均已通过 HP 39gII 实机验证**（GCC 14.2.1 完成离线双工具链对照）。
+> **版本状态**：`v4.2 Datum`（2026-12-20，**System + OSLoader 成对里程碑** `existos-rtc-availability-r7`）· **简体中文 / English 双语界面（默认英文）** · **USB 充电默认关闭** · **GCC 10.3.1 成对镜像已通过 HP 39gII 实机验证**（GCC 14.2.1 完成离线双工具链全门禁对照）。
 >
-> 📎 配套文档：[**`USER_GUIDE.md`**（全新重构中文手册）](USER_GUIDE.md) · [**`USER_GUIDE_en.md`**](USER_GUIDE_en.md) · [**`docs/NATURAL_INPUT.zh.md`**](docs/NATURAL_INPUT.zh.md) · [**`docs/DEVICE_VALIDATION.md`**](docs/DEVICE_VALIDATION.md)
+> 📎 配套文档：[**`USER_GUIDE.md`**（重点精修中文手册）](USER_GUIDE.md) · [**`USER_GUIDE_en.md`**](USER_GUIDE_en.md) · [**`docs/NATURAL_INPUT.zh.md`**](docs/NATURAL_INPUT.zh.md) · [**`docs/RTC_RECOVERY.md`**](docs/RTC_RECOVERY.md) · [**`docs/DEVICE_VALIDATION.md`**](docs/DEVICE_VALIDATION.md)
 
 ---
 
-## 一、`v4.1 Datum` 新增修复与优化（对比 `v4.0`）
+## 一、`v4.2 Datum` 核心修复与增强（对比 `v4.1`）
 
-### 1. 自然输入编辑区自动增高与滚动（不增加帧缓冲或堆）
-- 普通算式保持 **36 px** 紧凑栏（保留上方历史）；当实际排版高度放不下时自动扩至 **82 px**，嵌套极深时让出提示条至 **97 px**，保留顶栏与底部软键，不缩小公式字号。
-- 超过屏幕高度时随光标上下滚动；删短、撤销或提交后自动恢复紧凑高度；`SHIFT + F4` 改为手动展开 / 切回自适应（不会把依然过高的算式强压回去）。
+### 1. 低电 / 高内阻电池冷启与关机防卡死全链路护航（需成对升级 Loader + System）
+- **关机先降频、仅刷居中弹窗**（`UICore.cpp`）：`performShutdown()` 入口立即执行 `ll_cpu_slowdown_enable(2)`，去掉不必要的全屏清白 DMA 刷新，改为仅重绘居中 `224×72` 关机卡，大幅降低单节/低电电池关机瞬间的峰值电流；退出或取消时安全恢复原省电档位。
+- **冷启 `VDDD` 封顶 1375 mV 与压降 ΔV 识别**（`stmp_power.c` / `stmp_lcdif.c` / `start.c`）：电池冷启将初始 `VDDD` 封顶 1375 mV（USB 5V 仍直上 1475 mV），通过带载压降 `ΔV ≥ 64 mV` 识别静置虚高/高内阻电池并自动转保守 LCD 时序与降档锁定（`<1180 mV` 锁入 `LOW` 且阻止反弹，接入 USB 5V 自动解除）；全速解锁推迟到首帧同步刷屏（`EVT_UI_READY`）之后，健康电池零固定等待。
+- **弱电大面积 LCDIF 刷屏降频与实时欠压退避**（`stmp_clkctrl.c` / `stmp_lcdif.c`）：非 USB 弱电/高内阻/`<1260 mV` 条件下，`>=16` 行刷新自动将 `DIV_CPU` 限至 `3`（刷完恢复；健康电池与 USB 5V 零额外寄存器写入、零开销）；条带发送遇实时 BO 自动退避至 `DIV=4` 并短暂让出总线；`LCDIF_WaitIdleFast()` 增加百万次轮询上限兜底。
+- **消除底层寄存器竞态与有界超时**（`start.c` / `stmp_clkctrl.c` / `stmp_gpmi.c` / `mtd_up.c` / `FTL_up.c` / `board_up.c`）：
+  - `waitIRQ()` 改为原子 `HW_CLKCTRL_CPU_SET/CLR`；`HW_CLKCTRL_FRAC` 严格按字节读写（避免触发无关 PFD / GPMI 毛刺）；
+  - 欠压中断 ISR 无条件屏蔽直至冷却期恢复，首次欠压直拉 `DIV=3`、二次拉 `DIV=4`；冷启双采样 `<860 mV`（无 USB）直接保护断电，运行中 10 Hz 监测连续 300 ms `<900 mV` 主动安全断电；
+  - `driverWaitTrueF/FalseF` 改用 `DIGCTL` 微秒计数与 RTC 解耦；MTD 失败重试收敛为有界短等待；LLAPI 单页读写与 FTL 同步增加有界队列/等待上限（250 ms / 5000 ms）；
+  - 硬件 `POWER_RESET.PWD` 断电最多重试 4 次（首次成功零新增延时），失败时恢复中断与频率并返回桌面给出明确提示（区分 USB、松开 ON、存储同步、最终同步与断电失败）；极端卡屏仍可按 **`ON + F3`** 走 Loader 直接关机。
 
-### 2. 历史 `F2` 精确分数回贴原生分式
-- 自然输入模式下，使用历史 `F2` 复制 `1/2`、负分数、`sqrt(2)/2` 等含单个清晰外层除号的精确值时，直接插入**原生可编辑上下分式**（可移进分母将 `2` 改成 `3` 再得 `1/3`）。
-- 普通文本剪贴板仍保持纯 ASCII，不含 UI 符号；键盘 `/` 仍是普通除法；复杂顶层运算或空间不足时安全回退原文字插入规则。
+### 2. RTC 故障可用性与 `~HH:MM` 会话时钟
+- **异步非阻塞 RTC 启动**：启动期 RTC 刷新改为分步非阻塞，坏时钟不再拖慢开机显示就绪；保留无复位 `LATE_COPY` 与原始 `F6 Info` 诊断。
+- **坏 RTC 绝不否决关机与重启**：保留存储同步与 USB/ON 屏障，时钟停走/过期不再阻塞 `SHIFT + ON` 关机或重启。
+- **`~HH:MM` 会话时钟与独立节拍**：硬件秒不可读或停走约 3.5 秒后，桌面、`Calc`、补全和 `Study Lab` 自动提供带 `~` 前缀的本次开机时间（可在 `F5 Set → Clock` 临时校准，不写坏 RTC）；低电监控与空闲自动关机改用独立系统节拍，不再受 RTC 停走影响。
 
-### 3. 富算式光标批绘与底层显示微优化
-- 布局不变的富算式移动光标时改为单次 `RasterBatch` 擦除旧光标列，并仅扫描当前光标所在方程行（模型指令数：紧凑分式长按移动 `-4.84%` / `-5.61%`，根式 `-6.72%` / `-7.75%`，GCC 10 / 14；非整机耗时）。
-- `UIFont` 为 `(x&7)<=4` 的 12 px 中文完整字形增加两字直写快路径；`Files` 文本阅读器 UTF-8 探测按 4 字节对齐跳过 ASCII。
-- `UI_SoftBar` 底栏分隔线改为按物理列最近取整（`0/43/85/128/171/213/256`，宽 `43/42/43/43/42/43`），并在按键按下时隐藏相邻分隔线。
+### 3. Datum 弹窗统一与全应用双语本地化
+- **共享弹窗行密度契约**（[DATUM_DIALOGS.zh.md](docs/DATUM_DIALOGS.zh.md)）：`MATH` 与 `SHIFT + F6` 补全共用“5 条结果 + 独立释义行”工作卡；`SHIFT + VARS`（符号/单位）每页扩至 **6×5 = 30 项**；`CAS`/`常用`/设置/`VARS`/键位帮助统一行轨与局部重绘。
+- **全链路双语本地化**（[DATUM_LOCALE.zh.md](docs/DATUM_LOCALE.zh.md)）：补齐 Python（列表、范例说明、异常标题、输入/超量提示）、统计/检验、Files、3D 曲面与关机提示的双语一致，同时严格保持用户源码、文件名、表达式输出与原始 traceback 原样不变。
+- **配置加载加速**：启动期为配置键建立临时偏移索引，减少双槽配置解析指令数（保留多代选择与损坏回退语义）。
 
-### 4. 参数 / 极坐标绘图本地化与修复
-- 中文模式下，参数和极坐标的预设、追踪、框选、统计和提示均随系统语言变化（`X(t)`、`Y(t)`、`R(t)` 与语法不翻译）。
-- 框选第二点时 `F3` 与 `F5` 均执行放大；新增 13 B 十字像素底缓存避免整屏重绘；从参数图直切极坐标后按 `SYMB` 焦点回到 `R(t)`。
-- 修复 `DEG` 模式下 `±45°` 负半径符号（如 `R(t)=-2, t=45°` 正确得到 `(-√2, -√2)`）。
-
-### 5. `OSLoader R3` 维护界面重绘
-- 全屏清除背景后显示 `ExistOS` / `USB EDB Maintenance` / `Use PC EDB tool` / `Progress on PC`（缺系统时 `No System Installed` / `Hold F3 for EDB`）。
-- 将旧竖向插头改为**横向 USB-A 插头图标**（电缆、深色握柄、灰色金属头与两个浅孔），保留六帧入场动画与全部正常启动 / `F2` / `F3` / RTC / USB 行为。
-
-### 6. 手册重写与仓库瘦身
-- 全面重写 [USER_GUIDE.md](USER_GUIDE.md)，按任务路径重组为 `0`–`8` 章（五分钟上手 → 全局按键 → 桌面与 `Files` → `Calc` → 数据与绘图 → `Study Lab` → `MicroPython` → 示例/边界 → 备份/排查），消除旧版堆叠感。
-- 清理仓库未引用的 `Image/42.png`（65 KB；连同 `v4.0` 已删旧库共瘦身约 14.7 MiB）。
+### 4. 使用手册精修与仓库进一步瘦身
+- 精修 [USER_GUIDE.md](USER_GUIDE.md)（新增“30 秒抓重点”速查与 `v4.2` 关机提示对照表），并同步 [USER_GUIDE_en.md](USER_GUIDE_en.md)。
+- 移除未引用的 `Image/43.png` 以及 `Libs/src/{khicas,libtommath-0.39}` 中无用的上游历史文档、CVS 目录、测试日志与旧位图（再释放约 **2.1 MiB**，自 `v3.7` 累计清理约 **16.8 MiB**）。
 
 ---
 
-## 二、累计里程碑对比（`v4.1` vs `v4.0` vs `v3.7.1`）
+## 二、累计里程碑对比（`v4.2` vs `v4.1` vs `v4.0` vs `v3.7.1`）
 
-| 维度 | `v3.7.1` | `v4.0 Datum` | **`v4.1 Datum`** |
-| :--- | :--- | :--- | :--- |
-| **界面语言** | 仅英文 | 中/英零重启切换 + `/DATUM12.FNT` | 同 `v4.0` + 字库/阅读器快路径 |
-| **自然输入** | 线性输入 | 堆叠分式、根式、方程直解 | **+ 自动增高/滚动、`F2` 分数回贴、光标优化** |
-| **2D 绘图** | 英文界面 | 同 `v3.7.1` | **+ 参数/极坐标中文、框选/`R(t)`/`DEG` 负半径修复** |
-| **`MATH` / 补全** | 312 项 / 43 示例 | 339 项 + 拼音 + 统一模板 | 同 `v4.0` |
-| **`OSLoader`** | 旧竖向插头 + `QuickOff` | 沿用 `v3.7.1` | **`R3` 全屏清屏 + 横向 USB-A 插头**（保留 `QuickOff`） |
-| **参考体积（GCC 10.3.1）** | `Sys`: `3,795,396 B` / `Ldr`: `101,456 B` | `Sys`: `3,909,008 B` / `Ldr`: `101,456 B` | **`Sys`: `3,915,392 B`** / **`Ldr`: `101,552 B`** |
+| 维度 | `v3.7.1` | `v4.0 Datum` | `v4.1 Datum` | **`v4.2 Datum`（R7）** |
+| :--- | :--- | :--- | :--- | :--- |
+| **界面与本地化** | 仅英文 | 中/英切换 + `/DATUM12.FNT` | + 参数/极坐标中文 | **+ Datum 弹窗统一、Python/统计/3D 全双语、`SH+VARS` 30 项** |
+| **自然输入** | 线性输入 | 堆叠分式/根式/方程直解 | + 自动增高、`F2` 分数回贴 | 同 `v4.1` |
+| **RTC 与时钟** | 孤立秒 `QuickOff` | 沿用 `v3.7.1` | 沿用 `v3.7.1` | **异步 RTC、`~HH:MM` 会话时钟、故障不否决关机** |
+| **电源与关机** | 固定策略 | 沿用 `v3.7.1` | `OSLoader R3` USB-A 图标 | **冷启 1375 mV 封顶、`ΔV≥64 mV` 高内阻、先降频居中关机、弱电 LCDIF 降频、有界超时与 4 次重试** |
+| **参考体积（GCC 10.3.1）** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `Sys`: `3,909,008 B` / `Ldr`: `101,456 B` | `Sys`: `3,915,392 B` / `Ldr`: `101,552 B` | **`Sys`: `3,932,592 B`** / **`Ldr`: `101,616 B`** |
 
 ---
 
-## 三、升级与刷写指引
+## 三、升级与刷写指引（务必成对刷写）
 
-1. **先备份用户数据**：关机后按住 **`F2`** 开机进入 `USB MSC Mode`，备份 `/calc_vars.txt`、`/calc_history.txt`、`/history5.txt`、`/existos_config.json`（及 `.bak`），电脑安全弹出后按 `VIEWS` 退出。
-2. **仅升级 `ExistOS.sys`（已有同工具链 `v3.5`–`v4.0` Loader）**：按住 **`F3`** 并重启进入 **`USB EDB Maintenance`**（`RO=0`），执行：
+> **重要**：`v4.2 Datum` 的低电冷启保护、LCDIF 弱电降频、有界 FTL/MTD 超时、异步 RTC 与防卡死断电修复均依赖新版 `OSLoader.sb`，**请务必先刷 `OSLoader.sb` 再刷 `ExistOS.sys`**。
+
+1. **备份用户数据**：关机后按住 **`F2`** 开机进入 `USB MSC Mode`，备份 `/calc_vars.*`、`/calc_history.*`、`/history5.*`、`/existos_config.*`，电脑安全弹出后按 `VIEWS` 退出。
+2. **成对升级固件**：关机后按住 **`F3`** 开机进入 **`USB EDB Maintenance`**（`RO=0`）：
    ```bash
+   # 1. 先刷 OSLoader.sb（命令期间请继续按住 F3，等待设备自动重枚举回 EDB）
+   ./edb -r -s -f OSLoader.sb 1408 b
+   # 2. 再刷配套 ExistOS.sys
    ./edb -r -s -f ExistOS.sys 1984
    ```
-3. **成对升级 `OSLoader R3` 或首次安装**：按 [README.md](README.md#42-从-hp-原厂固件首次安装linux--windows) **先刷 `OSLoader.sb`（`1408 b`，保持按住 `F3` 等重枚举），再刷 `ExistOS.sys`（`1984`）**。
+3. 首次从 HP 原厂固件安装详见 [README.md](README.md#42-从-hp-原厂固件首次安装linux--windows)。
 
 ---
 
-# English Release Notes (`v4.1 Datum` — GPT + Gemini Refactored Edition)
+# English Release Notes (`v4.2 Datum` — GPT + Gemini Refactored Edition)
 
-> **Status**: `v4.1 Datum` (2026-12-20, **System + OSLoader milestone**) · **English / Simplified Chinese bilingual UI (English default)** · **USB charging OFF by default** · **Both System (`existos-v40-natural-r3-candidate`) and OSLoader (`existos-daily-loader-r3`) GCC 10.3.1 builds hardware-verified on HP 39gII** (GCC 14.2.1 verified offline).
+> **Status**: `v4.2 Datum` (2026-12-20, **paired System + OSLoader milestone** `existos-rtc-availability-r7`) · **English / Simplified Chinese bilingual UI (English default)** · **USB charging OFF by default** · **GCC 10.3.1 paired build hardware-verified on HP 39gII** (GCC 14.2.1 verified offline).
 >
-> 📎 Docs: [**`USER_GUIDE.md`**](USER_GUIDE.md) · [**`USER_GUIDE_en.md`**](USER_GUIDE_en.md) · [**`docs/NATURAL_INPUT.en.md`**](docs/NATURAL_INPUT.en.md) · [**`docs/DEVICE_VALIDATION.md`**](docs/DEVICE_VALIDATION.md)
+> 📎 Docs: [**`USER_GUIDE_en.md`**](USER_GUIDE_en.md) · [**`USER_GUIDE.md`**](USER_GUIDE.md) · [**`docs/NATURAL_INPUT.en.md`**](docs/NATURAL_INPUT.en.md) · [**`docs/RTC_RECOVERY.md`**](docs/RTC_RECOVERY.md) · [**`docs/DEVICE_VALIDATION.md`**](docs/DEVICE_VALIDATION.md)
 
-### What Changed from `v4.0` to `v4.1 Datum`
-1. **Auto-growing Natural Input editor (`36→82→97 px`) & vertical scrolling**: Normal expressions remain compact (`36 px`, history visible above). Taller nested expressions grow automatically to `82 px` and up to `97 px` without shrinking math glyphs, scrolling with the cursor and collapsing back when shortened/undone/submitted (`SHIFT + F4` toggles pin vs. auto-fit).
-2. **History `F2` exact-fraction recall**: Pasting simple exact fractions (`1/2`, negative fractions, `sqrt(2)/2`) from history in Natural mode inserts a native editable stacked fraction. Plain clipboard remains ASCII; `/` key stays division.
-3. **Cursor & UI/font optimizations**: `RasterBatch` single-clip caret erasure and single-row scan in split equations (model instructions: `-4.84%`/`-5.61%` compact fraction, `-6.72%`/`-7.75%` radical, GCC 10/14). Added 2-word fast path for aligned 12 px CJK glyphs, word-aligned ASCII skip in UTF-8 TXT probing, and rounded `UI_SoftBar` dividers hidden next to pressed keys.
-4. **Localized Parametric/Polar plots & fixes**: Presets, trace, box zoom, stats, and notices follow system language (`X(t)`, `Y(t)`, `R(t)` and syntax remain ASCII). Both `F3` and `F5` zoom at box corner 2; 13 B crosshair pixel cache; Param→Polar `SYMB` focuses `R(t)`; fixed `DEG` mode negative radius at `±45°`.
-5. **`OSLoader R3` maintenance UI**: Full-screen clear with horizontal USB-A plug silhouette (cable, grip, gray head, two white holes) while keeping boot, `F2`/`F3`, RTC, LCD PIX, and USB behavior intact.
-6. **Rewritten `USER_GUIDE.md` & cleanup**: Restructured the Chinese user guide into a crisp task-oriented manual (`0`–`8`) and removed unreferenced `Image/42.png` (~14.7 MiB total freed since `v3.7`).
+### What Changed from `v4.1` to `v4.2 Datum`
+1. **End-to-end low-battery / high-ESR cold-boot & anti-hang shutdown protection (paired Loader + System)**:
+   - **Throttle-first centered shutdown modal**: `performShutdown()` drops CPU frequency (`ll_cpu_slowdown_enable(2)`) *before* painting only the centered `224×72` shutdown card (no full-screen white DMA surge).
+   - **Cold-boot `VDDD` cap & high-ESR sag detection**: Caps battery cold-boot `VDDD` at `1375 mV` (USB 5V stays `1475 mV`), detects rested/high-ESR sag (`ΔV >= 64 mV`) to engage conservative LCD timing and `MID`/`LOW` lock (`<1180 mV` locks `LOW` until USB 5V), and defers full-speed unlock until after the first UI frame (`EVT_UI_READY`; zero fixed delay on healthy batteries).
+   - **Weak-battery LCDIF flush throttling & real-time BO backoff**: Large `>=16`-row flushes throttle `DIV_CPU` to `3` on weak/high-ESR/`<1260 mV` batteries (zero `CLKCTRL` writes / zero overhead on healthy cells or USB 5V), back off to `DIV=4` + `vTaskDelay(1)` on live BO, and guard `LCDIF_WaitIdleFast()` with a 1M-poll cap.
+   - **Race fixes & bounded timeouts**: Atomic `waitIRQ` (`HW_CLKCTRL_CPU_SET/CLR`), byte-only `HW_CLKCTRL_FRAC` access, unconditional brownout IRQ masking (`DIV=3/4` escalation), cold-boot `<860 mV` & active 300 ms `<900 mV` undervoltage cutoffs, `DIGCTL`-based driver waits, bounded MTD/LLAPI/FTL timeouts (250 ms / 5000 ms), and up to 4 hardware `POWER_RESET.PWD` retries with clean rollback notices (`ON + F3` direct Loader shutdown fallback).
+2. **RTC fault availability & `~HH:MM` session clock**: Non-blocking async RTC boot; failing/stopped RTC never vetoes `SHIFT + ON` power-off or reboot; after ~3.5 s without advancing seconds, top bars provide an editable `~HH:MM` session clock without writing to a broken RTC; Auto Off and low-battery monitoring run on the monotonic system tick.
+3. **Datum dialog unification, full localization & config indexing**: Unified 5-row + footer cards for `MATH` and `SHIFT + F6`; `SHIFT + VARS` expanded to **6×5 = 30 items/page**; end-to-end Chinese/English localization across Python, Stats, Files, and 3D (preserving user code, filenames, and raw tracebacks); temporary boot-time config key index.
+4. **Refined User Guide & repo cleanup**: Refined `USER_GUIDE.md` (with a 30-second quick-reference table and `v4.2` shutdown notice table), synced `USER_GUIDE_en.md`, and removed unreferenced `Image/43.png` plus obsolete upstream `Libs/src/{khicas,libtommath-0.39}` docs/CVS/bitmaps (~2.1 MiB freed; ~16.8 MiB total freed since `v3.7`).
 
 ### Reference Sizes (GCC 10.3.1)
-- `ExistOS.sys`: **`3,915,392 B`** (`v4.0`: `3,909,008 B`; `v3.7.1`: `3,795,396 B`)
-- `OSLoader.sb`: **`101,552 B`** (`v4.0`/`v3.7.1`: `101,456 B`)
+- `ExistOS.sys`: **`3,932,592 B`** (`v4.1`: `3,915,392 B`; `v4.0`: `3,909,008 B`; `v3.7.1`: `3,795,396 B`)
+- `OSLoader.sb`: **`101,616 B`** (`v4.1`: `101,552 B`; `v4.0`/`v3.7.1`: `101,456 B`)
 
-### Upgrading
-1. Back up `/calc_vars.txt`, `/calc_history.txt`, `/history5.txt`, `/existos_config.json` (and `.bak`) in `F2` USB MSC mode.
-2. System-only upgrade (matching GCC 10.3.1 `v3.5`–`v4.0` Loader): hold **`F3`** to enter **`USB EDB Maintenance`** (`RO=0`), then run `./edb -r -s -f ExistOS.sys 1984`.
-3. Paired `OSLoader R3` upgrade or first-time install: flash `OSLoader.sb` first (`1408 b`, keep `F3` held through re-enumeration), then `ExistOS.sys` (`1984`).
+### Upgrading (Flash as a Matched Pair)
+1. Back up `/calc_vars.*`, `/calc_history.*`, `/history5.*`, `/existos_config.*` in `F2` USB MSC mode.
+2. Hold **`F3`** to enter **`USB EDB Maintenance`** (`RO=0`), then flash **`OSLoader.sb` first** (`./edb -r -s -f OSLoader.sb 1408 b`, keep `F3` held through re-enumeration), followed by **`ExistOS.sys`** (`./edb -r -s -f ExistOS.sys 1984`).

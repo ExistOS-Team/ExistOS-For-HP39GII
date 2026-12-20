@@ -18,6 +18,7 @@
 #include "sys_llapi.h"
 
 #include "UICore.h"
+#include "UIClock.h"
 #include "UI_Config.h"
 #include "UI_English.h"
 #include "UI_build_stamp.h"
@@ -94,7 +95,12 @@ static int alpha = 0; /* 0=off, 1=A..Z, 2=a..z */
 static int shift = 0; /* 0=off, 1=shift */
 
 /* Auto-power-off & low-battery protection state */
-static uint32_t g_last_activity_ms = 0U;
+static TickType_t g_last_activity = 0U;
+static TickType_t g_last_power_sample = 0U;
+static TickType_t g_last_auto_off = 0U;
+enum class AutoOffReason : uint8_t { None, Idle, LowBattery };
+static bool g_auto_off_attempted = false;
+static AutoOffReason g_auto_off_reason = AutoOffReason::None;
 static uint8_t g_low_batt_secs = 0U;
 
 /* Terminal 4-entry command history */
@@ -103,30 +109,43 @@ static char term_hist[TERM_HIST_MAX][80];
 static int term_hist_count = 0;
 static int term_hist_pos = -1;
 
+// On this ARM926 port the ISR getter is also safe from task context:
+// it reads the aligned 32-bit volatile tick, without masking VM IRQs.
+static inline TickType_t uiMonotonicTicks()
+{
+    static_assert(sizeof(TickType_t) == sizeof(uint32_t), "UI needs a 32-bit tick counter");
+    return xTaskGetTickCountFromISR();
+}
+
 void SystemNotifyUserActivity(void) {
-    g_last_activity_ms = ll_get_time_ms();
+    g_last_activity = uiMonotonicTicks();
 }
 
 bool SystemCheckAutoPowerOff(void) {
-    uint32_t mv = ll_get_bat_voltage();
-    /* Low-battery protection: 400..950 mV sustained for 15 s on battery */
+    // A stalled, invalid or user-adjusted RTC must not change safety cadence.
+    const TickType_t now = uiMonotonicTicks();
+    if (TickType_t(now - g_last_power_sample) < pdMS_TO_TICKS(1000U)) return false;
+    g_last_power_sample = now;
+    const uint32_t mv = ll_get_bat_voltage();
+    /* Low-battery protection: 400..950 mV for 15 successive 1 Hz samples. */
     if (mv >= 400U && mv <= 950U) {
-        if (++g_low_batt_secs >= 15U) {
-            return true;
-        }
+        if (g_low_batt_secs < 15U) ++g_low_batt_secs;
     } else {
         g_low_batt_secs = 0U;
     }
 
-    /* Idle auto-power-off (only when running on battery, not USB) */
-    uint32_t mins = config_get_auto_off_min();
-    if (mins > 0U && mv >= 400U) {
-        uint32_t idle_ms = ll_get_time_ms() - g_last_activity_ms;
-        if (idle_ms >= mins * 60000U) {
-            return true;
-        }
-    }
-    return false;
+    const uint32_t mins = config_get_auto_off_min();
+    const bool idle = mins > 0U && mv >= 400U &&
+        TickType_t(now - g_last_activity) >= pdMS_TO_TICKS(mins * 60000U);
+    if (g_low_batt_secs < 15U && !idle) return false;
+    // Don't reopen a failed automatic shutdown card every second. Manual
+    // SHIFT+ON is unaffected. Failure never authorizes a power cut here.
+    if (g_auto_off_attempted && TickType_t(now - g_last_auto_off) < pdMS_TO_TICKS(30000U))
+        return false;
+    g_auto_off_attempted = true;
+    g_last_auto_off = now;
+    g_auto_off_reason = g_low_batt_secs >= 15U ? AutoOffReason::LowBattery : AutoOffReason::Idle;
+    return true;
 }
 
 /* Cached FATFS disk stats for Sys dashboard */
@@ -161,7 +180,7 @@ static FilePath *fmPath() {
     return fm_path_buf ? reinterpret_cast<FilePath*>(fm_path_buf - offsetof(FilePath,path)) : nullptr;
 }
 static FileActions *fmActions() { return fm_path_buf ? fmPath()->actions : nullptr; }
-static void drawFileActions();
+static void drawFileActions(int previous = -1);
 static const char *fm_notice = NULL;
 static FmEntry *fm_entries = NULL;
 static char *fm_name_arena = NULL;
@@ -212,7 +231,7 @@ static void freeFileManager(void);
 static void closeFileViewer(void);
 static void openFileManager(void);
 static void switchPage(int newPage, bool redraw = true);
-static void performShutdown(bool permitClockless = false);
+static void performShutdown(void);
 static void clearDesktopModifiers(void);
 static void UI_keyScanner(void *arg);
 
@@ -262,13 +281,60 @@ static void twoDigits(char *p, uint32_t n) {
     p[2] = '\0';
 }
 
-static void formatClock(char (&out)[9], bool seconds, const uint32_t *sample = nullptr) {
-    const uint32_t sec = sample ? *sample : ll_rtc_get_sec();
-    if (sec == UINT32_MAX) {
-        memcpy(out, "--:--:--", sizeof(out));
-        if (!seconds) out[5] = '\0';
-        return;
+struct UiClock {
+    TickType_t rtc_advanced = 0U;
+    TickType_t last_probe = 0U;
+    TickType_t session_tick = 0U;
+    uint32_t rtc = UINT32_MAX;
+    uint32_t session_sec = 0U;
+    bool session = false;
+    bool edited = false;
+
+    uint32_t sample()
+    {
+        // TIMROT/FreeRTOS tick is separate from RTC SECONDS and its copy
+        // controller. Unsigned differences work across a tick rollover.
+        const TickType_t now = uiMonotonicTicks();
+        // A time explicitly set for this session remains in effect until
+        // reboot, even if analog seconds later become readable.
+        if (!edited && (!session || TickType_t(now - last_probe) >= pdMS_TO_TICKS(500U))) {
+            last_probe = now;
+            const uint32_t raw = ll_rtc_get_sec();
+            if (raw != UINT32_MAX && raw != rtc) {
+                rtc = raw;
+                rtc_advanced = now;
+                session = false;
+                return rtc % UI_CLOCK_DAY;
+            }
+            if (!session && raw != UINT32_MAX &&
+                TickType_t(now - rtc_advanced) < pdMS_TO_TICKS(3500U)) {
+                return rtc % UI_CLOCK_DAY;
+            }
+            if (!session) {
+                // On loss, continue from the last real second; at boot without
+                // a real second, start this session at 00:00:00 instead.
+                session = true;
+                session_tick = (rtc == UINT32_MAX) ? now : rtc_advanced;
+                session_sec = (rtc == UINT32_MAX) ? 0U : rtc % UI_CLOCK_DAY;
+            }
+        }
+        const TickType_t ticks_per_second = configTICK_RATE_HZ;
+        const TickType_t elapsed = TickType_t(now - session_tick) / ticks_per_second;
+        if (elapsed != 0U) {
+            session_tick += elapsed * ticks_per_second;
+            session_sec = (session_sec + elapsed) % UI_CLOCK_DAY;
+        }
+        return session_sec | UI_CLOCK_SESSION;
     }
+};
+static UiClock displayClock;
+
+} // UI entry points above retain C linkage; display time is C++ only.
+uint32_t UIClockSample() { return displayClock.sample(); }
+extern "C" {
+
+static void formatClock(char (&out)[9], bool seconds, uint32_t shown) {
+    const uint32_t sec = shown & ~UI_CLOCK_SESSION;
     twoDigits(out, (sec / 3600U) % 24U);
     out[2] = ':';
     twoDigits(out + 3, (sec / 60U) % 60U);
@@ -279,9 +345,8 @@ static void formatClock(char (&out)[9], bool seconds, const uint32_t *sample = n
 }
 
 static void adjustClockField(int field, int delta) {
-    uint32_t sec = ll_rtc_get_sec();
-    if (sec == UINT32_MAX) return; /* Do not write back a failed LLAPI read. */
-    uint32_t days = sec / 86400U;
+    const uint32_t shown = UIClockSample();
+    const uint32_t sec = shown & ~UI_CLOCK_SESSION;
     int hh = (int)((sec / 3600U) % 24U);
     int mm = (int)((sec / 60U) % 60U);
     int ss = (int)(sec % 60U);
@@ -294,8 +359,16 @@ static void adjustClockField(int field, int delta) {
         ss = (ss + delta + 60) % 60;
     }
 
-    uint32_t new_sec = days * 86400U + (uint32_t)hh * 3600U + (uint32_t)mm * 60U + (uint32_t)ss;
-    ll_rtc_set_sec(new_sec);
+    const uint32_t new_sec = (uint32_t)hh * 3600U + (uint32_t)mm * 60U + (uint32_t)ss;
+    if (shown & UI_CLOCK_SESSION) {
+        displayClock.session_sec = new_sec;
+        displayClock.session_tick = uiMonotonicTicks();
+        displayClock.edited = true;
+    } else {
+        const uint32_t day_base = displayClock.rtc - sec;
+        if (new_sec < UINT32_MAX - day_base)
+            ll_rtc_set_sec(day_base + new_sec);
+    }
 }
 
 // Fixed, unsigned desktop fields. The caller supplies room for ten
@@ -573,9 +646,13 @@ static void drawTopBar(const uint32_t *sample) {
     int rx = LCD_PIX_W - 5;
 
     char hm[9];
-    const uint32_t sec = sample ? *sample : ll_rtc_get_sec();
-    paintedClockMinute = sec == UINT32_MAX ? UINT32_MAX : (sec / 60U) % 1440U;
-    formatClock(hm, false, &sec);
+    const uint32_t sec = sample ? *sample : UIClockSample();
+    paintedClockMinute = UIClockMinute(sec);
+    formatClock(hm, false, sec);
+    if (sec & UI_CLOCK_SESSION) {
+        memmove(hm + 1, hm, 6U);
+        hm[0] = '~';
+    }
     int hm_w = uidisp->measure_text_px(hm, 8);
     rx -= hm_w;
     uidisp->draw_text_raw(rx, UI_TOPBAR_Y + 3, 8, UI_COL_INK, -1, hm);
@@ -631,7 +708,7 @@ static void drawTopBar(const uint32_t *sample) {
             const int x = 5 + uidisp->measure_text_px(UI_TAB_APPS, 12) + 7;
             if (x + 36 <= max_title_w) {
                 UI_Chrome::identitySplit(uidisp,x-4);
-                uidisp->draw_text_raw(x,UI_TOPBAR_Y+3,8,UI_COL_SECONDARY,-1,"0 Keys");
+                uidisp->draw_text_raw(x,UI_TOPBAR_Y+(ui_language_zh ? 1 : 3),ui_language_zh ? 12 : 8,UI_COL_SECONDARY,-1,UI_TR("0 Keys","0 按键"));
             }
         }
     }
@@ -777,12 +854,14 @@ void SystemDrawCalcHome(int key, bool cancelling) {
     moveHomeFocus(key);
     uidisp->beginFrame();
     UI_Chrome::topBar(uidisp);
-    uidisp->draw_text_raw(5,3,8,UI_COL_INK,-1,
-        cancelling ? "Calc: cancelling..." : "Calc running   |   APPS: resume");
+    uidisp->draw_text_raw(5,ui_language_zh ? 1 : 3,ui_language_zh ? 12 : 8,UI_COL_INK,-1,
+        cancelling ? UI_TR("Calc: cancelling...","正在取消计算") :
+                     UI_TR("Calc running   |   APPS: resume","正在计算  APPS 返回"));
     drawPageApps();
     uidisp->draw_rect(0,112,256,15,-1,UI_COL_SURFACE);
-    uidisp->draw_text_centered(0,116,256,8,UI_COL_INK,-1,
-        cancelling ? "Please wait" : "ON: cancel  |  Open apps when done");
+    uidisp->draw_text_centered(0,ui_language_zh ? 113 : 116,256,ui_language_zh ? 12 : 8,UI_COL_INK,-1,
+        cancelling ? UI_TR("Please wait","请稍候") :
+                     UI_TR("ON: cancel  |  Open apps when done","ON 取消  完成后打开应用"));
     uidisp->endFrame();
 }
 
@@ -1214,14 +1293,17 @@ static void drawPageViewer(uint32_t previous) {
     if ((truncated || viewer_glyphs_incomplete) && first == 0 && limit == vis_lines) {
         char tbuf[48];
         char fsz[12];
-        formatHumanSize(viewer_file_size, fsz);
-        snprintf(tbuf, sizeof(tbuf), "[Preview: first 4K of %s]", fsz);
         uidisp->draw_box(0, UI_CONTENT_Y + UI_CONTENT_H - 13, LCD_PIX_W - 7, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_SURFACE);
         if (viewer_glyphs_incomplete)
             uidisp->draw_text_centered(2,UI_CONTENT_Y+UI_CONTENT_H-12,LCD_PIX_W-10,12,UI_COL_MUTED,-1,
                 truncated ? UI_TR("First 4K; some glyphs missing","预览前 4K，部分字形缺失") :
                             UI_TR("Some glyphs are missing","部分字形缺失"));
-        else uidisp->draw_text_centered(2, UI_CONTENT_Y + UI_CONTENT_H - 10, LCD_PIX_W - 10, 8, UI_COL_MUTED, -1, tbuf);
+        else {
+            formatHumanSize(viewer_file_size, fsz);
+            snprintf(tbuf,sizeof(tbuf),UI_TR("[Preview: first 4K of %s]","预览前 4K，总计 %s"),fsz);
+            uidisp->draw_text_centered(2,ui_language_zh ? 100 : 102,LCD_PIX_W-10,ui_language_zh ? 12 : 8,
+                                      UI_COL_MUTED,-1,tbuf);
+        }
     }
 
     if (viewer_line_count > vis_lines) {
@@ -1303,7 +1385,7 @@ static void drawFinder(int previous = -1, unsigned first = 0) {
         const unsigned len=(unsigned)strlen(search.query());
         if(len<filefind::Search::MaxText)
             uidisp->draw_vline(35+int(len)*6,19,28,UI_COL_INK);
-        else uidisp->draw_text_raw(165,20,8,UI_COL_MUTED,-1,"max");
+        else uidisp->draw_text_raw(165,ui_language_zh ? 18 : 20,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,UI_TR("max","已满"));
     } else {
         // Redraw only the counter; query, insertion cursor and footer
         // do not change with rank. The counter uses at most 8 characters.
@@ -1336,18 +1418,21 @@ static void drawFinder(int previous = -1, unsigned first = 0) {
         const FmEntry &e=fm_entries[id];
         const int y=34+int(i)*16;
         UI_Chrome::rowFocus(uidisp,4,y,248,15,focus);
-        uidisp->draw_text_raw(10,y+4,8,UI_COL_MUTED,-1,
-                               e.is_dir?"DIR":"  >");
+        if(e.is_dir && ui_language_zh)
+            uidisp->draw_text_raw(8,y+1,12,UI_COL_MUTED,-1,UI_TR("DIR","目录"));
+        else uidisp->draw_text_raw(10,y+4,8,UI_COL_MUTED,-1,e.is_dir?"DIR":"  >");
         char text[34];
         search.label(e.name,text);
         uidisp->draw_text_raw(34,y+4,8,UI_COL_TEXT,-1,text);
     }
     if (full) {
         uidisp->draw_hline(6,249,99,UI_COL_BORDER);
-        uidisp->draw_text_raw(8,102,8,UI_COL_TEXT,-1,
-                             dirs?"Folders":scripts?"Scripts":"All");
-        uidisp->draw_text_raw(61,102,8,UI_COL_MUTED,-1,
-                             fm_extra?"+ loaded only | ENTER: locate":"L/R: page   |   ENTER: locate");
+        const int y=ui_language_zh ? 100 : 102, size=ui_language_zh ? 12 : 8;
+        uidisp->draw_text_raw(8,y,size,UI_COL_TEXT,-1,
+                             dirs ? UI_TR("Folders","文件夹") : scripts ? UI_TR("Scripts","脚本") : UI_TR("All","全部"));
+        uidisp->draw_text_clipped(61,y,187,size,UI_COL_MUTED,-1,
+                             fm_extra ? UI_TR("+ loaded only | ENTER: locate","+ 仅已加载  ENTER 定位")
+                                      : UI_TR("L/R: page   |   ENTER: locate","左右翻页  ENTER 定位"));
     }
     uidisp->endFrame();
 }
@@ -1368,14 +1453,18 @@ static void drawPageFiles(void) {
     uidisp->draw_hline(0, LCD_PIX_W - 1, UI_CONTENT_Y + 14, UI_COL_BORDER);
 
     char count_buf[24];
-    static_assert(sizeof(count_buf) >= 5U + sizeof(UI_FILES_ITEMS), "directory count label");
-    char *suffix = desktopDigits(count_buf, fm_count);
+    static_assert(sizeof(count_buf) >= 9U + sizeof(UI_FILES_ITEMS), "directory count label");
+    char *digits=count_buf;
+    if(ui_language_zh)*digits++='\x1f';
+    char *suffix = desktopDigits(digits, fm_count);
     if (fm_extra) *suffix++ = '+';
     *suffix++ = ' ';
-    memcpy(suffix, UI_FILES_ITEMS, sizeof(UI_FILES_ITEMS));
-    int cw = uidisp->measure_text_px(count_buf, 8);
+    if(ui_language_zh)memcpy(suffix,"项",sizeof("项"));
+    else memcpy(suffix, UI_FILES_ITEMS, sizeof(UI_FILES_ITEMS));
+    const int count_font=ui_language_zh ? 12 : 8;
+    int cw = uidisp->measure_text_px(count_buf, count_font);
     uidisp->setClip(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + 13);
-    uidisp->draw_text_raw(LCD_PIX_W - 5 - cw, UI_CONTENT_Y + 3, 8, UI_COL_MUTED, -1, count_buf);
+    uidisp->draw_text_raw(LCD_PIX_W-5-cw,UI_CONTENT_Y+(ui_language_zh ? 1 : 3),count_font,UI_COL_MUTED,-1,count_buf);
     int max_path_w = LCD_PIX_W - 14 - cw;
     if (max_path_w > 24) {
         if (fm_count > 0U && fm_notice != NULL) {
@@ -1385,7 +1474,16 @@ static void drawPageFiles(void) {
             const char *label=displayFilePath(fm_path_buf != NULL ? fm_path_buf : "/", escaped,unsigned(max_path_w/6));
             uidisp->draw_text_clipped(5, UI_CONTENT_Y + 3, max_path_w, 8, UI_COL_TEXT, -1,label);
             const int path_w=int(strlen(label))*6;
-            if(path_w+132<=max_path_w)
+            if(ui_language_zh){
+                const char *hints=UI_TR("MATH:Find  VARS:Edit","MATH 查找  VARS 操作");
+                int w=uidisp->measure_text_px(hints,12);
+                if(path_w+w+6>max_path_w){
+                    hints=UI_TR("VARS:Edit","VARS 操作");
+                    w=uidisp->measure_text_px(hints,12);
+                }
+                if(path_w+w+6<=max_path_w)
+                    uidisp->draw_text_raw(5+max_path_w-w,UI_CONTENT_Y+1,12,UI_COL_MUTED,-1,hints);
+            } else if(path_w+132<=max_path_w)
                 uidisp->draw_text_raw(5+max_path_w-126,UI_CONTENT_Y+3,8,UI_COL_MUTED,-1,"MATH:Find  VARS:Edit");
             else if(path_w+78<=max_path_w)
                 uidisp->draw_text_raw(5+max_path_w-72,UI_CONTENT_Y+3,8,UI_COL_MUTED,-1,"VARS:Edit");
@@ -1622,34 +1720,78 @@ static void fmActivateSelected(void) {
     renderFullUI();
 }
 
-static void drawFileActions(){
-    auto &m=*fmActions();
+// Negative previous repaints the entire card; otherwise it identifies the
+// previous menu row, or requests only the editable bands of a name form.
+static void drawFileActions(int previous) {
+    const auto &m=*fmActions();
+    const bool full=previous<0;
     uidisp->beginFrame();
-    uidisp->draw_box(0,14,255,111,-1,UI_COL_WHITE);
+    if(full){
+        // The sheet owns the content; margins erase the former listing.
+        uidisp->fillBand(0,14,6,98,UI_COL_WHITE);
+        uidisp->fillBand(250,14,6,98,UI_COL_WHITE);
+        UI_WorkCard::frame(uidisp);
+    }
     if(m.mode==FileActions::Menu){
+        if(full)UI_WorkCard::title(uidisp,UI_TR("File actions","文件操作"),"");
         const char *const labels[]={
-            UI_TR("1 Rename","1 重命名"),UI_TR("2 Copy  [SHIFT+(]","2 复制 [SHIFT+(]"),
-            UI_TR("3 Cut","3 剪切"),UI_TR("4 Paste  [SHIFT+)]","4 粘贴 [SHIFT+)]"),
-            UI_TR("5 New folder","5 新建文件夹"),UI_TR("6 New file","6 新建文件")
+            UI_TR("Rename","重命名"),UI_TR("Copy","复制"),
+            UI_TR("Cut","剪切"),UI_TR("Paste","粘贴"),
+            UI_TR("New folder","新建文件夹"),UI_TR("New file","新建文件")
         };
         for(unsigned i=0;i<6;++i){
-            int y=17+int(i)*15;
-            UI_Chrome::rowFocus(uidisp,4,y,248,14,m.row==i);
-            uidisp->draw_text_clipped(12,y+(ui_language_zh?1:3),236,ui_language_zh?12:8,UI_COL_TEXT,-1,labels[i]);
+            if(!full && i!=m.row && i!=unsigned(previous))continue;
+            using Rows=UI_WorkCard::Rows6;
+            const int y=Rows::at(i), key_y=Rows::glyph(i,8);
+            UI_Chrome::rowFocus(uidisp,8,y,240,13,m.row==i);
+            uidisp->draw_char_ascii(14,key_y,'1'+i,8,UI_COL_MUTED,-1);
+            uidisp->draw_text_clipped(28,Rows::glyph(i,12),145,12,UI_COL_TEXT,-1,labels[i]);
+            if(i==1 || i==3)
+                uidisp->draw_text_raw(UI_WorkCard::right-2-7*6,key_y,8,UI_COL_MUTED,-1,
+                                      i==1 ? "SHIFT+(" : "SHIFT+)");
         }
-        uidisp->draw_text_clipped(160,ui_language_zh?93:95,88,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("F6 Cancel","F6 取消"));
     } else {
-        const char *title=m.mode==FileActions::Rename ? UI_TR("Rename","重命名") :
-                          m.mode==FileActions::Folder ? UI_TR("New folder","新建文件夹") : UI_TR("New file","新建文件");
-        uidisp->draw_text_centered(5,27,246,12,UI_COL_TEXT,-1,title);
-        unsigned start=m.cursor>34 ? m.cursor-34 : 0;
-        uidisp->draw_round_rect(5,48,246,21,UI_COL_BORDER,UI_COL_SURFACE);
-        uidisp->draw_text_clipped(9,54,234,8,UI_COL_TEXT,-1,m.name+start);
-        uidisp->draw_vline(9+6*(m.cursor-start),52,63,UI_COL_INK);
-        uidisp->draw_text_raw(9,77,8,UI_COL_MUTED,-1,m.layer==0 ? "ALPHA: abc" : m.layer==1 ? "ALPHA: ABC" : "ALPHA: 123");
-        uidisp->draw_text_clipped(9,ui_language_zh?93:95,238,ui_language_zh?12:8,UI_COL_MUTED,-1,m.error ? m.error : UI_TR("ENTER Save   F6 Cancel","ENTER 保存  F6 取消"));
+        if(full){
+            const char *title=m.mode==FileActions::Rename ? UI_TR("Rename","重命名") :
+                              m.mode==FileActions::Folder ? UI_TR("New folder","新建文件夹") : UI_TR("New file","新建文件");
+            UI_WorkCard::title(uidisp,title,"");
+            // Static instruction and the actual F6 Cancel label live in
+            // different bands; neither is replaced by an input error.
+            uidisp->draw_hline(12,243,UI_WorkCard::footer-3,UI_COL_RULE);
+            uidisp->draw_text_clipped(12,UI_WorkCard::footer,232,12,UI_COL_MUTED,-1,
+                                      UI_TR("ENTER Save","ENTER 保存"));
+        }
+        const unsigned start=m.cursor>34 ? m.cursor-34 : 0;
+        constexpr unsigned visible=36;
+        const unsigned len=strlen(m.name);
+        uidisp->draw_rect(11,44,234,19,UI_COL_INK,UI_COL_WHITE);
+        // Hidden filename content is not part of the saved name. Keep both
+        // indicators outside the text/caret columns, including on a redraw.
+        if(start)uidisp->draw_char_ascii(13,49,'<',8,UI_COL_MUTED,-1);
+        if(len-start>visible){
+            char part[visible+1];
+            memcpy(part,m.name+start,visible);
+            part[visible]='\0';
+            uidisp->draw_text_raw(19,49,8,UI_COL_TEXT,-1,part);
+            uidisp->draw_char_ascii(237,49,'>',8,UI_COL_MUTED,-1);
+        } else uidisp->draw_text_raw(19,49,8,UI_COL_TEXT,-1,m.name+start);
+        uidisp->draw_vline(19+6*(m.cursor-start),48,58,UI_COL_INK);
+        uidisp->draw_rect(12,69,72,8,-1,UI_COL_WHITE);
+        uidisp->draw_text_raw(12,69,8,UI_COL_MUTED,-1,m.layer==0 ? "ALPHA: abc" : m.layer==1 ? "ALPHA: ABC" : "ALPHA: 123");
+        uidisp->draw_rect(12,81,232,12,-1,UI_COL_WHITE);
+        if(m.error)uidisp->draw_text_clipped(12,81,232,12,UI_COL_TEXT,-1,m.error);
     }
-    drawSoftkeyBar();
+    if(full)drawSoftkeyBar();
+    uidisp->endFrame();
+}
+
+static void drawSystemNotice(const char *title,const char *body,const char *hint,
+                             const char *cancel=nullptr) {
+    if(uidisp==nullptr || !uidisp->hasBuffer())return;
+    const char *const keys[UI_SOFTKEY_COUNT]={nullptr,nullptr,nullptr,nullptr,nullptr,cancel};
+    uidisp->beginFrame();
+    UI_Modal::drawCard(uidisp,title,body,hint);
+    UI_SoftBar::paint(uidisp,keys);
     uidisp->endFrame();
 }
 
@@ -1685,6 +1827,23 @@ static void fmForgetSource(const char *path,bool directory){
     }
 }
 
+// Keep the shared filesystem result independent of display language.
+static const char *fileActionMessage(fileops::Result result) {
+    if(!ui_language_zh)return fileops::message(result);
+    switch(result){
+    case fileops::Result::Ok: return UI_TR("Done","完成");
+    case fileops::Result::Exists: return UI_TR("Name already exists","名称已存在");
+    case fileops::Result::InvalidName: return UI_TR("Invalid name or path","名称或路径无效");
+    case fileops::Result::Missing: return UI_TR("Source or folder not found","源文件或目录不存在");
+    case fileops::Result::SourceChanged: return UI_TR("Source changed; clipboard cleared","源文件已变，已清空剪贴板");
+    case fileops::Result::IsFolder: return UI_TR("Files only for copy/move","仅文件可复制或移动");
+    case fileops::Result::NoMemory: return UI_FILES_OOM;
+    case fileops::Result::NoSpace: return UI_TR("Disk full or too short","存储已满或写入不足");
+    case fileops::Result::CleanupFailed: return UI_TR("Operation failed; check target","操作失败，请检查目标");
+    default: return UI_TR("File operation failed","文件操作失败");
+    }
+}
+
 static void fmActionCommit(){
     auto &m=*fmActions();
     const bool rename=m.mode==FileActions::Rename;
@@ -1692,10 +1851,10 @@ static void fmActionCommit(){
     const FmEntry *e=rename ? fmActionEntry() : nullptr;
     const char *n=m.name;
     if(paste){
-        if(!m.source){fmActionEnd("Nothing to paste");return;}
+        if(!m.source){fmActionEnd(UI_TR("Nothing to paste","没有可粘贴的文件"));return;}
         n=strrchr(m.source,'/')+1;
-    } else if(!fileops::validName(n)){m.error="Invalid name";drawFileActions();return;}
-    if(rename && !e){fmActionEnd("No item selected");return;}
+    } else if(!fileops::validName(n)){m.error=UI_TR("Invalid name","名称无效");drawFileActions(0);return;}
+    if(rename && !e){fmActionEnd(UI_TR("No item selected","未选中文件"));return;}
     const size_t folder=strlen(fm_path_buf)+1;
     const size_t dst_len=folder+strlen(n);
     const size_t src_len=rename ? folder+strlen(e->name) : 0;
@@ -1733,9 +1892,9 @@ static void fmActionCommit(){
     }
     free(dst); free(src);
     if(result!=fileops::Result::Ok && !paste){
-        m.error=fileops::message(result);
-        drawFileActions();
-    } else fmActionEnd(result==fileops::Result::Ok ? nullptr : fileops::message(result));
+        m.error=fileActionMessage(result);
+        drawFileActions(0);
+    } else fmActionEnd(result==fileops::Result::Ok ? nullptr : fileActionMessage(result));
 }
 
 static char actionChar(unsigned key,unsigned layer){
@@ -1758,8 +1917,12 @@ static void fmActionKey(unsigned key){
         if(key==KEY_BACKSPACE){fmActionEnd();return;}
         const unsigned digits[]={KEY_1,KEY_2,KEY_3,KEY_4,KEY_5,KEY_6};
         unsigned pick=6;
-        if(key==KEY_UP){m.row=m.row ? m.row-1 : 5;drawFileActions();return;}
-        if(key==KEY_DOWN){m.row=(m.row+1)%6;drawFileActions();return;}
+        if(key==KEY_UP || key==KEY_DOWN){
+            const unsigned previous=m.row;
+            m.row=(previous+(key==KEY_UP ? 5U : 1U))%6U;
+            drawFileActions(previous);
+            return;
+        }
         if(key==KEY_ENTER)pick=m.row;
         else for(unsigned i=0;i<6;++i)if(key==digits[i])pick=i;
         if(pick>=6)return;
@@ -1767,9 +1930,9 @@ static void fmActionKey(unsigned key){
         // the newly selected item is a folder or cannot be staged.
         if(pick==1 || pick==2)fmClearSource(m);
         const FmEntry *e=fmActionEntry();
-        if(pick<3 && !e){fmActionEnd("No item selected");return;}
+        if(pick<3 && !e){fmActionEnd(UI_TR("No item selected","未选中文件"));return;}
         if(pick==1 || pick==2){
-            if(e->is_dir){fmActionEnd("Files only");return;}
+            if(e->is_dir){fmActionEnd(UI_TR("Files only","仅支持文件"));return;}
             const size_t size=strlen(fm_path_buf)+strlen(e->name)+1;
             if(size>FM_PATH_MAX){fmActionEnd(UI_FILES_PATH_LONG);return;}
             char *src=(char*)malloc(size);
@@ -1778,7 +1941,8 @@ static void fmActionKey(unsigned key){
                 free(src);fmActionEnd(UI_FILES_PATH_LONG);return;
             }
             m.source=src;m.cut=pick==2;
-            fmActionEnd(m.cut ? "Cut: SHIFT+) to paste" : "Copied: SHIFT+) to paste");
+            fmActionEnd(m.cut ? UI_TR("Cut: SHIFT+) to paste","已剪切，SHIFT+) 粘贴") :
+                                   UI_TR("Copied: SHIFT+) to paste","已复制，SHIFT+) 粘贴"));
             return;
         }
         if(pick==3){fmActionCommit();return;}
@@ -1787,10 +1951,11 @@ static void fmActionKey(unsigned key){
         if(e && pick==0 && fileops::validName(e->name) && strlen(e->name)<sizeof(m.name))
             strcpy(m.name,e->name);
         m.cursor=strlen(m.name);
+        drawFileActions();
+        return;
     } else {
         unsigned len=strlen(m.name);
         if(key==KEY_ENTER){fmActionCommit();return;}
-        m.error=nullptr;
         if(key==KEY_ALPHA)m.layer=(m.layer+1)%3;
         else if(key==KEY_LEFT){if(m.cursor)--m.cursor;}
         else if(key==KEY_RIGHT){if(m.cursor<len)++m.cursor;}
@@ -1802,8 +1967,9 @@ static void fmActionKey(unsigned key){
             memmove(m.name+m.cursor+1,m.name+m.cursor,len-m.cursor+1);
             m.name[m.cursor++]=ch;
         }
+        m.error=nullptr;
     }
-    drawFileActions();
+    drawFileActions(0);
 }
 
 static void fmActionOpen(unsigned shortcut=0){
@@ -1842,14 +2008,14 @@ static void fmDeleteSelected(void) {
 
     const char *title = entry.is_dir ? UI_DEL_DIR_TITLE : UI_DEL_FILE_TITLE;
     char escaped[48];
-    UI_Modal::drawCard(uidisp, title, displayFilePath(entry.name, escaped,35), UI_DEL_CONFIRM_HINT);
+    drawSystemNotice(title,displayFilePath(entry.name,escaped,35),UI_TR("ENTER Delete","ENTER 删除"),UI_TR("Cancel","取消"));
     if (waitModalKey(true) != KEY_ENTER) {
         fm_path_buf[path_len] = '\0';
         renderFullUI();
         return;
     }
 
-    UI_Modal::drawCard(uidisp, title, UI_WAIT_TEXT, NULL);
+    drawSystemNotice(title,UI_WAIT_TEXT,nullptr);
     fmForgetSource(fm_path_buf,entry.is_dir);
     FRESULT res = entry.is_dir ? FS_DeleteFolderOrFile(fm_path_buf) : f_unlink(fm_path_buf);
     fm_path_buf[path_len] = '\0';
@@ -1925,7 +2091,7 @@ static void termExecCommand(SimpShell *sh, const char *cmdline) {
         config_flush_if_dirty();
         (void)ll_flash_sync();
         vTaskDelay(pdMS_TO_TICKS(150));
-        if (ll_power_reset() != 0U) sh->puts("Reboot cancelled: RTC busy or ON pressed.\n");
+        if (ll_power_reset() != 0U) sh->puts("Reboot cancelled: release ON and retry.\n");
         return;
     }
 
@@ -1963,7 +2129,8 @@ static void termExecCommand(SimpShell *sh, const char *cmdline) {
         char ps = config_get_power_save();
         const char *ps_str = (ps == 'S') ? "Save" : ((ps == 'L') ? "Low" : "Normal");
         char hms[9];
-        formatClock(hms, true);
+        const uint32_t shown = UIClockSample();
+        formatClock(hms, true, shown);
         sh->printf("CPU: %lu MHz  Temp: %ld C\n",
                    (unsigned long)ll_get_cur_freq(),
                    (long)(int32_t)ll_get_core_temp());
@@ -1972,7 +2139,7 @@ static void termExecCommand(SimpShell *sh, const char *cmdline) {
         } else {
             sh->printf("Batt: %lu mV  Pwr: %s\n", (unsigned long)mv, ps_str);
         }
-        sh->printf("Time: %s\n", hms);
+        sh->printf("Time: %s%s\n", hms, (shown & UI_CLOCK_SESSION) ? " (session only)" : "");
     } else if (strcmp(cmd, "df") == 0) {
         if (!SystemFSIsMounted()) {
             sh->puts("FS not mounted\n");
@@ -2131,8 +2298,14 @@ static void initConsole(void) {
 static void drawMetricBlock(int y, const char *label, const char *val_str, uint32_t pct, int bar_h) {
     uidisp->setClip(0, y, LCD_PIX_W - 1, y + 15);
     uidisp->draw_text_raw(8, y + 2, 12, UI_COL_TEXT, -1, label);
-    int vw = uidisp->measure_text_px(val_str, 8);
-    uidisp->draw_text_raw(LCD_PIX_W - 8 - vw, y + 5, 8, UI_COL_MUTED, -1, val_str);
+#ifdef EXISTOS_UI_ZH
+    const bool wide=UIFontIsLabel(val_str);
+#else
+    const bool wide=false;
+#endif
+    const int size=wide ? 12 : 8;
+    int vw = uidisp->measure_text_px(val_str,size);
+    uidisp->draw_text_raw(LCD_PIX_W-8-vw,y+(wide ? 2 : 5),size,UI_COL_MUTED,-1,val_str);
     uidisp->resetClip();
     uidisp->draw_progress_bar(8, y + 16, LCD_PIX_W - 16, bar_h, pct);
 }
@@ -2166,7 +2339,7 @@ static void drawPageSys(bool full) {
     uint32_t zpct = (ztot_kb > 0U) ? ((zused_kb * 100U) / ztot_kb) : 0U;
     if (ztot_kb) snprintf(vbuf,sizeof(vbuf),"%lu/%lu KB (%.2f)",
                           (unsigned long)zused_kb,(unsigned long)ztot_kb,(double)cmpr);
-    else strcpy(vbuf,"N/A");
+    else strcpy(vbuf,UI_TR("N/A","不可用"));
     drawMetricBlock(40, UI_SYS_ZRAM, vbuf, zpct, 7);
 
     /* 3. Disk (cached; refresh on page entry or ENTER) */
@@ -2182,7 +2355,7 @@ static void drawPageSys(bool full) {
                      (unsigned long)u_mb, (unsigned long)u_dec,
                      (unsigned long)t_mb, (unsigned long)t_dec);
         } else {
-            snprintf(vbuf, sizeof(vbuf), "N/A");
+            strcpy(vbuf,UI_TR("N/A","不可用"));
         }
         drawMetricBlock(64, UI_SYS_DISK, vbuf, dpct, 6);
     }
@@ -2231,10 +2404,14 @@ static void setEnsureVisible(void) {
 static void drawSetClock(int y, bool selected, unsigned tick_mask=0,
                          const uint32_t *sample=nullptr) {
     char clock[9];
-    formatClock(clock,true,sample);
+    const uint32_t shown = sample ? *sample : UIClockSample();
+    formatClock(clock,true,shown);
     clock[2] = clock[5] = '\0';
     const bool editing = clock_edit_mode && selected;
     const uint8_t paper = selected && !editing ? UI_COL_FOCUS_BG : UI_COL_WHITE;
+    if (tick_mask & 8U) uidisp->draw_box(169,y+1,178,y+12,-1,paper);
+    if (((tick_mask & 8U) || !tick_mask) && (shown & UI_CLOCK_SESSION))
+        uidisp->draw_text_raw(169,y+1,12,UI_COL_MUTED,paper,"~");
     for (int f=0; f<3; ++f) {
         if (tick_mask && !(tick_mask & (1U<<f))) continue;
         const int x = 182+22*f;
@@ -2244,6 +2421,35 @@ static void drawSetClock(int y, bool selected, unsigned tick_mask=0,
         uidisp->draw_text_raw(x+2,y+1,12,UI_COL_TEXT,paper,clock+3*f);
         if (f<2 && !tick_mask)
             uidisp->draw_text_raw(x+16,y+1,12,UI_COL_MUTED,-1,":");
+    }
+}
+
+enum class SetHint { Adjust, Clock, Language, Locked };
+
+static SetHint setHintFor(int selected) {
+    switch (selected) {
+    case SET_CLOCK: return SetHint::Clock;
+    case SET_LANGUAGE: return SetHint::Language;
+#if !CONFIG_ENABLE_USB_CHARGING
+    case SET_USB_CHARGE: return SetHint::Locked;
+#endif
+    default: return SetHint::Adjust;
+    }
+}
+
+static const char *setHintText() {
+    if (set_sel == SET_CLOCK && (UIClockSample() & UI_CLOCK_SESSION)) {
+        if (clock_edit_mode)
+            return UI_TR("~ Session only   L/R: field   Up/Dn: set","~ 仅本次开机  左右选项  上下调整");
+        return UI_TR("~ This session only   ENTER: edit","~ 仅本次开机  ENTER 编辑");
+    }
+    if (clock_edit_mode)
+        return UI_TR("L/R: field   Up/Dn: set   ENTER: done","左右选项  上下调整  ENTER 完成");
+    switch (setHintFor(set_sel)) {
+    case SetHint::Clock: return UI_TR("ENTER: edit clock   SH+Up/Dn: page","ENTER 编辑时钟  SH+上下翻页");
+    case SetHint::Language: return UI_TR("L/R: language   SH+0: English","左右切换  SH+0: English");
+    case SetHint::Locked: return UI_TR("Charging locked off","充电锁定关闭");
+    default: return UI_TR("L/R: adjust   SH+Up/Dn: page","左右调整  SH+上下翻页");
     }
 }
 
@@ -2355,11 +2561,12 @@ static void drawPageSet(uint32_t rows) {
             uidisp->draw_toggle(rx_end - 22, ry + 2, config_get_enable_charge(), false);
 #else
         {
-            int lw = uidisp->measure_text_px(UI_SET_LOCKED_OFF, 8);
+            const int size=ui_language_zh ? 12 : 8;
+            int lw = uidisp->measure_text_px(UI_SET_LOCKED_OFF,size);
             const int lock=rx_end-lw-10;
             uidisp->draw_round_rect(lock+1,ry+3,5,7,UI_COL_SECONDARY,-1);
             uidisp->draw_rect(lock,ry+7,7,5,UI_COL_SECONDARY,UI_COL_CARD);
-            uidisp->draw_text_raw(rx_end-lw,ry+4,8,UI_COL_SECONDARY,-1,UI_SET_LOCKED_OFF);
+            uidisp->draw_text_raw(rx_end-lw,ry+(ui_language_zh ? 1 : 4),size,UI_COL_SECONDARY,-1,UI_SET_LOCKED_OFF);
             break;
         }
 #endif
@@ -2373,9 +2580,7 @@ static void drawPageSet(uint32_t rows) {
     // Mode changes draw the softkeys; minute/second ticks only draw
     // their own row. The footer should not join every clock transfer.
     if (full || (rows & SET_HINT_DIRTY)) {
-        UI_Chrome::ribbon(uidisp,clock_edit_mode ? UI_TR("L/R: field   Up/Dn: set   ENTER: done","左右选项  上下调整  ENTER 完成") :
-                         set_sel==SET_LANGUAGE || ui_language_zh ? "SH+0: English" :
-                         "L/R: adjust unlocked   SH+Up/Dn: page");
+        UI_Chrome::ribbon(uidisp,setHintText());
     }
     uidisp->endFrame();
 }
@@ -2385,7 +2590,15 @@ static void setMoveFocus(int next) {
     set_sel = next;
     setEnsureVisible();
     if (scroll != set_scroll) drawPageSet();
-    else drawPageSet((1U << previous) | (1U << set_sel));
+    else {
+        drawPageSet((1U << previous) | (1U << set_sel));
+        if (setHintFor(previous)!=setHintFor(set_sel)) {
+            // Avoid joining a body-only update to a distant footer.
+            uidisp->beginFrame();
+            UI_Chrome::ribbon(uidisp,setHintText());
+            uidisp->endFrame();
+        }
+    }
 }
 
 /* ============================================================================
@@ -2412,19 +2625,6 @@ static void drawDeviceEmblem(int x, int y) {
     }
 }
 
-static void drawPowerSymbol(int cx, int cy) {
-    /* Crisp 21x21 monochrome IEC power icon */
-    for (int dy = -9; dy <= 9; dy++) {
-        for (int dx = -9; dx <= 9; dx++) {
-            int d2 = dx * dx + dy * dy;
-            if (d2 >= 56 && d2 <= 90 && !(dy < 0 && dx >= -3 && dx <= 3)) {
-                uidisp->draw_point((uint32_t)(cx + dx), (uint32_t)(cy + dy), UI_COL_INK);
-            }
-        }
-    }
-    uidisp->draw_rect(cx - 1, cy - 9, 2, 9, -1, UI_COL_INK);
-}
-
 static void drawPageInfo(void) {
     if (uidisp == NULL || !uidisp->hasBuffer()) return;
 
@@ -2442,14 +2642,17 @@ static void drawPageInfo(void) {
     char timing[32] = "Last OK CAS: -- ms";
     if (hp39_last_calc_ms!=UINT32_MAX)
         snprintf(timing,sizeof(timing),"Last OK CAS: %lu ms",(unsigned long)hp39_last_calc_ms);
-    uidisp->draw_text_clipped(56, 27, 194, 8, UI_COL_MUTED, -1, timing);
+    uidisp->draw_text_clipped(56,ui_language_zh ? 26 : 27,194,8,UI_COL_MUTED,-1,timing);
 #else
-    uidisp->draw_text_clipped(56, 27, 194, 8, UI_COL_MUTED, -1, _TIMEZ_);
+    uidisp->draw_text_clipped(56,ui_language_zh ? 26 : 27,194,8,UI_COL_MUTED,-1,_TIMEZ_);
 #endif
+    const bool session = (UIClockSample() & UI_CLOCK_SESSION) != 0U;
     uint32_t rtc = ll_rtc_diag();
     uint32_t pre = rtc == UINT32_MAX ? UINT32_MAX : ll_rtc_pre();
-    if (pre == UINT32_MAX)
-        uidisp->draw_text_clipped(56, 36, 194, 8, UI_COL_TEXT, -1, UI_INFO_PROJECT);
+    // Chinese uses a full-height Han line; preserve a raw RTC line rather
+    // than crowd its old 8px English label into the same vertical space.
+    if(pre==UINT32_MAX && (!ui_language_zh || rtc==UINT32_MAX))
+        uidisp->draw_text_clipped(56,36,194,ui_language_zh ? 12 : 8,UI_COL_TEXT,-1,UI_INFO_PROJECT);
     if (rtc != UINT32_MAX) {
         const char *source = (rtc & LL_RTC_BUSY) ? "BUSY" :
                              (rtc & LL_RTC_ERROR) ? "ERR" : (rtc & 1U) ? "32K" : "24M";
@@ -2457,9 +2660,11 @@ static void drawPageInfo(void) {
         if (!(rtc & LL_RTC_BUSY))
             snprintf(p0, sizeof(p0), "%05lX", (unsigned long)(rtc & LL_RTC_P0));
         char line[33];
-        snprintf(line, sizeof(line), "RTC:%s S27/28:%u/%u P0:%s", source,
-                 (unsigned)(rtc >> 27) & 1U, (unsigned)(rtc >> 28) & 1U, p0);
-        uidisp->draw_text_clipped(56, pre == UINT32_MAX ? 45 : 36, 194, 8, UI_COL_INK, -1, line);
+        snprintf(line, sizeof(line), "RTC:%s S27/28:%u/%u P0:%s%s", source,
+                 (unsigned)(rtc >> 27) & 1U, (unsigned)(rtc >> 28) & 1U, p0, session ? " ~" : "");
+        const int rtc_y=ui_language_zh ? (pre==UINT32_MAX ? 42 : 34)
+                                       : (pre==UINT32_MAX ? 45 : 36);
+        uidisp->draw_text_clipped(56,rtc_y,194,8,UI_COL_INK,-1,line);
         if (pre != UINT32_MAX) {
             bool valid = (pre & LL_RTC_PRE_VALID) != 0U;
             char old[6] = "?????";
@@ -2469,13 +2674,18 @@ static void drawPageInfo(void) {
                      (unsigned)(pre >> LL_RTC_PRE_BO_SHIFT) & 15U,
                      (unsigned)((pre & LL_RTC_PRE_CHANGED) != 0U),
                      (pre & LL_RTC_PRE_COLD) ? 'C' : 'W');
-            uidisp->draw_text_clipped(56, 45, 194, 8, UI_COL_TEXT, -1, line);
+            uidisp->draw_text_clipped(56,ui_language_zh ? 42 : 45,194,8,UI_COL_TEXT,-1,line);
         }
+    } else if (session) {
+        uidisp->draw_text_clipped(56,ui_language_zh ? 42 : 45,194,8,UI_COL_INK,-1,
+                                 "RTC N/A   ~ Session clock");
     }
 
-    /* 2-column quick-reference shortcut card: y = 55..107 (h = 53) */
-    uidisp->draw_round_rect(6,55,LCD_PIX_W-12,53,UI_COL_BORDER,UI_COL_CARD);
-    uidisp->draw_vline(125,57,105,UI_COL_RULE);
+    // Chinese uses 5x12px lines inside the border, never on it. The two
+    // raw diagnostic lines immediately above keep their full eight rows.
+    const int by=ui_language_zh ? 50 : 55, bh=ui_language_zh ? 62 : 53;
+    uidisp->draw_round_rect(6,by,LCD_PIX_W-12,bh,UI_COL_BORDER,UI_COL_CARD);
+    uidisp->draw_vline(125,by+2,by+bh-3,UI_COL_RULE);
 
     struct KeyHint {
         const char *k1;
@@ -2492,15 +2702,29 @@ static void drawPageInfo(void) {
     };
 
     for (size_t i = 0; i < sizeof(hints) / sizeof(hints[0]); i++) {
-        int y = 58 + i * 10;
+        int y=ui_language_zh ? by+1+int(i)*12 : 58+int(i)*10;
+        const char *d1=hints[i].d1, *d2=hints[i].d2;
         if (i&1) {
-            uidisp->draw_rect(7,y-1,118,10,-1,UI_COL_WHITE);
-            uidisp->draw_rect(126,y-1,123,10,-1,UI_COL_WHITE);
+            const int pitch=ui_language_zh ? 12 : 10;
+            uidisp->draw_rect(7,y-(ui_language_zh ? 0 : 1),118,pitch,-1,UI_COL_WHITE);
+            uidisp->draw_rect(126,y-(ui_language_zh ? 0 : 1),123,pitch,-1,UI_COL_WHITE);
         }
-        uidisp->draw_text_raw(12, y, 8, UI_COL_INK, -1, hints[i].k1);
-        uidisp->draw_text_raw(60, y, 8, UI_COL_MUTED, -1, hints[i].d1);
-        uidisp->draw_text_raw(130, y, 8, UI_COL_INK, -1, hints[i].k2);
-        uidisp->draw_text_raw(178, y, 8, UI_COL_MUTED, -1, hints[i].d2);
+        if(ui_language_zh){
+            static const char *const z[][2]={
+                {"桌面","计算"},{"上次页面","页签"},{"关机","对比度"},{"恢复","重启"},{"USB","EDB"}
+            };
+            d1=z[i][0];d2=z[i][1];
+        }
+        int ky=y+(ui_language_zh ? 2 : 0);
+        if(i==4 && ui_language_zh){
+            uidisp->draw_text_raw(12,y,12,UI_COL_INK,-1,"开机 F2");
+            uidisp->draw_text_raw(130,y,12,UI_COL_INK,-1,"开机 F3");
+        }else{
+            uidisp->draw_text_raw(12,ky,8,UI_COL_INK,-1,hints[i].k1);
+            uidisp->draw_text_raw(130,ky,8,UI_COL_INK,-1,hints[i].k2);
+        }
+        uidisp->draw_text_raw(60,y,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,d1);
+        uidisp->draw_text_raw(178,y,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,d2);
     }
 
     uidisp->endFrame();
@@ -2591,62 +2815,86 @@ static void switchPage(int newPage, bool redraw) {
  * Shutdown Flow with Flash Sync Retry/Error Handling
  * ============================================================================ */
 
-// Only an explicit desktop power-off request can invoke the extra SWI. Avoid adding a
-// routine to the boot-hot libllapi section for a shutdown-only operation.
+// Compatibility fallback for older v3.7.1/v4.1 Loaders that still return
+// LL_PWR_CLOCKLESS_AVAILABLE on stale seconds. R3 Loader never needs this.
 static uint32_t __attribute__((naked, noinline, target("arm"))) ll_power_off_clockless(void)
 {
     __asm volatile("swi %0\n\tbx lr" :: "i"(LL_SWI_PWR_CLOCKLESS));
 }
 
-static void performShutdown(bool permitClockless) {
+static void restorePowerSaveMode(void) {
+    char ps = config_get_power_save();
+    ll_cpu_slowdown_enable((ps == 'S') ? 1 : ((ps == 'L') ? 2 : 0));
+}
+
+static void performShutdown(void) {
+    const AutoOffReason reason = g_auto_off_reason;
+    g_auto_off_reason = AutoOffReason::None;
+    const bool automatic = reason != AutoOffReason::None;
+    const char *title = reason == AutoOffReason::LowBattery ? UI_TR("Low battery","电量低") :
+                                                             UI_TR("Power off","关机");
     for (;;) {
+        /* Throttle CPU BEFORE any shutdown UI flush or flash write to reduce peak sag. */
+        ll_cpu_slowdown_enable(2);
+
         if (uidisp != NULL && uidisp->hasBuffer()) {
-            uidisp->beginFrame();
-            uidisp->clear(UI_COL_WHITE);
-            uidisp->draw_round_rect(42, 26, 176, 78, -1, UI_COL_BORDER);
-            uidisp->draw_round_rect(40, 24, 176, 78, UI_COL_INK, UI_COL_WHITE);
-            drawPowerSymbol(128, 47);
-            uidisp->draw_text_centered(46, 68, 164, 12, UI_COL_INK, -1, UI_SHUTDOWN_MSG);
-            uidisp->endFrame();
+            uidisp->resetClip();
+            UI_Modal::drawCard(uidisp,title,UI_SHUTDOWN_MSG,nullptr);
         }
 
-        printf("Trig Power Off\n");
         config_flush_if_dirty();
 
-        if (ll_flash_sync() == 0) {
-            vTaskDelay(pdMS_TO_TICKS(250));
-            uint32_t err = ll_power_off();
-            if (err == LL_PWR_CLOCKLESS_AVAILABLE && permitClockless) {
+        const bool storage_synced = ll_flash_sync() == 0;
+        uint32_t err = LL_PWR_CLOCKLESS_FTL_ERROR;
+        if (storage_synced) {
+            err = ll_power_off();
+            if (err == LL_PWR_CLOCKLESS_AVAILABLE && !automatic) {
                 clearDesktopModifiers();
-                UI_Modal::drawCard(uidisp, "Power Off", "Clock unavailable.",
-                                   "Turning off...");
-                // Yield briefly so the display service can show the notice.
-                // The loader rechecks every safety condition before cutting.
-                vTaskDelay(pdMS_TO_TICKS(600));
+                UI_Modal::drawCard(uidisp,title,
+                                   UI_TR("Clock unavailable.","时钟不可用"),UI_SHUTDOWN_MSG);
                 err = ll_power_off_clockless();
             }
-            if (err != 0U) {
-                clearDesktopModifiers();
-                const char *why = err == LL_PWR_CLOCKLESS_FTL_ERROR ? UI_SYNC_FAIL_MSG :
-                    err == UINT32_MAX ? "Release ON, then try again." : "RTC busy. Try again.";
-                if (permitClockless && err == UINT32_MAX - 1U) {
-                    UI_Modal::drawCard(uidisp, "Power Off", "RTC check failed.", "Still on");
-                    vTaskDelay(pdMS_TO_TICKS(900));
-                } else {
-                    UI_Modal::drawCard(uidisp, "Power Off", why, "Any key");
-                    (void)waitModalKey();
-                }
-            }
-            renderFullUI();
+        }
+
+        if (err == 0U) {
+            restorePowerSaveMode();
+            renderFullUI(); // the actual hardware cut never returns
             return;
         }
 
-        UI_Modal::drawCard(uidisp, "Power Off", UI_SYNC_FAIL_MSG, UI_RETRY_CANCEL);
+        clearDesktopModifiers();
+        const char *why = err == LL_PWR_OFF_USB ? UI_TR("Unplug USB and retry.","请断开 USB 后重试") :
+                         err == LL_PWR_OFF_NO_ACK ? UI_TR("Power cut failed.","断电失败") :
+                         err == LL_PWR_OFF_PENDING ? UI_TR("Power off in progress.","关机请求处理中") :
+                         err == LL_PWR_CLOCKLESS_FTL_ERROR ? UI_TR("Final sync failed.","最终同步失败") :
+                         err == UINT32_MAX ? UI_TR("Release ON, then try again.","松开 ON 后重试") :
+                         err == UINT32_MAX-1U ? UI_TR("RTC check failed.","时钟检查失败") :
+                         err == LL_PWR_CLOCKLESS_AVAILABLE ?
+                            UI_TR("Use SHIFT+ON to power off.","请用 SHIFT+ON 关机") :
+                            UI_TR("Power off cancelled.","已取消关机");
+        if (automatic || err == UINT32_MAX-1U || err == LL_PWR_OFF_NO_ACK ||
+            err == LL_PWR_OFF_USB || err == LL_PWR_OFF_PENDING) {
+            UI_Modal::drawCard(uidisp,title,why,UI_TR("Still on","保持开机"));
+            vTaskDelay(pdMS_TO_TICKS(900));
+            if (reason == AutoOffReason::Idle) SystemNotifyUserActivity();
+            restorePowerSaveMode();
+            renderFullUI();
+            return;
+        }
+        if (storage_synced) {
+            UI_Modal::drawCard(uidisp,title,why,UI_TR("Any key","按任意键"));
+            (void)waitModalKey();
+            restorePowerSaveMode();
+            renderFullUI();
+            return;
+        }
+        UI_Modal::drawCard(uidisp,title,UI_SYNC_FAIL_MSG,UI_RETRY_CANCEL);
         uint32_t k = waitModalKey();
         if (k != KEY_ENTER) {
             shift = 0;
             alpha = 0;
             refreshIndicator();
+            restorePowerSaveMode();
             renderFullUI();
             return;
         }
@@ -2874,7 +3122,7 @@ static void keyMsg(uint32_t key, int state) {
 
     /* Global SHIFT + ON: safe shutdown */
     if (is_trig && key == KEY_ON && shift != 0) {
-        performShutdown(true);
+        performShutdown();
         return;
     }
 
@@ -2891,8 +3139,13 @@ static void keyMsg(uint32_t key, int state) {
         else if (key==KEY_F6 || key==KEY_ON || key==KEY_ENTER ||
                  key==KEY_HOME || key==KEY_APPS || (key==KEY_VIEWS && was_shift))
             desktop_help_page=-1;
-        if (old!=desktop_help_page) renderFullUI();
-        else if (was_shift) drawDesktopShift();
+        if (desktop_help_page<0) renderFullUI();
+        else if (old!=desktop_help_page) {
+            uidisp->beginFrame();
+            if (was_shift) drawDesktopShift();
+            DrawCalcKeymapCard(uidisp,unsigned(desktop_help_page));
+            uidisp->endFrame();
+        } else if (was_shift) drawDesktopShift();
         return;
     }
 
@@ -3437,7 +3690,7 @@ void UI_Task(void *arg) {
     /* Ensure filesystem is mounted before initializing/loading config */
     checkFS();
     config_init();
-    g_last_activity_ms = ll_get_time_ms();
+    g_last_activity = uiMonotonicTicks();
 
     /* Apply persisted settings without redundant boot-time flash writes */
     ll_disp_set_contrast(config_get_contrast());
@@ -3483,7 +3736,7 @@ static void UI_keyScanner(void *arg) {
     (void)arg;
     uint32_t held_key = 0xFFFFU;
     uint32_t next_repeat_ms = 0U;
-    uint32_t last_sec = ll_rtc_get_sec();
+    uint32_t last_sec = UIClockSample();
     uint32_t init_mv = ll_get_bat_voltage();
     uint32_t last_batt_dv = (init_mv < 400U) ? 0U : (init_mv / 100U);
     uint32_t last_blink_ms = ll_get_time_ms();
@@ -3544,17 +3797,18 @@ static void UI_keyScanner(void *arg) {
             console->toggleCursor();
         }
 
-        /* 1 Hz check: Auto-Power-Off + only redraw TopBar when HH:MM or 0.1V battery changes */
-        uint32_t cur_sec = ll_rtc_get_sec();
-        const uint32_t cur_hm = cur_sec == UINT32_MAX ? UINT32_MAX : (cur_sec / 60U) % 1440U;
+        if (SystemCheckAutoPowerOff()) {
+            performShutdown();
+            continue;
+        }
+
+        /* Only repaint the status bar when HH:MM, session mode or battery changes. */
+        uint32_t cur_sec = UIClockSample();
+        const uint32_t cur_hm = UIClockMinute(cur_sec);
         if (cur_sec != last_sec || cur_hm != paintedClockMinute) {
             const uint32_t previous_sec = last_sec;
+            const bool mode_changed = ((cur_sec ^ previous_sec) & UI_CLOCK_SESSION) != 0U;
             last_sec = cur_sec;
-            if (cur_sec != previous_sec && SystemCheckAutoPowerOff()) {
-                performShutdown();
-                continue;
-            }
-
             uint32_t mv = ll_get_bat_voltage();
             uint32_t cur_dv = (mv < 400U) ? 0U : (mv / 100U);
             bool top_dirty = (cur_hm != paintedClockMinute || cur_dv != last_batt_dv);
@@ -3570,7 +3824,8 @@ static void UI_keyScanner(void *arg) {
                 swap_reboot_notice_until = 0U;
             }
 
-            if ((top_dirty || curPage == PAGE_SYS || set_clock_vis || swap_expired) &&
+            if ((top_dirty || curPage == PAGE_SYS || set_clock_vis || swap_expired ||
+                 (curPage == PAGE_INFO && mode_changed)) &&
                 uidisp != NULL && uidisp->hasBuffer()) {
                 uidisp->beginFrame();
                 if (top_dirty) {
@@ -3578,19 +3833,21 @@ static void UI_keyScanner(void *arg) {
                 }
                 if (curPage == PAGE_SYS) {
                     drawPageSys(false);
+                } else if (curPage == PAGE_INFO && mode_changed) {
+                    drawPageInfo();
                 } else if (set_clock_vis || swap_expired) {
                     if (set_clock_vis) {
                         // Normal 1 Hz RTC ticks only change seconds. At a minute
                         // boundary, clock write or stalled tick repaint all digits.
-                        unsigned digits = cur_sec == previous_sec+1U &&
-                                          previous_sec != UINT32_MAX &&
-                                          cur_sec != UINT32_MAX &&
-                                          cur_sec%60U != 0 ? 4U : 7U;
+                        const uint32_t tod = cur_sec & ~UI_CLOCK_SESSION;
+                        unsigned digits = !mode_changed && cur_sec == previous_sec+1U &&
+                                          tod%60U != 0U ? 4U : 7U;
+                        if (mode_changed) digits |= 8U;
                         drawSetClock(16 + (SET_CLOCK-set_scroll)*UI_Chrome::row,
                                      set_sel == SET_CLOCK,digits,&cur_sec);
                     }
-                    if (swap_expired)
-                        drawPageSet(1U << SET_MEM_SWAP);
+                    if (swap_expired || (mode_changed && set_sel == SET_CLOCK))
+                        drawPageSet((swap_expired ? 1U << SET_MEM_SWAP : 0U) | SET_HINT_DIRTY);
                 }
                 uidisp->endFrame();
             }

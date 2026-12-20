@@ -348,7 +348,7 @@ inline workbook::Shape shape(const CalcGrid &g,unsigned i) {
     return g.matrix ? workbook::Shape{n/8,n%8}:workbook::Shape{n,1};
 }
 inline const char *slotIssue(const CalcGrid &g,const workbook::Picker &p) {
-    return p.choice(g.matrix).issue(shape(g,p.a(g.slot)),shape(g,p.b(g.slot)),g.matrix);
+    return p.choice(g.matrix).issue(shape(g,p.a(g.slot)),shape(g,p.b(g.slot)),g.matrix,ui_language_zh);
 }
 inline Act algebraKey(Desk &s,uint32_t key,bool shifted) {
     using workbook::Task;

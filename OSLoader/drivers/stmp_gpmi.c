@@ -194,7 +194,7 @@ static void GPMI_ClockConfigure(void)
     uint32_t timeout = 100000U;
 
     BF_CLR(CLKCTRL_GPMI, CLKGATE);
-    BF_CLR(CLKCTRL_FRAC, CLKGATEIO);
+    *(volatile uint8_t *)(HW_CLKCTRL_FRAC_CLR_ADDR + 3U) = 0x80U;
 
     HW_CLKCTRL_GPMI_WR(BF_CLKCTRL_GPMI_DIV(2));    // 480 / 2 MHz
     while (HW_CLKCTRL_GPMI.B.BUSY && --timeout) {

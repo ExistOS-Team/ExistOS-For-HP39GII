@@ -1,28 +1,27 @@
-# ExistOS for HP 39gII `v4.1 Datum`（GPT + Gemini 重构版）
+# ExistOS for HP 39gII `v4.2 Datum`（GPT + Gemini 重构版）
 
-> **当前版本：`v4.1 Datum`（2026-12-20，System + OSLoader 均已通过 HP 39gII 实机验证）** —— 作为新的稳定里程碑，在 `v4.0 Datum` 基础上合入 **自然输入自动增高与滚动（36→82→97 px）**、**历史 `F2` 精确分数回贴原生分式**、**富算式光标批绘优化**、**中文参数/极坐标绘图界面与 `DEG` 负半径修复**、**`UI_SoftBar` 分隔线像素对齐与 12 px 中文字库对齐快路径**，以及 **OSLoader R3 横向 USB-A 维护插头图标**（USB 充电默认关闭）。[v4.1 更新与对比](./RELEASE_NOTES.md) · [新版使用手册](./USER_GUIDE.md) · [自然输入与方程直解](./docs/NATURAL_INPUT.zh.md) · [发布校验台账](./docs/DEVICE_VALIDATION.md)
+> **当前版本：`v4.2 Datum`（2026-12-20，System + OSLoader 成对里程碑 `existos-rtc-availability-r7`，GCC 10.3.1 已通过 HP 39gII 实机验证）** —— 在 `v4.1 Datum` 基础上合入 **Datum 弹窗/行密度与全应用双语本地化统一**（`MATH`/`SHIFT+F6` 同模、`SHIFT+VARS` 扩至 30 项、Python/统计/文件/3D 完整双语）、**RTC 故障可用性与 `~HH:MM` 会话时钟**（异步非阻塞启动、故障不否决关机、单调节拍低电与自动关机），以及 **低电/高内阻全链路护航与防卡死关机**（冷启 `VDDD` 封顶 1375 mV 与 `ΔV ≥ 64 mV` 压降识别、首帧后安全升压、关机先降频仅刷居中弹窗、弱电大面积 LCDIF 刷屏降频、字节级 `HW_CLKCTRL_FRAC`、原子 `waitIRQ`、有界 LLAPI/FTL/MTD 超时与 4 次硬件断电重试；USB 充电仍默认关闭）。[v4.2 更新与对比](./RELEASE_NOTES.md) · [使用手册](./USER_GUIDE.md) · [自然输入与方程直解](./docs/NATURAL_INPUT.zh.md) · [发布校验台账](./docs/DEVICE_VALIDATION.md)
 
-[English README](./README_en.md) | [v4.1 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [自然输入](docs/NATURAL_INPUT.zh.md) | [界面设计规范](./docs/UI_DESIGN.md) | [重构与加固指南](./docs/HARDENING_GUIDE.md) | [发布校验台账](./docs/DEVICE_VALIDATION.md) | [开源协议 (GPL-3.0)](./LICENSE)
+[English README](./README_en.md) | [v4.2 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [自然输入](docs/NATURAL_INPUT.zh.md) | [界面设计规范](./docs/UI_DESIGN.md) | [弹窗布局](./docs/DATUM_DIALOGS.zh.md) | [本地化原则](./docs/DATUM_LOCALE.zh.md) | [重构与加固指南](./docs/HARDENING_GUIDE.md) | [发布校验台账](./docs/DEVICE_VALIDATION.md) | [开源协议 (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-![ExistOS v4.0/v4.1 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
+![ExistOS v4.2 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
 
-> **实机验证状态**：`v4.1 Datum` System（`existos-v40-natural-r3-candidate`，GCC 10.3.1）与 Loader（`existos-daily-loader-r3`，GCC 10.3.1）**均已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照。本版同步重写了结构更清晰的 [USER_GUIDE.md](USER_GUIDE.md)，并移除仓库内未引用的 `Image/42.png`（连同 `v4.0` 已清理的旧库，仓库已瘦身约 14.7 MiB）。
+> **实机验证状态**：`v4.2 Datum` 成对候选（`existos-rtc-availability-r7`，GCC 10.3.1 `OSLoader.sb` + `ExistOS.sys`）**已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照。本版同步打磨了更易抓重点的 [USER_GUIDE.md](USER_GUIDE.md)，并清理了 `Image/43.png` 与 `Libs/src/{khicas,libtommath-0.39}` 中未使用的历史文档/CVS/贴图包（再瘦身约 2.1 MiB，自 `v3.7` 累计清理约 16.8 MiB）。
 
 项目基于 [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII)（`main` @ `af62335`），由 **GPT + Gemini** 协同重构与加固，采用 **GNU GPL v3.0** 协议独立开源；内置 MicroPython 1.28.0 采用 MIT 协议。
 
-### `v4.1 Datum` 相对 `v4.0` / `v3.7` 核心变化
+### `v4.2 Datum` 相对 `v4.1` / `v4.0` / `v3.7` 核心变化
 
-| 维度 | `v3.7` / `v3.7.1` | `v4.0 Datum` | **`v4.1 Datum`（当前里程碑）** |
+| 维度 | `v3.7.1` | `v4.0` / `v4.1 Datum` | **`v4.2 Datum`（当前里程碑，R7）** |
 | :--- | :--- | :--- | :--- |
-| **界面语言与字库** | 仅英文 | 中/英零重启切换（+可选 `/DATUM12.FNT`） | **延续双语**；`12 px` 字库 `(x&7)<=4` 直写快路径，文本阅读器按字跳过 ASCII |
-| **自然输入与回贴** | 线性输入 | `Natural` 自然输入、方程直解 | **编辑区自动长高（`36→82→97 px`）与随光标滚动**、`SH+F4` 固定/自适应、**历史 `F2` 精确分数回贴为原生分式**、富算式光标批绘优化 |
-| **2D / 参数 / 极坐标** | 英文界面 | 同 `v3.7` | **中文模式参数/极坐标全本地化**、框选第二点 `F3`/`F5` 均放大、直切极坐标按 `SYMB` 聚焦 `R(t)`、**修复 `DEG` 下负半径 `±45°` 符号** |
-| **`MATH` 与补全** | 312 项 / 43 示例 | 339 项 + 拼音检索 + 统一模板 | 同 `v4.0`（339 项 + 统一模板 + `VIEWS` 跳格 + A/B 草稿 + `NUM→VARS` 插 X） |
-| **底栏与 `OSLoader`** | `v3.7.1` 旧竖向插头 | 沿用 `v3.7.1` Loader | **`UI_SoftBar` 分隔线像素取整与按下隐藏**；**`OSLoader R3` 全屏清屏 + 横向 USB-A 插头图标**（USB 充电仍默认关闭） |
-| **参考体积（GCC 10.3.1）** | `Sys`: `3,795,396 B` / `Ldr`: `101,456 B` | `Sys`: `3,909,008 B` / `Ldr`: `101,456 B` | **`Sys`: `3,915,392 B`** / **`Ldr`: `101,552 B`** |
+| **弹窗与双语本地化** | 仅英文 | 中/英切换 + 参数/极坐标中文 | **Datum 统一行密度**（`MATH`/`SH+F6` 同模、`SH+VARS` 扩至 6×5=30 项）；**Python/统计/文件/3D 提示与异常全双语**（保留用户数据与原 traceback） |
+| **自然输入与 `MATH`** | 线性 / 312 项 | 自然输入自动增高、`F2` 分数回贴、339 项拼音 | 完整保留 `v4.1` 全部自然输入、339 项与 2D 绘图特性 |
+| **RTC 可用性与时钟** | 仅孤立秒 `QuickOff` | 沿用 `v3.7.1` | **异步 RTC 启动 + `~HH:MM` 会话时钟**（`F5 Clock` 可调临时时间）；**RTC 故障绝不否决关机/重启**；低电/自动关机改用独立系统节拍 |
+| **低电冷启与防卡死关机** | 固定策略、全屏刷白后降频 | `OSLoader R3` 横向 USB-A 图标 | **冷启 `VDDD` 封顶 1375 mV + `ΔV≥64 mV` 高内阻识别 + 首帧后升压**；**关机先降频且仅刷居中弹窗**；弱电大面积 LCDIF 降频；原子 `waitIRQ` / 字节 `FRAC` / 有界超时 / 4 次断电重试（健康电池与 USB 5V 零开销） |
+| **启动配置与体积** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `Sys`: `3,915,392 B` / `Ldr`: `101,552 B` | **配置加载建立临时键索引**；**`Sys`: `3,932,592 B`** / **`Ldr`: `101,616 B`**（GCC 10.3.1，SRAM 边界 `0x76000` 不变） |
 
 ---
 
@@ -362,7 +361,7 @@ CDC 遥测使用 `/dev/ttyACM0`，波特率 14400，Linux 下设置 `TCSETS2`、
 
 ## 7. 实验性功能与范围说明
 
-- **USB NiMH 电池充电（默认编译关闭）**：通过 SoC 内部升降压电路输出约 1.4V 充电；**严禁在装有不可充碱性电池时启用**，否则存在漏液、过热与危险。本版本已内置 VBUS、故障检测与 `STOP_ILIMIT` 保护代码并默认通过 `-DEXISTOS_ENABLE_USB_CHARGING=OFF` 关闭及隐藏开关；仅当确认只使用 1.2V NiMH 充电电池并愿自行承担硬件测试风险时，方可通过 `-DEXISTOS_ENABLE_USB_CHARGING=ON` 重新编译启用（历史测试图表见 `Image/41.png`–`43.png`）。
+- **USB NiMH 电池充电（默认编译关闭）**：通过 SoC 内部升降压电路输出约 1.4V 充电；**严禁在装有不可充碱性电池时启用**，否则存在漏液、过热与危险。本版本已内置 VBUS、故障检测与 `STOP_ILIMIT` 保护代码并默认通过 `-DEXISTOS_ENABLE_USB_CHARGING=OFF` 关闭及隐藏开关；仅当确认只使用 1.2V NiMH 充电电池并愿自行承担硬件测试风险时，方可通过 `-DEXISTOS_ENABLE_USB_CHARGING=ON` 重新编译启用（历史测试图表见 `Image/41.png`）。
 
   ![Charging Test](Image/41.png)
 

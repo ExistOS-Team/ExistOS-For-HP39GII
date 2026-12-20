@@ -100,4 +100,22 @@ inline const Sample &sample(int index) {
     };
     return table[unsigned(index)<Examples?index:0];
 }
+// These are UI labels only. Keeping them out of Sample::code lets both
+// languages insert byte-identical Python and leaves printed output alone.
+// The 0x1f label tag also works when a key name starts the Chinese hint.
+inline const char *sampleTitle(int index,bool zh) {
+    static const char *const labels[Examples]={
+        "\x1f" "循环累加", "\x1f" "直线拟合", "\x1f" "二分法",
+        "\x1f" "50 以内的质数", "\x1f" "正弦采样"
+    };
+    return zh ? labels[unsigned(index)<Examples?index:0] : sample(index).title;
+}
+inline const char *sampleAim(int index,bool zh) {
+    static const char *const labels[Examples]={
+        "\x1f" "用循环计算累加和", "\x1f" "F4 看数据，F3 拟合",
+        "\x1f" "用二分法求 sqrt(2) 的近似值", "\x1f" "用列表筛掉倍数",
+        "\x1f" "F4 数据：查看散点图"
+    };
+    return zh ? labels[unsigned(index)<Examples?index:0] : sample(index).aim;
+}
 } } // namespace pyapp::lens

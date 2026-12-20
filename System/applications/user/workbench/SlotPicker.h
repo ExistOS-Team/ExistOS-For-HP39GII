@@ -17,25 +17,25 @@ struct Item {
     const char *name,*formula;
     Rule rule;
     bool two()const{return rule>=Rule::Multiply;}
-    const char *issue(Shape a,Shape b,bool grid)const{
-        if (a.empty()) return "A is empty. Edit its slot first";
-        if (!a.usable(grid)) return "A is outside editor limits";
+    const char *issue(Shape a,Shape b,bool grid,bool zh=false)const{
+        if (a.empty()) return (zh ? "\x1f" "A 为空，请先编辑槽位" : "A is empty. Edit its slot first");
+        if (!a.usable(grid)) return (zh ? "\x1f" "A 超出编辑范围" : "A is outside editor limits");
         if (two()) {
-            if (b.empty()) return "B is empty. Edit its slot first";
-            if (!b.usable(grid)) return "B is outside editor limits";
+            if (b.empty()) return (zh ? "\x1f" "B 为空，请先编辑槽位" : "B is empty. Edit its slot first");
+            if (!b.usable(grid)) return (zh ? "\x1f" "B 超出编辑范围" : "B is outside editor limits");
         }
         switch(rule) {
-        case Rule::Square:if(a.rows!=a.columns) return "Needs a square matrix";break;
-        case Rule::Tall:if(a.rows<a.columns) return "Use at least as many rows as columns";break;
+        case Rule::Square:if(a.rows!=a.columns) return (zh ? "\x1f" "需要一个方阵" : "Needs a square matrix");break;
+        case Rule::Tall:if(a.rows<a.columns) return (zh ? "\x1f" "行数不能少于列数" : "Use at least as many rows as columns");break;
         case Rule::Multiply:
-            if(a.columns!=b.rows) return "Columns of A must match rows of B";
+            if(a.columns!=b.rows) return (zh ? "\x1f" "A 列数应等于 B 行数" : "Columns of A must match rows of B");
             break;
         case Rule::Equal:
             if(a.rows!=b.rows || a.columns!=b.columns)
-                return grid?"Use matching dimensions":"Use equal lengths";
+                return grid?(zh ? "\x1f" "形状必须相同" : "Use matching dimensions"):(zh ? "\x1f" "长度必须相同" : "Use equal lengths");
             break;
         case Rule::Triple:
-            if(a.rows!=3 || b.rows!=3) return "Cross product needs two triples";
+            if(a.rows!=3 || b.rows!=3) return (zh ? "\x1f" "叉积需要两个三维向量" : "Cross product needs two triples");
             break;
         default:break;
         }

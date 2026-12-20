@@ -1327,6 +1327,10 @@ private:
 public:
     typedef const uint8_t *(*Utf8Lookup)(uint32_t);
     int measure_utf8_px(const char *s) const { return UIFontMeasure(s); }
+    // Plain paper, same 12px baseline. Reject clipped strings before writing
+    // so the caller can repaint the original ellipsis policy unchanged.
+    bool updateTaggedLabel12(int x,int y,int width,const char *old,const char *text);
+
     // Optional extension lookups are memory-only. Pointer needed until this glyph is drawn.
     void draw_utf8(int x, int y, int max_w, uint8_t size, uint8_t fg, int16_t bg,
                    const char *s, bool ellipsis=true, Utf8Lookup extension=nullptr, bool centered=false);
@@ -1480,14 +1484,62 @@ struct UI_Chrome {
         #endif
         d->draw_text_centered(4,wide ? 99 : 102,248,wide ? 12 : 8,alert ? UI_COL_WHITE : UI_COL_HELP,-1,s);
     }
-    // White title, 1px inside stroke. No drawn pixels outside the card.
-    static void sheet(UI_Display *d,int x,int y,int w,int h) {
+    // Shared 13px title band for paper sheets. "end" is an optional short
+    // page/group label, never the value of a calculation. Reserve it before
+    // drawing the title; a long translated label cannot displace its peer.
+    static void sheetTitle(UI_Display *d,int x,int y,int w,const char *label,const char *end="") {
+        const int room=w-12;
+        if (room<=0) return;
+        int endW=0;
+        if (end && *end) {
+            endW=d->measure_text_px(end,12);
+            if (endW>room/2) endW=room/2;
+        }
+        if (label && *label)
+            d->draw_text_clipped(x+6,y+1,room-(endW ? endW+6 : 0),12,UI_COL_INK,-1,label);
+        if (endW) d->draw_text_clipped(x+w-6-endW,y+1,endW,12,UI_COL_HELP,-1,end);
+    }
+    // White title, 1px inside stroke. Skip the fill only when the caller
+    // has already painted the whole region white in this frame.
+    static void sheet(UI_Display *d,int x,int y,int w,int h,bool paperReady=false) {
         if (h>UI_SOFTKEY_Y-y) h=UI_SOFTKEY_Y-y;
-        d->draw_rect(x,y,w,h,UI_COL_INK,UI_COL_WHITE);
+        d->draw_rect(x,y,w,h,UI_COL_INK,paperReady ? -1 : UI_COL_WHITE);
         if (h>14) d->draw_hline(x+1,x+w-2,y+13,UI_COL_RULE);
     }
 };
 
+// Fit an integer number of complete, equally spaced rows. The unused
+// scanlines are gutters (within one pixel of each other), not a partial
+// item. A viewport at the end of a list can retain these same row anchors.
+template<int Top,int Bottom,int Count,int Pitch> struct UI_RowBands {
+    static_assert(Top>=0 && Top<Bottom && Count>0 && Pitch>0 &&
+                  Count*Pitch<=Bottom-Top,"complete work-card rows");
+    static constexpr int top=Top+(Bottom-Top-Count*Pitch)/2;
+    static constexpr int end=top+Count*Pitch;
+    static constexpr int pitch=Pitch,count=Count;
+    static constexpr int at(int i) { return top+i*Pitch; }
+    static constexpr int glyph(int i,int face) { return at(i)+(Pitch-face)/2; }
+};
+
+// Common work-area paper frame. Body geometry is not an input model;
+// a directory, a set of fields and a key reference keep their own routing.
+struct UI_WorkCard {
+    static constexpr int x=6,y=UI_CONTENT_Y,w=244,h=UI_CONTENT_H;
+    static constexpr int left=x+4,right=x+w-4,body=y+14,footer=99;
+    static constexpr int fieldPitch=16,densePitch=14;
+    using Rows5=UI_RowBands<body,y+h-1,5,fieldPitch>;
+    using Rows6=UI_RowBands<body,y+h-1,6,13>;
+    using RowsWithDetail=UI_RowBands<body,footer-1,5,densePitch>;
+
+    static_assert(y==14 && y+h==UI_SOFTKEY_Y && footer+12==y+h-1);
+    static void frame(UI_Display *d,bool paperReady=false) {
+        UI_Chrome::sheet(d,x,y,w,h,paperReady);
+    }
+    static void title(UI_Display *d,const char *label,const char *end="") {
+        UI_Chrome::sheetTitle(d,x,y,w,label,end);
+    }
+};
+ 
 // Six cells on the physical panel. Keep the very last pixel (255,126)
 // inside F6. Titles use the 6x12 face and fit six full characters, including
 // the side bearings. A call may be nested in a larger damage transaction.
@@ -1534,41 +1586,39 @@ struct UI_SoftBar {
     }
 };
 
-class UI_Modal {
+// Short form, alert and confirmation share a footprint, not a key handler.
+struct UI_CompactCard {
+    static constexpr int x=16,y=26,w=224,h=72;
+    static constexpr int bodyW=w-12,footer=y+h-14;
+    static_assert(y>=UI_CONTENT_Y && y+h<=UI_SOFTKEY_Y);
+    static void frame(UI_Display *d) { UI_Chrome::sheet(d,x,y,w,h); }
+    static void title(UI_Display *d,const char *label,const char *end="") {
+        UI_Chrome::sheetTitle(d,x,y,w,label,end);
+    }
+};
+
+class UI_Modal : public UI_CompactCard {
 public:
     static void drawCard(UI_Display *disp, const char *title, const char *line1, const char *hint) {
         if (disp == NULL || !disp->hasBuffer()) return;
-        const int mx = 16;
-        const int my = 26;
-        const int mw = 224;
-        const int mh = 72;
+        const int mx=x,my=y,mw=w;
 
         disp->beginFrame();
-        UI_Chrome::sheet(disp,mx,my,mw,mh);
-        if (title != NULL) {
-#ifdef EXISTOS_UI_ZH
-            const bool wide=UIFontIsLabel(title);
-#else
-            const bool wide=false;
-#endif
-            // The title occupies rows 1..12; the stroke and rule retain their rows.
-            disp->draw_text_clipped(mx+6,my+(wide ? 1 : 4),mw-12,wide ? 12 : 8,UI_COL_INK,-1,title);
-        }
-        if (line1 != NULL) {
-            disp->setClip(mx + 4, my + 20, mx + mw - 5, my + 52);
-            disp->draw_text_centered(mx + 6, my + 28, mw - 12, 12, UI_COL_TEXT, -1, line1);
-            disp->resetClip();
-        }
-        if (hint != NULL) {
-            disp->draw_hline(mx + 6, mx + mw - 7, my + 51, UI_COL_PILL_BG);
-            disp->setClip(mx + 4, my + 52, mx + mw - 5, my + mh - 2);
+        frame(disp);
+        UI_CompactCard::title(disp,title);
+        // Bounded labels fit these non-overlapping bands by construction.
+        // Do not set/reset the display clip: a caller can be repainting one
+        // damaged strip underneath a nested card.
+        if (line1 && *line1)
+            disp->draw_text_centered(mx+6,my+(hint && *hint ? 28 : 36),mw-12,12,UI_COL_TEXT,-1,line1);
+        if (hint && *hint) {
+            disp->draw_hline(mx+6,mx+mw-7,my+51,UI_COL_PILL_BG);
 #ifdef EXISTOS_UI_ZH
             const bool wide=UIFontIsLabel(hint);
 #else
             const bool wide=false;
 #endif
             disp->draw_text_centered(mx+4,my+(wide ? 54 : 56),mw-8,wide ? 12 : 8,UI_COL_SECONDARY,-1,hint);
-            disp->resetClip();
         }
         disp->endFrame();
     }
