@@ -56,5 +56,8 @@ int backspaceBytes(const char* text, int cursor);
 // content survives (and may receive a pair of ordinary parentheses).
 struct Unwrap { int start, inner, innerEnd, after, fence; };
 int backspaceTarget(const char *text,int cursor,int length);
+// True only if the byte before cursor is invisible 2D template scaffolding
+// (projected call name/delimiters, fraction wrappers, or grouped power parens).
+bool protectedBackspace(const char* text,int cursor,int length);
 bool unwrap(char* text,int& cursor,Unwrap *edit=nullptr);
 }

@@ -1,10 +1,16 @@
-# HP 39gII · RTC 可用性、会话时钟与安全关机加固（`v3.7` → `v4.2`）
+# HP 39gII · RTC 可用性、会话时钟与安全关机加固（`v3.7` → `v4.3`）
 
-> **当前状态（`v4.2 Datum` · `existos-rtc-availability-r7` · 2026-12-20，GCC 10.3.1 已实机验证）**：在 `v3.7` / `v3.7.1` 无复位 `LATE_COPY` 与孤立秒 `QuickOff` 基础上，`v4.2`（累计 R1–R7）全面升级为 **异步非阻塞 RTC 启动**、**`~HH:MM` 会话时钟**、**故障 RTC 绝不否决关机/重启**、**单调节拍低电/自动关机**，以及 **低电/高内阻冷启与关机刷屏防卡死全链路保护**。升级 `v4.2` 须**成对**刷写 `OSLoader.sb` 与 `ExistOS.sys`（USB 充电保持 `OFF`）。
+> **当前状态（`v4.3 Datum` · `existos-rtc-availability-r9` · 2026-12-21，GCC 10.3.1 已实机验证）**：在 `v4.2`（R1–R7）异步 RTC、`~HH:MM` 会话时钟与低电/高内阻全链路保护基础上，`v4.3`（合入 R8 + R9）进一步强化了 **OSLoader 关机前 RTC 策略清理与防松键抖动误重启**：`OFFPOL` 纳入 `ALARM_WAKE`（bit 7，`0x30096`）、关机前自动清除置位的 `WATCHDOGEN`、移除慢速复制 `READ_LATE` 绕过、对故障/忙 RTC 先刷新主域并最多两次回读清除、`STALE` 超时且 `NEW_REGS == 0` 时执行尽力而为兜底清理，以及将 `ON` 松键确认由 ~10 ms 提高至 ~25 ms（健康机保持 0 µs / 0 写入快速路径）。升级 `v4.3` 须**成对**刷写 `OSLoader.sb` 与 `ExistOS.sys`（USB 充电保持 `OFF`）。
 
 ---
 
-## 零、`v4.2 Datum`（R1–R7）新增演进摘要
+## 零、`v4.2` → `v4.3 Datum`（R1–R9）新增演进摘要
+
+0. **RTC 关机策略彻底清理与防误重启加固（`v4.3` · R8–R9）**：
+   - `OFFPOL` 纳入 `BM_RTC_PERSISTENT0_ALARM_WAKE`（bit 7，`0x30016 → 0x30096`），开机清理与关机准备一并清除挂起的闹钟唤醒标志；若 `HW_RTC_CTRL.WATCHDOGEN` 已置位，关机前自动清除（正常机零额外写入）。
+   - 移除慢复制 `READ_LATE` 绕过分支，慢速模拟域复制（>10 ms）保持 `WAIT_COPY` 直到完成后照常清理 `OFFPOL`。
+   - 用户关机/重启（`rtc_prepare_poweroff(true)`）遇到已判故障或寄存器忙（无待写 `NEW_REGS`）的 RTC 时，主动刷新主域影子并回读验证清理结果（最多重试两次）；若刷新超时但 `NEW_REGS == 0`，仍执行一次尽力而为的 `OFFPOL` 清理与有界 `NEW_REGS` 等待（`NEW_REGS != 0` 时绝不强写，健康机维持 0 µs / 0 写入快速路径）。
+   - `portBoardPowerOffUser()` 的 `ON` 松键去抖由连续 3 次（~10 ms）增至 6 次（~25 ms）并保留最后复查；紧凑化 `.rtc_boot_bss` 与少量调试日志，保持双工具链 SRAM 边界（`__HEAP_START = 0x76000`）。
 
 1. **异步 RTC 启动与 `~HH:MM` 会话时钟（R1–R3）**：
    - 启动期 RTC 事务改为分步非阻塞，慢时钟或停振不再阻塞 LCD 与桌面就绪；保留无复位 `LATE_COPY` 与 `F6 Info` 原始诊断。

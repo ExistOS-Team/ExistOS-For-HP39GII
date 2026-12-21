@@ -145,7 +145,7 @@ class Board:
             self.msec = 0
             return
         if addr == CTRL+8:
-            assert val in (1 << 30, 1 << 31)
+            assert val in (0x10, 1 << 30, 1 << 31)
             if val == GATE and self.resets and self.reset_ack:
                 self.put(STATUS, self.get(STATUS) | 0xff0000)
                 if self.reset_copy_delay:
@@ -606,9 +606,9 @@ def keys(loader):
     b.u.ctl_flush_tb()
     stub(b, 'portOnKeyPressed', on_key)
     stub(b, 'vTaskDelay', lambda t: waited.append(t))
-    for seq, expected, n in (((0,0,0,0), PWD, 2),
-                             ((1,0,1,0,0,0,0), PWD, 5),
-                             ((0,0,0,1), None, 2),
+    for seq, expected, n in (((0,0,0,0,0,0,0), PWD, 5),
+                             ((1,0,1,0,0,0,0,0,0,0), PWD, 8),
+                             ((0,0,0,0,0,0,1), None, 5),
                              ((), None, 100)):
         waited.clear()
         keys[:] = seq

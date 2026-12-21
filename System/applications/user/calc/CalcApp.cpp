@@ -10453,10 +10453,9 @@ static bool naturalKey(CalcState *st,uint32_t key,bool repeat) {
                 setToast(st,UI_TR("Clear second row before joining","请先清空第二行"));
                 return true;
             }
-            // At a field edge no preceding atom belongs to this field.
-            // Do not jump across separators or turn an empty slot into
-            // an invalid function or truncate a neighboring operand.
-            if (std::strchr("(),[]{}",left) && !calcConstQuoteBefore(e.buf,pos-1)) return true;
+            // Protect only invisible 2D template scaffolding; visible
+            // commas, containers, ordinary calls and unmatched brackets stay editable.
+            if (CalcNaturalEdit::protectedBackspace(e.buf,pos,e.len)) return true;
             if (const int bytes=CalcNaturalTokens::before(e.buf,pos)) {
                 editorErase(&e,pos-bytes,bytes);
                 pos=e.cursor=pos-bytes;

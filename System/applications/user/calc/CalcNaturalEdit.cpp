@@ -376,8 +376,6 @@ int linkedBoundary(const char *s,const Shape &p,int pos,int dir) {
         const int end=p.pair(a)+1;
         int start=-1;
         if (raisedPower(s,p,a)) start=powerBefore(s,a);
-        else if (a>=4 && !std::memcmp(s+a-4,"sqrt",4) && !beforeAtom(s,a-4)) start=a-4;
-        else if (a>=3 && !std::memcmp(s+a-3,"abs",3) && !beforeAtom(s,a-3)) start=a-3;
         if (start<0) continue;
         if (dir>0) {
             if (pos==start) return a+1;
@@ -721,6 +719,136 @@ int backspaceTarget(const char *s,int pos,int length) {
         pos=next;
     } while (pos>0 && s[pos-1]==')');
     return pos;
+}
+
+namespace {
+// Mirror CalcNaturalView::Panel::shape() and MaxDepth so backspace protects
+// only delimiters/names that are actually hidden by a 2D projection.
+bool hiddenSyntaxAt(const char *s,const Shape &p,int from,int end,int at,int depth) {
+    if (depth>=5) return false;
+    for (int i=from;i<end;) {
+        if (p.quoted(i)) {
+            if (i==at) return false;
+            ++i;
+            continue;
+        }
+        const char ch=s[i];
+        const int close=p.pair(i);
+        if ((ch=='[' || ch=='{') && close>i+1 && close<end) {
+            if (at==i || at==close) return false;
+            if (at>i && at<close) return hiddenSyntaxAt(s,p,i+1,close,at,depth+1);
+            i=close+1;
+            continue;
+        }
+        if (ch=='(') {
+            int prev=i-1;
+            while (prev>=0 && spaces(s[prev])) --prev;
+            const bool isCall=prev>=0 && (calcSymbolByte(s[prev]) || s[prev]==')' || s[prev]==']');
+            if (!isCall && i+1<end && s[i+1]=='(' && close>i && close<end) {
+                const int a=p.pair(i+1), open=a+2;
+                if (a>i+1 && open<close && s[a+1]=='/' && s[open]=='(') {
+                    const int d=p.pair(open);
+                    if (d>open && d+1==close) {
+                        if (at>=i && at<=close) {
+                            if (at>=i+2 && at<a) return hiddenSyntaxAt(s,p,i+2,a,at,depth+1);
+                            if (at>=open+1 && at<d) return hiddenSyntaxAt(s,p,open+1,d,at,depth+1);
+                            return true;
+                        }
+                        i=close+1;
+                        continue;
+                    }
+                }
+            }
+            if (!isCall && close>i && close<end &&
+                !(prev>=0 && (s[prev]=='/' || s[prev]=='^' ||
+                  (prev>0 && s[prev]=='*' && s[prev-1]=='*')))) {
+                const int open=close+2;
+                if (open<end && s[close+1]=='/' && s[open]=='(') {
+                    const int d=p.pair(open);
+                    if (d>open && d<end) {
+                        int postfix=d+1;
+                        while (postfix<end && spaces(s[postfix])) ++postfix;
+                        if (postfix==end || (s[postfix]!='^' && s[postfix]!='!' &&
+                            s[postfix]!='[' && s[postfix]!='(' &&
+                            !(s[postfix]=='*' && postfix+1<end && s[postfix+1]=='*') &&
+                            !calcSymbolByte(s[postfix]))) {
+                            if (at>=i && at<=d) {
+                                if (at>=i+1 && at<close) return hiddenSyntaxAt(s,p,i+1,close,at,depth+1);
+                                if (at>=open+1 && at<d) return hiddenSyntaxAt(s,p,open+1,d,at,depth+1);
+                                return true;
+                            }
+                            i=d+1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (close>i+1 && close<end) {
+                if (at==i || at==close) return false;
+                if (at>i && at<close) return hiddenSyntaxAt(s,p,i+1,close,at,depth+1);
+                i=close+1;
+                continue;
+            }
+            if (i==at) return false;
+            ++i;
+            continue;
+        }
+        if (ch=='^' || (ch=='*' && i+1<end && s[i+1]=='*')) {
+            const int operand=i+(ch=='^' ? 1 : 2);
+            if (operand<end && s[operand]=='(') {
+                const int pclose=p.pair(operand);
+                if (pclose>operand && pclose<end) {
+                    int tail=pclose+1;
+                    while (tail<end && spaces(s[tail])) ++tail;
+                    if (tail==end || ((s[tail]!='!' || (tail+1<end && s[tail+1]=='=')) &&
+                        s[tail]!='[' && s[tail]!='^' && s[tail]!='(' && !calcSymbolByte(s[tail]) &&
+                        !(s[tail]=='*' && tail+1<end && s[tail+1]=='*'))) {
+                        if (at>=i && at<=pclose) {
+                            if (at>=operand+1 && at<pclose)
+                                return hiddenSyntaxAt(s,p,operand+1,pclose,at,depth+1);
+                            return true;
+                        }
+                        i=pclose+1;
+                        continue;
+                    }
+                }
+            }
+            if (i==at) return false;
+            ++i;
+            continue;
+        }
+        if (ch=='s' || ch=='a' || ch=='r' || ch=='c' || ch=='b' ||
+            ch=='l' || ch=='p' || ch=='i' || ch=='d') {
+            const auto f=CalcNaturalSyntax::call(s,p,i,end);
+            if (projectedCall(s,f)) {
+                if (at>=f.start && at<f.end) {
+                    for (unsigned j=0;j<f.count;++j)
+                        if (at>=f.a[j] && at<f.b[j])
+                            return hiddenSyntaxAt(s,p,f.a[j],f.b[j],at,depth+1);
+                    return true;
+                }
+                i=f.end;
+                continue;
+            }
+        }
+        if (i==at) return false;
+        ++i;
+    }
+    return false;
+}
+}
+
+bool protectedBackspace(const char *s,int pos,int length) {
+    if (pos<=0 || pos>length || length>Shape::Max || !std::memchr(s,'(',length)) return false;
+    const int at=pos-1;
+    int rowStart=at;
+    while (rowStart>0 && s[rowStart-1]!='\n') --rowStart;
+    int rowEnd=at;
+    while (rowEnd<length && s[rowEnd]!='\n') ++rowEnd;
+    const int rowLen=rowEnd-rowStart;
+    if (!std::memchr(s+rowStart,'(',rowLen)) return false;
+    const Shape p(s+rowStart,rowLen);
+    return hiddenSyntaxAt(s+rowStart,p,0,rowLen,at-rowStart,0);
 }
 
 int backspaceBytes(const char *s,int pos) {

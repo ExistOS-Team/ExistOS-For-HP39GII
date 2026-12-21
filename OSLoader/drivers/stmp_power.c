@@ -724,10 +724,10 @@ static int power_off(bool user)
         unsigned up = 0U;
         for (unsigned i = 0U; i < 100U; ++i) {
             up = portOnKeyPressed() ? 0U : up + 1U;
-            if (up == 3U) break;
+            if (up == 6U) break;
             vTaskDelay(pdMS_TO_TICKS(5));
         }
-        if (up != 3U) {
+        if (up != 6U) {
             rc = -1;
             goto cancel;
         }

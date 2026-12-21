@@ -1,54 +1,44 @@
-# ExistOS for HP 39gII `v4.2 Datum`（GPT + Gemini 重构版）更新说明
+# ExistOS for HP 39gII `v4.3 Datum`（GPT + Gemini 重构版）更新说明
 
-> **版本状态**：`v4.2 Datum`（2026-12-20，**System + OSLoader 成对里程碑** `existos-rtc-availability-r7`）· **简体中文 / English 双语界面（默认英文）** · **USB 充电默认关闭** · **GCC 10.3.1 成对镜像已通过 HP 39gII 实机验证**（GCC 14.2.1 完成离线双工具链全门禁对照）。
+> **版本状态**：`v4.3 Datum`（2026-12-21，**System + OSLoader 成对维护里程碑** `existos-rtc-availability-r9`）· **简体中文 / English 双语界面（默认英文）** · **USB 充电默认关闭** · **GCC 10.3.1 成对镜像已通过 HP 39gII 实机验证**（GCC 14.2.1 完成离线双工具链全门禁对照）。
 >
-> 📎 配套文档：[**`USER_GUIDE.md`**（重点精修中文手册）](USER_GUIDE.md) · [**`USER_GUIDE_en.md`**](USER_GUIDE_en.md) · [**`docs/NATURAL_INPUT.zh.md`**](docs/NATURAL_INPUT.zh.md) · [**`docs/RTC_RECOVERY.md`**](docs/RTC_RECOVERY.md) · [**`docs/DEVICE_VALIDATION.md`**](docs/DEVICE_VALIDATION.md)
+> 📎 配套文档：[**`USER_GUIDE.md`**（中文使用手册）](USER_GUIDE.md) · [**`USER_GUIDE_en.md`**](USER_GUIDE_en.md) · [**`docs/NATURAL_INPUT.zh.md`**](docs/NATURAL_INPUT.zh.md) · [**`docs/RTC_RECOVERY.md`**](docs/RTC_RECOVERY.md) · [**`docs/DEVICE_VALIDATION.md`**](docs/DEVICE_VALIDATION.md)
 
 ---
 
-## 一、`v4.2 Datum` 核心修复与增强（对比 `v4.1`）
+## 一、`v4.3 Datum` 核心修复（对比 `v4.2`，合入 R8 + R9）
 
-### 1. 低电 / 高内阻电池冷启与关机防卡死全链路护航（需成对升级 Loader + System）
-- **关机先降频、仅刷居中弹窗**（`UICore.cpp`）：`performShutdown()` 入口立即执行 `ll_cpu_slowdown_enable(2)`，去掉不必要的全屏清白 DMA 刷新，改为仅重绘居中 `224×72` 关机卡，大幅降低单节/低电电池关机瞬间的峰值电流；退出或取消时安全恢复原省电档位。
-- **冷启 `VDDD` 封顶 1375 mV 与压降 ΔV 识别**（`stmp_power.c` / `stmp_lcdif.c` / `start.c`）：电池冷启将初始 `VDDD` 封顶 1375 mV（USB 5V 仍直上 1475 mV），通过带载压降 `ΔV ≥ 64 mV` 识别静置虚高/高内阻电池并自动转保守 LCD 时序与降档锁定（`<1180 mV` 锁入 `LOW` 且阻止反弹，接入 USB 5V 自动解除）；全速解锁推迟到首帧同步刷屏（`EVT_UI_READY`）之后，健康电池零固定等待。
-- **弱电大面积 LCDIF 刷屏降频与实时欠压退避**（`stmp_clkctrl.c` / `stmp_lcdif.c`）：非 USB 弱电/高内阻/`<1260 mV` 条件下，`>=16` 行刷新自动将 `DIV_CPU` 限至 `3`（刷完恢复；健康电池与 USB 5V 零额外寄存器写入、零开销）；条带发送遇实时 BO 自动退避至 `DIV=4` 并短暂让出总线；`LCDIF_WaitIdleFast()` 增加百万次轮询上限兜底。
-- **消除底层寄存器竞态与有界超时**（`start.c` / `stmp_clkctrl.c` / `stmp_gpmi.c` / `mtd_up.c` / `FTL_up.c` / `board_up.c`）：
-  - `waitIRQ()` 改为原子 `HW_CLKCTRL_CPU_SET/CLR`；`HW_CLKCTRL_FRAC` 严格按字节读写（避免触发无关 PFD / GPMI 毛刺）；
-  - 欠压中断 ISR 无条件屏蔽直至冷却期恢复，首次欠压直拉 `DIV=3`、二次拉 `DIV=4`；冷启双采样 `<860 mV`（无 USB）直接保护断电，运行中 10 Hz 监测连续 300 ms `<900 mV` 主动安全断电；
-  - `driverWaitTrueF/FalseF` 改用 `DIGCTL` 微秒计数与 RTC 解耦；MTD 失败重试收敛为有界短等待；LLAPI 单页读写与 FTL 同步增加有界队列/等待上限（250 ms / 5000 ms）；
-  - 硬件 `POWER_RESET.PWD` 断电最多重试 4 次（首次成功零新增延时），失败时恢复中断与频率并返回桌面给出明确提示（区分 USB、松开 ON、存储同步、最终同步与断电失败）；极端卡屏仍可按 **`ON + F3`** 走 Loader 直接关机。
+### 1. OSLoader RTC 关机加固与防误重启（`stmp_rtc.c` / `stmp_power.c` / `ftl_service.c` / `start.c`）
+- **关机前主域刷新与双重清理验证**：当 RTC 已判故障或寄存器忙（无待写 `NEW_REGS`）时，用户关机/重启前主动从模拟主域刷新一次影子（避免过期影子隐藏 `AUTO_RESTART`），并在清除 `OFFPOL` 后回读验证、最多重试两次；健康时钟仍保持 **0 µs / 0 写入**快速路径，紧急断电不增加回读。
+- **全面覆盖唤醒与看门狗残留位**：`OFFPOL` 纳入 `BM_RTC_PERSISTENT0_ALARM_WAKE`（bit 7，`0x30016 → 0x30096`），开机清理与关机准备一并清除挂起的闹钟唤醒标志；若 `HW_RTC_CTRL.WATCHDOGEN` 已置位，关机前自动清除（正常机零额外写入）。
+- **移除慢复制 `READ_LATE` 绕过 & `STALE_REGS` 兜底清理**：慢速模拟域复制（>10 ms）保持 `WAIT_COPY` 直到完成后照常清理 `OFFPOL`；`rtc_prepare_poweroff(true)` 若刷新超时但 `NEW_REGS == 0`，仍执行一次尽力而为的 `OFFPOL` 清理与有界 `NEW_REGS` 等待（`NEW_REGS != 0` 时绝不强写）。
+- **ON 松键防抖加严至 ~25 ms**：用户关机确认松键由连续 3 次采样（~10 ms）提升至 6 次（~25 ms）并保留最终复查，减少关机松键抖动触发立即重启；同步紧凑 `.rtc_boot_bss` 与少量 CDC/FTL 日志，严格保持 GCC 10/14 OSLoader SRAM 边界（`__HEAP_START = 0x76000`）。
 
-### 2. RTC 故障可用性与 `~HH:MM` 会话时钟
-- **异步非阻塞 RTC 启动**：启动期 RTC 刷新改为分步非阻塞，坏时钟不再拖慢开机显示就绪；保留无复位 `LATE_COPY` 与原始 `F6 Info` 诊断。
-- **坏 RTC 绝不否决关机与重启**：保留存储同步与 USB/ON 屏障，时钟停走/过期不再阻塞 `SHIFT + ON` 关机或重启。
-- **`~HH:MM` 会话时钟与独立节拍**：硬件秒不可读或停走约 3.5 秒后，桌面、`Calc`、补全和 `Study Lab` 自动提供带 `~` 前缀的本次开机时间（可在 `F5 Set → Clock` 临时校准，不写坏 RTC）；低电监控与空闲自动关机改用独立系统节拍，不再受 RTC 停走影响。
+### 2. 自然书写模式退格与左右导航统一修复（`CalcNaturalEdit.h/.cpp` / `CalcApp.cpp`）
+- **仅保护 2D 投影隐藏语法**：将 `naturalKey()` 对 `strchr("(),[]{}", left)` 的一刀切拦截替换为 `CalcNaturalEdit::protectedBackspace()`（与 `CalcNaturalView::Panel::shape()` 及 `MaxDepth = 5` 一一对应），**仅保护被 2D 投影实际隐藏的结构语法**（14 类投影调用的名称/括号/分隔逗号、分式包装括号与 `/`、分组幂 `^(...)`/`**(...)` 的隐藏符号）。
+- **普通结构全面恢复可编辑**：矩阵 `[[1,2],[3,4]]`、列表 `[1,2,3]`、集合 `{1,2}`、普通括号、未匹配括号、普通多参函数（如 `gcd`、`round`、`solve`）、非投影重载（如 `abs([1,2])`、`binomial(n,p)`、`diff(x,x,y)`、`int("ff",16)`、`root(-8,3)`）、嵌套深度 ≥ 5 回退为原文本的内容、字符串与双行方程中的可见符号均可正常退格删除。
+- **方向键不再误跳过可见 `(`**：移除 `linkedBoundary()` 对 `sqrt`/`abs` 的重复硬编码，修复左右方向键在 `abs([1,2])`、`abs(list[1,2])`、`abs(matrix[[1,2]])`、`abs(1,2)`、`sqrt(1,2)` 等非投影重载中错误跳过可见 `(` 的问题。
 
-### 3. Datum 弹窗统一与全应用双语本地化
-- **共享弹窗行密度契约**（[DATUM_DIALOGS.zh.md](docs/DATUM_DIALOGS.zh.md)）：`MATH` 与 `SHIFT + F6` 补全共用“5 条结果 + 独立释义行”工作卡；`SHIFT + VARS`（符号/单位）每页扩至 **6×5 = 30 项**；`CAS`/`常用`/设置/`VARS`/键位帮助统一行轨与局部重绘。
-- **全链路双语本地化**（[DATUM_LOCALE.zh.md](docs/DATUM_LOCALE.zh.md)）：补齐 Python（列表、范例说明、异常标题、输入/超量提示）、统计/检验、Files、3D 曲面与关机提示的双语一致，同时严格保持用户源码、文件名、表达式输出与原始 traceback 原样不变。
-- **配置加载加速**：启动期为配置键建立临时偏移索引，减少双槽配置解析指令数（保留多代选择与损坏回退语义）。
-
-### 4. 使用手册精修与仓库进一步瘦身
-- 精修 [USER_GUIDE.md](USER_GUIDE.md)（新增“30 秒抓重点”速查与 `v4.2` 关机提示对照表），并同步 [USER_GUIDE_en.md](USER_GUIDE_en.md)。
-- 移除未引用的 `Image/43.png` 以及 `Libs/src/{khicas,libtommath-0.39}` 中无用的上游历史文档、CVS 目录、测试日志与旧位图（再释放约 **2.1 MiB**，自 `v3.7` 累计清理约 **16.8 MiB**）。
+### 3. 仓库瘦身清理
+- 清理 `Libs/src/{khicas,libtommath-0.39}` 中 92 个不参与 CMake 编译、未被任何源码 `#include` 的遗留 Casio/NumWorks 移植文件及旧平台构建脚本（保留 `LICENSE`、`README`、`stdstream`、`input_lexer.ll`、`input_parser.yy` 及全部头文件），再释放约 **5.72 MiB**（自 `v3.7` 累计瘦身约 **22.5 MiB**）。
 
 ---
 
-## 二、累计里程碑对比（`v4.2` vs `v4.1` vs `v4.0` vs `v3.7.1`）
+## 二、累计里程碑对比（`v4.3` vs `v4.2` vs `v4.1` vs `v4.0` vs `v3.7.1`）
 
-| 维度 | `v3.7.1` | `v4.0 Datum` | `v4.1 Datum` | **`v4.2 Datum`（R7）** |
+| 维度 | `v3.7.1` | `v4.0` / `v4.1 Datum` | `v4.2 Datum`（R7） | **`v4.3 Datum`（R9）** |
 | :--- | :--- | :--- | :--- | :--- |
-| **界面与本地化** | 仅英文 | 中/英切换 + `/DATUM12.FNT` | + 参数/极坐标中文 | **+ Datum 弹窗统一、Python/统计/3D 全双语、`SH+VARS` 30 项** |
-| **自然输入** | 线性输入 | 堆叠分式/根式/方程直解 | + 自动增高、`F2` 分数回贴 | 同 `v4.1` |
-| **RTC 与时钟** | 孤立秒 `QuickOff` | 沿用 `v3.7.1` | 沿用 `v3.7.1` | **异步 RTC、`~HH:MM` 会话时钟、故障不否决关机** |
-| **电源与关机** | 固定策略 | 沿用 `v3.7.1` | `OSLoader R3` USB-A 图标 | **冷启 1375 mV 封顶、`ΔV≥64 mV` 高内阻、先降频居中关机、弱电 LCDIF 降频、有界超时与 4 次重试** |
-| **参考体积（GCC 10.3.1）** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `Sys`: `3,909,008 B` / `Ldr`: `101,456 B` | `Sys`: `3,915,392 B` / `Ldr`: `101,552 B` | **`Sys`: `3,932,592 B`** / **`Ldr`: `101,616 B`** |
+| **界面与本地化** | 仅英文 | 中/英 + 参数/极坐标中文 | Datum 弹窗统一、全双语、`SH+VARS` 30 项 | 保持 `v4.2` 全双语与弹窗契约 |
+| **自然输入编辑** | 线性输入 | 堆叠分式/根式、自动增高、`F2` 回贴 | 同 `v4.1` | **精准 `protectedBackspace`（矩阵/列表/普通函数可自由退格）+ 修正非投影重载方向键** |
+| **RTC 与防误重启** | 孤立秒 `QuickOff` | 沿用 `v3.7.1` | 异步 RTC、`~HH:MM` 会话时钟、故障不否决关机 | **+ 主域刷新与二次清位验证、`ALARM_WAKE`/`WATCHDOGEN` 清理、`STALE` 兜底、ON 松键 25 ms 防抖** |
+| **低电冷启与关机** | 固定策略 | `OSLoader R3` USB-A 图标 | 冷启 1375 mV、`ΔV≥64 mV`、先降频居中关机、弱电 LCDIF 降频、4 次断电重试 | 保持 `v4.2` 全部低电/防卡死保护（Loader 体积更紧凑） |
+| **参考体积（GCC 10.3.1）** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `3,915,392 B` / `101,552 B` | `3,932,592 B` / `101,616 B` | **`Sys`: `3,933,608 B`** / **`Ldr`: `101,552 B`** |
 
 ---
 
 ## 三、升级与刷写指引（务必成对刷写）
 
-> **重要**：`v4.2 Datum` 的低电冷启保护、LCDIF 弱电降频、有界 FTL/MTD 超时、异步 RTC 与防卡死断电修复均依赖新版 `OSLoader.sb`，**请务必先刷 `OSLoader.sb` 再刷 `ExistOS.sys`**。
+> **重要**：`v4.3 Datum` 同时包含 **OSLoader RTC 关机加固** 与 **System 自然输入编辑修复**，**请务必先刷 `OSLoader.sb` 再刷 `ExistOS.sys`**。
 
 1. **备份用户数据**：关机后按住 **`F2`** 开机进入 `USB MSC Mode`，备份 `/calc_vars.*`、`/calc_history.*`、`/history5.*`、`/existos_config.*`，电脑安全弹出后按 `VIEWS` 退出。
 2. **成对升级固件**：关机后按住 **`F3`** 开机进入 **`USB EDB Maintenance`**（`RO=0`）：
@@ -62,25 +52,27 @@
 
 ---
 
-# English Release Notes (`v4.2 Datum` — GPT + Gemini Refactored Edition)
+# English Release Notes (`v4.3 Datum` — GPT + Gemini Refactored Edition)
 
-> **Status**: `v4.2 Datum` (2026-12-20, **paired System + OSLoader milestone** `existos-rtc-availability-r7`) · **English / Simplified Chinese bilingual UI (English default)** · **USB charging OFF by default** · **GCC 10.3.1 paired build hardware-verified on HP 39gII** (GCC 14.2.1 verified offline).
+> **Status**: `v4.3 Datum` (2026-12-21, **paired System + OSLoader maintenance milestone** `existos-rtc-availability-r9`) · **English / Simplified Chinese bilingual UI (English default)** · **USB charging OFF by default** · **GCC 10.3.1 paired build hardware-verified on HP 39gII** (GCC 14.2.1 verified offline).
 >
 > 📎 Docs: [**`USER_GUIDE_en.md`**](USER_GUIDE_en.md) · [**`USER_GUIDE.md`**](USER_GUIDE.md) · [**`docs/NATURAL_INPUT.en.md`**](docs/NATURAL_INPUT.en.md) · [**`docs/RTC_RECOVERY.md`**](docs/RTC_RECOVERY.md) · [**`docs/DEVICE_VALIDATION.md`**](docs/DEVICE_VALIDATION.md)
 
-### What Changed from `v4.1` to `v4.2 Datum`
-1. **End-to-end low-battery / high-ESR cold-boot & anti-hang shutdown protection (paired Loader + System)**:
-   - **Throttle-first centered shutdown modal**: `performShutdown()` drops CPU frequency (`ll_cpu_slowdown_enable(2)`) *before* painting only the centered `224×72` shutdown card (no full-screen white DMA surge).
-   - **Cold-boot `VDDD` cap & high-ESR sag detection**: Caps battery cold-boot `VDDD` at `1375 mV` (USB 5V stays `1475 mV`), detects rested/high-ESR sag (`ΔV >= 64 mV`) to engage conservative LCD timing and `MID`/`LOW` lock (`<1180 mV` locks `LOW` until USB 5V), and defers full-speed unlock until after the first UI frame (`EVT_UI_READY`; zero fixed delay on healthy batteries).
-   - **Weak-battery LCDIF flush throttling & real-time BO backoff**: Large `>=16`-row flushes throttle `DIV_CPU` to `3` on weak/high-ESR/`<1260 mV` batteries (zero `CLKCTRL` writes / zero overhead on healthy cells or USB 5V), back off to `DIV=4` + `vTaskDelay(1)` on live BO, and guard `LCDIF_WaitIdleFast()` with a 1M-poll cap.
-   - **Race fixes & bounded timeouts**: Atomic `waitIRQ` (`HW_CLKCTRL_CPU_SET/CLR`), byte-only `HW_CLKCTRL_FRAC` access, unconditional brownout IRQ masking (`DIV=3/4` escalation), cold-boot `<860 mV` & active 300 ms `<900 mV` undervoltage cutoffs, `DIGCTL`-based driver waits, bounded MTD/LLAPI/FTL timeouts (250 ms / 5000 ms), and up to 4 hardware `POWER_RESET.PWD` retries with clean rollback notices (`ON + F3` direct Loader shutdown fallback).
-2. **RTC fault availability & `~HH:MM` session clock**: Non-blocking async RTC boot; failing/stopped RTC never vetoes `SHIFT + ON` power-off or reboot; after ~3.5 s without advancing seconds, top bars provide an editable `~HH:MM` session clock without writing to a broken RTC; Auto Off and low-battery monitoring run on the monotonic system tick.
-3. **Datum dialog unification, full localization & config indexing**: Unified 5-row + footer cards for `MATH` and `SHIFT + F6`; `SHIFT + VARS` expanded to **6×5 = 30 items/page**; end-to-end Chinese/English localization across Python, Stats, Files, and 3D (preserving user code, filenames, and raw tracebacks); temporary boot-time config key index.
-4. **Refined User Guide & repo cleanup**: Refined `USER_GUIDE.md` (with a 30-second quick-reference table and `v4.2` shutdown notice table), synced `USER_GUIDE_en.md`, and removed unreferenced `Image/43.png` plus obsolete upstream `Libs/src/{khicas,libtommath-0.39}` docs/CVS/bitmaps (~2.1 MiB freed; ~16.8 MiB total freed since `v3.7`).
+### What Changed from `v4.2` to `v4.3 Datum` (R8 + R9)
+1. **OSLoader RTC shutdown hardening & anti-spurious-restart fixes (`stmp_rtc.c`, `stmp_power.c`, `ftl_service.c`, `start.c`)**:
+   - **Master-domain refresh & verified double clear**: Before user power-off/reboot when RTC is marked failed or busy (with `NEW_REGS == 0`), refreshes the shadow from the analog master so stale shadows cannot hide `AUTO_RESTART`, clears `OFFPOL`, and verifies via readback up to twice; healthy clocks keep the **0 µs / 0 write** fast path.
+   - **Complete wake & watchdog cleanup**: Adds `BM_RTC_PERSISTENT0_ALARM_WAKE` (bit 7, `0x30016 → 0x30096`) to `OFFPOL` for both boot and shutdown cleanup, and clears `HW_RTC_CTRL.WATCHDOGEN` if set (0 extra writes on healthy units).
+   - **No `READ_LATE` bypass & `STALE_REGS` fallback**: Slow analog-domain copies (>10 ms) remain in `WAIT_COPY` and run normal `OFFPOL` cleanup once finished; if refresh times out while `NEW_REGS == 0`, `rtc_prepare_poweroff(true)` still performs a best-effort `OFFPOL` clear with bounded `NEW_REGS` wait (never writes when `NEW_REGS != 0`).
+   - **Longer `ON` release debounce (~25 ms)**: Raises power-off key-release confirmation from 3 samples (~10 ms) to 6 samples (~25 ms) with final recheck, keeping all OSLoader SRAM bounds intact (`__HEAP_START = 0x76000`).
+2. **Natural Input backspace & navigation unification (`CalcNaturalEdit.h/.cpp`, `CalcApp.cpp`)**:
+   - **Protect only invisible 2D scaffolding**: Replaces blanket `strchr("(),[]{}", left)` blocking in `naturalKey()` with `CalcNaturalEdit::protectedBackspace()` mirroring `CalcNaturalView::Panel::shape()` and `MaxDepth = 5`. Visible commas, empty/ordinary/unmatched brackets in matrices (`[[1,2],[3,4]]`), lists (`[1,2,3]`), sets (`{1,2}`), ordinary functions (`gcd`, `round`, `solve`), literal overloads (`abs([1,2])`, `binomial(n,p)`, `diff(x,x,y)`, `int("ff",16)`, `root(-8,3)`), depth ≥ 5 raw fallbacks, strings, and 2-row equations now delete cleanly.
+   - **Fixed arrow navigation on literal overloads**: Removes duplicated `sqrt`/`abs` fallbacks in `linkedBoundary()`, so Left/Right no longer skips the visible `(` in `abs([1,2])`, `abs(list[1,2])`, `abs(matrix[[1,2]])`, `abs(1,2)`, or `sqrt(1,2)`.
+3. **Repository cleanup**:
+   - Removed 92 uncompiled, unreferenced legacy Casio/NumWorks KhiCAS port sources and obsolete platform Makefiles/Perl scripts under `Libs/src/{khicas,libtommath-0.39}` (retaining `LICENSE`, `README`, `stdstream`, `input_lexer.ll`, `input_parser.yy`, and all headers), freeing **~5.72 MiB** more (**~22.5 MiB** total freed since `v3.7`).
 
 ### Reference Sizes (GCC 10.3.1)
-- `ExistOS.sys`: **`3,932,592 B`** (`v4.1`: `3,915,392 B`; `v4.0`: `3,909,008 B`; `v3.7.1`: `3,795,396 B`)
-- `OSLoader.sb`: **`101,616 B`** (`v4.1`: `101,552 B`; `v4.0`/`v3.7.1`: `101,456 B`)
+- `ExistOS.sys`: **`3,933,608 B`** (`v4.2`: `3,932,592 B`; `v4.1`: `3,915,392 B`; `v4.0`: `3,909,008 B`; `v3.7.1`: `3,795,396 B`)
+- `OSLoader.sb`: **`101,552 B`** (`v4.2`: `101,616 B`; `v4.1`: `101,552 B`; `v4.0`/`v3.7.1`: `101,456 B`)
 
 ### Upgrading (Flash as a Matched Pair)
 1. Back up `/calc_vars.*`, `/calc_history.*`, `/history5.*`, `/existos_config.*` in `F2` USB MSC mode.

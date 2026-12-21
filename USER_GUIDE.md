@@ -1,8 +1,8 @@
-# ExistOS for HP 39gII `v4.2 Datum` 使用手册
+# ExistOS for HP 39gII `v4.3 Datum` 使用手册
 
 [English](USER_GUIDE_en.md) · [更新说明](RELEASE_NOTES.md) · [自然输入与方程直解](docs/NATURAL_INPUT.zh.md) · [安装与编译](README.md) · [校验台账](docs/DEVICE_VALIDATION.md)
 
-> **版本与验证**：本手册对应 **`v4.2 Datum`**（System + OSLoader 成对里程碑 `existos-rtc-availability-r7`，GCC 10.3.1 **已通过 HP 39gII 实机验证**；默认关闭 USB 充电；GCC 14.2.1 完成离线双工具链对照）。界面支持**英文 / 简体中文**零重启切换（默认英文；OSLoader 与 USB 维护界面固定英文）。
+> **版本与验证**：本手册对应 **`v4.3 Datum`**（System + OSLoader 成对里程碑 `existos-rtc-availability-r9`，GCC 10.3.1 **已通过 HP 39gII 实机验证**；默认关闭 USB 充电；GCC 14.2.1 完成离线双工具链对照）。界面支持**英文 / 简体中文**零重启切换（默认英文；OSLoader 与 USB 维护界面固定英文）。
 
 **阅读约定**：`→` 表示依次按键；`SHIFT + 键` 表示先按 `SHIFT` 再按目标键；底栏 **`F1`–`F6`** 始终以当前屏幕标签为准（短下划线表示当前模式/标签，深色顶线表示 `SHIFT` 层）。
 
@@ -149,7 +149,7 @@
   - **`Clock`**：按 `ENTER` 内联调 `HH:MM:SS`（`F1`/`F2` 或上下调节，`ENTER`/`F5` 确认，`ON`/`F6` 退出）。**`v4.2` 会话时钟**：若硬件 RTC 不可读或停走约 3.5 秒，顶栏会切为带 `~` 的临时时钟（如 `~00:05`），此时 `Clock` 调整的是本次开机估算时间，不会去写故障 RTC。
   - **`Language`**：英文 / 简体中文零重启切换。
   - **`USB Charge`**：默认编译锁定关闭（严禁对碱性电池充电）。
-- **`F6: Info`**：显示固件戳（`GPT+Gemini v4.2 Datum`）、构建 UTC 时间、RTC 原始诊断信息与快捷键速查。
+- **`F6: Info`**：显示固件戳（`GPT+Gemini v4.3 Datum`）、构建 UTC 时间、RTC 原始诊断信息与快捷键速查。
 
 ---
 
@@ -432,9 +432,9 @@
 
 ## 8. 关机、USB 备份与故障排查
 
-### 8.1 安全关机、`v4.2` 关机提示与 `~HH:MM` 会话时钟
+### 8.1 安全关机、关机提示与 `~HH:MM` 会话时钟
 
-- **正常关机**：按 **`SHIFT + ON` 后松手**。`v4.2`（R7）会在画关机弹窗**之前**立刻降频且仅局部重绘居中弹窗（去掉全屏刷白电流尖峰），冷启阶段自动检测高内阻/低电压降（`ΔV ≥ 64 mV`）并将 `VDDD` 封顶至首帧完成后再安全升压，硬件断电最多重试 4 次（首次成功无额外等待）。单节电池、弱电或 RTC 异常时不再卡死；若屏幕无响应但系统仍在运行，还可按 **`ON + F3`** 绕过弹窗走 Loader 直接安全关机。无法安全断电时会恢复状态并返回桌面，给出明确提示：
+- **正常关机**：按 **`SHIFT + ON` 后松手**。`v4.2`/`v4.3`（R7–R9）会在画关机弹窗**之前**立刻降频且仅局部重绘居中弹窗（去掉全屏刷白电流尖峰），冷启阶段自动检测高内阻/低电压降（`ΔV ≥ 64 mV`）并将 `VDDD` 封顶至首帧完成后再安全升压；`v4.3` 进一步在关机前彻底清理 `ALARM_WAKE`/`WATCHDOGEN` 与异常 RTC 隐藏唤醒位并将 `ON` 松键确认防抖提升至 ~25 ms，硬件断电最多重试 4 次（首次成功无额外等待）。单节电池、弱电或 RTC 异常时不再卡死或误重启；若屏幕无响应但系统仍在运行，还可按 **`ON + F3`** 绕过弹窗走 Loader 直接安全关机。无法安全断电时会恢复状态并返回桌面，给出明确提示：
 
 | 屏幕提示（中 / 英） | 含义与处理 |
 | :--- | :--- |
@@ -463,7 +463,7 @@
    | 个人文件 | 自建文件夹、`.py` 脚本、可选 `/DATUM12.FNT` |
 
 3. **先在电脑安全弹出，再按计算器 `VIEWS` 退出**（若显示 `Sync err: [Views]`，松开再按 `VIEWS` 重试）。
-4. **升级 / 回退固件**：按住 **`F3`** 开机进 `USB EDB Maintenance`（`RO=0`）。`v4.2` 包含 OSLoader 断电/时钟/存储超时加固，**请成对刷写同一工具链的 `OSLoader.sb`（`1408 b`）与 `ExistOS.sys`（`1984`）**，按 [README.md](README.md#43-已有-existos-升级刷写) 与 [DEVICE_VALIDATION.md](docs/DEVICE_VALIDATION.md) 核对 SHA-256；勿用格式化来应付软件提示。
+4. **升级 / 回退固件**：按住 **`F3`** 开机进 `USB EDB Maintenance`（`RO=0`）。`v4.3` 包含 OSLoader 断电/时钟/防误重启加固与 System 自然输入修复，**请成对刷写同一工具链的 `OSLoader.sb`（`1408 b`）与 `ExistOS.sys`（`1984`）**，按 [README.md](README.md#43-已有-existos-升级刷写) 与 [DEVICE_VALIDATION.md](docs/DEVICE_VALIDATION.md) 核对 SHA-256；勿用格式化来应付软件提示。
 
 <a id="troubleshooting"></a>
 

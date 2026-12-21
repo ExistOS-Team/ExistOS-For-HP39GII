@@ -170,4 +170,93 @@ int main() {
     b[95]=']'; assert(firstRequired(b)<0);
     std::memset(b,'x',191); b[191]=0; c=191;
     assert(!insert(b,sizeof b,c,Kind::Root)); assert(c==191 && std::strlen(b)==191);
+
+    // protectedBackspace: true ONLY for invisible 2D template scaffolding.
+    auto prot=[&](const char *s,int pos,bool want) {
+        assert(protectedBackspace(s,pos,std::strlen(s))==want);
+    };
+    // Matrices, lists, sets, ordinary calls and literals: editable delimiters/commas.
+    prot("[1,2,3]",3,false);
+    prot("[1,2,3]",7,false);
+    prot("[1,2,3]",1,false);
+    prot("[[1,2],[3,4]]",4,false);
+    prot("[[1,2],[3,4]]",7,false);
+    prot("[[1,2],[3,4]]",6,false);
+    prot("[[1,2],[3,4]]",1,false);
+    prot("matrix[[1,2],[3,4]]",10,false);
+    prot("list[1,2,3]",7,false);
+    prot("{1,2}",3,false);
+    prot("{}",1,false);
+    prot("[]",1,false);
+    prot("()",1,false);
+    prot("(1+2)",1,false);
+    prot("(1+2)",5,false);
+    prot("1+]",3,false);
+    prot("1+)",3,false);
+    prot("1+}",3,false);
+    prot("gcd(12,8)",7,false);
+    prot("round(2/3,1)",10,false);
+    prot("solve(x^2=4,x)",12,false);
+    prot("sin(9)",4,false);
+    prot("sin()",4,false);
+    prot("A[0,1]",4,false);
+    prot("1,2",2,false);
+    // Literal (non-projected) overloads of normally-projected names.
+    prot("abs([1,2])",4,false);
+    prot("abs([1,2])",7,false);
+    prot("abs([1,2])",10,false);
+    prot("binomial(n,p)",11,false);
+    prot("diff(x,x,y)",9,false);
+    prot("int(\"ff\",16)",9,false);
+    prot("root(-8,3)",8,false);
+    // Projected 2D calls, fractions and grouped powers: protect hidden syntax only.
+    prot("sqrt(49)",5,true);
+    prot("sqrt(49)",8,true);
+    prot("abs(-2)",4,true);
+    prot("abs(-2)",7,true);
+    prot("root(64,3)",8,true);
+    prot("surd(-27,3)",9,true);
+    prot("comb(5,2)",7,true);
+    prot("binomial(5,2)",11,true);
+    prot("logb(8,2)",7,true);
+    prot("int(x,x,0,1)",6,true);
+    prot("integrate(x,x,0,1)",12,true);
+    prot("sum(x,x,1,3)",6,true);
+    prot("product(x,x,1,3)",10,true);
+    prot("limit(x,x,0,1)",8,true);
+    prot("diff(x^2,x,2)",9,true);
+    prot("derive(x^2,x,2)",11,true);
+    prot("((1)/(2))",2,true);
+    prot("((1)/(2))",4,true);
+    prot("((1)/(2))",6,true);
+    prot("((1)/(2))",9,true);
+    prot("(1)/(2)",1,true);
+    prot("(1)/(2)",3,true);
+    prot("(1)/(2)",5,true);
+    prot("(1)/(2)",7,true);
+    prot("2^(3)",3,true);
+    prot("2^(3)",5,true);
+    prot("2**(3)",4,true);
+    prot("2^(3)!",4,false);
+    // Mixed nesting: inner visible containers stay editable, outer 2D stays protected.
+    prot("[((1)/(2)),((3)/(4))]",11,false);
+    prot("[((1)/(2)),((3)/(4))]",6,true);
+    prot("int([1,2],x,0,1)",7,false);
+    prot("int([1,2],x,0,1)",10,true);
+    prot("(([1,2])/([3,4]))",5,false);
+    prot("(([1,2])/([3,4]))",9,true);
+    // Quotes, depth >= 5 raw fallback, and 2-row equations.
+    prot("\"a,b\"",3,false);
+    prot("\"(1)\"",2,false);
+    prot("[[[[[sqrt(4)]]]]]",10,false);
+    prot("x+y=5\n[1,2]",9,false);
+    prot("((1)/(2))=x\n((3)/(4))=y",17,true);
+    // abs/sqrt literal overloads no longer skip visible '(' on horizontal arrows.
+    load("abs([1,2])"); assert(horizontal(b,0,1,c)<0 && horizontal(b,4,-1,c)<0);
+    load("abs(list[1,2])"); assert(horizontal(b,0,1,c)<0 && horizontal(b,4,-1,c)<0);
+    load("abs(matrix[[1,2]])"); assert(horizontal(b,0,1,c)<0 && horizontal(b,4,-1,c)<0);
+    load("abs(1,2)"); assert(horizontal(b,0,1,c)<0 && horizontal(b,4,-1,c)<0);
+    load("sqrt(1,2)"); assert(horizontal(b,0,1,c)<0 && horizontal(b,5,-1,c)<0);
+    load("abs(-2)"); assert(horizontal(b,0,1,c)==4 && horizontal(b,4,-1,c)==0);
+    load("sqrt(49)"); assert(horizontal(b,0,1,c)==5 && horizontal(b,5,-1,c)==0);
 }

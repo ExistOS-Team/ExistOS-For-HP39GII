@@ -1,27 +1,27 @@
-# ExistOS for HP 39gII `v4.2 Datum`（GPT + Gemini 重构版）
+# ExistOS for HP 39gII `v4.3 Datum`（GPT + Gemini 重构版）
 
-> **当前版本：`v4.2 Datum`（2026-12-20，System + OSLoader 成对里程碑 `existos-rtc-availability-r7`，GCC 10.3.1 已通过 HP 39gII 实机验证）** —— 在 `v4.1 Datum` 基础上合入 **Datum 弹窗/行密度与全应用双语本地化统一**（`MATH`/`SHIFT+F6` 同模、`SHIFT+VARS` 扩至 30 项、Python/统计/文件/3D 完整双语）、**RTC 故障可用性与 `~HH:MM` 会话时钟**（异步非阻塞启动、故障不否决关机、单调节拍低电与自动关机），以及 **低电/高内阻全链路护航与防卡死关机**（冷启 `VDDD` 封顶 1375 mV 与 `ΔV ≥ 64 mV` 压降识别、首帧后安全升压、关机先降频仅刷居中弹窗、弱电大面积 LCDIF 刷屏降频、字节级 `HW_CLKCTRL_FRAC`、原子 `waitIRQ`、有界 LLAPI/FTL/MTD 超时与 4 次硬件断电重试；USB 充电仍默认关闭）。[v4.2 更新与对比](./RELEASE_NOTES.md) · [使用手册](./USER_GUIDE.md) · [自然输入与方程直解](./docs/NATURAL_INPUT.zh.md) · [发布校验台账](./docs/DEVICE_VALIDATION.md)
+> **当前版本：`v4.3 Datum`（2026-12-21，System + OSLoader 成对维护里程碑 `existos-rtc-availability-r9`，GCC 10.3.1 已通过 HP 39gII 实机验证）** —— 在 `v4.2 Datum`（全双语 Datum 弹窗、异步 RTC/`~HH:MM` 会话时钟、低电/高内阻全链路防卡死关机）基础上合入两项专项修复：① **OSLoader RTC 关机加固与防误重启**（`OFFPOL` 纳入 `ALARM_WAKE` `0x30096`、清除置位 `WATCHDOGEN`、移除 `READ_LATE` 绕过、故障/忙 RTC 主域刷新与二次回读清位、`STALE` 兜底清理、`ON` 松键确认增至 ~25 ms）；② **自然书写模式退格与左右导航统一修复**（`protectedBackspace()` 精准仅保护 2D 投影隐藏语法，矩阵/列表/集合/普通函数/非投影重载恢复正常退格，并修复 `abs([1,2])` 等方向键误跳过 `(`；USB 充电仍默认关闭）。[v4.3 更新与对比](./RELEASE_NOTES.md) · [使用手册](./USER_GUIDE.md) · [自然输入与方程直解](./docs/NATURAL_INPUT.zh.md) · [发布校验台账](./docs/DEVICE_VALIDATION.md)
 
-[English README](./README_en.md) | [v4.2 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [自然输入](docs/NATURAL_INPUT.zh.md) | [界面设计规范](./docs/UI_DESIGN.md) | [弹窗布局](./docs/DATUM_DIALOGS.zh.md) | [本地化原则](./docs/DATUM_LOCALE.zh.md) | [重构与加固指南](./docs/HARDENING_GUIDE.md) | [发布校验台账](./docs/DEVICE_VALIDATION.md) | [开源协议 (GPL-3.0)](./LICENSE)
+[English README](./README_en.md) | [v4.3 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [自然输入](docs/NATURAL_INPUT.zh.md) | [界面设计规范](./docs/UI_DESIGN.md) | [弹窗布局](./docs/DATUM_DIALOGS.zh.md) | [本地化原则](./docs/DATUM_LOCALE.zh.md) | [重构与加固指南](./docs/HARDENING_GUIDE.md) | [发布校验台账](./docs/DEVICE_VALIDATION.md) | [开源协议 (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-![ExistOS v4.2 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
+![ExistOS v4.3 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
 
-> **实机验证状态**：`v4.2 Datum` 成对候选（`existos-rtc-availability-r7`，GCC 10.3.1 `OSLoader.sb` + `ExistOS.sys`）**已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照。本版同步打磨了更易抓重点的 [USER_GUIDE.md](USER_GUIDE.md)，并清理了 `Image/43.png` 与 `Libs/src/{khicas,libtommath-0.39}` 中未使用的历史文档/CVS/贴图包（再瘦身约 2.1 MiB，自 `v3.7` 累计清理约 16.8 MiB）。
+> **实机验证状态**：`v4.3 Datum` 成对候选（`existos-rtc-availability-r9`，GCC 10.3.1 `OSLoader.sb` + `ExistOS.sys`）**已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照（41/41 ARM926 回归全通）。本版同时清理了 `Libs/src/{khicas,libtommath-0.39}` 中 92 个未编译遗留端口与旧构建脚本（再瘦身约 5.72 MiB，自 `v3.7` 累计清理约 22.5 MiB）。
 
 项目基于 [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII)（`main` @ `af62335`），由 **GPT + Gemini** 协同重构与加固，采用 **GNU GPL v3.0** 协议独立开源；内置 MicroPython 1.28.0 采用 MIT 协议。
 
-### `v4.2 Datum` 相对 `v4.1` / `v4.0` / `v3.7` 核心变化
+### `v4.3 Datum` 相对 `v4.2` / `v4.1` / `v4.0` / `v3.7` 核心变化
 
-| 维度 | `v3.7.1` | `v4.0` / `v4.1 Datum` | **`v4.2 Datum`（当前里程碑，R7）** |
-| :--- | :--- | :--- | :--- |
-| **弹窗与双语本地化** | 仅英文 | 中/英切换 + 参数/极坐标中文 | **Datum 统一行密度**（`MATH`/`SH+F6` 同模、`SH+VARS` 扩至 6×5=30 项）；**Python/统计/文件/3D 提示与异常全双语**（保留用户数据与原 traceback） |
-| **自然输入与 `MATH`** | 线性 / 312 项 | 自然输入自动增高、`F2` 分数回贴、339 项拼音 | 完整保留 `v4.1` 全部自然输入、339 项与 2D 绘图特性 |
-| **RTC 可用性与时钟** | 仅孤立秒 `QuickOff` | 沿用 `v3.7.1` | **异步 RTC 启动 + `~HH:MM` 会话时钟**（`F5 Clock` 可调临时时间）；**RTC 故障绝不否决关机/重启**；低电/自动关机改用独立系统节拍 |
-| **低电冷启与防卡死关机** | 固定策略、全屏刷白后降频 | `OSLoader R3` 横向 USB-A 图标 | **冷启 `VDDD` 封顶 1375 mV + `ΔV≥64 mV` 高内阻识别 + 首帧后升压**；**关机先降频且仅刷居中弹窗**；弱电大面积 LCDIF 降频；原子 `waitIRQ` / 字节 `FRAC` / 有界超时 / 4 次断电重试（健康电池与 USB 5V 零开销） |
-| **启动配置与体积** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `Sys`: `3,915,392 B` / `Ldr`: `101,552 B` | **配置加载建立临时键索引**；**`Sys`: `3,932,592 B`** / **`Ldr`: `101,616 B`**（GCC 10.3.1，SRAM 边界 `0x76000` 不变） |
+| 维度 | `v3.7.1` | `v4.0` / `v4.1 Datum` | `v4.2 Datum`（R7） | **`v4.3 Datum`（当前里程碑，R9）** |
+| :--- | :--- | :--- | :--- | :--- |
+| **弹窗与双语本地化** | 仅英文 | 中/英 + 参数/极坐标中文 | Datum 统一行密度（`SH+VARS` 30 项）、全应用双语 | 保持 `v4.2` 全双语与弹窗契约 |
+| **自然输入与编辑** | 线性 / 312 项 | 自然输入自动增高、`F2` 回贴、339 项拼音 | 同 `v4.1` | **`protectedBackspace()` 仅保护 2D 隐藏语法**（矩阵/列表/集合/普通函数/非投影重载可自由退格）；**修复 `abs([1,2])` 等方向键误跳过 `(`** |
+| **RTC 与防误重启** | 孤立秒 `QuickOff` | 沿用 `v3.7.1` | 异步 RTC、`~HH:MM` 会话时钟、故障不否决关机 | **+ 主域刷新与二次清位验证、`ALARM_WAKE` (`0x30096`)/`WATCHDOGEN` 清理、`STALE` 兜底、ON 松键 25 ms 防抖** |
+| **低电冷启与关机** | 固定策略 | `OSLoader R3` USB-A 图标 | 冷启 1375 mV、`ΔV≥64 mV`、先降频居中关机、弱电 LCDIF 降频、4 次断电重试 | 完整保留 `v4.2` 全链路防卡死保护（Loader 体积更紧凑） |
+| **参考体积（GCC 10.3.1）** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `3,915,392 B` / `101,552 B` | `3,932,592 B` / `101,616 B` | **`Sys`: `3,933,608 B`** / **`Ldr`: `101,552 B`**（SRAM 边界 `0x76000` 不变） |
 
 ---
 
@@ -344,7 +344,7 @@ cmake --build build --target ExistOS.sys
 
 ### 6.4 构建校验与遥测调试
 
-`v4.1 Datum` 实机验证参考产物大小：GCC 10.3.1 `ExistOS.sys` **`3,915,392 B`**、`OSLoader.sb` **`101,552 B`**；GCC 14.2.1 `ExistOS.sys` **`3,966,732 B`**、`OSLoader.sb` **`99,552 B`**。本地重编时版本戳（本仓库已设为 `GPT+Gemini v4.1 Datum`）、编译选项与时间戳会影响哈希，刷写前请核对完整 SHA-256。[v4.1 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [发布校验台账](docs/DEVICE_VALIDATION.md)
+`v4.3 Datum` 实机验证参考产物大小：GCC 10.3.1 `ExistOS.sys` **`3,933,608 B`**、`OSLoader.sb` **`101,552 B`**；GCC 14.2.1 `ExistOS.sys` **`3,984,892 B`**、`OSLoader.sb` **`99,776 B`**。本地重编时版本戳（本仓库已设为 `GPT+Gemini v4.3 Datum`）、编译选项与时间戳会影响哈希，刷写前请核对完整 SHA-256。[v4.3 更新说明](RELEASE_NOTES.md) · [RTC 恢复详单](docs/RTC_RECOVERY.md) · [发布校验台账](docs/DEVICE_VALIDATION.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh

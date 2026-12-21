@@ -643,7 +643,7 @@ void __attribute__((target("thumb"))) parseCDCCommand(char *cmd)
     if (strncmp(cmd, "ERASEB:", 7) == 0) {
         uint32_t erase_blk = 0U;
         if (!parse_one_u32_arg(cmd + 7, &erase_blk) || (erase_blk >= NAND_TOTAL_BLOCKS)) {
-            printf("ERASEB invalid cmd: %s\n", cmd);
+            printf("ERASEB bad:%s\n", cmd);
             MscSetCmd("ERERR\n");
             return;
         }
@@ -660,14 +660,14 @@ void __attribute__((target("thumb"))) parseCDCCommand(char *cmd)
         uint8_t mtbuff[32];
 
         if (binBuf == NULL) {
-            printf("PROGP: binBuf is NULL\n");
+            printf("PROGP:NULL\n");
             MscSetCmd("PGERR\n");
             return;
         }
         if (!MTD_isDeviceInited() || MTD_getDeviceInfo()->PageSize_B != NAND_PAGE_SIZE ||
             !parse_two_u32_args(cmd + 6, &prog_page, &wrMeta) ||
             (prog_page > (NAND_TOTAL_PAGES - CDC_BINMODE_PAGES))) {
-            printf("PROGP invalid cmd: %s\n", cmd);
+            printf("PROGP bad:%s\n", cmd);
             MscSetCmd("PGERR\n");
             return;
         }
@@ -692,13 +692,13 @@ void __attribute__((target("thumb"))) parseCDCCommand(char *cmd)
                 ret = MTD_WritePhyPage(page, data);
             }
             if (ret != 0) {
-                printf("PROGP failed at page %lu (ret=%d)\n", (unsigned long)page, ret);
+                printf("PROGP err p%lu (%d)\n", (unsigned long)page, ret);
                 break;
             }
 
             ret = MTD_VerifyPhyPage(page, data, wrMeta != 0U ? 6U : 0U, mtbuff);
             if (ret != 0) {
-                printf("PROGP readback failed at page %lu\n", (unsigned long)page);
+                printf("PROGP rbk p%lu\n", (unsigned long)page);
                 break;
             }
         }
@@ -716,7 +716,7 @@ void __attribute__((target("thumb"))) parseCDCCommand(char *cmd)
             (pages == 0U) ||
             (pages > (NAND_TOTAL_PAGES - (stblock * NAND_PAGES_PER_BLOCK))) ||
             !MTD_isDeviceInited()) {
-            printf("MKNCB invalid cmd/state: %s\n", cmd);
+            printf("MKNCB bad:%s\n", cmd);
             MscSetCmd("MKERR\n");
             return;
         }

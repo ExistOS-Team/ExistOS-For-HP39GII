@@ -1,3 +1,0 @@
-#! /bin/bash
-tar cvfz giac39.tgz *.cc *.h input_parser.yy Makefile *.s *.c *.ld *.bmp *.hpp mkfr mken update39 *.png  README stdstream changes.tgz
-#scp kupdate.tgz malherbe.ujf-grenoble.fr:tmp

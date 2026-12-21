@@ -1,27 +1,27 @@
-# ExistOS for HP 39gII `v4.2 Datum` (GPT + Gemini Refactored Edition)
+# ExistOS for HP 39gII `v4.3 Datum` (GPT + Gemini Refactored Edition)
 
-> **Current release: `v4.2 Datum` (2026-12-20, paired System + OSLoader milestone `existos-rtc-availability-r7`, GCC 10.3.1 hardware-verified on HP 39gII)** — builds on `v4.1 Datum` with **unified Datum dialog geometry & full bilingual localization** (shared 5-row + footer `MATH`/`SHIFT+F6` template, `SHIFT+VARS` expanded to 6×5=30 items, localized Python/Stats/Files/3D notices), **RTC fault availability & `~HH:MM` session clock** (async non-blocking boot, bad RTC never vetoes shutdown/reboot, monotonic-tick low-battery & Auto Off), and **end-to-end low-battery/high-ESR cold-boot & anti-hang shutdown protection** (boot `VDDD` capped at 1375 mV until first UI frame, `ΔV >= 64 mV` sag detection, throttle-first centered shutdown modal, weak-battery large LCDIF flush throttling, atomic `waitIRQ`, byte-only `HW_CLKCTRL_FRAC`, bounded LLAPI/FTL/MTD/LCDIF timeouts, and 4x hardware power-cut retries; USB charging remains OFF by default). [v4.2 Notes & Comparison](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Natural Input Guide](./docs/NATURAL_INPUT.en.md) · [Validation Ledger](./docs/DEVICE_VALIDATION.md)
+> **Current release: `v4.3 Datum` (2026-12-21, paired System + OSLoader maintenance milestone `existos-rtc-availability-r9`, GCC 10.3.1 hardware-verified on HP 39gII)** — builds on `v4.2 Datum` (unified Datum dialogs & full bilingual UI, async RTC & `~HH:MM` session clock, low-battery/high-ESR cold-boot & anti-hang shutdown protection) with two targeted fixes: (1) **OSLoader RTC shutdown hardening & anti-spurious-restart** (`OFFPOL` includes `ALARM_WAKE` `0x30096`, clears `WATCHDOGEN` if set, removes `READ_LATE` bypass, master-domain refresh + double verified clear on failed/busy RTC, `STALE` fallback when `NEW==0`, `ON` release debounce raised to ~25 ms); (2) **Natural Input backspace & navigation unification** (`protectedBackspace()` guards only invisible 2D scaffolding so matrices/lists/sets/ordinary calls/literal overloads delete cleanly, and Left/Right arrows no longer skip visible `(` in `abs([1,2])` etc.; USB charging remains OFF by default). [v4.3 Notes & Comparison](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Natural Input Guide](./docs/NATURAL_INPUT.en.md) · [Validation Ledger](./docs/DEVICE_VALIDATION.md)
 
-[中文文档 (`README.md`)](./README.md) | [v4.2 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Natural Input](docs/NATURAL_INPUT.en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
+[中文文档 (`README.md`)](./README.md) | [v4.3 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Natural Input](docs/NATURAL_INPUT.en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-![ExistOS v4.2 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
+![ExistOS v4.3 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
 
-> **Hardware verification**: `v4.2 Datum` paired candidate (`existos-rtc-availability-r7`, GCC 10.3.1 `OSLoader.sb` + `ExistOS.sys`) has **passed physical HP 39gII hardware verification**; GCC 14.2.1 passed offline dual-toolchain checks. Unreferenced `Image/43.png` and obsolete upstream `Libs/src/{khicas,libtommath-0.39}` docs/CVS/bitmaps have been removed (~2.1 MiB more freed; ~16.8 MiB total freed since `v3.7`).
+> **Hardware verification**: `v4.3 Datum` paired candidate (`existos-rtc-availability-r9`, GCC 10.3.1 `OSLoader.sb` + `ExistOS.sys`) has **passed physical HP 39gII hardware verification**; GCC 14.2.1 passed offline dual-toolchain checks (41/41 ARM926 regressions). This release also removes 92 uncompiled, unreferenced legacy KhiCAS/libtommath port sources and build scripts (~5.72 MiB more freed; ~22.5 MiB total freed since `v3.7`).
 
 Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **GPT + Gemini** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
 
-### `v4.2 Datum` vs. `v4.1` / `v4.0` / `v3.7`
+### `v4.3 Datum` vs. `v4.2` / `v4.1` / `v4.0` / `v3.7`
 
-| Area | `v3.7.1` | `v4.0` / `v4.1 Datum` | **`v4.2 Datum` (Current Milestone, R7)** |
-| :--- | :--- | :--- | :--- |
-| **Dialogs & Localization** | English only | Live EN/ZH + Param/Polar ZH | **Unified Datum row contracts** (`MATH`/`SH+F6` shared, `SH+VARS` 6×5=30 items); **full Python/Stats/Files/3D localization** (user data & raw tracebacks untouched) |
-| **Natural Input & `MATH`** | Linear / 312 entries | Auto-height Natural, `F2` fraction recall, 339 pinyin | Retains all `v4.1` Natural Input, 339 `MATH`, and 2D Plot features |
-| **RTC Availability & Clock** | Isolated-sec `QuickOff` | Same as `v3.7.1` | **Async RTC boot + `~HH:MM` session clock** (editable in `F5 Clock`); **bad RTC never vetoes shutdown/reboot**; monotonic-tick Auto Off & low-batt |
-| **Cold Boot & Anti-Hang Shutdown** | Full-screen clear before throttle | `OSLoader R3` USB-A icon | **Boot `VDDD` cap 1375 mV + `ΔV>=64 mV` high-ESR detect + post-first-frame boost**; **throttle-first centered shutdown modal**; weak-batt LCDIF throttle; atomic `waitIRQ`, byte `FRAC`, bounded timeouts, 4x PWD retries (zero overhead on healthy cells / USB 5V) |
-| **Boot Config & Size** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `Sys`: `3,915,392 B` / `Ldr`: `101,552 B` | **Temporary boot config key index**; **`Sys`: `3,932,592 B`** / **`Ldr`: `101,616 B`** (GCC 10.3.1, SRAM cap `0x76000` intact) |
+| Area | `v3.7.1` | `v4.0` / `v4.1 Datum` | `v4.2 Datum` (R7) | **`v4.3 Datum` (Current Milestone, R9)** |
+| :--- | :--- | :--- | :--- | :--- |
+| **Dialogs & Localization** | English only | Live EN/ZH + Param/Polar ZH | Unified Datum row contracts (`SH+VARS` 30 items), full localization | Keeps full `v4.2` localization & dialog contracts |
+| **Natural Input & Editing** | Linear / 312 entries | Auto-height Natural, `F2` fraction recall, 339 pinyin | Same as `v4.1` | **`protectedBackspace()` guards only hidden 2D syntax** (matrices/lists/sets/ordinary calls/literal overloads delete cleanly); **fixed arrow nav on `abs([1,2])` etc.** |
+| **RTC & Anti-Restart** | Isolated-sec `QuickOff` | Same as `v3.7.1` | Async RTC, `~HH:MM` session clock, bad RTC never vetoes shutdown | **+ Master refresh & double clear verify, `ALARM_WAKE` (`0x30096`)/`WATCHDOGEN` clear, `STALE` fallback, 25 ms `ON` release debounce** |
+| **Cold Boot & Shutdown** | Full-screen clear before throttle | `OSLoader R3` USB-A icon | Boot `1375 mV`, `ΔV>=64 mV`, throttle-first centered modal, LCDIF throttle, 4x PWD retries | Retains all `v4.2` low-battery & anti-hang protections (smaller Loader) |
+| **Reference Sizes (GCC 10.3.1)** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `3,915,392 B` / `101,552 B` | `3,932,592 B` / `101,616 B` | **`Sys`: `3,933,608 B`** / **`Ldr`: `101,552 B`** (SRAM cap `0x76000` intact) |
 
 ---
 
@@ -321,7 +321,7 @@ cmake --build build -j"$(nproc)"
 
 ### 6.4 Binary Verification & Telemetry
 
-Hardware-verified `v4.1 Datum` reference sizes: GCC 10.3.1 `ExistOS.sys` **`3,915,392 B`**, `OSLoader.sb` **`101,552 B`**; GCC 14.2.1 `ExistOS.sys` **`3,966,732 B`**, `OSLoader.sb` **`99,552 B`**. Build stamps (`GPT+Gemini v4.1 Datum` in this repo), flags, paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v4.1 Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release & Validation Ledger](docs/DEVICE_VALIDATION.md)
+Hardware-verified `v4.3 Datum` reference sizes: GCC 10.3.1 `ExistOS.sys` **`3,933,608 B`**, `OSLoader.sb` **`101,552 B`**; GCC 14.2.1 `ExistOS.sys` **`3,984,892 B`**, `OSLoader.sb` **`99,776 B`**. Build stamps (`GPT+Gemini v4.3 Datum` in this repo), flags, paths, and timestamps affect local hashes—verify full SHA-256 before flashing. [v4.3 Notes](RELEASE_NOTES.md) · [RTC Recovery Details](docs/RTC_RECOVERY.md) · [Release & Validation Ledger](docs/DEVICE_VALIDATION.md)
 
 ```bash
 ASAN_OPTIONS=detect_leaks=0 bash tests/run.sh

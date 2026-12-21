@@ -17,7 +17,7 @@ void vFTLSvc(void *pvParameters)
     g_FTL_status = (uint32_t)ret;
 
     if (!FTL_inited()) {
-        printf("vFTLSvc: FTL_init failed hard (%d); disabling FTL service\n", ret);
+        printf("FTL init %d: disabled\n", ret);
         if (g_boot_events != NULL) {
             /* Still release waiters so USB EDB recovery remains accessible */
             (void)xEventGroupSetBits(g_boot_events, EVT_FTL_READY);
@@ -26,7 +26,7 @@ void vFTLSvc(void *pvParameters)
     }
 
     if (ret != 0) {
-        printf("vFTLSvc: FTL_init returned %d (blank or unformatted journal)\n", ret);
+        printf("FTL init %d: blank journal\n", ret);
     }
 
     if (g_boot_events != NULL) {

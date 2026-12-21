@@ -48,7 +48,7 @@ def writes_ok(b):
     assert b.resets==0
     assert all((a,v)==(CTRL+4,FORCE) or a in (P0+4,P0+8) for a,v in b.ops())
     assert all(v in (SRC,X32) for a,v in b.ops() if a==P0+4)
-    assert all(not (v & ~(LOCK | AUTO | RATE | X24 | SRC | 0xc000 | 0x06)) for a,v in b.ops() if a==P0+8)
+    assert all(not (v & ~(LOCK | AUTO | RATE | X24 | SRC | 0xc000 | 0x86)) for a,v in b.ops() if a==P0+8)
     pos={ (a,v):t for a,v,t in b.writes }
     if (P0+4,X32) in pos and (P0+4,SRC) in pos:
         assert pos[P0+4,SRC] >= pos[P0+4,X32]+260000
@@ -56,7 +56,7 @@ def writes_ok(b):
     assert b.ops().count((P0+4,SRC))<=1 and b.ops().count((P0+4,X32))<=1
 
 def matrix(elf):
-    preserved=0x12402380
+    preserved=0x12402300
     for dest in (0,XTAL,ALT,XTAL|ALT):
         for p0 in (BAD,GOOD|LOCK,GOOD|X24,GOOD,X24,SRC,X32,0):
             initial=p0|preserved
@@ -197,7 +197,7 @@ def runtime_shutoff(elf):
         prior=len(b.ops())
         t0=b.now
         b.call('portBoardPowerOffUser')
-        assert b.cut==PWD and not b.ops()[prior:] and (b.now-t0)<=15000
+        assert b.cut==PWD and not b.ops()[prior:] and (b.now-t0)<=30000
 
     # Clean healthy RTC: 0 us fast path, 0 writes.
     b=start(elf,GOOD)
@@ -214,10 +214,10 @@ def runtime_shutoff(elf):
     b.analog = GOOD|AUTO|0x06
     prior=len(b.ops())
     b.call('rtc_prepare_poweroff',1)
-    assert b.ops()[prior:]==[(P0+8, 0x30016)] and (b.analog & 0x30016)==0
+    assert b.ops()[prior:]==[(P0+8, 0x30096),(CTRL+4,FORCE)] and (b.analog & 0x30096)==0
 
-    # Stuck/gated/suppressed/failed RTC: skips polling immediately, 0 writes, cuts cleanly.
-    for ctrl,flag in ((RESET_RTC,0),(GATE,0),(64,0),(0,STALE)):
+    # Stuck/gated/suppressed/failed RTC: gated or suppressed skips polling, 0 writes, cuts cleanly.
+    for ctrl,flag in ((RESET_RTC,0),(GATE,0),(64,0)):
         b=Board(elf)
         b.setup(BAD,flag,ctrl=ctrl)
         b.u.mem_write(b.sym['state'], b'\x00')

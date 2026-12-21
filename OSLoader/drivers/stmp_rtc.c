@@ -17,7 +17,7 @@
 #define X32    BM_RTC_PERSISTENT0_XTAL32KHZ_PWRUP
 #define RATE   BM_RTC_PERSISTENT0_XTAL32_FREQ
 #define WAKE   (BM_RTC_PERSISTENT0_DISABLE_PSWITCH | BM_RTC_PERSISTENT0_AUTO_RESTART)
-#define OFFPOL (WAKE | X24 | BM_RTC_PERSISTENT0_ALARM_EN | BM_RTC_PERSISTENT0_ALARM_WAKE_EN)
+#define OFFPOL (WAKE | X24 | BM_RTC_PERSISTENT0_ALARM_EN | BM_RTC_PERSISTENT0_ALARM_WAKE_EN | BM_RTC_PERSISTENT0_ALARM_WAKE)
 #define OFF    (BM_RTC_CTRL_SFTRST | BM_RTC_CTRL_CLKGATE)
 #define BUSY   (BM_RTC_STAT_NEW_REGS | BM_RTC_STAT_STALE_REGS)
 #define RAM    __attribute__((section(".rtc_boot_bss")))
@@ -26,17 +26,18 @@ uint32_t rtc_boot_diag RAM;
 uint32_t rtc_early_stat RAM;
 static volatile uint32_t probe_sec RAM;
 static volatile uint32_t probe_us RAM;
+static uint32_t boot_deadline RAM;
+static uint32_t boot_clear RAM;
 enum { FAILED, TESTING, RUNNING };
-static volatile uint8_t state RAM;
-static bool refreshing RAM;
 /* Each transaction may finish while LCD/FTL/System initialize. A late
  * completion never authorizes a following write without checking status. */
 enum { BOOT_IDLE, WAIT_IDLE, WAIT_COPY, WAIT_CLEAR, WAIT_X32, WAIT_PANEL,
-       WAIT_MUX, WAIT_VERIFY, READ_LATE };
+       WAIT_MUX, WAIT_VERIFY };
+static volatile uint8_t state RAM;
 static uint8_t boot_phase RAM;
+static bool refreshing RAM;
 static bool panel_ready RAM;
 static volatile bool rtc_owned RAM;
-static uint32_t boot_deadline RAM, boot_clear RAM;
 
 static void boot_wait(uint8_t phase, uint32_t budget)
 {
@@ -49,15 +50,20 @@ static bool boot_expired(void)
     return (int32_t)(portBoardGetTime_us() - boot_deadline) >= 0;
 }
 
-static bool ready(uint32_t timeout)
+static bool wait_stat(uint32_t timeout, uint32_t mask)
 {
     if (HW_RTC_CTRL_RD() & OFF) return false;
     uint32_t start = portBoardGetTime_us();
     uint32_t polls = 4000000U; /* independent escape if DIGCTL also stalls */
-    while (HW_RTC_STAT_RD() & BUSY) {
+    while (HW_RTC_STAT_RD() & mask) {
         if (--polls == 0U || portBoardGetTime_us() - start >= timeout) return false;
     }
     return true;
+}
+
+static __attribute__((noinline)) bool ready(uint32_t timeout)
+{
+    return wait_stat(timeout, BUSY);
 }
 
 void rtc_boot_sample(void)
@@ -79,19 +85,14 @@ void rtc_boot_sample(void)
 
 /* Ask the master, not the shadow we just wrote. FORCE_UPDATE reloads
  * all eight shadows, so never issue it with a pending write. */
-static bool issue_refresh(void)
+static bool refresh_copy(void)
 {
     if (!ready(RTC_COPY_US) && (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS) &&
         !ready(RTC_WRITE_US)) return false;
     if ((HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) ||
         (HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS)) return false;
     HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
-    return true;
-}
-
-static bool refresh_for(uint32_t timeout)
-{
-    return issue_refresh() && ready(timeout);
+    return ready(RTC_COPY_US);
 }
 
 /* Boot only, after power and clock setup. A failed PRE still needs the
@@ -128,8 +129,6 @@ static void rtc_boot_progress(void)
                 !(HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS))
                 goto force;
             if (boot_expired()) boot_phase = BOOT_IDLE;
-        } else if (boot_phase == WAIT_COPY && boot_expired()) {
-            boot_phase = READ_LATE;
         } else if ((boot_phase == WAIT_CLEAR || boot_phase == WAIT_X32 ||
                     boot_phase == WAIT_MUX || boot_phase == WAIT_VERIFY) &&
                    boot_expired()) {
@@ -191,7 +190,6 @@ static void rtc_boot_progress(void)
         HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
         boot_wait(WAIT_VERIFY, RTC_COPY_US);
         break;
-    case READ_LATE:
     case WAIT_VERIFY:
 check_source:
         if ((p & (SRC | X32 | RATE | X24 | WAKE | BM_RTC_PERSISTENT0_LOWERBIAS)) !=
@@ -271,29 +269,29 @@ static bool claim_rtc(void)
     return ok;
 }
 
-/* Best-effort RTC commit & standby-policy cleanup before power-off/reset.
- * Healthy units: 0 us fast path when clean; waits up to 300 ms for a fresh
- * Set Clock write or clears any unsafe wake/24MHz/alarm bits in P0.
- * Faulty/stuck units: never vetoes power-off or reset, and skips polling
- * immediately when RTC is already known failed or gated/suppressed. */
+/* A stale shadow may hide AUTO_RESTART. Refresh a suspect RTC once,
+ * then verify a policy clear against the analog domain and retry once.
+ * Never force a copy over NEW, reset the clock, or block PWD on failure. */
 void rtc_prepare_poweroff(bool user)
 {
     if (!claim_rtc()) return;
     uint32_t ctrl = HW_RTC_CTRL_RD();
     if (!(ctrl & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG))) {
+        if (ctrl & BM_RTC_CTRL_WATCHDOGEN) HW_RTC_CTRL_CLR(BM_RTC_CTRL_WATCHDOGEN);
         uint32_t stat = HW_RTC_STAT_RD();
         uint32_t budget = user ? RTC_WRITE_US : RTC_COPY_US;
-        bool ok = false;
-        if ((stat & BUSY) == 0U) {
-            ok = true;
-        } else if (stat & BM_RTC_STAT_NEW_REGS) {
-            ok = ready(budget);
-        } else if (state != FAILED || boot_phase != BOOT_IDLE) {
-            ok = ready(RTC_COPY_US);
-        }
-        if (ok && (HW_RTC_PERSISTENT0_RD() & OFFPOL)) {
+        bool ok = (user && (state == FAILED || (stat & BUSY)))
+                      ? refresh_copy()
+                      : (!(stat & BUSY) || ready(budget));
+        if (ok) {
+            for (unsigned n = 0; n < 2; ++n) {
+                if (!(HW_RTC_PERSISTENT0_RD() & OFFPOL)) break;
+                HW_RTC_PERSISTENT0_CLR(OFFPOL);
+                if (!ready(budget) || !user || !refresh_copy()) break;
+            }
+        } else if (user && !(HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS)) {
             HW_RTC_PERSISTENT0_CLR(OFFPOL);
-            (void)ready(budget);
+            (void)wait_stat(budget, BM_RTC_STAT_NEW_REGS);
         }
     }
     rtc_owned = false;
@@ -324,7 +322,7 @@ void rtc_set_seconds(uint32_t s)
         probe_us = portBoardGetTime_us();
         probe_sec = s;
         HW_RTC_SECONDS_WR(s);
-        (void)refresh_for(RTC_COPY_US);
+        (void)refresh_copy();
     }
     rtc_owned = false;
 }

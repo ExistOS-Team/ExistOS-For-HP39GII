@@ -1,13 +1,30 @@
 # HP 39gII · 发布校验台账、历史基线与真机验收清单
 
-> **当前版本：`v4.2 Datum`（2026-12-20，System + OSLoader 成对里程碑 `existos-rtc-availability-r7`）** —— 在 `v4.1` 基础上合入 Datum 弹窗行密度与全应用双语本地化统一、异步 RTC 启动与 `~HH:MM` 会话时钟、故障 RTC 不否决关机、单调节拍低电/自动关机、配置键临时索引，以及 **R4–R7 低电/高内阻全链路防卡死保护**（原子 `waitIRQ`、字节级 `HW_CLKCTRL_FRAC`、冷启 `VDDD` 封顶 1375 mV 与 `ΔV ≥ 64 mV` 压降识别、首帧后升压、关机先降频且仅刷居中弹窗、弱电大面积 LCDIF 降频、有界 LLAPI/FTL/MTD/LCDIF 超时与 4 次硬件断电重试）；**USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）**。
+> **当前版本：`v4.3 Datum`（2026-12-21，System + OSLoader 成对维护里程碑 `existos-rtc-availability-r9`）** —— 在 `v4.2`（R7）基础上合入 R8 + R9 两项专项修复：① **OSLoader RTC 关机加固与防误重启**（`OFFPOL` 纳入 `ALARM_WAKE` `0x30096`、清除置位 `WATCHDOGEN`、移除 `READ_LATE` 绕过、故障/忙 RTC 主域刷新与双重清理回读、`STALE` 且 `NEW==0` 兜底清理、`ON` 松键确认增至 ~25 ms，健康机维持 0 µs / 0 写入）；② **自然书写模式退格与左右导航统一修复**（`CalcNaturalEdit::protectedBackspace()` 精准仅保护 2D 投影隐藏语法，矩阵/列表/集合/普通函数/非投影重载/深度≥5/双行方程恢复正常退格，并修复 `abs([1,2])` 等非投影重载方向键误跳过 `(`）；**USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）**。
 >
-> **实机验证状态**：`existos-rtc-availability-r7`（System + OSLoader 成对候选，GCC 10.3.1）**已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照（双工具链各 18/18 ARM 验证进程全通，零编译警告）。
+> **实机验证状态**：`existos-rtc-availability-r9`（System + OSLoader 成对候选，GCC 10.3.1）**已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照（双工具链各 41/41 ARM926 验证进程全通，零编译警告）。
 >
-> [v4.2 更新说明](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [自然输入详单](NATURAL_INPUT.zh.md) · [RTC 与安全关机详单](RTC_RECOVERY.md) · [弹窗契约](DATUM_DIALOGS.zh.md) · [本地化原则](DATUM_LOCALE.zh.md) · [架构与加固指南](HARDENING_GUIDE.md)
+> [v4.3 更新说明](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [自然输入详单](NATURAL_INPUT.zh.md) · [RTC 与安全关机详单](RTC_RECOVERY.md) · [弹窗契约](DATUM_DIALOGS.zh.md) · [本地化原则](DATUM_LOCALE.zh.md) · [架构与加固指南](HARDENING_GUIDE.md)
+
+<a id="v43-milestone"></a>
+## 0. 当前里程碑：`v4.3 Datum`（`existos-rtc-availability-r9`，GCC 10.3.1 已实机验证，成对升级）
+
+| 镜像（来源候选包 `existos-rtc-availability-r9`） | 字节 | 较 `v4.2` | SHA-256 | 说明 |
+| --- | ---: | ---: | --- | --- |
+| **GCC 10.3.1 `ExistOS.sys`** | **3,933,608** | `+1,016 B` | `a80ce3b2433720486b570597d1f43c07cb671aac872f2278ca6b2aee4384f747` | **实机验证通过**（`text 3931733 / data 1864 / bss 64008`） |
+| **GCC 10.3.1 `OSLoader.sb`** | **101,552** | `−64 B` | `e1b1a5fef7c1e5c24c4c3fb9ab92c3f721bec015b8a22659c8450f2ed27fd8cd` | **实机验证通过**（`text 100987 / data 336 / bss 382000`，`__data_end__ 0x18bd0 / _dcd_data 0x1c800 / __cached_bss 0x54000 / __HEAP_START 0x76000`） |
+| GCC 14.2.1 `ExistOS.sys` | 3,984,892 | `−1,032 B` | `496b06515a83df6e2259466baf42112a86960d4a18dddd299d5d901071ab60f3` | 仅离线双工具链对照（`HP39_TEXT6=OFF`，`text 3983301 / data 1584 / bss 64168`） |
+| GCC 14.2.1 `OSLoader.sb` | 99,776 | `−80 B` | `44fd46a9b610ced9b664f705ba00475e7279bc0a4e35a17ed0d2677946fb6582` | 仅离线双工具链对照（`text 99226 / data 320 / bss 383776`，`__data_end__ 0x184e0 / __HEAP_START 0x76000`） |
+
+> 注：本仓库已将 `UI_build_stamp.h` 更新为 `GPT+Gemini v4.3 Datum`；重新编译生成的本地/CI 镜像 SHA-256 会随版本戳与构建时间变化，请以对应 GitHub Release 或构建日志中的哈希为准。
+
+- **候选包完整性**：`existos-rtc-availability-r9/candidate/SHA256SUMS` 复核通过；双工具链 0 warnings，各 41/41 ARM926 验证套全通（含 `r9_natural_and_rtc.py` 的 `ALARM_WAKE`/`WATCHDOGEN`/慢复制/`STALE` 兜底/`NEW` 保护/健康机 0 µs 开销、自然输入矩阵/列表/集合/普通函数/非投影重载/混合嵌套/深度≥5/双行方程退格与方向键导航，以及 R8 全部 19 项核心/RTC/PMU/Flash/数学与 21 项自然输入回归）。
+- **重点核对点**：成对刷入 `OSLoader.sb` + `ExistOS.sys`；验证断 USB 多轮 `SHIFT + ON` 关机不再因松键抖动或隐藏唤醒位自动重启，以及自然模式下输入 `[[1,2],[3,4]]`、`gcd(12,8)`、`abs([1,2])` 退格删逗号/括号与方向键逐字符移动正常，且堆叠分式/根式/积分等 2D 保护不变。
+
+---
 
 <a id="v42-milestone"></a>
-## 0. 当前里程碑：`v4.2 Datum`（`existos-rtc-availability-r7`，GCC 10.3.1 已实机验证，成对升级）
+## 1. 历史版本：`v4.2 Datum`（`existos-rtc-availability-r7`，GCC 10.3.1 已实机验证，成对升级）
 
 | 镜像（来源候选包 `existos-rtc-availability-r7`） | 字节 | 较 `v4.1` | SHA-256 | 说明 |
 | --- | ---: | ---: | --- | --- |
