@@ -218,6 +218,8 @@ void UI_Refrush(void);
 static void renderFullUI(void);
 static void renderContent(void);
 static uint32_t paintedClockMinute = UINT32_MAX;
+static uint32_t paintedClockSecond = UINT32_MAX;
+static uint32_t paintedBatteryMv;
 static void drawTopBar(const uint32_t *sample = nullptr);
 static void drawSoftkeyBar(void);
 static void drawPageApps(int previous = -1);
@@ -287,6 +289,7 @@ struct UiClock {
     TickType_t session_tick = 0U;
     uint32_t rtc = UINT32_MAX;
     uint32_t session_sec = 0U;
+    bool advanced = false;
     bool session = false;
     bool edited = false;
 
@@ -301,6 +304,7 @@ struct UiClock {
             last_probe = now;
             const uint32_t raw = ll_rtc_get_sec();
             if (raw != UINT32_MAX && raw != rtc) {
+                if (rtc != UINT32_MAX) advanced = true;
                 rtc = raw;
                 rtc_advanced = now;
                 session = false;
@@ -311,11 +315,11 @@ struct UiClock {
                 return rtc % UI_CLOCK_DAY;
             }
             if (!session) {
-                // On loss, continue from the last real second; at boot without
-                // a real second, start this session at 00:00:00 instead.
+                // A single frozen boot sample cannot establish a time of day.
+                // After a working clock is lost, continue from its last tick.
                 session = true;
-                session_tick = (rtc == UINT32_MAX) ? now : rtc_advanced;
-                session_sec = (rtc == UINT32_MAX) ? 0U : rtc % UI_CLOCK_DAY;
+                session_tick = advanced ? rtc_advanced : 0U;
+                session_sec = advanced ? rtc % UI_CLOCK_DAY : 0U;
             }
         }
         const TickType_t ticks_per_second = configTICK_RATE_HZ;
@@ -647,6 +651,7 @@ static void drawTopBar(const uint32_t *sample) {
 
     char hm[9];
     const uint32_t sec = sample ? *sample : UIClockSample();
+    paintedClockSecond = sec;
     paintedClockMinute = UIClockMinute(sec);
     formatClock(hm, false, sec);
     if (sec & UI_CLOCK_SESSION) {
@@ -659,6 +664,7 @@ static void drawTopBar(const uint32_t *sample) {
 
     rx -= 6;
     uint32_t mv = ll_get_bat_voltage();
+    paintedBatteryMv = mv;
     char bat[12];
     if (mv < 400U) {
         memcpy(bat, "USB", 4U);
@@ -2647,42 +2653,9 @@ static void drawPageInfo(void) {
     uidisp->draw_text_clipped(56,ui_language_zh ? 26 : 27,194,8,UI_COL_MUTED,-1,_TIMEZ_);
 #endif
     const bool session = (UIClockSample() & UI_CLOCK_SESSION) != 0U;
-    uint32_t rtc = ll_rtc_diag();
-    uint32_t pre = rtc == UINT32_MAX ? UINT32_MAX : ll_rtc_pre();
-    // Chinese uses a full-height Han line; preserve a raw RTC line rather
-    // than crowd its old 8px English label into the same vertical space.
-    if(pre==UINT32_MAX && (!ui_language_zh || rtc==UINT32_MAX))
-        uidisp->draw_text_clipped(56,36,194,ui_language_zh ? 12 : 8,UI_COL_TEXT,-1,UI_INFO_PROJECT);
-    if (rtc != UINT32_MAX) {
-        const char *source = (rtc & LL_RTC_BUSY) ? "BUSY" :
-                             (rtc & LL_RTC_ERROR) ? "ERR" : (rtc & 1U) ? "32K" : "24M";
-        char p0[6] = "-----";
-        if (!(rtc & LL_RTC_BUSY))
-            snprintf(p0, sizeof(p0), "%05lX", (unsigned long)(rtc & LL_RTC_P0));
-        char line[33];
-        snprintf(line, sizeof(line), "RTC:%s S27/28:%u/%u P0:%s%s", source,
-                 (unsigned)(rtc >> 27) & 1U, (unsigned)(rtc >> 28) & 1U, p0, session ? " ~" : "");
-        const int rtc_y=ui_language_zh ? (pre==UINT32_MAX ? 42 : 34)
-                                       : (pre==UINT32_MAX ? 45 : 36);
-        uidisp->draw_text_clipped(56,rtc_y,194,8,UI_COL_INK,-1,line);
-        if (pre != UINT32_MAX) {
-            bool valid = (pre & LL_RTC_PRE_VALID) != 0U;
-            char old[6] = "?????";
-            if (valid) snprintf(old, sizeof(old), "%05lX", (unsigned long)(pre & LL_RTC_P0));
-            snprintf(line, sizeof(line), "PRE:%s Z:%c B:%X L:%u %c", old,
-                     !valid ? '?' : (pre & LL_RTC_PRE_ZERO) ? '1' : '0',
-                     (unsigned)(pre >> LL_RTC_PRE_BO_SHIFT) & 15U,
-                     (unsigned)((pre & LL_RTC_PRE_CHANGED) != 0U),
-                     (pre & LL_RTC_PRE_COLD) ? 'C' : 'W');
-            uidisp->draw_text_clipped(56,ui_language_zh ? 42 : 45,194,8,UI_COL_TEXT,-1,line);
-        }
-    } else if (session) {
-        uidisp->draw_text_clipped(56,ui_language_zh ? 42 : 45,194,8,UI_COL_INK,-1,
-                                 "RTC N/A   ~ Session clock");
-    }
+    const char *clockInfo = session ? UI_TR("~ Session clock", "~ 仅本次开机") : UI_INFO_PROJECT;
+    uidisp->draw_text_clipped(56,36,194,ui_language_zh ? 12 : 8,UI_COL_TEXT,-1,clockInfo);
 
-    // Chinese uses 5x12px lines inside the border, never on it. The two
-    // raw diagnostic lines immediately above keep their full eight rows.
     const int by=ui_language_zh ? 50 : 55, bh=ui_language_zh ? 62 : 53;
     uidisp->draw_round_rect(6,by,LCD_PIX_W-12,bh,UI_COL_BORDER,UI_COL_CARD);
     uidisp->draw_vline(125,by+2,by+bh-3,UI_COL_RULE);
@@ -3736,8 +3709,10 @@ static void UI_keyScanner(void *arg) {
     (void)arg;
     uint32_t held_key = 0xFFFFU;
     uint32_t next_repeat_ms = 0U;
-    uint32_t last_sec = UIClockSample();
-    uint32_t init_mv = ll_get_bat_voltage();
+    // Compare against what was actually painted. Sampling again here
+    // would lose a minute or battery transition during the first flush.
+    uint32_t last_sec = paintedClockSecond;
+    uint32_t init_mv = paintedBatteryMv;
     uint32_t last_batt_dv = (init_mv < 400U) ? 0U : (init_mv / 100U);
     uint32_t last_blink_ms = ll_get_time_ms();
 

@@ -23,6 +23,8 @@ extern volatile bool g_vm_inited;
 /* USB service */
 void vTaskTinyUSB(void *pvParameters);
 bool usb_service_is_active(void);
+bool usb_host_busy(void);
+bool msc_busy(void);
 void usb_service_notify_5v(bool has_5v);
 void usb_phy_enable(bool on);
 bool usb_maintenance_enabled(void);

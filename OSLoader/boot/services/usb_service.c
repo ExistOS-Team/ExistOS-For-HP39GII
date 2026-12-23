@@ -15,6 +15,14 @@ bool usb_service_is_active(void)
     return s_usb_active;
 }
 
+/* Stack initialization is not evidence of a host. Keep mounted and
+ * suspended connections protected, as well as local storage exports. */
+bool usb_host_busy(void)
+{
+    return tud_connected() || tud_mounted() || msc_busy() ||
+           (s_usb_active && usb_maintenance_enabled());
+}
+
 static void usb_sleep_until_5v(void *param)
 {
     (void)param;

@@ -187,12 +187,6 @@ void __attribute__((target("thumb"))) printTaskList(void)
            (unsigned int)portIsKeyDown(KEY_F3),
            (unsigned int)portIsKeyDown(KEY_ON),
            (unsigned long)HW_PINCTRL_DIN1_RD());
-    printf("RTC:%lu STAT:%08lx P0:%08lx PRE:%08lx CTRL:%08lx EARLY:%08lx\n",
-           (unsigned long)rtc_get_seconds(),
-           (unsigned long)HW_RTC_STAT_RD(),
-           (unsigned long)rtc_get_persistent0(), (unsigned long)rtc_boot_diag,
-           (unsigned long)HW_RTC_CTRL_RD(), (unsigned long)rtc_early_stat);
-
     uint32_t cr_pct = update_mem_comp_rate();
     printf("Memory Compression Rate:%lu.%02lu\n",
            (unsigned long)(cr_pct / 100U), (unsigned long)(cr_pct % 100U));

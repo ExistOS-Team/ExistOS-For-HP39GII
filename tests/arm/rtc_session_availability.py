@@ -63,24 +63,24 @@ def degraded(elf):
     d = desk(elf,U32)
     d.rtc_diag, d.rtc_pre = 0x40000000, 0
     d.timed('F6')
-    marker(d,b'RTC:BUSY S27/28:0/0 P0:----- ~')
-    marker(d,b'PRE:????? Z:? B:0 L:0 W')
-    marker(d,b'~06:59')
+    marker(d,b'~ Session clock')
+    assert not any(x.startswith((b'PRE:',b'RTC:')) for x in d.drawn)
+    marker(d,b'~00:00')
     d.timed('F5 SH DOWN ENTER')
     assert d.num('clock_edit_mode')
     assert any(b'Session only' in x for x in d.drawn), d.drawn
     d.timed('UP ENTER')
-    marker(d,b'~07:59')
+    marker(d,b'~01:00')
     assert not d.sets and d.sec == U32
     for _ in range(12):
         d.timed(ticks=10)
-    marker(d,b'~07:59')
-    d.timed('HOME',ticks=500)
-    marker(d,b'~08:00')
+    marker(d,b'~01:00')
+    d.timed('HOME',ticks=6000)
+    marker(d,b'~01:01')
     # An explicitly set session remains in effect even if the hardware resumes.
     d.rtc_diag, d.sec = 0x121, 11*3600
     d.timed(ticks=100)
-    marker(d,b'~08:00')
+    marker(d,b'~01:01')
     assert not d.sets
     print('PASS b21-like BUSY / invalid PRE through F6; editable Set, session tick, no SET SWI, session edit survives RTC recovery')
 

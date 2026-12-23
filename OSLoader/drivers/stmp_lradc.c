@@ -21,9 +21,6 @@
 static StaticSemaphore_t g_lradc_mutex_buf;
 static SemaphoreHandle_t g_lradc_mutex = NULL;
 
-static volatile uint32_t g_lradc_last_val[LRADC_NUM_CHANNELS] = {0};
-static volatile uint32_t g_lradc_irq_cnt[LRADC_NUM_CHANNELS] = {0};
-
 static uint32_t __attribute__((target("arm"), noinline)) lradc_read_cpsr(void)
 {
     uint32_t cpsr;
@@ -55,7 +52,7 @@ void portLRADC_init(void)
 
     INFO("LRADC_STATUS:%08x\n", HW_LRADC_STATUS_RD());
 
-    HW_LRADC_CTRL4.B.LRADC5SELECT = BV_LRADC_CTRL4_LRADC7SELECT__CHANNEL15; /* VDD5V */
+    HW_LRADC_CTRL4.B.LRADC5SELECT = BV_LRADC_CTRL4_LRADC5SELECT__CHANNEL15; /* VDD5V */
 
     HW_LRADC_CTRL2.B.TEMPSENSE_PWD = 1;
 
@@ -83,10 +80,10 @@ void portLRADCEnable(bool enable, uint32_t ch)
     }
 }
 
-uint32_t portLRADCConvCh(uint32_t ch, uint32_t samples)
+static uint32_t lradc_convert(uint32_t ch, uint32_t samples, uint32_t failure)
 {
     if (ch >= LRADC_NUM_CHANNELS || samples == 0U) {
-        return 0U;
+        return failure;
     }
     if (samples > LRADC_MAX_SAMPLES) {
         samples = LRADC_MAX_SAMPLES;
@@ -105,7 +102,7 @@ uint32_t portLRADCConvCh(uint32_t ch, uint32_t samples)
 
     if (use_mutex) {
         if (xSemaphoreTake(g_lradc_mutex, pdMS_TO_TICKS(LRADC_MUTEX_TIMEOUT_MS)) != pdTRUE) {
-            return 0U;
+            return failure;
         }
     }
 
@@ -124,9 +121,10 @@ uint32_t portLRADCConvCh(uint32_t ch, uint32_t samples)
         HW_LRADC_CTRL0_SET(1U << ch);
 
         uint32_t start_us = portBoardGetTime_us();
+        unsigned polls = 100000U;
         bool timed_out = false;
         while (BF_RDn(LRADC_CHn, ch, TOGGLE) == 0U) {
-            if ((uint32_t)(portBoardGetTime_us() - start_us) >= LRADC_CONV_TIMEOUT_US) {
+            if (!--polls || (uint32_t)(portBoardGetTime_us() - start_us) >= LRADC_CONV_TIMEOUT_US) {
                 timed_out = true;
                 break;
             }
@@ -143,7 +141,20 @@ uint32_t portLRADCConvCh(uint32_t ch, uint32_t samples)
         (void)xSemaphoreGive(g_lradc_mutex);
     }
 
-    return (completed > 0U) ? (acc_val / completed) : 0U;
+    return completed ? (acc_val / completed) : failure;
+}
+
+uint32_t portLRADCConvCh(uint32_t ch, uint32_t samples)
+{
+    return lradc_convert(ch, samples, 0U);
+}
+
+/* Virtual channel 5 measures VDD5V/4. A successful zero is meaningful.
+ * A missing conversion or lock timeout must NEVER count as a low rail. */
+bool portVbusLow(void)
+{
+    return HW_LRADC_CTRL4.B.LRADC5SELECT == BV_LRADC_CTRL4_LRADC5SELECT__CHANNEL15 &&
+           lradc_convert(5U, 1U, UINT32_MAX) < 512U;
 }
 
 void port_LRADC_IRQ(uint32_t ch)
@@ -152,7 +163,6 @@ void port_LRADC_IRQ(uint32_t ch)
         return;
     }
 
-    g_lradc_last_val[ch] = BF_RDn(LRADC_CHn, ch, VALUE);
-    g_lradc_irq_cnt[ch]++;
+    (void)HW_LRADC_CHn_RD(ch);
     HW_LRADC_CTRL1_CLR(1U << ch);
 }

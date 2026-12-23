@@ -382,7 +382,7 @@ def recovery(loader):
         b.call('rtc_boot_sample')
         assert b.swi(0xef32) == 0
         if fixed:
-            assert b.get(b.sym['rtc_early_stat']) == mask
+            assert b.get(STATUS) == mask
             b.call('rtc_begin_refresh')
         b.call('portRTC_init')
         assert b.now < 50000
@@ -761,22 +761,14 @@ def desktop(path):
     reopened = Desktop(path, d.volume)
     assert reopened.power_modes == [0]
     blank = d.verify('F6')
-    for value, message in (
-            (GOOD, b'RTC:32K S27/28:0/0 P0:00021'),
-            (X24 | X32 | LOCK | XTAL, b'RTC:24M S27/28:1/0 P0:10030'),
-            (ERR | ALT, b'RTC:ERR S27/28:0/1 P0:00000'),
-            (BUSY | ALT | XTAL, b'RTC:BUSY S27/28:1/1 P0:-----')):
+    # Old loaders can publish any diagnostic code. It must not affect
+    # the clock shown by the UI, nor overwrite the localized Info label.
+    for value in (GOOD, X24 | X32 | LOCK | XTAL, ERR | ALT, BUSY | ALT | XTAL):
         d.rtc_diag = value
+        d.rtc_pre = PRE_VALID | PRE_ZERO | (8 << 22) | PRE_COLD | 0x100
         lines.clear()
-        image = d.verify(refresh=True)
-        assert lines == [message, message], lines
-        diff = [i for i, (a, b) in enumerate(zip(blank, image)) if a != b]
-        assert diff and all(45 <= i//128 < 53 and 28 <= i%128 < 125 for i in diff)
-    d.rtc_diag = 0x10121
-    d.rtc_pre = PRE_VALID | PRE_ZERO | (8<<22) | PRE_COLD | 0x100
-    lines.clear()
-    d.verify(refresh=True)
-    assert lines == [b'RTC:32K S27/28:0/0 P0:10121', b'PRE:00100 Z:1 B:8 L:0 C'] * 2
+        assert d.verify(refresh=True) == blank
+        assert not lines
     d.tick('F5 SH DOWN ENTER')
     assert d.num('clock_edit_mode')
     old = d.sec

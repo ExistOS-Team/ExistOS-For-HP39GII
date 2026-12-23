@@ -209,6 +209,10 @@ extern volatile uint32_t g_MSC_Configuration;
 static volatile bool msc_data_accepting;
 static volatile bool msc_data_active;
 
+bool msc_busy(void) {
+    return msc_data_accepting || msc_data_active;
+}
+
 void msc_start_data_io(void) {
     msc_data_accepting = true;
 }

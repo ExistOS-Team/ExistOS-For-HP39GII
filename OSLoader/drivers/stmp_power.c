@@ -15,6 +15,7 @@
 #include "rtc_up.h"
 #include "llapi_code.h"
 #include "services.h"
+#include "mmu.h"
 
 #include "../debug.h"
 
@@ -673,25 +674,49 @@ void portPowerIRQ(uint32_t nirq)
 
 /* User requests include idle/low-battery requests from System. The Loader's
  * critical-battery path must still attempt PWD even when storage fails. */
-static bool off_has_usb(void)
+/* Do not confuse an initialized TinyUSB task with an attached host.
+ * Never waive a data session, an export or two agreeing comparators. */
+static uint32_t off_usb_state(void)
 {
-    return usb_service_is_active() ||
-           (HW_POWER_STS_RD() & (BM_POWER_STS_VBUSVALID |
-            BM_POWER_STS_VBUSVALID_STATUS | BM_POWER_STS_VDD5V_GT_VDDIO));
+    const uint32_t both = BM_POWER_STS_VBUSVALID_STATUS | BM_POWER_STS_VDD5V_GT_VDDIO;
+    uint32_t raw = HW_POWER_STS_RD() & (both | BM_POWER_STS_VBUSVALID);
+    if ((raw & both) == both || usb_host_busy()) return UINT32_MAX;
+    return raw | (usb_service_is_active() ? 1U : 0U);
+}
+
+/* A lone comparator or idle USB stack is ambiguous. Confirm a low
+ * physical VDD5V three times. No ADC or RTOS calls in the final cut. */
+static uint32_t check_usb_for_shutdown(void)
+{
+    uint32_t seen = off_usb_state();
+    for (unsigned i = 0; seen && i < 3U; ++i) {
+        if (seen == UINT32_MAX || !portVbusLow()) return UINT32_MAX;
+        if (i < 2U) vTaskDelay(pdMS_TO_TICKS(5));
+        uint32_t now = off_usb_state();
+        if (now & ~seen) return UINT32_MAX;
+        seen = now;
+    }
+    return seen;
+}
+
+static bool wake_asserted(void)
+{
+    return portOnKeyPressed() || (HW_POWER_STS_RD() & BF_POWER_STS_PSWITCH(1U));
 }
 
 /* Successful PWD never returns. There is no software acknowledgement.
  * Allow time for the rail to fall; bound even the fallback timer loop.
  * No RTOS, NAND, console or RTC operations with interrupts masked. */
-static int __attribute__((target("arm"), noinline)) power_try_cut(bool user)
+static int __attribute__((noinline)) power_try_cut(bool user, uint32_t allowed)
 {
     if (HW_POWER_CTRL_RD() & BM_POWER_CTRL_CLKGATE)
         HW_POWER_CTRL_CLR(BM_POWER_CTRL_CLKGATE);
     for (unsigned attempt = 0; attempt < 4; ++attempt) {
-        if (user && off_has_usb()) return (int32_t)LL_PWR_OFF_USB;
-        if (user && portOnKeyPressed()) return -1;
+        if (user && (off_usb_state() & ~allowed)) return (int32_t)LL_PWR_OFF_USB;
+        allowed = 0U; /* a low voltage sample is valid for one attempt only */
+        if (user && wake_asserted()) return -1;
         HW_POWER_RESET_WR(BF_POWER_RESET_UNLOCK(BV_POWER_RESET_UNLOCK__KEY) | BM_POWER_RESET_PWD);
-        __asm volatile("mcr p15, 0, %0, c7, c10, 4" :: "r"(0U) : "memory");
+        mmu_drain_buffer();
         uint32_t start = HW_DIGCTL_MICROSECONDS_RD();
         for (unsigned n = 0; n < 1000000U; ++n) {
             if (HW_DIGCTL_MICROSECONDS_RD() - start >= 50000U) break;
@@ -714,7 +739,8 @@ static int power_off(bool user)
     g_chargeEnable = false;
     clkctrl_set_shutdown_floor(CPU_DIVIDE_PWRSAVE);
     int rc = (int32_t)LL_PWR_OFF_USB;
-    if (user && off_has_usb()) goto cancel;
+    uint32_t initial = user ? check_usb_for_shutdown() : 0U;
+    if (initial == UINT32_MAX) goto cancel;
     if (!board_safe_ftl_sync() && user) {
         rc = (int32_t)LL_PWR_CLOCKLESS_FTL_ERROR;
         goto cancel;
@@ -723,7 +749,7 @@ static int power_off(bool user)
     if (user) {
         unsigned up = 0U;
         for (unsigned i = 0U; i < 100U; ++i) {
-            up = portOnKeyPressed() ? 0U : up + 1U;
+            up = wake_asserted() ? 0U : up + 1U;
             if (up == 6U) break;
             vTaskDelay(pdMS_TO_TICKS(5));
         }
@@ -732,8 +758,11 @@ static int power_off(bool user)
             goto cancel;
         }
     }
+    uint32_t allowed = user ? check_usb_for_shutdown() : 0U;
+    // A new signal during storage sync or key release may be an insertion.
+    if (allowed & ~initial) goto cancel;
     irq_state = power_disable_irqs();
-    rc = power_try_cut(user);
+    rc = power_try_cut(user, allowed);
     power_irq_restore(irq_state);
 cancel:
     clkctrl_set_shutdown_floor(1U);
@@ -766,7 +795,7 @@ void portPowerInit(void)
             HW_POWER_CHARGE_SET(BM_POWER_CHARGE_PWD_BATTCHRG);
             g_chargeEnable = false;
             (void)power_disable_irqs();
-            (void)power_try_cut(false);
+            (void)power_try_cut(false, 0U);
         }
     }
     PowerPerfLevel_t init_prof = power_select_batt_profile(has_5v, batt_mv);
@@ -991,6 +1020,18 @@ bool portPowerService100ms(void)
         usb_service_notify_5v(has_5v_now);
     }
 
+    /* A disconnect interrupt can arrive before s_usb_active is set.
+     * Repair this race using the ordinary TinyUSB detach path, only
+     * after 3 consecutive absent samples, at most once per 300 ms. */
+    static uint8_t missed_detach;
+    if (usb_service_is_active() && !msc_busy() && !usb_maintenance_enabled() &&
+        !(HW_POWER_STS_RD() & (BM_POWER_STS_VBUSVALID | BM_POWER_STS_VBUSVALID_STATUS |
+                               BM_POWER_STS_VDD5V_GT_VDDIO)) && portVbusLow()) {
+        if (++missed_detach >= 3U) {
+            missed_detach = 0;
+            usb_service_notify_5v(false);
+        }
+    } else missed_detach = 0;
     bool has_5v = power_has_valid_5v();
     uint32_t bo_seq = g_pwr_bo_seq;
     if (bo_seq != g_pwr_bo_seen_seq) {

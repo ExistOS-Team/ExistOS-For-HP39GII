@@ -23,12 +23,11 @@
 #define RAM    __attribute__((section(".rtc_boot_bss")))
 
 uint32_t rtc_boot_diag RAM;
-uint32_t rtc_early_stat RAM;
 static volatile uint32_t probe_sec RAM;
 static volatile uint32_t probe_us RAM;
 static uint32_t boot_deadline RAM;
 static uint32_t boot_clear RAM;
-enum { FAILED, TESTING, RUNNING };
+enum { STARTING, TESTING, RUNNING, FAILED };
 /* Each transaction may finish while LCD/FTL/System initialize. A late
  * completion never authorizes a following write without checking status. */
 enum { BOOT_IDLE, WAIT_IDLE, WAIT_COPY, WAIT_CLEAR, WAIT_X32, WAIT_PANEL,
@@ -74,11 +73,8 @@ void rtc_boot_sample(void)
     /* Before power/PLL changes, never force a copy or touch a persistent bit. */
     if (HW_RTC_CTRL_RD() & OFF) portBoardRTCInit();
     if (HW_RTC_CTRL_RD() & OFF) return;
-    uint32_t start = portBoardGetTime_us();
-    unsigned polls = 32768U; /* DIGCTL may not be running this early */
-    while ((rtc_early_stat = HW_RTC_STAT_RD()) & BUSY) {
-        if (--polls == 0U || portBoardGetTime_us() - start >= RTC_COPY_US) return;
-    }
+    /* PRE is optional. Never serialize power, LCD or NAND startup on it. */
+    if (HW_RTC_STAT_RD() & BUSY) return;
     rtc_boot_diag |= LL_RTC_PRE_VALID | (HW_RTC_PERSISTENT0_RD() & LL_RTC_P0);
     if (HW_RTC_SECONDS_RD() == 0U) rtc_boot_diag |= LL_RTC_PRE_ZERO;
 }
@@ -95,17 +91,11 @@ static bool refresh_copy(void)
     return ready(RTC_COPY_US);
 }
 
-/* Boot only, after power and clock setup. A failed PRE still needs the
- * full slow path. Do not issue FORCE_UPDATE on top of another transfer. */
+/* Recheck after power and clock setup even when the early copy was busy. */
 void rtc_begin_refresh(void)
 {
-    refreshing = (rtc_boot_diag & LL_RTC_PRE_VALID) && rtc_cut_ready();
+    refreshing = rtc_cut_ready();
     if (refreshing) HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
-}
-
-uint32_t rtc_get_persistent0(void)
-{
-    return ready(RTC_COPY_US) ? HW_RTC_PERSISTENT0_RD() : UINT32_MAX;
 }
 
 /* The 24 MHz oscillator is always on while awake. Do not block the
@@ -128,12 +118,8 @@ static void rtc_boot_progress(void)
                 !(HW_RTC_CTRL_RD() & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG)) &&
                 !(HW_RTC_STAT_RD() & BM_RTC_STAT_NEW_REGS))
                 goto force;
-            if (boot_expired()) boot_phase = BOOT_IDLE;
-        } else if ((boot_phase == WAIT_CLEAR || boot_phase == WAIT_X32 ||
-                    boot_phase == WAIT_MUX || boot_phase == WAIT_VERIFY) &&
-                   boot_expired()) {
-            boot_phase = BOOT_IDLE;
         }
+        if (boot_expired()) goto failed;
         goto out;
     }
 
@@ -142,7 +128,7 @@ static void rtc_boot_progress(void)
     case WAIT_IDLE:
     force:
         HW_RTC_CTRL_SET(BM_RTC_CTRL_FORCE_UPDATE);
-        boot_wait(WAIT_COPY, RTC_COPY_US);
+        boot_wait(WAIT_COPY, RTC_START_US);
         break;
     case WAIT_COPY:
         if ((rtc_boot_diag & LL_RTC_PRE_VALID) &&
@@ -201,6 +187,7 @@ check_source:
         break;
     default:
 failed:
+        state = FAILED;
         boot_phase = BOOT_IDLE;
         break;
     }
@@ -210,11 +197,11 @@ out:
 
 void portRTC_init(void)
 {
-    state = FAILED;
+    state = STARTING;
     panel_ready = false;
     /* The early refresh is already overlapped with board setup; if
      * it is still busy, let panel/FTL proceed instead of spinning. */
-    boot_wait(refreshing ? WAIT_COPY : WAIT_IDLE, refreshing ? RTC_COPY_US : RTC_WRITE_US);
+    boot_wait(refreshing ? WAIT_COPY : WAIT_IDLE, refreshing ? RTC_START_US : RTC_WRITE_US);
     refreshing = false;
     rtc_boot_progress();
 }
@@ -233,9 +220,13 @@ void rtc_check_seconds(void)
         rtc_boot_progress();
         return;
     }
-    if (state != TESTING || !rtc_cut_ready()) return;
+    if (state != TESTING) return;
     uint32_t elapsed = portBoardGetTime_us() - probe_us;
     if (elapsed < 2200000U) return;
+    if (!rtc_cut_ready()) {
+        if (elapsed >= 4000000U && !rtc_owned) state = FAILED;
+        return;
+    }
     uint32_t delta = HW_RTC_SECONDS_RD() - probe_sec;
     if (delta == 1U && elapsed < 4000000U) return;
     state = FAILED;
@@ -279,8 +270,14 @@ void rtc_prepare_poweroff(bool user)
     if (!(ctrl & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG))) {
         if (ctrl & BM_RTC_CTRL_WATCHDOGEN) HW_RTC_CTRL_CLR(BM_RTC_CTRL_WATCHDOGEN);
         uint32_t stat = HW_RTC_STAT_RD();
+        // A failed boot transaction has already exhausted its deadline.
+        // Never force a copy over it or wait through the same timeout again.
+        if (state == FAILED && (stat & BM_RTC_STAT_NEW_REGS)) {
+            rtc_owned = false;
+            return;
+        }
         uint32_t budget = user ? RTC_WRITE_US : RTC_COPY_US;
-        bool ok = (user && (state == FAILED || (stat & BUSY)))
+        bool ok = (user && (state == STARTING || state == FAILED || (stat & BUSY)))
                       ? refresh_copy()
                       : (!(stat & BUSY) || ready(budget));
         if (ok) {
@@ -310,7 +307,10 @@ static bool rtc_seconds_available(void)
 
 uint32_t rtc_get_seconds(void)
 {
-    return rtc_seconds_available() ? HW_RTC_SECONDS_RD() : UINT32_MAX;
+    /* The 24 MHz fallback may keep ticking while awake even when the
+     * retention test failed. Let System use its monotonic session clock. */
+    if (state == STARTING && (rtc_boot_diag & LL_RTC_PRE_COLD)) return UINT32_MAX;
+    return state != FAILED && rtc_seconds_available() ? HW_RTC_SECONDS_RD() : UINT32_MAX;
 }
 
 void rtc_set_seconds(uint32_t s)

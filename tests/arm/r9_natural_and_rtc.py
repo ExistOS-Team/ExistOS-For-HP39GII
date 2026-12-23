@@ -82,7 +82,7 @@ def test_rtc(rom: Path, old_rom: Path | None):
     if old_rom is not None:
         b_old = start(old_rom, GOOD)
         drive(b_old)
-        assert b_new.now == b_old.now, (b_new.now, b_old.now)
+        assert b_new.now <= b_old.now, (b_new.now, b_old.now)
         assert b_new.ops() == b_old.ops(), (b_new.ops(), b_old.ops())
     print('PASS R9 OSLoader RTC: ALARM_WAKE, WATCHDOGEN, slow-copy cleanup, STALE fallback, NEW safety, 0 us healthy overhead')
 
