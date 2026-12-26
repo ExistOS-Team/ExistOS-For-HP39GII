@@ -273,29 +273,8 @@ void _exit(int status) {
     }
 }
 
-/* Weak wide-char stubs for GCC 14+ newlib-nano (libc_nano omits getwc/putwc/ungetwc/swprintf
- * while libstdc++_nano(ext11-inst.o) references them from unused wchar_t stream vtables). */
-__attribute__((weak)) unsigned int getwc(FILE *fp) {
-    (void)fp;
-    return (unsigned int)-1;
-}
-
-__attribute__((weak)) unsigned int putwc(unsigned int wc, FILE *fp) {
-    (void)wc;
-    (void)fp;
-    return (unsigned int)-1;
-}
-
-__attribute__((weak)) unsigned int ungetwc(unsigned int wc, FILE *fp) {
-    (void)wc;
-    (void)fp;
-    return (unsigned int)-1;
-}
-
-__attribute__((weak)) int swprintf(unsigned int *s, size_t n, const unsigned int *fmt, ...) {
-    (void)fmt;
-    if (s != NULL && n > 0U) {
-        s[0] = 0U;
-    }
-    return 0;
+/* ExistOS compiles with -fno-exceptions and discards .ARM.exidx/.ARM.extab.
+ * Pre-empt GCC14 libc_nano(setjmp.o)'s .ARM.exidx reference so libgcc(unwind-arm.o)
+ * is never pulled in; --gc-sections removes this stub once .ARM.exidx is discarded. */
+void __aeabi_unwind_cpp_pr0(void) {
 }

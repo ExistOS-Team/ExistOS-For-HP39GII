@@ -1361,7 +1361,11 @@ namespace giac {
 	    if (tmpv.type==_FRAC){
 	      if (tmpv._FRACptr->den.type==_VECT){
 		if (tmpv._FRACptr->den._VECTptr->size()!=1){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		  *logptr(contextptr) << "Internal error integrating sqrt" << '\n';
+#else
+		  (void)0;
+#endif
 		  return 0;
 		}
 		tmpv._FRACptr->den=tmpv._FRACptr->den._VECTptr->front();
@@ -2485,7 +2489,11 @@ namespace giac {
       l3.push_back(tmpi);
       l4.push_back(*it);
     }      
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Warning, integration of abs or sign assumes constant sign by intervals (correct if the argument is real):\nCheck ") << l1 << '\n';
+#else
+    (void)0;
+#endif
     e=complex_subst(e,l1,l2,contextptr);
     res=integrate_id_rem(e,gen_x,remains_to_integrate,contextptr,intmode);
     gen resadd;
@@ -2516,12 +2524,20 @@ namespace giac {
 #endif
 	  gen tmp=ratnormal((limit(liminf,id_x,r,-1,contextptr)-limit(limsup,id_x,r,1,contextptr))/2,contextptr)*val;
 	  if (is_undef(tmp) || is_inf(tmp))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Unable to cancel step at ")+r.print(contextptr) + " of " << limsup << "-" << liminf << '\n';
+#else
+	    (void)0;
+#endif
 	  else
 	    resadd += tmp;
 	}
 	if (warn)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Discontinuities at zeroes of ") << val._SYMBptr->feuille << " were not checked" << '\n';
+#else
+	  (void)0;
+#endif
       }
     }
     remains_to_integrate=complex_subst(remains_to_integrate,l3,l4,contextptr);
@@ -2635,7 +2651,11 @@ namespace giac {
     subst1=mergevecteur(l1surd,l1NTHROOT);
     subst2=mergevecteur(l2surd,l2NTHROOT);
     if (!subst1.empty())
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Temporary replacing surd/NTHROOT by fractional powers") << '\n';
+#else
+      (void)0;
+#endif
   }
 
   bool is_elementary(const vecteur & v,const gen & x){
@@ -2683,7 +2703,11 @@ namespace giac {
   // bit 2 = 1 to avoid Risch call
   gen integrate_id_rem(const gen & e_orig,const gen & gen_x,gen & remains_to_integrate,GIAC_CONTEXT,int intmode){
 #ifdef LOGINT
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("integrate id_rem ") << e_orig << '\n';
+#else
+    (void)0;
+#endif
 #endif
     remains_to_integrate=0;
     gen e(e_orig);
@@ -2708,20 +2732,32 @@ namespace giac {
     vecteur lpiece(lop(e,at_piecewise));
     if (!lpiece.empty()) lpiece=lvarx(lpiece,gen_x);
     if (!lpiece.empty()){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning: piecewise indefinite integration does not return a continuous antiderivative") << '\n';
+#else
+      (void)0;
+#endif
       gen piece=lpiece.front();
       if (piece.is_symb_of_sommet(at_piecewise))
 	return integrate_piecewise(e,piece,gen_x,remains_to_integrate,contextptr,intmode);
     }
 #ifdef LOGINT
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("integrate step -2 ") << e << '\n';
+#else
+    (void)0;
+#endif
 #endif
     // Step -1: replace ifte(a,b,c) by b+sign(a==0)*(c-b)
     // if a is A1>A2 or A1>=A2 condition, the sign(a==0) is replaced by (sign(A2-A1)+1)/2
     if (!when2sign(e,gen_x,contextptr))
       return gensizeerr(gettext("Bad when ")+e.print(contextptr));
 #ifdef LOGINT
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("integrate step 0 ") << e << '\n';
+#else
+    (void)0;
+#endif
 #endif
     // Step 0: replace abs(var_dep_x) with sign*var_dep_x
     // and then sign() with a constant
@@ -2785,7 +2821,11 @@ namespace giac {
     }
 #endif
 #ifdef LOGINT
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("integrate step 1 ") << e << '\n';
+#else
+    (void)0;
+#endif
 #endif
     if (u==at_sum && f.type==_VECT && f._VECTptr->size()==4){
       vecteur & fv=*f._VECTptr;
@@ -2794,7 +2834,11 @@ namespace giac {
       if (!is_zero(derive(fv[2],gen_x,contextptr)) || !is_zero(derive(fv[3],gen_x,contextptr)) )
 	return gensizeerr("Boundaries of sum depends on integration variables");
       if (is_inf(fv[2])||is_inf(fv[3]))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Warning: assuming integration and sum commutes" << '\n';
+#else
+	(void)0;
+#endif
       gen res=integrate_id_rem(fv[0],gen_x,remains_to_integrate,contextptr,intmode);
       res=_sum(makesequence(res,fv[1],fv[2],fv[3]),contextptr);
       if (!is_zero(remains_to_integrate))
@@ -3218,7 +3262,11 @@ namespace giac {
       }
     }
 #ifdef LOGINT
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("integrate step 3 ") << e << '\n';
+#else
+    (void)0;
+#endif
 #endif
     // Step3: rational fraction?
     if (rvarsize==1){
@@ -3626,7 +3674,11 @@ namespace giac {
 	 abs(tmp-tmp2,contextptr)._DOUBLE_val<=1e-3*abs(tmp2,contextptr)._DOUBLE_val
 	 )
       return simplifier(exactvalue,contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Error while checking exact value with approximate value, returning both!") << '\n';
+#else
+    (void)0;
+#endif
     return makevecteur(exactvalue,tmp2);
   }
 
@@ -4487,7 +4539,11 @@ namespace giac {
       } // end if expo!=0
     }
     if (!ass.empty())
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Auto-assuming " << ass << "\n";
+#else
+      (void)0;
+#endif
     return res;
   }
 
@@ -4687,7 +4743,11 @@ namespace giac {
 #endif
   static gen _integrate_(const gen &args,GIAC_CONTEXT,bool real_interval){
 #ifdef LOGINT
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("integrate begin") << '\n';
+#else
+    (void)0;
+#endif
 #endif
     if ( args.type==_STRNG && args.subtype==-1) return  args;
     vecteur v(gen2vecteur(args));
@@ -4946,13 +5006,21 @@ namespace giac {
       if (!lfloor.empty()){
 	gen a,b,l,cond=lfloor.front()._SYMBptr->feuille,tmp;
 	if (lvarx(cond,x).size()>1 || !is_linear_wrt(cond,x,a,b,contextptr) ){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Floor definite integration: can only handle linear < or > condition") << '\n';
+#else
+	  (void)0;
+#endif
 	  if (!tegral(v0orig,x,aorig,borig,1e-12,(1<<10),res,true,contextptr))
 	    return undef;
 	  return res;
 	}
 	if (is_inf(borne_inf) || is_inf(borne_sup)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Floor definite integration: unable to handle infinite boundaries") << '\n';
+#else
+	  (void)0;
+#endif
 	}
 	else {
 	  // find integers of the form a*x+b in [borne_inf,borne_sup]
@@ -5017,11 +5085,19 @@ namespace giac {
 	    return ck_int_numerically(v0orig,x,aorig,borig,(chsign?-res:res),contextptr);
 	  }
 	  if (is_equal(cond) || cond.is_symb_of_sommet(at_same)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Assuming false condition ") << cond << '\n';
+#else
+	    (void)0;
+#endif
 	    continue;
 	  }
 	  if (cond.is_symb_of_sommet(at_different)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Assuming true condition ") << cond << '\n';
+#else
+	    (void)0;
+#endif
 	    v[0]=quotesubst(v[0],piece,piecev[2*i+1],contextptr);
 	    res += hpIntegrate(gen(makevecteur(v[0],x,borne_inf,borne_sup),_SEQ__VECT),contextptr);
 	    return ck_int_numerically(v0orig,x,aorig,borig,(chsign?-res:res),contextptr);
@@ -5036,7 +5112,11 @@ namespace giac {
 	  }
 	  gen a,b,l;
 	  if (unable || !is_linear_wrt(cond,x,a,b,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Piecewise definite integration: can only handle linear < or > condition") << '\n';
+#else
+	    (void)0;
+#endif
 	    if (!tegral(v0orig,x,aorig,borig,1e-12,(1<<10),res,true,contextptr))
 	      return undef;
 	    return res;
@@ -5201,7 +5281,11 @@ namespace giac {
       }
     } catch (std::runtime_error & e){
       last_evaled_argptr(contextptr)=NULL;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Error trying to find limit of " << primitive << '\n';
+#else
+      (void)0;
+#endif
       return symbolic(at_integrate,makesequence(v[0],x,borne_inf,borne_sup));
     }
 #endif
@@ -5228,7 +5312,11 @@ namespace giac {
     }
     sp=lidnt(evalf(makevecteur(prim2,borne_inf,borne_sup),1,contextptr));
     if (sp.size()>1){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("No checks were made for singular points of antiderivative ")+primitive.print(contextptr)+gettext(" for definite integration in [")+borne_inf.print(contextptr)+","+borne_sup.print(contextptr)+"]" << '\n' ;
+#else
+      (void)0;
+#endif
       sp.clear();
     }
     else {
@@ -5247,7 +5335,11 @@ namespace giac {
       else
 	sp=protect_find_singularities(primitive,*x._IDNTptr,0,contextptr);
       if (is_undef(sp)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Unable to find singular points of antiderivative") << '\n' ;
+#else
+	(void)0;
+#endif
 	if (!tegral(v0orig,x,aorig,borig,1e-12,(1<<10),res,true,contextptr))
 	  return undef;
 	return res;
@@ -5258,7 +5350,11 @@ namespace giac {
     int sps=int(sp.size());
     for (int i=0;i<sps;i++){
       if (sp[i].type==_DOUBLE_ || sp[i].type==_REAL || has_op(sp[i],*at_rootof)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Unable to handle approx. or algebraic extension singular point ")+sp[i].print(contextptr)+gettext(" of antiderivative");
+#else
+	(void)0;
+#endif
 	if (!tegral(v0orig,x,aorig,borig,1e-12,(1<<10),res,true,contextptr))
 	  return undef;
 	return res;
@@ -5309,7 +5405,51 @@ namespace giac {
     return true;
   }
 #endif
+#ifdef HP39
+  // Explicit, exact real line integral over a continuous elementary path.
+  static bool hpLineExpr(const gen &g,const gen &x,const gen &y,unsigned depth,unsigned &left){
+    if (!depth || !left || ctrl_c || interrupted) return false;
+    --left;
+    if (g.type==_INT_ && !g.subtype) return true;
+    if (g.type==_IDNT) return g==x || g==y || g==cst_pi;
+    if (g.type==_FRAC) return hpLineExpr(g._FRACptr->num,x,y,depth-1,left) && g._FRACptr->den.type==_INT_ && g._FRACptr->den.val!=0;
+    if (g.type!=_SYMB) return false;
+    const unary_function_ptr &u=g._SYMBptr->sommet; const gen &f=g._SYMBptr->feuille;
+    if (u==at_neg || u==at_sin || u==at_cos) return hpLineExpr(f,x,y,depth-1,left);
+    if (f.type!=_VECT || f._VECTptr->empty()) return false;
+    const vecteur &v=*f._VECTptr;
+    if (u==at_pow || u==at_division){
+      if (v.size()!=2 || v[1].type!=_INT_ || v[1].subtype) return false;
+      if (u==at_division ? v[1].val==0 : (v[1].val<0 || v[1].val>12)) return false;
+      return hpLineExpr(v[0],x,y,depth-1,left);
+    }
+    if (u!=at_plus && u!=at_prod) return false;
+    for (unsigned i=0;i<v.size();++i) if (!hpLineExpr(v[i],x,y,depth-1,left)) return false;
+    return true;
+  }
+  static bool hpLineVar(const gen &g,GIAC_CONTEXT){ return g.type==_IDNT && g!=cst_pi && eval(g,1,contextptr)==g; }
+  static gen hpLineIntegral(const vecteur &v,GIAC_CONTEXT){
+    if (v[0].type!=_VECT || v[1].type!=_VECT || v[0]._VECTptr->size()!=2 || v[1]._VECTptr->size()!=2) return gensizeerr("Line integral requires two field components and two variables");
+    const vecteur &w=*v[0]._VECTptr, &xy=*v[1]._VECTptr; const gen &t=v[4];
+    if (!angle_radian(contextptr) || complex_mode(contextptr) || complex_variables(contextptr) || approx_mode(contextptr) || auto_assume(contextptr) || !hpLineVar(xy[0],contextptr) || !hpLineVar(xy[1],contextptr) || !hpLineVar(t,contextptr) || xy[0]==xy[1] || t==xy[0] || t==xy[1]) return gensizeerr("Line integral requires exact real radians and three distinct unassigned variables");
+    unsigned left=128;
+    if (!hpLineExpr(w[0],xy[0],xy[1],12,left) || !hpLineExpr(w[1],xy[0],xy[1],12,left) || !hpLineExpr(v[2],t,undef,12,left) || !hpLineExpr(v[3],t,undef,12,left) || !hpLineExpr(v[5],undef,undef,12,left) || !hpLineExpr(v[6],undef,undef,12,left)) return gensizeerr("Unsupported or non-continuous line-integral expression");
+    gen a=eval(v[5],1,contextptr),b=eval(v[6],1,contextptr),af=evalf_double(a,1,contextptr),bf=evalf_double(b,1,contextptr);
+    if (af.type!=_DOUBLE_ || bf.type!=_DOUBLE_ || !std::isfinite(af._DOUBLE_val) || !std::isfinite(bf._DOUBLE_val)) return gensizeerr("Line integral requires finite real endpoints");
+    if (a==b) return 0;
+    const vecteur path=makevecteur(v[2],v[3]);
+    gen f=subst(w[0],xy,path,false,contextptr)*derive(v[2],t,contextptr)+subst(w[1],xy,path,false,contextptr)*derive(v[3],t,contextptr);
+    if (ctrl_c || interrupted || is_undef(f) || is_inf(f)) return undef;
+    gen r=normal(_integrate(makesequence(f,t,a,b),contextptr),contextptr);
+    unsigned result_left=128;
+    if (!hpLineExpr(r,undef,undef,12,result_left)) return gensizeerr("Exact elementary line integral unavailable");
+    return r;
+  }
+#endif
   gen _integrate(const gen & args,GIAC_CONTEXT){
+#ifdef HP39
+    if (args.type==_VECT && args.subtype==_SEQ__VECT && args._VECTptr->size()==7 && (args._VECTptr->front().type==_VECT || (*args._VECTptr)[1].type==_VECT)) return hpLineIntegral(*args._VECTptr,contextptr);
+#endif
 #ifdef HP39
     if (hpProvedAffinePole(args,contextptr)) return undef;
     if (args.type==_VECT && args.subtype==_SEQ__VECT){
@@ -5326,7 +5466,11 @@ namespace giac {
   }
   static gen hpIntegrate(const gen &args,GIAC_CONTEXT,bool real_interval){
     if (complex_variables(contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning, complex variables is set, this can lead to fairly complex answers. It is recommended to switch off complex variables in the settings or by complex_variables:=0; and declare individual variables to be complex by e.g. assume(a,complex).") << '\n';
+#else
+      (void)0;
+#endif
     vecteur ass;
     if (auto_assume(contextptr)){
       if (args.type==_VECT && args._VECTptr->size()>=2)
@@ -5335,7 +5479,11 @@ namespace giac {
 	ass=autoassume(args,vx_var,contextptr);
     }
     if (!ass.empty())
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Run purge(" << ass << "); or purge(unquote(assumptions)) to clear auto-assumptions\n" ;
+#else
+      (void)0;
+#endif
     sto(ass,identificateur("assumptions"),contextptr);
     gen res=_integrate_(args,contextptr,real_interval);
     if (0){
@@ -5718,14 +5866,22 @@ namespace giac {
       if (A==C || B==C){
 	// can not subdivise anymore
 	if (is_greater(1e-4,ERR/I30ABS,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Low accuracy, error estimate " << ERR/I30ABS << "\nError might be underestimated if initial boundary was +/-infinity" << '\n';
+#else
+	  (void)0;
+#endif
 	  return true;
 	}
 	return false; 
       }
       if (!tegral_util(f,x,A,C,i30,i30abs,err,contextptr)){
 	if (is_greater(1e-4,ERR/I30ABS,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Low accuracy, error estimate " << ERR/I30ABS << "\nError might be underestimated if initial boundary was +/-infinity" << '\n';
+#else
+	  (void)0;
+#endif
 	  return true;
 	}
 	return false;
@@ -5733,7 +5889,11 @@ namespace giac {
       v[maxerrpos]=makevecteur(A,C,i30,i30abs,err);
       if (!tegral_util(f,x,C,B,i30,i30abs,err,contextptr)){
 	if (is_greater(1e-4,ERR/I30ABS,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Low accuracy, error estimate " << ERR/I30ABS << "\nError might be underestimated if initial boundary was +/-infinity" << '\n';
+#else
+	  (void)0;
+#endif
 	  return true;
 	}
 	return false;
@@ -5756,7 +5916,11 @@ namespace giac {
     if (!romberg_method && tegral(f,x,a,b,eps,(1 << nmax),value,exactcheck,contextptr))
       return value;
     if (!romberg_method)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Adaptive method failure, will try with Romberg, last approximation was " << value << '\n';
+#else
+      (void)0;
+#endif
     // a, b and eps should be evalf-ed, and eps>0
     gen h=b-a;
     vecteur old_line,cur_line;
@@ -5772,7 +5936,11 @@ namespace giac {
 #endif
     if (is_inf(old_line[0])|| is_undef(old_line[0]) || !lop(old_line[0],at_bounded_function).empty()){
       // FIXME middle point in arbitrary precision
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Infinity or undefined limit at bounds.\nUsing middle point Romberg method") << '\n';
+#else
+      (void)0;
+#endif
       gen y=(a+b)/2;
       gen fy=subst(f,x,y,false,contextptr);
       // Workaround for undefined middle point
@@ -5825,7 +5993,11 @@ namespace giac {
       }
       if (calc_mode(contextptr)==1)
 	return undef;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Unable to find numeric integral using Romberg method, returning the last approximations") << '\n';
+#else
+      (void)0;
+#endif
       cur_line=is_undef(value)?makevecteur(old_line.back(),cur_line.back()):makevecteur(cur_line.back(),value);
       return cur_line;
       // return rombergo(f,x,a,b,nmax,contextptr);
@@ -5867,7 +6039,11 @@ namespace giac {
     }
     if (calc_mode(contextptr)==1)
       return undef;
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Unable to find numeric integral using Romberg method, returning the last approximations") << '\n';
+#else
+    (void)0;
+#endif
     cur_line=is_undef(value)?makevecteur(old_line.back(),cur_line.back()):makevecteur(cur_line.back(),value);
     return cur_line;
   }
@@ -8296,7 +8472,11 @@ namespace giac {
 
   void fourier_assume(const gen &n,GIAC_CONTEXT){
     if (n.type==_IDNT && eval(n,1,contextptr)==n){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Running assume(" << n << ",integer)" << '\n';
+#else
+      (void)0;
+#endif
       sto(gen(makevecteur(change_subtype(2,1)),_ASSUME__VECT),n,contextptr);
     }
   }
@@ -8992,7 +9172,11 @@ namespace giac {
       }
       else {
 	if (tmin>0 || tmax<0 || tmin>tmax || tstep<=0)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Warning time reversal") << '\n';
+#else
+	  (void)0;
+#endif
 	t0=tmin;
 	t1=tmax;
       }

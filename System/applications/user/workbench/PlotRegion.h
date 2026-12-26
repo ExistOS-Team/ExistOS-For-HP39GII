@@ -1,12 +1,14 @@
 #pragma once
 #include <stdint.h>
 #include "keyboard_gii39.h"
+#include "../calc/CalcPlotPaper.h"
 
-// Plot coordinates are local to the 256 x 98 graph. This is an overlay,
+// Plot coordinates are local to the same full-height physical paper. This is an overlay,
 // not a new expression engine. The original samples and the active window
 // remain untouched until the user accepts a box or opens the integral form.
 namespace plotregion {
-enum { W=256,H=98,Slots=4,Missing=99,Above=-1,Below=98 };
+enum { W=plot_paper::right-plot_paper::left+1,H=plot_paper::bottom-plot_paper::top+1,Slots=4,Missing=H+1,Above=-1,Below=H };
+static_assert(Missing<128,"Signed sample row and sentinel fit int8_t");
 enum Mode : uint8_t { Box, Axis, Over, Under, Gap };
 enum Result { Changed, Back, Zoom, Integral, Idle };
 enum Notice : uint8_t { NoNotice, NeedSample, BoxTooSmall, UseCalcIntegral, WidenInterval };
@@ -36,7 +38,7 @@ struct Band {
 };
 
 struct Window {
-    uint8_t l=64,r=191,t=24,b=73;
+    uint8_t l=64,r=191,t=(H-1)/4,b=(H-1)-(H-1)/4;
     uint8_t slot=0,other=0;
     Mode mode=Box;
     bool second=false,move=false,fine=false;

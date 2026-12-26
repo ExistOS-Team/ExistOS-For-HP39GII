@@ -24,12 +24,16 @@
 
 using namespace std;
 #ifdef HAVE_SSTREAM
+#ifndef HP39_NO_STDIOSTREAM
 #include <sstream>
+#endif
 #else
 #include <strstream>
 #endif
 #if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG 
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 #include "global.h"
 // #include <time.h>
@@ -1826,39 +1830,83 @@ namespace giac {
       if (!is_file_available(sig.c_str())){
 	sig="shakeys";
 	if (!is_file_available(sig.c_str())){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Fichier de signature introuvable\n" ;
+#else
+	  (void)0;
+#endif
 	  return false;
 	}
       }
     }
     char epsilon[]="epsilon__",apps[]="apps__";
 #if 0 // internal not readable anymore
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Extraction du secteur amorce\n" ;
+#else
+    (void)0;
+#endif
     if (!dfu_get_epsilon_internal(epsilon)) return false;
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Verification de signature secteur amorce\n" ;
+#else
+    (void)0;
+#endif
     if (!sha256_check(sig.c_str(),epsilon,"bootloader.bin")) return false;
 #endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Extraction du firmware externe slot 1\n" ;
+#else
+    (void)0;
+#endif
     if (!dfu_get_slot(epsilon,1)) return false;
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Verification de signature externe slot 1\n" ;
+#else
+    (void)0;
+#endif
     if (!sha256_check(sig.c_str(),epsilon,"khi.A.bin")) return false;
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Extraction du firmware externe slot 2\n" ;
+#else
+    (void)0;
+#endif
     if (!dfu_get_slot(epsilon,2)) return false;
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Verification de signature externe slot 2\n" ;
+#else
+    (void)0;
+#endif
     if (!sha256_check(sig.c_str(),epsilon,"khi.B.bin")) return false;
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Signature firmware conforme\nExtraction des applications\n" ;
+#else
+    (void)0;
+#endif
     if (!dfu_get_apps(apps)) return false;
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Verification de signature applications externes\n" ;
+#else
+    (void)0;
+#endif
     if (!sha256_check(sig.c_str(),apps,"apps.tar")) return false;
     const char eps2name[]="eps2__";
     if (withoverwrite && 
 	( // !dfu_check_epsilon2(eps2name) || 
 	  !dfu_check_apps2(eps2name)
 	  )){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Le test d'ecriture et relecture a echoue.\nLe firwmare n'est peut-etre pas conforme ou la flash est endommagee.\n";
+#else
+      (void)0;
+#endif
       return false;
     }
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Signature applications conforme\nCalculatrice conforme à la reglementation\nCertification par le logiciel Xcas\nInstitut Fourier\nUniversité de Grenoble Alpes\nAssurez-vous d'avoir téléchargé Xcas sur\nwww-fourier.ujf-grenoble.fr/~parisse/install_fr.html\n" ;
+#else
+    (void)0;
+#endif
     return true;
   }
 #endif
@@ -2262,6 +2310,7 @@ extern "C" void Sleep(unsigned int miliSecond);
       _minchar_for_quote_as_string_=b;
   }
 
+#ifndef HP39
   static int _xcas_mode_=0; 
   int & xcas_mode(GIAC_CONTEXT){
     if (contextptr && contextptr->globalptr )
@@ -2275,6 +2324,9 @@ extern "C" void Sleep(unsigned int miliSecond);
     else
       _xcas_mode_=b;
   }
+#else
+  static int _xcas_mode_=0;
+#endif
 
 
   static int _integer_format_=0; 
@@ -2367,7 +2419,7 @@ extern "C" void Sleep(unsigned int miliSecond);
   }
 
   void python_compat(int b,GIAC_CONTEXT){
-    python_color=b; //cout << "python_color " << b << '\n';
+    python_color=b; //COUT << "python_color " << b << '\n';
     if (contextptr && contextptr->globalptr )
       contextptr->globalptr->_python_compat_=b;
     else
@@ -2599,6 +2651,7 @@ extern "C" void Sleep(unsigned int miliSecond);
       _lexer_close_parenthesis_=b;
   }
 
+#ifndef HP39
   static bool _rpn_mode_=false; 
   bool & rpn_mode(GIAC_CONTEXT){
     if (contextptr && contextptr->globalptr )
@@ -2613,6 +2666,9 @@ extern "C" void Sleep(unsigned int miliSecond);
     else
       _rpn_mode_=b;
   }
+#else
+  static bool _rpn_mode_=false;
+#endif
 
 #ifdef __MINGW_H
   static bool _ntl_on_=false; 
@@ -2899,6 +2955,7 @@ extern "C" void Sleep(unsigned int miliSecond);
       _series_flags_=b;
   }
 
+#ifndef HP39
   static int _step_infolevel_=0;
   int & step_infolevel(GIAC_CONTEXT){
     if (contextptr && contextptr->globalptr )
@@ -2913,6 +2970,9 @@ extern "C" void Sleep(unsigned int miliSecond);
     else
       _step_infolevel_=b;
   }
+#else
+  static int _step_infolevel_=0;
+#endif
 
   static bool _local_eval_=true;
   bool & local_eval(GIAC_CONTEXT){
@@ -3485,7 +3545,11 @@ extern "C" void Sleep(unsigned int miliSecond);
     if (!first_error_line(contextptr))
       alert(b,contextptr);
     else
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << b << '\n';
+#else
+      (void)0;
+#endif
 #endif
     if (contextptr && contextptr->globalptr )
       contextptr->globalptr->_pl._parser_error_=b;
@@ -3770,12 +3834,12 @@ extern "C" void Sleep(unsigned int miliSecond);
       kill(child_id,SIGINT);
 #endif
 #if defined HAVE_SIGNAL_H && !defined HAVE_NO_SIGNAL_H
-    cerr << "Ctrl-C pressed (pid " << getpid() << ")" << '\n';
+    CERR << "Ctrl-C pressed (pid " << getpid() << ")" << '\n';
 #endif
   }
 #if !defined NSPIRE && !defined FXCG && !defined HP39
   gen catch_err(const std::runtime_error & error){
-    cerr << error.what() << '\n';
+    CERR << error.what() << '\n';
     debug_ptr(0)->sst_at_stack.clear();
     debug_ptr(0)->current_instruction_stack.clear();
     debug_ptr(0)->args_stack.clear();
@@ -3824,7 +3888,7 @@ extern "C" void Sleep(unsigned int miliSecond);
   volatile bool child_busy=false,data_ready=false;
   // child sends a SIGUSR1
   void data_signal_handler(int signum){
-          // cerr << "Parent called" << '\n';
+          // CERR << "Parent called" << '\n';
     signal_plot_parent=false;
     child_busy=false;
     data_ready=true;
@@ -3835,7 +3899,7 @@ extern "C" void Sleep(unsigned int miliSecond);
     if (ctrl_c){
       ctrl_c=false;
       interrupted=true;
-      cerr << "Throwing exception" << '\n';
+      CERR << "Throwing exception" << '\n';
       throw(std::runtime_error("Stopped by Ctrl-C"));
     }
   }
@@ -3843,14 +3907,14 @@ extern "C" void Sleep(unsigned int miliSecond);
 
   // child sends a SIGUSR2 (intermediate data)
   void plot_signal_handler(int signum){
-          // cerr << "Plot_signal_handler Parent called" << '\n';
+          // CERR << "Plot_signal_handler Parent called" << '\n';
     signal_plot_parent=true;
     child_busy=false;
     data_ready=true;
   }
 
   void child_signal_handler(int signum){
-    // cerr << "Child called" << '\n';
+    // CERR << "Child called" << '\n';
     signal_child=true;
   }
   
@@ -3868,7 +3932,7 @@ extern "C" void Sleep(unsigned int miliSecond);
 #ifndef WIN32
     kill(parent_id,SIGUSR2);
 #endif
-    // cerr << "Child ready" << '\n';
+    // CERR << "Child ready" << '\n';
 #ifndef WIN32
     while (!signal_plot_child)
       sigsuspend (&oldmask);
@@ -3921,7 +3985,7 @@ extern "C" void Sleep(unsigned int miliSecond);
       sigprocmask (SIG_BLOCK, &mask, &oldmask);
       signal_child=false;
       for (;;){
-	// cerr << "Child ready" << '\n';
+	// CERR << "Child ready" << '\n';
 #ifndef WIN32
 	while (!signal_child)
 	  sigsuspend (&oldmask);
@@ -3936,17 +4000,17 @@ extern "C" void Sleep(unsigned int miliSecond);
 	// Unarchive step
 	try {
 	  child_in >> rpn_mode(context0) >> global_window_ymin >> history_begin_level ;
-	  // cerr << args << '\n';
+	  // CERR << args << '\n';
 	  if (history_begin_level<0){
 	    child_in >> synchronize_history;
 	    args=unarchive(child_in,context0);
 	    if (!synchronize_history){
-	      // cerr << "No sync " << '\n';
+	      // CERR << "No sync " << '\n';
 	      history_in(0)[-history_begin_level-1]=args;
 	      history_out(0)=subvect(history_out(0),-history_begin_level-1);
 	    }
 	    else {
-	      // cerr << " Sync " << '\n';
+	      // CERR << " Sync " << '\n';
 	      history_in(0)=*args._VECTptr;
 	      args=unarchive(child_in,context0);
 	      history_out(0)=*args._VECTptr;
@@ -3954,15 +4018,15 @@ extern "C" void Sleep(unsigned int miliSecond);
 	  }
 	  else {
 	    args=unarchive(child_in,context0);
-	    // cerr << "Lu1 " << args << '\n';
+	    // CERR << "Lu1 " << args << '\n';
 	    if (history_begin_level>signed(history_in(context0).size()))
 	      history_begin_level=history_in(context0).size();
 	    history_in(0)=mergevecteur(subvect(history_in(context0),history_begin_level),*args._VECTptr);
 	    args=unarchive(child_in,context0);
-	    // cerr << "Lu2 " << args << '\n';
+	    // CERR << "Lu2 " << args << '\n';
 	    history_out(0)=mergevecteur(subvect(history_out(context0),history_begin_level),*args._VECTptr);
 	    args=unarchive(child_in,context0);
-	    // cerr << "Lu3 " << args << '\n';
+	    // CERR << "Lu3 " << args << '\n';
 	    history_in(0).push_back(args);
 	  }
 	}
@@ -3971,7 +4035,7 @@ extern "C" void Sleep(unsigned int miliSecond);
 	  args = string2gen("Child unarchive error:"+string(error.what()),false);
 	}
 	child_in.close();
-	// cerr << args << '\n';
+	// CERR << args << '\n';
 	// output result of evaluation to child_out
 	gen args_evaled;
 	{ // BEGIN of old try block
@@ -3997,7 +4061,7 @@ extern "C" void Sleep(unsigned int miliSecond);
 	  else {
 	    if ( (args.type!=_VECT) || (args.subtype!=_RUNFILE__VECT) ){
 	      if (debug_infolevel>10)
-		cerr << "Child eval " << args << '\n';
+		CERR << "Child eval " << args << '\n';
 	      try {
 		args_evaled=args.eval(1,context0);
 	      }
@@ -4007,7 +4071,7 @@ extern "C" void Sleep(unsigned int miliSecond);
 	      }
 	      history_out(context0).push_back(args_evaled);
 	      if (debug_infolevel>10)
-		cerr << "Child result " << args_evaled << '\n';
+		CERR << "Child result " << args_evaled << '\n';
 	    }
 	    else {
 	      vecteur v;
@@ -4027,7 +4091,7 @@ extern "C" void Sleep(unsigned int miliSecond);
 		  last_evaled_argptr(contextptr)=NULL;
 		  args_evaled=catch_err(error);
 		}
-		// cerr << args_evaled << '\n';
+		// CERR << args_evaled << '\n';
 		history_out(context0).push_back(args_evaled);
 		v.push_back(args_evaled);
 		ofstream child_out(cas_sortie_name().c_str());
@@ -4035,7 +4099,7 @@ extern "C" void Sleep(unsigned int miliSecond);
 		archive(child_out,args_evaled,context0);
 		child_out << messages_to_print << "ÿ" ;
 		child_out.close();
-		// cerr << "Signal reads " << res << '\n';
+		// CERR << "Signal reads " << res << '\n';
 		kill_and_wait_sigusr2();
 	      }
 	      // args_evaled=gen(v,args.subtype);
@@ -4056,7 +4120,7 @@ extern "C" void Sleep(unsigned int miliSecond);
 	  child_out << '\n';
 	child_out << "Time: " << elapsed << "ÿ" ;
 	child_out.close();
-	// cerr << "Child sending signal to " << parent_id << '\n';
+	// CERR << "Child sending signal to " << parent_id << '\n';
 	/* Wait for a signal to arrive. */
 	sigprocmask (SIG_BLOCK, &mask, &oldmask);
 	signal_child=false;
@@ -4065,13 +4129,13 @@ extern "C" void Sleep(unsigned int miliSecond);
 #endif
       }
     }
-    // cerr << "Forking " << parent_id << " " << child_id << '\n';
+    // CERR << "Forking " << parent_id << " " << child_id << '\n';
     return child_id;
 #endif // HAVE_NO_SIGNAL_H
   }
 
   static void archive_write_error(){
-    cerr << "Archive error on " << cas_entree_name() << '\n';
+    CERR << "Archive error on " << cas_entree_name() << '\n';
   }
   
   // return true if entree has been sent to evalation by child process
@@ -4130,20 +4194,20 @@ extern "C" void Sleep(unsigned int miliSecond);
     }
     child_busy=true;
     if (signal_plot_parent){
-      // cerr << "child_eval: Sending SIGUSR2 to child" << '\n';
+      // CERR << "child_eval: Sending SIGUSR2 to child" << '\n';
       signal_plot_parent=false;
 #ifndef WIN32
       kill(child_id,SIGUSR2);
 #endif
       return true;
     }
-    // cerr << "Sending SIGUSR1 to " << child_id << '\n';
+    // CERR << "Sending SIGUSR1 to " << child_id << '\n';
 #ifndef WIN32
     kill(child_id,SIGUSR1);
 #endif
     running_file=is_run_file;
     end = CLOCK();
-    // cerr << "# Save time" << double(end-start)/CLOCKS_PER_SEC << '\n';
+    // CERR << "# Save time" << double(end-start)/CLOCKS_PER_SEC << '\n';
     return true;
 #endif /// HAVE_NO_SIGNAL_H
   }
@@ -4199,7 +4263,7 @@ extern "C" void Sleep(unsigned int miliSecond);
       sortie=*it;
       if (sortie.type==_POINTER_ && sortie.subtype==_FL_WIDGET_POINTER && fl_widget_updatepict_function){
 	sortie = fl_widget_updatepict_function(sortie);
-	// cerr << "updatepict" << sortie << '\n';
+	// CERR << "updatepict" << sortie << '\n';
       }
       if ( (sortie.type==_SYMB) && equalposcomp(plot_sommets,sortie._SYMBptr->sommet)){
 #ifdef WITH_GNUPLOT
@@ -4266,29 +4330,29 @@ extern "C" void Sleep(unsigned int miliSecond);
     // are overwritten
     debug_ptr(contextptr)->debug_mode=false;
     if (signal_plot_parent){
-      // cerr << "Child signaled " << entree << " " << sortie << '\n';
+      // CERR << "Child signaled " << entree << " " << sortie << '\n';
       if ( entree.type==_SYMB ){
 	if ( (entree._SYMBptr->sommet==at_click && entree._SYMBptr->feuille.type==_VECT && entree._SYMBptr->feuille._VECTptr->empty() ) 
 	     || (entree._SYMBptr->sommet==at_debug) 
 	     ) {
 	  debug_ptr(contextptr)->debug_mode=(entree._SYMBptr->sommet==at_debug);
-	  // cerr << "Child waiting" << '\n';
+	  // CERR << "Child waiting" << '\n';
 	  data_ready=false;
 	  *debug_ptr(contextptr)->debug_info_ptr=entree._SYMBptr->feuille;
 	  debug_ptr(contextptr)->debug_refresh=true;
 	  return true;
 	}
 	if ( entree._SYMBptr->sommet==at_click || entree._SYMBptr->sommet==at_inputform || entree._SYMBptr->sommet==at_interactive ){
-	  // cerr << entree << '\n';
+	  // CERR << entree << '\n';
 	  gen res=entree.eval(1,contextptr);
-	  // cerr << res << '\n';
+	  // CERR << res << '\n';
 	  ofstream parent_out(cas_entree_name().c_str());
 	  archive(parent_out,res,contextptr);
 	  parent_out.close();
 	  signal_child_ok();
 	  return true;
 	}
-	// cerr << "Child signaled " << entree << " " << sortie << '\n';
+	// CERR << "Child signaled " << entree << " " << sortie << '\n';
       }
       if (sortie.type==_SYMB){
 	if (sortie._SYMBptr->sommet==at_SetFold){
@@ -4298,7 +4362,7 @@ extern "C" void Sleep(unsigned int miliSecond);
 	}
 	if (sortie._SYMBptr->sommet==at_sto && sortie._SYMBptr->feuille.type==_VECT){
 	  vecteur & v=*sortie._SYMBptr->feuille._VECTptr;
-	  // cerr << v << '\n';
+	  // CERR << v << '\n';
 	  if ((v.size()==2) && (v[1].type==_IDNT)){
 	    if (v[1]._IDNTptr->value)
 	      delete v[1]._IDNTptr->value;
@@ -4355,7 +4419,7 @@ extern "C" void Sleep(unsigned int miliSecond);
 	return false;
       }
     } // end signal_plot_parent
-    // cerr << "# Parse time" << double(end-start)/CLOCKS_PER_SEC << '\n';
+    // CERR << "# Parse time" << double(end-start)/CLOCKS_PER_SEC << '\n';
     // see if it's a PICT update
     vecteur args;
     // update history
@@ -5710,7 +5774,11 @@ NULL,NULL,SW_SHOWNORMAL);
       if (tp.f)
 	tp.f(string2gen("Aborted",false),tp.f_param);
 #if !defined __MINGW_H && !defined KHICAS
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Thread ") << tp.eval_thread << " has been cancelled" << '\n';
+#else
+      (void)0;
+#endif
 #endif
 #ifdef NO_STDEXCEPT
       pthread_cancel(tp.eval_thread) ;
@@ -5780,7 +5848,11 @@ NULL,NULL,SW_SHOWNORMAL);
 	  clear_prog_status(contextptr);
 	  cleanup_context(contextptr);
 #if !defined __MINGW_H && !defined KHICAS
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Cancel thread ") << eval_thread << '\n';
+#else
+	  (void)0;
+#endif
 #endif
 #ifdef NO_STDEXCEPT
 	  pthread_cancel(eval_thread) ;
@@ -6913,6 +6985,13 @@ unsigned int ConvertUTF8toUTF162 (
 	      res=0;
 	    }
 #else
+#ifdef HP39_COMPACT_LEXICON
+            int pos=hpBuiltinFullIndex(ch);
+            if (pos>=0) {
+              res=gen(int(builtin_lexer_functions_[pos]+hpBuiltinQuote(pos)));
+              res=gen(*res._FUNCptr);
+            }
+#else
 	    std::pair<charptr_gen *,charptr_gen *> p=equal_range(builtin_lexer_functions_begin(),builtin_lexer_functions_end(),std::pair<const char *,gen>(ch,0),tri);
 	    if (p.first!=p.second && p.first!=builtin_lexer_functions_end()){
 	      res = p.first->second;
@@ -6920,6 +6999,7 @@ unsigned int ConvertUTF8toUTF162 (
 	      res=gen(int(builtin_lexer_functions_[p.first-builtin_lexer_functions_begin()]+p.first->second.val));
 	      res=gen(*res._FUNCptr);
 	    }
+#endif
 #endif
 	  }
 #endif 
@@ -7336,10 +7416,22 @@ unsigned int ConvertUTF8toUTF162 (
       pos=p+4;
     }
     newlinestobr(s,format.substr(pos,format.size()-pos));
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << s << '\n';
+#else
+    (void)0;
+#endif
 #if defined(EMCC) || defined(EMCC2)
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << char(3) << '\n'; // end mixed text/mathml
+#else
+    (void)0;
+#endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << '\n';
+#else
+    (void)0;
+#endif
 #endif
   }
 
@@ -7364,6 +7456,7 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
     return &v;
   }
 
+#ifndef HP39_NO_STDIOSTREAM
   static void in_update_lexer_localization(istream & f,int lang,const std::vector<int> & v,std::map<std::string,std::string> &lexer_map,std::multimap<std::string,localized_string> &back_lexer_map,GIAC_CONTEXT){
     char * line = (char *)malloc(1024);
     std::string giac_kw,local_kw;
@@ -7451,6 +7544,9 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
       }
     }
   }
+#else
+  void update_lexer_localization(const std::vector<int> &,std::map<std::string,std::string> &lexer_map,std::multimap<std::string,localized_string> &back_lexer_map,GIAC_CONTEXT){ lexer_map.clear(); back_lexer_map.clear(); }
+#endif
 #endif
 
 #if !defined NSPIRE 
@@ -7464,6 +7560,10 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
 #endif
 
     bool has_special_syntax(const char * s){
+#ifdef HP39_COMPACT_LEXICON
+      int pos=hpBuiltinFullIndex(s);
+      if (pos>=0) return hpBuiltinToken(pos)!=T_UNARY_OP-256;
+#else
 #ifdef USTL
       ustl::pair<charptr_gen *,charptr_gen *> p=
 	ustl::equal_range(builtin_lexer_functions_begin(),builtin_lexer_functions_end(),
@@ -7477,6 +7577,7 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
 #endif
       if (p.first!=p.second && p.first!=builtin_lexer_functions_end())
 	return (p.first->second.subtype!=T_UNARY_OP-256);
+#endif
       map_charptr_gen::const_iterator i = lexer_functions().find(s);
       if (i==lexer_functions().end())
 	return false;
@@ -7610,6 +7711,10 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
       std::map<std::string,std::vector<string> >::const_iterator j=lexer_translator().find(ts);
       if (j!=lexer_translator().end() && !j->second.empty())
 	ts=j->second.back();
+#ifdef HP39_COMPACT_LEXICON
+      const unsigned first=(unsigned char)ts[0];
+      const int pos=(first<128 && first!='r') ? hpBuiltinIndex(ts.c_str()) : hpBuiltinFullIndex(ts.c_str());
+#else
 #if defined(HP39) && defined(KHICAS) && defined(STATIC_BUILTIN_LEXER_FUNCTIONS)
       charptr_gen *lo=builtin_lexer_functions_end();
       charptr_gen *hi=lo;
@@ -7632,6 +7737,19 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
       std::pair<charptr_gen *,charptr_gen *> p=equal_range(builtin_lexer_functions_begin(),builtin_lexer_functions_end(),std::pair<const char *,gen>(ts.c_str(),0),tri);
 #endif
 #endif
+#endif
+#ifdef HP39_COMPACT_LEXICON
+      if (pos>=0) {
+        // The old intermediate raw gen and subtype assignment were overwritten
+        // by this same at_val assignment on ARM. Quoting is ignored here just
+        // as before on the non-DEVICE, non-STO38 HP39 target.
+        res=0;
+        res=*builtin_lexer_functions_[pos];
+        int token=hpBuiltinToken(pos);
+        index_status(contextptr)=(token==T_UNARY_OP-256);
+        return token+((token<0)?512:256);
+      }
+#else
       if (p.first!=p.second && p.first!=builtin_lexer_functions_end()){
 	if (p.first->second.subtype==T_TO-256)
 	  res=plus_one;
@@ -7675,6 +7793,7 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
 	token += (token<0)?512:256 ;	
 	return token;
       }
+#endif
       lexer_tab_int_type tst={ts.c_str(),0,0,0,0};
 #ifdef USTL
       ustl::pair<const lexer_tab_int_type *,const lexer_tab_int_type *> pp = ustl::equal_range(lexer_tab_int_values,lexer_tab_int_values_end,tst,tri1);
@@ -8075,6 +8194,10 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
   // elif ...: -> elif ... then [nothing in stack]
   // try: ... except: ...
   std::string python2xcas(const std::string & s_orig,GIAC_CONTEXT){
+#ifdef HP39
+    (void)contextptr;
+    return s_orig;
+#else
     if (xcas_mode(contextptr)>0 && abs_calc_mode(contextptr)!=38)
       return s_orig;
     // quick check for python-like syntax: search line ending with :
@@ -8415,7 +8538,11 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
 	}
       }
       if (instring){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Warning: multi-line strings can not be converted from Python like syntax"<<'\n';
+#else
+	(void)0;
+#endif
 	return s_orig;
       }
       // detect : at end of line
@@ -8730,6 +8857,7 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
     res.clear(); cur.clear();
     // CERR << s << endl;
     return string(s.begin(),s.end());
+#endif
   }
   
     std::string translate_at(const char * ch){
@@ -8778,6 +8906,43 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
 
 #ifdef STATIC_BUILTIN_LEXER_FUNCTIONS
     
+#ifdef HP39_COMPACT_LEXICON
+    constexpr const char * const hpBuiltinNames[]={
+#define HP39_LEXICON_ROW(n,t,s,r,q) n
+#include "static_lexer_numworks.h"
+#undef HP39_LEXICON_ROW
+    };
+    unsigned char invalidLexerMetadata();
+    static constexpr unsigned char compactMeta(int t,int s,int r,int q) {
+      return t==_FUNC && r==0 && (q==0 || q==1) && (s==-124 || (s>=0 && s<127))
+        ? static_cast<unsigned char>((s==-124?127:s)|(q<<7)) : invalidLexerMetadata();
+    }
+    constexpr unsigned char hpBuiltinMeta[]={
+#define HP39_LEXICON_ROW(n,t,s,r,q) compactMeta(t,s,r,q)
+#include "static_lexer_numworks.h"
+#undef HP39_LEXICON_ROW
+    };
+    const unsigned builtin_lexer_functions_number=sizeof(hpBuiltinNames)/sizeof(hpBuiltinNames[0]);
+    static_assert(sizeof(hpBuiltinMeta)==builtin_lexer_functions_number, "lexer meta ordinal count");
+    static_assert(sizeof(gen)==8 && __builtin_offsetof(gen,reserved)==2 &&
+                  __builtin_offsetof(gen,_FUNC_)==4 && _FUNC==13, "ARM raw lexer gen ABI");
+    gen hpBuiltinRaw(unsigned i) {
+      gen g;
+      g.type=_FUNC; g.subtype=hpBuiltinToken(i); g.reserved=0;
+#ifndef GIAC_TYPE_ON_8BITS
+      g.type_unused=0;
+#endif
+      g._FUNC_=hpBuiltinQuote(i);
+      return g;
+    }
+    // std::equal_range deliberately retains stock search order for every key,
+    // including the historic r-range and non-ASCII aliases.
+    int hpBuiltinFullIndex(const char *s) {
+      auto range=equal_range(hpBuiltinNames,hpBuiltinNames+builtin_lexer_functions_number,s,
+                             [](const char *a,const char *b){return strcmp(a,b)<0;});
+      return range.first!=range.second ? int(range.first-hpBuiltinNames) : -1;
+    }
+#else
 #if defined(HP39) && defined(KHICAS) && !defined(USTL)
     constexpr charptr_gen_unary builtin_lexer_functions[] ={
 #else
@@ -8795,14 +8960,20 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
     };
 
     const unsigned builtin_lexer_functions_number=sizeof(builtin_lexer_functions)/sizeof(charptr_gen_unary);
+#endif
 #if defined(HP39) && defined(KHICAS) && !defined(USTL)
+#ifdef HP39_COMPACT_LEXICON
+#define HP39_BUILTIN_NAME(i) hpBuiltinNames[i]
+#else
+#define HP39_BUILTIN_NAME(i) builtin_lexer_functions[i].s
+#endif
     // Build one 16-bit range boundary per ASCII first byte. The table keeps
     // all published names and every lexer slot, including non-ASCII aliases.
     // A balanced constexpr recursion avoids increasing compiler depth to the
     // number of names while checking both the sort and the legacy exception.
     static_assert(builtin_lexer_functions_number < 65536, "lexer index width");
     static constexpr unsigned builtinFirst(unsigned i) {
-      return (unsigned char)builtin_lexer_functions[i].s[0];
+      return (unsigned char)HP39_BUILTIN_NAME(i)[0];
     }
     static constexpr unsigned builtinRange(unsigned key,unsigned lo,unsigned hi) {
       return lo==hi ? lo : builtinFirst((lo+hi)/2)<key
@@ -8816,7 +8987,7 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
       return lo==hi ? true : lo+1==hi ?
         (builtinFirst(lo)>=128 ? builtinFirst(hi)>=128 :
          (builtinFirst(lo)=='r' ? builtinFirst(lo)<=builtinFirst(hi) :
-          builtinCmp(builtin_lexer_functions[lo].s,builtin_lexer_functions[hi].s)<=0))
+          builtinCmp(HP39_BUILTIN_NAME(lo),HP39_BUILTIN_NAME(hi))<=0))
         : builtinSort(lo,(lo+hi)/2) && builtinSort((lo+hi)/2,hi);
     }
     static_assert(builtinSort(0,builtin_lexer_functions_number-1), "lexer range sort");
@@ -8842,12 +9013,13 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
       unsigned hi=end;
       while (lo<hi) {
         const unsigned mid=(lo+hi)/2;
-        if (strcmp(s+1,builtin_lexer_functions[mid].s+1)>0) lo=mid+1;
+        if (strcmp(s+1,HP39_BUILTIN_NAME(mid)+1)>0) lo=mid+1;
         else hi=mid;
       }
-      return lo<end && !strcmp(s+1,builtin_lexer_functions[lo].s+1) ? int(lo) : -1;
+      return lo<end && !strcmp(s+1,HP39_BUILTIN_NAME(lo)+1) ? int(lo) : -1;
     }
 #endif
+#undef HP39_BUILTIN_NAME
     // return true/false to tell if s is recognized. return the appropriate gen if true
 #ifdef NSPIRE
     vector<size_t> * builtin_lexer_functions_(){
@@ -8875,6 +9047,9 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
 #endif // KHICAS
 #endif // STATIC_BUILTIN
 
+#ifdef HP39_COMPACT_LEXICON
+    static_assert(sizeof(builtin_lexer_functions_)/sizeof(builtin_lexer_functions_[0])==builtin_lexer_functions_number, "lexer function ordinal count");
+#else
 #ifdef SMARTPTR64
     charptr_gen * builtin_lexer_functions64(){
       static charptr_gen * ans=0;
@@ -8901,6 +9076,8 @@ void update_lexer_localization(const std::vector<int> & v,std::map<std::string,s
     charptr_gen * builtin_lexer_functions_end(){
       return builtin_lexer_functions_begin()+builtin_lexer_functions_number;
     }
+#endif // HP39 compact
+
 
 #else
     unsigned builtin_lexer_functions_number;

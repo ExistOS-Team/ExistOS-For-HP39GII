@@ -1,0 +1,561 @@
+#pragma once
+#include "AnalysisFreq.h"
+#include "AnalysisDynamics.h"
+#include "AnalysisTransfer.h"
+#include "../calc/CalcDecimal.h"
+#include "Measures.h"
+#include <math.h>
+#include <string.h>
+
+namespace study { namespace analysis {
+enum View : uint8_t { Coefficients, Window, Menu, Result, Query, Tune, Probe, CoefficientImport };
+enum class Source:uint8_t { Free, RC, Step, Zpk, Cascade, Pid };
+enum Mode : uint8_t { Gain, Phase, Nyquist, Locus, Step, PoleZero, Margins, Count };
+constexpr unsigned samples=61, locusSamples=31;
+constexpr int plotW=190,diagnosticH=52,ordinaryH=64;
+struct PlotLayout {
+    static constexpr int left=57,top=27;
+    int h;
+    int axisY()const{return top+h+2;}
+    int readY()const{return axisY()+9;}
+};
+static_assert(PlotLayout::top+ordinaryH+2+9+8<=112,"all coordinate rows fit above the hardware softkeys");
+static_assert(PlotLayout::top+diagnosticH+2+9+8<=99,"leave the diagnostic ribbon intact");
+struct Bounds {
+    double x0,x1,y0,y1;
+    void init() { x0=y0=INFINITY;x1=y1=-INFINITY; }
+    bool include(double x,double y) {
+        if (!isfinite(x)||!isfinite(y)||fabs(x)>1e100||fabs(y)>1e100) return false;
+        x0=fmin(x0,x);x1=fmax(x1,x);y0=fmin(y0,y);y1=fmax(y1,y);return true;
+    }
+    static void expand(double &a,double &b) {
+        if (a==b) {const double d=fmax(fabs(a)*.1,1e-12);a-=d;b+=d;}
+    }
+    void finish() { expand(x0,x1);expand(y0,y1); }
+    static uint8_t pixel(double x,double a,double b,int span) {
+        return uint8_t(fmin(span,fmax(0.,(x-a)/(b-a)*span))+.5);
+    }
+    uint8_t x(double v) const {return pixel(v,x0,x1,plotW);}
+    uint8_t y(double v,int h) const {return uint8_t(h-pixel(v,y0,y1,h));}
+};
+struct Point {uint8_t x,y;};
+struct Cache {
+    union {
+        Point points[samples]; // frequency curves
+        Point roots[locusSamples][3]; // independent points, never guessed branch connections
+        double step[samples]; // also temporary y ordinates during autoscaling
+        sys::Cx firstRoots[30]; // <= previous step buffer; no persistent RAM increase
+        struct {sys::Roots poles,zeros;bool pok,zok;} pz;
+        sys::Margin margins;
+    };
+    Bounds box;
+    double lo,hi; // displayed independent-variable window (rad/s, gain, or seconds)
+    bool valid,gaps;
+    uint8_t discontinuity[(samples+7)/8];
+};
+// Exact background of the last painted marker(s), not a second framebuffer.
+// 3 x 9 pixels for up to three selected roots. A full repaint replaces it.
+struct MarkerOverlay {
+    Point at[3];
+    uint8_t pixels[3][9],count,point,rootPick,height;
+    Mode mode;
+    bool valid,zh;
+};
+// Session-only resume token: original entered text, not sampled curves or
+// derived roots. Keep invalid/incomplete drafts verbatim rather than quietly
+// replacing them with a different default model.
+struct ProbeDraft {
+    char time[16]{};
+    bool manual=false;
+};
+struct Draft {
+    char text[2][4][16],window[4][16],gainText[16];
+    Mode mode;
+    bool tuning;
+    ProbeDraft probe;
+};
+static_assert(sizeof(Draft)<=232,"bounded model resume");
+struct State {
+    char text[2][4][16];  // N(s),D(s) in ascending powers
+    char window[4][16];    // wmin/wmax (rad/s), T, Kmax
+    uint8_t row,col,field,point,rootPick,menu;
+    View view;
+    Mode mode;
+    bool fresh,ready,windowFromResult;
+    char gainText[16]; bool tuned,gainFresh; // explicit feedback views only
+    Cache cache;
+    mutable MarkerOverlay overlay;
+    sys::Model model;
+    // Linked source is derived from authoritative physical fields on entry.
+    // Keep exact binary64 coefficients separate from the formatted read-only table.
+    sys::Model linkedModel;
+    Source source;uint8_t customWindow;
+    bool linked()const{return source!=Source::Free;}
+    // Single reversible import/preset snapshot, allocated only with Systems.
+    char undoText[2][4][16],undoWindow[4][16];
+    uint8_t undoScope; // 0 none, 1 numerator, 2 denominator, 3 preset
+    Mode undoMode;
+    char queryText[16];
+    double queryA,queryB;
+    uint8_t queryRoot,queryRoots;
+    bool queryFresh,queryGood,queryPair;
+    // The ordinary model gain stays untouched until Send/Views explicitly
+    // accepts the probe. A cancelled probe has no persistent side effects.
+    ProbeDraft savedProbe;
+    char probeGain[16],probeTime[16];
+    double probeDefault,probeStep,probePM,probeW;
+    uint8_t probeFocus,probePick,probePMState; // 0 no crossing, 1 unique, 2 multiple, 3 uncertain
+    bool probeFresh,probeManual,probeLoopOK,probeTimeOK,probeStepOK;
+
+    void capture(Draft &d) const {
+        memcpy(d.text,text,sizeof(text));
+        memcpy(d.window,window,sizeof(window));
+        memcpy(d.gainText,gainText,sizeof(gainText));
+        d.mode=mode;d.tuning=view==Tune||tuned;d.probe=savedProbe;
+    }
+    void restore(const Draft &d) {
+        memcpy(text,d.text,sizeof(text));
+        memcpy(window,d.window,sizeof(window));
+        memcpy(gainText,d.gainText,sizeof(gainText));
+        mode=d.mode;menu=uint8_t(mode);tuned=d.tuning;savedProbe=d.probe;
+        // Enter through normal coefficients screen; derived state is always
+        // computed anew, and no expanded/tuned model replaces the source.
+        ready=false;cache.valid=false;overlay.valid=false;
+    }
+    void rememberDraft(uint8_t scope) {
+        undoScope=scope;undoMode=mode;
+        if(scope==3) {
+            memcpy(undoText,text,sizeof(text));memcpy(undoWindow,window,sizeof(window));
+        } else memcpy(undoText[scope-1],text[scope-1],sizeof(text[0]));
+    }
+    bool undoImport() {
+        if(linked()||!undoScope)return false;
+        if(undoScope==3) {
+            memcpy(text,undoText,sizeof(text));memcpy(window,undoWindow,sizeof(window));
+            mode=undoMode;
+        } else {
+            row=undoScope-1;
+            memcpy(text[row],undoText[row],sizeof(text[0]));
+        }
+        undoScope=0;ready=false;cache.valid=false;overlay.valid=false;fresh=true;
+        view=Coefficients;return true;
+    }
+    void changedRow(unsigned r) {
+        if(undoScope==3||undoScope==r+1)undoScope=0;
+        ready=false;overlay.valid=false;
+    }
+    void changedWindow() {if(undoScope==3)undoScope=0;if(linked())customWindow|=uint8_t(1u<<field);overlay.valid=false;}
+    transfer::Read importRow(const char *src) {
+        if(linked())return transfer::Read::Invalid;
+        char candidate[4][16];
+        const auto result=readCoefficientRow(src,candidate);
+        if(result<transfer::Read::ExactText)return result;
+        sys::Model next;
+        for(unsigned r=0;r<2;++r)for(unsigned i=0;i<4;++i) {
+            double value;
+            if(!parseDecimal(r==row?candidate[i]:text[r][i],value))return transfer::Read::Invalid;
+            (r?next.a:next.b)[i]=value;
+        }
+        if(!sys::valid(next))return transfer::Read::Invalid;
+        rememberDraft(uint8_t(row+1));memcpy(text[row],candidate,sizeof(candidate));
+        ready=false;cache.valid=false;overlay.valid=false;fresh=true;return result;
+    }
+    bool exportRow(transfer::Clip &out) const {
+        if(!linked())return writeCoefficientRow(text[row],out);
+        const double *a=row?linkedModel.a:linkedModel.b;
+        unsigned n=4;while(n>1&&a[n-1]==0)--n;
+        char tmp[192],*p=tmp;*p++='[';
+        for(unsigned i=n;i>0;--i) {
+            if(i!=n)*p++=',';
+            char exact[32];calc_decimal::format(exact,a[i-1],17);
+            const size_t count=strlen(exact);
+            if(size_t(p-tmp)+count+2>sizeof(tmp))return false;
+            memcpy(p,exact,count);p+=count;
+        }
+        *p++=']';*p=0;strcpy(out,tmp);return true;
+    }
+
+    static bool put(char (&dst)[16],double v) {
+        char tmp[32];
+        for(int n=12;n>=6;--n) {
+            calc_decimal::format(tmp,v,n);
+            if (strlen(tmp)<sizeof(dst)) {strcpy(dst,tmp);return true;}
+        }
+        return false;
+    }
+    void init() {
+        for (unsigned r=0;r<2;++r)for(unsigned c=0;c<4;++c)strcpy(text[r][c],c==0|| (r==1&&c==1)?"1":"0");
+        strcpy(window[0],"0.01");strcpy(window[1],"100");strcpy(window[2],"8");strcpy(window[3],"10");
+        row=0;col=0;field=0;point=0;rootPick=0;menu=0;view=Coefficients;mode=Gain;
+        fresh=true;ready=false;windowFromResult=false;overlay.valid=false;
+        strcpy(gainText,"1");tuned=false;gainFresh=true;
+        source=Source::Free;customWindow=0;
+        undoScope=0;queryText[0]=0;queryRoot=queryRoots=0;queryFresh=true;queryGood=queryPair=false;savedProbe=ProbeDraft{};
+    }
+    bool assignLinked(const sys::Model &m,double wlo,double whi,double T,Source from,Mode target) {
+        if(from==Source::Free||!sys::valid(m)||!isfinite(wlo)||!isfinite(whi)||wlo<1e-6||whi>1e6||wlo>=whi||T<1e-6||T>1e6)return false;
+        // Validate entire new model and formatted fields before mutation.
+        char fields[2][4][16],w[3][16];
+        for(unsigned i=0;i<4;++i)
+            if(!put(fields[0][i],m.b[i])||!put(fields[1][i],m.a[i]))return false;
+        if(!put(w[0],wlo)||!put(w[1],whi)||!put(w[2],T))return false;
+        const bool same=source==from;
+        if(!same){init();mode=target;menu=uint8_t(mode);}
+        source=from;linkedModel=m;memcpy(text,fields,sizeof(text));
+        for(unsigned i=0;i<3;++i)if(!(customWindow&(1u<<i)))strcpy(window[i],w[i]);
+        undoScope=0;ready=false;cache.valid=false;overlay.valid=false;
+        row=col=0;fresh=true;
+        return true;
+    }
+    bool read(sys::Model &m) const {
+        if(linked()){m=linkedModel;return sys::valid(m);}
+        for(unsigned i=0;i<4;++i)
+            if(!parseDecimal(text[0][i],m.b[i])||!parseDecimal(text[1][i],m.a[i]))return false;
+        return sys::valid(m);
+    }
+    void tune() {view=Tune;gainFresh=true;overlay.valid=false;}
+    // Nonnegative K is an absolute loop gain, not a multiplier of the previous
+    // result. Retain the unscaled draft. Normalize *before* multiplication to
+    // avoid coefficient overflow; refuse degree loss/algebraic-loop singularity.
+    bool feedbackFor(const char *gain,sys::Model &loop,sys::Model &closed) const {
+        double k;sys::Model base;
+        if(!parseDecimal(gain,k)||k<0||k>1e12||!read(base)||!sys::normalize(base,loop))return false;
+        int d=sys::order(loop.a);
+        for(unsigned i=0;i<4;++i) {
+            double n=loop.b[i]*k;
+            if(loop.b[i]!=0&&k!=0&&n==0)return false;
+            loop.b[i]=n;
+            closed.b[i]=n;closed.a[i]=loop.a[i]+n;
+        }
+        // Avoid falsely reporting finite poles for a branch at infinity
+        // when D+KN cancels the leading term or is numerically singular.
+        if(fabs(closed.a[d])<=1e-13*(fabs(loop.a[d])+fabs(loop.b[d])))return false;
+        return sys::order(closed.a)==d&&sys::valid(loop)&&sys::valid(closed);
+    }
+    bool feedback(sys::Model &loop,sys::Model &closed) const {return feedbackFor(gainText,loop,closed);}
+    void evaluateProbe() {
+        probeStepOK=false;probePMState=3;
+        sys::Model loop{},closed{};
+        probeLoopOK=feedbackFor(probeGain,loop,closed);
+        double t;probeTimeOK=parseDecimal(probeTime,t)&&t>=0&&t<=1e6;
+        if(!probeLoopOK)return;
+        // Use the same finite-positive-frequency crossing solver as Margins.
+        const auto margins=sys::margins(loop);const auto &g=margins.gainCross;
+        if(g.uncertain||g.continuum)probePMState=3;
+        else if(g.count==0)probePMState=0;
+        else if(g.count!=1)probePMState=2;
+        else if(isfinite(g.cross[0].margin)&&isfinite(g.cross[0].w)) {
+            probePM=g.cross[0].margin;probeW=g.cross[0].w;probePMState=1;
+        }
+        if(probeTimeOK)probeStepOK=sys::stepPoint(closed,t,probeStep)&&isfinite(probeStep);
+    }
+    void defaultProbeTime() {
+        // t=0 is the physical initial instant, not an invented time
+        // constant. A source with a valid characteristic time retains it.
+        strcpy(probeTime,"0");
+        if(isfinite(probeDefault)&&probeDefault>0&&probeDefault<=1e6)put(probeTime,probeDefault);
+        probeManual=false;probeFresh=true;
+    }
+    void startProbe(double automaticTime) {
+        probeDefault=automaticTime;
+        strcpy(probeGain,gainText);
+        if(savedProbe.manual){strcpy(probeTime,savedProbe.time);probeManual=true;}
+        else defaultProbeTime();
+        probeFocus=0;probePick=0;probeFresh=true;view=Probe;overlay.valid=false;
+        evaluateProbe();
+    }
+    void resetProbeTime() {defaultProbeTime();evaluateProbe();}
+    bool probeValue(double &v)const {
+        if(view!=Probe||!probeLoopOK)return false;
+        if(probePick){if(probePMState!=1)return false;v=probePM;}
+        else {if(!probeStepOK)return false;v=probeStep;}
+        return true;
+    }
+    bool acceptProbe() {
+        if(view!=Probe||!probeLoopOK)return false;
+        strcpy(gainText,probeGain);
+        if(probeTimeOK){savedProbe.manual=probeManual;strcpy(savedProbe.time,probeTime);}
+        else if(!probeManual)savedProbe=ProbeDraft{}; // explicit reset to default
+        ready=false;cache.valid=false;overlay.valid=false;return true;
+    }
+    enum Verdict:uint8_t { Uncertain, Hurwitz, NotHurwitz };
+    static Verdict verdict(const sys::Model &closed) {
+        // Routh-Hurwitz on *uncancelled characteristic polynomial*, not the
+        // phase/gain margin sign. Only for real characteristic degree <=3.
+        sys::Model norm;
+        if(!sys::normalize(closed,norm))return Uncertain;
+        int d=sys::order(norm.a);if(d<=0)return Uncertain;
+        double sign=norm.a[d]<0?-1:1;
+        for(int i=0;i<d;++i) {
+            double c=norm.a[i]*sign;
+            if(c < -1e-13)return NotHurwitz;
+            if(c <= 1e-13)return Uncertain;
+        }
+        if(d==3) {
+            double a=norm.a[2]*norm.a[1],b=norm.a[3]*norm.a[0];
+            double limit=1e-12*(fabs(a)+fabs(b));
+            if(a-b < -limit)return NotHurwitz;
+            if(a-b <= limit)return Uncertain;
+        }
+        return Hurwitz;
+    }
+    bool closedView()const{return tuned&&(mode==Step||mode==PoleZero);}
+    bool range(double &lo,double &hi) const {
+        lo=0;
+        if(mode<=Nyquist) {
+            return parseDecimal(window[0],lo)&&parseDecimal(window[1],hi)&&lo>=1e-6&&hi<=1e6&&hi>lo;
+        }
+        if(mode==Step) return parseDecimal(window[2],hi)&&hi>=1e-6&&hi<=1e6;
+        if(mode==Locus) return parseDecimal(window[3],hi)&&hi>=1e-6&&hi<=1e6;
+        return true;
+    }
+    // Gap detection finishes before conversion of raw samples to cached
+    // pixels. No pixel stretch, second table or extra model evaluation.
+    PlotLayout layout()const{return {cache.gaps?diagnosticH:ordinaryH};}
+    unsigned count()const {return mode==Locus?locusSamples:samples;}
+    double abscissa(unsigned i)const {
+        if(i==0)return cache.lo;
+        if(i+1==count())return cache.hi;
+        double f=double(i)/(count()-1);
+        if(mode<=Nyquist)return exp(log(cache.lo)+f*(log(cache.hi)-log(cache.lo)));
+        if(mode==Locus)return cache.hi*f*f; // concentrate positive gain samples near zero
+        return cache.hi*f;
+    }
+    bool frequency(unsigned i,double &x,double &y)const {
+        const double w=abscissa(i);sys::Cx h;
+        if(!sys::freq(model,w,h))return false;
+        if(mode==Nyquist){x=h.r;y=h.i;}
+        else {
+            x=log10(w);
+            if (h.r==0&&h.i==0) return false;
+            y=mode==Gain?20*log10(hypot(h.r,h.i)):atan2(h.i,h.r)*180/3.14159265358979323846;
+        }
+        return isfinite(x)&&isfinite(y);
+    }
+    static double axisFrequency(const double (&p)[4]) {
+        double u;
+        if(p[2]!=0)u=p[0]/p[2];
+        else if(p[0]==0&&p[3]!=0)u=p[1]/p[3];
+        else return -1;
+        if(!(u>0)||!isfinite(u))return -1;
+        const double r=p[0]-p[2]*u,i=p[1]-p[3]*u;
+        const double rb=fabs(p[0])+fabs(p[2]*u),ib=fabs(p[1])+fabs(p[3]*u);
+        return fabs(r)<=1e-10*rb&&fabs(i)<=1e-10*ib?sqrt(u):-1;
+    }
+    // Keep the same R1 61 frequencies and double precision. Fetch each response once,
+    // then project it with the measured extents. No permanent second series.
+    __attribute__((noinline)) bool frequencyCurve() {
+        float ab[samples]; sys::Model normalized;
+        if(!sys::normalize(model,normalized))return false;
+        auto &box=cache.box;
+        const double start=log(cache.lo),span=log(cache.hi)-start;
+        const double pole=axisFrequency(model.a),zero=mode==Nyquist?-1:axisFrequency(model.b);
+        double previous=cache.lo;unsigned good=0;
+        for(unsigned i=0;i<samples;++i) {
+            const double f=double(i)/(samples-1);
+            const double w=i==0?cache.lo:i==samples-1?cache.hi:exp(start+f*span);
+            if(i&&((pole>=previous&&pole<=w)||(zero>=previous&&zero<=w))){
+                cache.gaps=true;cache.discontinuity[i/8]|=1u<<(i%8);
+            }
+            previous=w;cache.step[i]=NAN;sys::Cx h;
+            if(!sys::detail::freqNorm(normalized,w,h)){cache.gaps=true;continue;}
+            double x,y;
+            if(mode==Nyquist){x=h.r;y=h.i;}
+            else {
+                if(h.r==0&&h.i==0){cache.gaps=true;continue;}
+                x=log10(w);
+                y=mode==Gain?20*log10(hypot(h.r,h.i)):atan2(h.i,h.r)*180/3.14159265358979323846;
+            }
+            if(!box.include(x,y)){cache.gaps=true;continue;}
+            ++good;ab[i]=float(x);cache.step[i]=y;
+            if(mode==Nyquist)box.include(x,-y);
+        }
+        if(!good)return false;
+        if(mode==Nyquist)box.include(-1,0);
+        else {
+            box.x0=log10(cache.lo);box.x1=log10(cache.hi);
+            if(mode==Phase){box.y0=-180;box.y1=180;} else box.include(box.x0,0);
+        }
+        box.finish();
+        for(unsigned i=0;i<samples;++i) {
+            const double y=cache.step[i];
+            cache.points[i]=isfinite(y)?Point{box.x(ab[i]),box.y(y,layout().h)}:Point{255,255};
+        }
+        return true;
+    }
+    // Cache the real number of branches, not three slots for every
+    // sample. A first-order trace uses 30 existing cache entries and one
+    // local Cx. For a 2nd/3rd-order model, the bounded tail is leased only
+    // during construction (512/1008 B). It must never live on the 4 KiB
+    // UI task stack while the binary64 root solver is running.
+    // If allocation fails, recompute roots in a second pass; same numeric
+    // solver, ordering, limits and projection, no permanent heap growth.
+    __attribute__((noinline)) bool locusCurve() {
+        static_assert(sizeof(cache.firstRoots)<=sizeof(cache.step),"reuse existing scratch");
+        constexpr unsigned first=30;
+        const int degree=sys::dyn::degree(model.a);
+        if(degree<1||degree>3)return false;
+        const unsigned order=unsigned(degree),total=locusSamples*order,extra=total>first?total-first:0;
+        sys::Cx smallTail[1];
+        sys::Cx *tail=extra<=1?smallTail:static_cast<sys::Cx*>(malloc(extra*sizeof(sys::Cx)));
+        const bool keep=tail!=nullptr;
+        Point pixels[locusSamples][3];auto &box=cache.box;
+        unsigned good=0;
+        for(unsigned i=0;i<locusSamples;++i) {
+            sys::Roots r;bool ok=sys::locus(model,abscissa(i),r);
+            if(!ok)cache.gaps=true;
+            for(unsigned j=0;j<order;++j) {
+                const unsigned n=order*i+j;
+                const bool defined=ok&&j<r.count&&box.include(r.value[j].r,r.value[j].i);
+                if(defined)++good;else if(ok&&j<r.count)cache.gaps=true;
+                if(keep) {
+                    sys::Cx &z=n<first?cache.firstRoots[n]:tail[n-first];
+                    z=defined?r.value[j]:sys::Cx{NAN,0};
+                }
+            }
+        }
+        if(!good){if(extra>1)free(tail);return false;}
+        box.include(0,0);box.finish();
+        for(unsigned i=0;i<locusSamples;++i){
+            sys::Roots redo;bool available=true;
+            if(!keep)available=sys::locus(model,abscissa(i),redo);
+            for(unsigned j=0;j<3;++j) {
+                pixels[i][j]={255,255};
+                if(j>=order)continue;
+                const unsigned n=order*i+j;
+                if(!keep&&(!available||j>=redo.count))continue;
+                const sys::Cx z=keep?(n<first?cache.firstRoots[n]:tail[n-first]):redo.value[j];
+                if(isfinite(z.r)&&isfinite(z.i)&&fabs(z.r)<=1e100&&fabs(z.i)<=1e100)
+                    pixels[i][j]={box.x(z.r),box.y(z.i,layout().h)};
+            }
+        }
+        if(extra>1)free(tail);
+        memcpy(cache.roots,pixels,sizeof(pixels));return true;
+    }
+    bool curve() {
+        auto &b=cache.box;b.init();cache.gaps=false;memset(cache.discontinuity,0,sizeof(cache.discontinuity));
+        if(mode==Locus)return locusCurve();
+        if(mode<=Nyquist)return frequencyCurve();
+        if(!sys::stepSamples(model,cache.hi,cache.step,samples))return false;
+        for(unsigned i=0;i<samples;++i)if(!b.include(abscissa(i),cache.step[i]))return false;
+        b.include(0,0);b.finish();return true;
+    }
+    bool breakBefore(unsigned i)const {return (cache.discontinuity[i/8]>>(i%8))&1u;}
+    bool prepare(Mode next,bool feedbackView=false) {
+        tuned=feedbackView;mode=next;menu=uint8_t(mode);point=0;rootPick=0;view=Result;overlay.valid=false;
+        cache.valid=false;cache.gaps=false;ready=read(model);
+        if(!ready)return false;
+        if(tuned&&mode!=Locus) {
+            sys::Model loop,closed;ready=feedback(loop,closed);
+            if(!ready)return false;
+            model=closedView()?closed:loop;
+        }
+        if(mode==Margins) {cache.margins=sys::margins(model);cache.valid=true;return true;}
+        if(mode==PoleZero) {
+            cache.pz.pok=sys::poles(model,cache.pz.poles);
+            cache.pz.zok=sys::zeros(model,cache.pz.zeros);
+            cache.valid=true;return true;
+        }
+        if(!range(cache.lo,cache.hi))return false;
+        cache.gaps=false;
+        return cache.valid=curve();
+    }
+    // A specified point uses the model and actual typed coordinate, not
+    // the nearest rendered grid point. It never changes chart/cache data.
+    bool queryInside()const {
+        if(!ready||mode>=PoleZero)return false;
+        double q,lo,hi;
+        return parseDecimal(queryText,q)&&range(lo,hi)&&q>=lo&&q<=hi;
+    }
+    void evaluateQuery() {
+        queryGood=false;queryPair=false;queryRoots=0;
+        if(!queryInside())return;
+        double q;parseDecimal(queryText,q);
+        if(mode==Step) {queryGood=sys::stepPoint(model,q,queryA);return;}
+        if(mode==Locus) {
+            sys::Roots r;
+            if(!sys::locus(model,q,r)||!r.count)return;
+            queryRoots=uint8_t(r.count);
+            if(queryRoot>=queryRoots)queryRoot=0;
+            queryA=r.value[queryRoot].r;queryB=r.value[queryRoot].i;queryPair=true;
+            queryGood=isfinite(queryA)&&isfinite(queryB);return;
+        }
+        sys::Cx h;
+        if(!sys::freq(model,q,h))return;
+        if(mode==Nyquist) {queryA=h.r;queryB=h.i;queryPair=true;}
+        else {
+            if(h.r==0&&h.i==0)return;
+            queryA=mode==Gain?20*log10(hypot(h.r,h.i)):atan2(h.i,h.r)*180/3.14159265358979323846;
+        }
+        queryGood=isfinite(queryA)&&(!queryPair||isfinite(queryB));
+    }
+    bool startQuery() {
+        double lo,hi;
+        if(view!=Result||mode>=PoleZero||!ready||!range(lo,hi))return false;
+        const double q=cache.valid?abscissa(point):lo;
+        if(!put(queryText,q))return false;
+        // Rounded text may lie just beyond a decimal endpoint.
+        if(!queryInside()) {
+            if(mode<=Nyquist)strcpy(queryText,window[point==0?0:1]);
+            else if(point==0)strcpy(queryText,"0");
+            else strcpy(queryText,window[mode==Step?2:3]);
+        }
+        queryRoot=rootPick;queryFresh=true;view=Query;overlay.valid=false;evaluateQuery();return true;
+    }
+    transfer::Read importQuery(const char *src) {
+        char candidate[16];
+        const auto status=transfer::field(src,candidate);
+        if(status<transfer::Read::ExactText)return status;
+        double q,lo,hi;
+        if(!parseDecimal(candidate,q)||!range(lo,hi)||q<lo||q>hi)return transfer::Read::Invalid;
+        strcpy(queryText,candidate);queryFresh=true;evaluateQuery();return status;
+    }
+    bool queryValue(double &a,double &b,bool &pair)const {
+        if(view!=Query||!queryGood)return false;
+        a=queryA;pair=queryPair;if(pair)b=queryB;return true;
+    }
+    void nextQueryRoot() {
+        if(mode==Locus&&queryRoots) {queryRoot=(queryRoot+1)%queryRoots;evaluateQuery();}
+    }
+    unsigned cursorCode() const {return unsigned(rootPick)*256+point;}
+    bool sweepAvailable()const {return view==Result&&ready&&cache.valid&&(mode<=Nyquist||mode==Step);}
+    bool plotted() const {return view==Result&&mode<PoleZero&&ready&&cache.valid;}
+    bool overlayMatches(unsigned old,bool zh)const {
+        return plotted()&&overlay.valid&&overlay.height==layout().h&&overlay.mode==mode&&overlay.zh==zh&&
+            unsigned(overlay.rootPick)*256+overlay.point==old;
+    }
+    unsigned listCount() const {
+        if(mode==PoleZero) return (cache.pz.pok?cache.pz.poles.count:0)+(cache.pz.zok?cache.pz.zeros.count:0);
+        if(mode==Margins) return cache.margins.gainCross.count+cache.margins.phaseCross.count;
+        return 0;
+    }
+    bool value(double &a,double &b,bool &pair)const {
+        pair=false;
+        if(!ready||!cache.valid)return false;
+        if(mode==PoleZero) {
+            unsigned n=cache.pz.pok?cache.pz.poles.count:0;
+            const bool isPole=point<n;
+            if(!isPole&&(!cache.pz.zok||point-n>=cache.pz.zeros.count))return false;
+            sys::Cx z=isPole?cache.pz.poles.value[point]:cache.pz.zeros.value[point-n];
+            a=z.r;b=z.i;pair=true;return true;
+        }
+        if(mode==Margins) {
+            const auto &m=cache.margins;
+            if(point<unsigned(m.gainCross.count)){a=m.gainCross.cross[point].margin;return isfinite(a);}
+            unsigned i=point-m.gainCross.count;
+            if(i>=unsigned(m.phaseCross.count))return false;
+            a=m.phaseCross.cross[i].margin;return isfinite(a);
+        }
+        if(mode==Step){a=cache.step[point];return true;}
+        if(mode==Locus) {
+            sys::Roots r;
+            if(!sys::locus(model,abscissa(point),r)||rootPick>=r.count)return false;
+            a=r.value[rootPick].r;b=r.value[rootPick].i;pair=true;return true;
+        }
+        double x,y;if(!frequency(point,x,y))return false;
+        if(mode==Nyquist){a=x;b=y;pair=true;}
+        else a=y;
+        return true;
+    }
+};
+} }

@@ -1,0 +1,39 @@
+{
+  "baseline_sha256": "a67a95547985fc394c822cbc35380464ee8e3806cd3ec0b9bdcb81bca7c8cb83",
+  "source_sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+  "source": "Existing system Noto TTC (OFL-1.1); generate.py raster_noto + pack",
+  "license": "../OFL-Noto-Sans-CJK.txt",
+  "glyphs": [
+    {
+      "cp": "0x6d41",
+      "path": "U+6D41.png",
+      "sha256": "bbc91402a7f383e920db365ae2eb948c695969c8b4724beba8e7169567b3eb8f",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0002103fe02867c2fa054154354296496000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x6d4f",
+      "path": "U+6D4F.png",
+      "sha256": "d9f8df61f25a6e37883d78bbcb105f0c6a54633a6a20130e838fa62dca8d8eef",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00004224a0ea42a2ea04a26a2ea6a2506000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x964d",
+      "path": "U+964D.png",
+      "sha256": "d9278a129dc21b12aa0bb6b0afaa4380b16473d132469e78f2fb7eafbbb0416f",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00073057c5fc53c5e65fc5d855847e418000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/workbench/AnalysisPaint.h"
+      ]
+    }
+  ]
+}

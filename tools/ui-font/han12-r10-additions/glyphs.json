@@ -1,0 +1,31 @@
+{
+  "font_sha256": "6c54ec93d4e6b1c6656030dad0fa2f849b96b11565c89f00524f87411cb36e9e",
+  "glyphs": [
+    {
+      "cp": "5360",
+      "path": "U+5360.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00004004007e0400400407fc4044044047fc",
+      "review": "原生 12px：卜部横折与下方口框分明，口内留白连续；保留原版中轴。",
+      "png_sha256": "affbf842e2a12d62a343b22609b5099fd898daae0e1bec6317b07dbdd26c989d",
+      "bitmap_hex": "00004004007e0400400407fc4044044047fc"
+    },
+    {
+      "cp": "8BE6",
+      "path": "U+8BE6.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0004442280fe010e1027c2102102fe310210",
+      "review": "原生 12px：讠与羊分列，羊首两点、三横与竖能辨；不做插值或加粗。",
+      "png_sha256": "ebcd5687cb5d20fcb1fe4a1a446a6c520b74f100faea7fc05539bec774eb94a3",
+      "bitmap_hex": "0004442280fe010e1027c2102102fe310210"
+    }
+  ]
+}

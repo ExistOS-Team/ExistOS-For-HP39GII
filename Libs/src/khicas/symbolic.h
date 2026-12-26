@@ -18,7 +18,11 @@
 #ifndef _GIAC_SYMBOLIC_H
 #define _GIAC_SYMBOLIC_H
 #include "first.h"
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #include <string>
 #include "vector.h"
 #include "unary.h"

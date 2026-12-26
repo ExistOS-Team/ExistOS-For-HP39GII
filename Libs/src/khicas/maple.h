@@ -27,7 +27,9 @@ namespace giac {
     double cpu;
     double real;
   };
+#ifndef HP39_NO_STDIOSTREAM
   inline std::ostream & operator << (std::ostream & os,const cpureal_t & cr){ return os << "[" << cr.cpu << "," << cr.real << "]"; }
+#endif
   inline cpureal_t operator -(const cpureal_t & t1,const cpureal_t & t2){ cpureal_t ans={std::floor(1e6*(t1.cpu-t2.cpu)+.5)*1e-6,std::floor(1e6*(t1.real-t2.real)+.5)*1e-6}; return ans;}
   double realtime(); // since 2021
   cpureal_t clock_realtime();

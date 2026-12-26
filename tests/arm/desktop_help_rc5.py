@@ -23,7 +23,7 @@ def card(frame):
 
 def intercept_launches(d):
     calls=[]
-    for name in ("RunNativeCalc","RunStudyDesk","RunStudyTool","RunCalcSlots",
+    for name in ("RunNativeCalc","RunCalcGraph","RunStudyTool","RunCalcSlots",
                  "RunSurfaceApp","RunNativePython","RunPythonApp"):
         if name not in d.sym:
             continue

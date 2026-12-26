@@ -37,7 +37,9 @@ extern "C" {
 #include <cstdlib>
 #include <algorithm>
 #if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 #include "prog.h"
 #include "identificateur.h"
@@ -134,7 +136,11 @@ namespace giac {
         }
       }, s.c_str());
 #endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << s << '\n';
+#else
+    (void)0;
+#endif
   }
 
   gen equaltosto(const gen & g,GIAC_CONTEXT){
@@ -264,7 +270,7 @@ namespace giac {
   }
 
   void increment_instruction(const gen & arg,debug_struct * dbgptr){
-    // cerr << debug_ptr(contextptr)->current_instruction << " " << arg <<'\n';
+    // CERR << debug_ptr(contextptr)->current_instruction << " " << arg <<'\n';
     ++dbgptr->current_instruction;
     if (arg.type!=_SYMB)
       return;
@@ -315,6 +321,9 @@ namespace giac {
   }
 
   void debug_print(const vecteur & arg,vector<string> & v,GIAC_CONTEXT){
+#if defined(HP39) && !defined(DEBUG_SUPPORT)
+    (void)arg; (void)v; (void)contextptr;
+#else
     const_iterateur it=arg.begin(),itend=arg.end();
     for (;it!=itend;++it){
       if (it->is_symb_of_sommet(at_program)){
@@ -324,6 +333,7 @@ namespace giac {
       }
       debug_print(*it,v,contextptr);
     }
+#endif
   }
 
   static string printaslocalvars(const gen &loc,GIAC_CONTEXT){
@@ -354,6 +364,10 @@ namespace giac {
   }
 
   void debug_print(const gen & e,vector<string>  & v,GIAC_CONTEXT){
+#if defined(HP39) && !defined(DEBUG_SUPPORT)
+    (void)e; (void)v; (void)contextptr;
+    return;
+#endif
     if (e.type!=_SYMB){
       v.push_back(indent2(contextptr)+e.print(contextptr));
       return ;
@@ -457,7 +471,7 @@ namespace giac {
       return;
     }
     if (u==at_try_catch){
-      // cerr << f << '\n';
+      // CERR << f << '\n';
       v.push_back(string(indent2(contextptr)+"try"));
       debug_ptr(contextptr)->indent_spaces += 1;
       debug_print(f._VECTptr->front(),v,contextptr);
@@ -524,7 +538,11 @@ namespace giac {
     if (g.is_symb_of_sommet(at_ifte) || g.is_symb_of_sommet(at_when)){
       vecteur v=lop(g,at_array_sto);
       if (!v.empty() && logptr(contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Warning, =< is in-place assign, check ") << v << '\n';
+#else
+	(void)0;
+#endif
     }
     if (g.is_symb_of_sommet(at_bloc) || 
 	g.is_symb_of_sommet(at_for) || g.is_symb_of_sommet(at_pour) ||
@@ -1101,7 +1119,11 @@ namespace giac {
       if (it->is_symb_of_sommet(at_sto) || it->is_symb_of_sommet(at_check_type) || it->is_symb_of_sommet(at_equal)) // FIXME check 1st arg too
 	continue;
       if (it->is_symb_of_sommet(at_of)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Invalid argument name ") << *it << gettext(". You should use ") << it->_SYMBptr->feuille._VECTptr->front() << gettext(" instead, even if the argument should be of type function") << '\n';
+#else
+	(void)0;
+#endif
 	*it=it->_SYMBptr->feuille._VECTptr->front();
       }
       if (it->is_symb_of_sommet(at_deuxpoints)){
@@ -1212,7 +1234,11 @@ namespace giac {
     if (v1.empty())
       newb=b;
     else {
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Invalid or typed variable(s) name(s) were replaced by creating special identifiers, check ") << v1 << '\n';
+#else
+      (void)0;
+#endif
       newb=quotesubst(b,v1,v2,contextptr);
     }
   }
@@ -1243,10 +1269,18 @@ namespace giac {
       warn=warn_symb_program_sto; // true;
 #endif
     if (warn){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("// Parsing ") << d << '\n';
+#else
+      (void)0;
+#endif
       lastprog_name(d.print(contextptr),contextptr);
       if (c.is_symb_of_sommet(at_derive))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Warning, defining a derivative function should be done with function_diff or unapply: ") << c << '\n';
+#else
+	(void)0;
+#endif
        if (c.type==_SYMB && c._SYMBptr->sommet!=at_local && c._SYMBptr->sommet!=at_bloc && c._SYMBptr->sommet!=at_when && c._SYMBptr->sommet!=at_for && c._SYMBptr->sommet!=at_ifte){
 	 vecteur lofc=lop(c,at_of);
 	 vecteur lofc_no_d;
@@ -1256,13 +1290,29 @@ namespace giac {
 	     lofc_no_d.push_back(lofc[i]);
 	 }
 	 if (!lofc_no_d.empty()){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	   *logptr(contextptr) << gettext("Warning: algebraic function defined in term of others functions may lead to evaluation errors") << '\n';
+#else
+	   (void)0;
+#endif
 	   CERR << c.print(contextptr) << '\n';
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	   *logptr(contextptr) << gettext("Perhaps you meant ") << d.print(contextptr) << ":=unapply(" << c.print(contextptr) << ",";
+#else
+	   (void)0;
+#endif
 	   if (a.type==_VECT && a.subtype==_SEQ__VECT && a._VECTptr->size()==1)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	     *logptr(contextptr) << a._VECTptr->front().print(contextptr) << ")" << '\n';
+#else
+	     (void)0;
+#endif
 	   else
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	     *logptr(contextptr) << a.print(contextptr) << ")" << '\n';
+#else
+	     (void)0;
+#endif
 	 }
        }
     }
@@ -1299,7 +1349,7 @@ namespace giac {
     }
     gen newa,newc;
     replace_keywords(a,((embedd&&c.type==_VECT)?makevecteur(c):c),newa,newc,contextptr);
-    //cout << c._SYMBptr->sommet << '\n';
+    //COUT << c._SYMBptr->sommet << '\n';
     bool cloc=newc.is_symb_of_sommet(at_local),glob=false;
     gen clocg;
     if (cloc){
@@ -1353,7 +1403,11 @@ namespace giac {
 	}
       }
       if (!non_decl.empty()){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Auto-declared local variables : ") << gen(non_decl,_SEQ__VECT) << '\n';
+#else
+	(void)0;
+#endif
 	if (glob)
 	  newc=symb_local(makesequence(non_decl,clocg._VECTptr->back()),newc._SYMBptr->feuille._VECTptr->back(),contextptr);
 	else
@@ -1372,7 +1426,11 @@ namespace giac {
 	gen inters=_intersect(gen(makevecteur(vars,newa),_SEQ__VECT),contextptr);
 	if (inters.type==_VECT && !inters._VECTptr->empty()){
 	  inters.subtype=_SEQ__VECT;
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Warning: Local variables shadow function arguments ") << inters << '\n';
+#else
+	  (void)0;
+#endif
 	}
       }
     }
@@ -2739,7 +2797,11 @@ namespace giac {
 #endif
 	      if (ctrl_c || interrupted || (res.type==_STRNG && res.subtype==-1)){
 		interrupted = true; ctrl_c=false;
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		*logptr(contextptr) << gettext("Stopped in loop") << '\n';
+#else
+		(void)0;
+#endif
 		gensizeerr(gettext("Stopped by user interruption."),res);
 		break;
 	      }
@@ -2905,7 +2967,11 @@ namespace giac {
 	  else { 
 	    if (jt->_SYMBptr->sommet==at_of){
 	      tmp=jt->_SYMBptr->feuille._VECTptr->front();
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Invalid variable ")+jt->print(contextptr)+gettext(" using ")+tmp.print(contextptr)+gettext(" instead.");
+#else
+	      (void)0;
+#endif
 	    }
 	    else 
 	      tmp=*jt;
@@ -2922,7 +2988,11 @@ namespace giac {
 	  switch (name[bl-1]){
 	  case 'd':
 	    if (a.type!=_INT_ && a.type!=_DOUBLE_ && a.type!=_FRAC){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Unable to convert to float ")+a.print(contextptr) << '\n';
+#else
+	      (void)0;
+#endif
 	      return -RAND_MAX;
 	    }
 	    break;
@@ -2933,13 +3003,21 @@ namespace giac {
 	    if (a.type==_DOUBLE_ && a._DOUBLE_val<=RAND_MAX && a._DOUBLE_val>=-RAND_MAX){
 	      int i=int(a._DOUBLE_val);
 	      if (i!=a._DOUBLE_val)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		*logptr(contextptr) << gettext("Converting ") << a._DOUBLE_val << gettext(" to integer ") << i << '\n';
+#else
+		(void)0;
+#endif
 	      a=i;
 	    }
 	    else{
 	      if (a.type!=_INT_){
 		if (a.type!=_ZINT || mpz_sizeinbase(*a._ZINTptr,2)>62){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		  *logptr(contextptr) << gettext("Unable to convert to integer ")+a.print(contextptr) << '\n';
+#else
+		  (void)0;
+#endif
 		  return -RAND_MAX;
 		}
 	      }
@@ -2947,7 +3025,11 @@ namespace giac {
 	    break;
 	  case 'v':
 	    if (a.type!=_VECT){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Unable to convert to vector ")+a.print(contextptr) << '\n';
+#else
+	      (void)0;
+#endif
 	      return -RAND_MAX;
 	    }
 	    break;
@@ -2966,7 +3048,11 @@ namespace giac {
 #ifndef NO_STDEXCEPT
 	  setsizeerr(gettext("Reserved word:")+tmp.print(contextptr));
 #else
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Reserved word:")+tmp.print(contextptr) << '\n';
+#else
+	  (void)0;
+#endif
 #endif
 	  return -RAND_MAX;
 	}
@@ -2974,7 +3060,11 @@ namespace giac {
 #ifndef NO_STDEXCEPT
 	  setsizeerr(gettext("Not bindable")+tmp.print(contextptr));
 #else
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Not bindable")+tmp.print(contextptr) << '\n';
+#else
+	  (void)0;
+#endif
 #endif
 	  return -RAND_MAX;
 	}
@@ -3232,7 +3322,7 @@ namespace giac {
 	  control_c();
 #endif
 	  ++debug_ptr(newcontextptr)->current_instruction;
-	  // cout << *it << '\n';
+	  // COUT << *it << '\n';
 	  if (debug_ptr(newcontextptr)->debug_mode){
 	    debug_loop(res,newcontextptr);
 	    if (!is_undef(res)){
@@ -3540,7 +3630,11 @@ namespace giac {
     const_iterateur it=v.begin(),itend=v.end();
     for (;it!=itend;++it){
       if ( (!is_equal(*it) && !it->is_symb_of_sommet(at_same)) || it->_SYMBptr->feuille.type!=_VECT || it->_SYMBptr->feuille._VECTptr->size()!=2){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Unknown subsop rule ") << *it << '\n';
+#else
+	(void)0;
+#endif
 	continue;
       }
       vecteur w=*it->_SYMBptr->feuille._VECTptr;
@@ -5504,6 +5598,9 @@ namespace giac {
   define_unary_function_ptr5( at_rmbreakpoint ,alias_at_rmbreakpoint,&__rmbreakpoint,_QUOTE_ARGUMENTS,true);
 
 #ifdef KHICAS
+#if defined(HP39) && !defined(DEBUG_SUPPORT)
+  void debug_loop(gen &res,GIAC_CONTEXT){ (void)res; (void)contextptr; }
+#else
 #ifdef NSPIRE_NEWLIB
 #define lineh 14
 #else
@@ -5657,7 +5754,7 @@ namespace giac {
 	if (tmp.is_symb_of_sommet(at_equal))
 	  tmp=equaltosto(tmp,contextptr);
 	evals=string("eval: ")+tmp.print(contextptr)+" => "+protecteval(tmp,1,contextptr).print(contextptr)+'\n';
-	cout << evals ;
+	COUT << evals ;
 	iterateur it=dw.begin(),itend=dw.end();
 	for (;it!=itend;++it){
 	  evals += it->print(contextptr)+"=";
@@ -5704,6 +5801,7 @@ namespace giac {
       }
     } // end while(1)
   }
+#endif // HP39 && !DEBUG_SUPPORT
 #else // KHICAS
 #if (defined EMCC || defined EMCC2 ) && !defined GIAC_GGB
   void debug_loop(gen &res,GIAC_CONTEXT){
@@ -5983,8 +6081,16 @@ namespace giac {
       } // end '\n'ess for loop
     } // end thread debugging
 #if (defined WIN32) || (!defined HAVE_SIGNAL_H_OLD)
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Sorry! Debugging requires a true operating system") << '\n';
+#else
+    (void)0;
+#endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Please try xcas on Linux or an Unix") << '\n';
+#else
+    (void)0;
+#endif
     return;
 #else // WIN32
     if (child_id)
@@ -6028,7 +6134,11 @@ namespace giac {
 #endif
       ofstream child_out(cas_sortie_name().c_str());
       gen e(symbolic(at_debug,w));
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Archiving ") << e << '\n';
+#else
+      (void)0;
+#endif
       archive(child_out,e,contextptr);
       archive(child_out,zero,contextptr);
       child_out << "Debugging\n" << '¤' ;
@@ -6037,7 +6147,11 @@ namespace giac {
       ifstream child_in(cas_entree_name().c_str());
       w[1]= unarchive(child_in,contextptr);
       child_in.close();
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Click reads ") << w[1] << '\n';
+#else
+      (void)0;
+#endif
       if (w[1].type==_SYMB){
 	if (w[1]._SYMBptr->sommet==at_sst){
 	  debug_ptr(contextptr)->sst_in_mode=false;
@@ -6090,7 +6204,7 @@ namespace giac {
     gen a,b;
     check_binary(feuille,a,b);
     string s=b.print(contextptr);
-    if (b.type==_SYMB && b._SYMBptr->sommet!=at_of && b._SYMBptr->sommet.ptr()->printsommet)
+    if (b.type==_SYMB && b._SYMBptr->sommet!=at_of && b._SYMBptr->sommet.ptr()->GIAC_FN_MEMBER(printsommet))
       s = '('+s+')';
     if (b.type==_FUNC && s.size()>2 && s[0]=='\'' && s[s.size()-1]=='\'')
       s=s.substr(1,s.size()-2);
@@ -6182,9 +6296,15 @@ namespace giac {
     if (j==l-1)
     */      
     cs=a.print(contextptr)+"::"+cs;
+#ifdef HP39_COMPACT_LEXICON
+    int pos=hpBuiltinFullIndex(cs.c_str());
+    if (pos>=0) {
+      c=hpBuiltinRaw(pos);
+#else
     std::pair<charptr_gen *,charptr_gen *> p= equal_range(builtin_lexer_functions_begin(),builtin_lexer_functions_end(),std::pair<const char *,gen>(cs.c_str(),0),tri);
     if (p.first!=p.second && p.first!=builtin_lexer_functions_end()){
       c=p.first->second;
+#endif
       if (b.is_symb_of_sommet(at_of))
 	return c(b._SYMBptr->feuille[1],contextptr);
       else
@@ -6227,7 +6347,7 @@ namespace giac {
   }
 
   static bool maple2mupad(const gen & args,int in_maple_mode,int out_maple_mode,GIAC_CONTEXT){
-#if defined NSPIRE || defined FXCG || defined GIAC_HAS_STO_38
+#if defined NSPIRE || defined FXCG || defined GIAC_HAS_STO_38 || defined HP39_NO_STDIOSTREAM
     return false;
 #else
     if (is_undef(check_secure()))
@@ -6596,7 +6716,7 @@ namespace giac {
     if (g.type==_DOUBLE_)
       args=int(g._DOUBLE_val);    
     if (args.type!=_INT_)
-      return xcas_mode(contextptr);
+      return int(xcas_mode(contextptr));
     xcas_mode(contextptr)=args.val & 0xff;
     python_compat(args.val/256,contextptr);
     return string2gen(gettext("Warning: some commands like subs might change arguments order"),false);
@@ -7303,7 +7423,11 @@ namespace giac {
 #ifndef NO_STDEXCEPT
 	setsizeerr(gettext("Unable to sort ")+c.print(contextptr));
 #else
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Unable to sort ") << c << '\n';
+#else
+	(void)0;
+#endif
 #endif
 	return true;
       }
@@ -7332,43 +7456,7 @@ namespace giac {
   */
 
 #if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
-  // First exponent e>=3 for which n is an exact e-th power.
-  // A composite exponent other than 4 already has an odd prime
-  // divisor or 4 in the search. Only integer operations are needed.
-  __attribute__((target("arm"),noinline))
-  static int hp39PowerWord(unsigned n,unsigned &root){
-    static const unsigned char candidates[]={3,4,5,7,11,13,17,19,23,29,31};
-    const unsigned twos=__builtin_ctz(n); // precondition n>=8
-    const unsigned odd=n>>twos;
-    const unsigned high=31u-__builtin_clz(odd);
-    for (unsigned i=0;i<sizeof(candidates);++i){
-      const unsigned e=candidates[i];
-      unsigned shift=0;
-      if (twos){
-        if (e>twos) break;
-        unsigned r=twos;
-        while (r>=e){ r-=e; ++shift; }
-        if (r) continue;
-        if (odd==1){ root=1u<<shift; return int(e); }
-      }
-      if (e>high) break;
-      unsigned bit=1,lower=1; // unscaled root must be odd
-      for (unsigned j=high;j>=e;j-=e) bit<<=1;
-      for (;bit>1;bit>>=1){
-        const unsigned y=lower|bit;
-        unsigned j=1,p=y;
-        while (j<e){
-          const mp_word step=mp_word(p)*y;
-          if (step>odd) break;
-          p=unsigned(step); ++j;
-        }
-        if (j!=e) continue;
-        if (p==odd){ root=y<<shift; return int(e); }
-        lower=y;
-      }
-    }
-    return 0;
-  }
+  static int hp39PowerWord(unsigned n,unsigned &root);
 #endif
 
   gen simplifier(const gen & g,GIAC_CONTEXT){
@@ -7487,6 +7575,43 @@ namespace giac {
       return simplifier(g,contextptr);
     return apply(g,_simplifier,contextptr);
   }
+
+#if defined(HP39) && defined(USE_GMP_REPLACEMENTS) && defined(MP_28BIT) && defined(__GNUC__) && __SIZEOF_INT__ == 4
+  __attribute__((target("arm"),noinline))
+  static int hp39PowerWord(unsigned n,unsigned &root){
+    static const unsigned char candidates[]={3,4,5,7,11,13,17,19,23,29,31};
+    const unsigned twos=__builtin_ctz(n); // precondition n>=8
+    const unsigned odd=n>>twos;
+    const unsigned high=31u-__builtin_clz(odd);
+    for (unsigned i=0;i<sizeof(candidates);++i){
+      const unsigned e=candidates[i];
+      unsigned shift=0;
+      if (twos){
+        if (e>twos) break;
+        unsigned r=twos;
+        while (r>=e){ r-=e; ++shift; }
+        if (r) continue;
+        if (odd==1){ root=1u<<shift; return int(e); }
+      }
+      if (e>high) break;
+      unsigned bit=1,lower=1; // unscaled root must be odd
+      for (unsigned j=high;j>=e;j-=e) bit<<=1;
+      for (;bit>1;bit>>=1){
+        const unsigned y=lower|bit;
+        unsigned j=1,p=y;
+        while (j<e){
+          const mp_word step=mp_word(p)*y;
+          if (step>odd) break;
+          p=unsigned(step); ++j;
+        }
+        if (j!=e) continue;
+        if (p==odd){ root=y<<shift; return int(e); }
+        lower=y;
+      }
+    }
+    return 0;
+  }
+#endif
 
   gen _inferieur_strict_sort(const gen & args,GIAC_CONTEXT){
     if ( args.type==_STRNG && args.subtype==-1) return  args;
@@ -8130,7 +8255,11 @@ namespace giac {
       if (g.type==_MAP){
 	if (f==at_matrix || f==at_vector){
 	  if (g.subtype==_SPARSE_MATRIX)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Run convert(matrix,array) for dense conversion") << '\n';
+#else
+	    (void)0;
+#endif
 	  g.subtype=_SPARSE_MATRIX;
 	  return g;
 	}
@@ -8298,7 +8427,7 @@ namespace giac {
   define_unary_function_ptr5( at_write ,alias_at_write,&__write,_QUOTE_ARGUMENTS,true);
 
 #else
-  
+#ifndef HP39_NO_STDIOSTREAM
 #ifdef NSPIRE
   template<class T> void in_mws_translate(ios_base<T> &  inf,ios_base<T> &  of)
 #else
@@ -8422,6 +8551,7 @@ namespace giac {
         of << ":" << lu << '\n';
     }
   }
+#endif // HP39_NO_STDIOSTREAM
 
   // FIXME SECURITY
   gen quote_read(const gen & args,GIAC_CONTEXT){
@@ -8470,7 +8600,11 @@ namespace giac {
       mws_translate(inf,of);
       of.close();
       xcas_mode(contextptr)=1;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Running maple text translation __.map") << '\n';
+#else
+      (void)0;
+#endif
       fichier="__.map";
     }
     if (lu.size()>6 && lu.substr(0,6)=="**TI92"){ // TI archive
@@ -8490,7 +8624,11 @@ namespace giac {
       of.close();
 #endif
       xcas_mode(contextptr)=3;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Running TI89 text translation __.ti") << '\n';
+#else
+      (void)0;
+#endif
       fichier="__.ti";
     } // end file of type TI
 #ifdef NSPIRE
@@ -8665,7 +8803,7 @@ namespace giac {
     if ( args.type==_STRNG &&  args.subtype==-1) return  args;
 #ifdef KHICAS
     return _ecris(args,contextptr);
-#endif
+#else
     gen tmp=check_secure();
     if (is_undef(tmp)) return tmp;
     if (args.type==_VECT){
@@ -8730,6 +8868,7 @@ namespace giac {
 	inf << *it << ";" << '\n';
     }
     return plus_one;
+#endif
   }
   static const char _write_s []="write";
   static define_unary_function_eval_quoted (__write,&_write,_write_s);
@@ -8792,7 +8931,7 @@ namespace giac {
   define_unary_function_ptr5( at_write16 ,alias_at_write16,&__write16,0,true);
 
   gen _save_history(const gen & args,GIAC_CONTEXT){
-#ifdef NSPIRE
+#if defined(NSPIRE) || defined(HP39_NO_STDIOSTREAM)
     return 0;
 #else
     if ( args.type==_STRNG &&  args.subtype==-1) return  args;
@@ -9181,11 +9320,19 @@ namespace giac {
     if (cas_setup_save.size()>5 && cas_setup_save[5].type==_VECT && cas_setup_save[5]._VECTptr->size()==2){
       vecteur & v = *cas_setup_save[5]._VECTptr;
       if (is_strictly_greater(v[0],1e-6,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Restoring epsilon to 1e-6 from ") << v[0] << '\n';
+#else
+	(void)0;
+#endif
 	epsilon(1e-6,contextptr);
       }
       if (is_strictly_greater(v[1],1e-6,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Restoring proba epsilon to 1e-6 from ") << v[0] << '\n';
+#else
+	(void)0;
+#endif
 	proba_epsilon(contextptr)=1e-6;
       }
       cas_setup_save=cas_setup(contextptr);
@@ -9630,11 +9777,19 @@ namespace giac {
     if ( args.type==_STRNG &&  args.subtype==-1) return  args;
     string cs(gettext("inputform may be used in a window environment only"));
 #if defined WIN32 || (!defined HAVE_SIGNAL_H_OLD)
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << cs << '\n';
+#else
+    (void)0;
+#endif
     return string2gen(cs,false);
 #else
     if (child_id){ 
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << cs << '\n';
+#else
+      (void)0;
+#endif
       return string2gen(cs,false);
     }
     // pre-analysis
@@ -9644,7 +9799,11 @@ namespace giac {
     // form
     ofstream child_out(cas_sortie_name().c_str());
     gen e(symbolic(at_inputform,args));
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Archiving ") << e << '\n';
+#else
+    (void)0;
+#endif
     archive(child_out,e,contextptr);
     archive(child_out,e,contextptr);
     if ( (args.type==_VECT) && (args._VECTptr->empty()) )
@@ -9656,7 +9815,11 @@ namespace giac {
     ifstream child_in(cas_entree_name().c_str());
     res= unarchive(child_in,contextptr);
     child_in.close();
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Inputform reads ") << res << '\n';
+#else
+    (void)0;
+#endif
     // post analysis
     return inputform_post_analysis(v,res,contextptr);
 #endif
@@ -13450,7 +13613,7 @@ namespace giac {
 	// non mupad syntax, v[2] is input_parser.yy token value
 	uf = new unary_function_user(0,v[1],ss);
       unary_function_ptr u(uf);
-      // cout << symbolic(u,makevecteur(1,2)) << '\n';
+      // COUT << symbolic(u,makevecteur(1,2)) << '\n';
       user_operator_list.push_back(u);
       static vector<string> * user_operator_string=0;
       if (!user_operator_string) 
@@ -13716,11 +13879,19 @@ namespace giac {
       }
     }
     if (is_equal(v[0]) || v[0].is_symb_of_sommet(at_same)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Assuming false condition ") << v[0].print(contextptr) << '\n';
+#else
+      (void)0;
+#endif
       return v[2];
     }
     if (v[0].is_symb_of_sommet(at_different)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Assuming true condition ") << v[0].print(contextptr) << '\n';
+#else
+      (void)0;
+#endif
       return v[1];
     }
     bool ok=false;
@@ -13739,7 +13910,11 @@ namespace giac {
   const gen_op_context when2sign_tab[]={whentosign,0};
   gen when2sign(const gen & g,GIAC_CONTEXT){
     if (equalposcomp(lidnt(g),unsigned_inf))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("when2sign does not work properly with infinities. Replace inf by Inf and run limit after.") << '\n';
+#else
+      (void)0;
+#endif
     return subst(g,when_tab,when2sign_tab,false,contextptr);
     /*
     vector< gen_op_context > when2sign_v(1,whentosign);

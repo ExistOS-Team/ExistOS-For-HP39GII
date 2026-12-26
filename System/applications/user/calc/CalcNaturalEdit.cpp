@@ -17,6 +17,15 @@ bool ident(char c) {
 
 using Shape=CalcNaturalSyntax::PairMap;
 
+bool hiddenSyntaxAt(const char *s,const Shape &p,int from,int end,int at,int depth);
+bool hiddenByProjection(const char *s,const Shape &p,int at) {
+    if (at<0 || at>=p.size) return false;
+    int start=at,end=at;
+    while (start>0 && s[start-1]!='\n') --start;
+    while (end<p.size && s[end]!='\n') ++end;
+    return hiddenSyntaxAt(s,p,start,end,at,0);
+}
+
 // Calculus operators have a main operand with side fields; contrast
 // binomials, fractions, and indexed roots, whose two slots are ordinary
 // peers for horizontal editing. Both forms keep their original arity.
@@ -408,7 +417,9 @@ int horizontal(const char* s, int pos, int dir, int length) {
     }
     const Shape p(s,length);
     const int linked=linkedBoundary(s,p,pos,dir);
-    if (linked>=0) return linked;
+    // A recognized shape can still be printed literally at the
+    // renderer's depth limit. Never skip its visible spelling.
+    if (linked>=0 && hiddenByProjection(s,p,dir>0 ? pos : pos-1)) return linked;
     return target>=0 && target<=length && target!=CalcNaturalTokens::snap(s,length,target,dir<0)
         ? CalcNaturalTokens::snap(s,length,target,dir<0) : -1;
 }
@@ -575,6 +586,7 @@ int operatorBoundary(const char* s,int length,int cursor,int dir,bool visual,
         if (!projectedCall(s,f)) continue;
         const auto side=sideFields(f.kind);
         if (side==SideFields::None) continue;
+        if (visual && !hiddenByProjection(s,pairs,f.start)) continue;
         // Linear hand-typed and recalled calls use ordinary byte motion.
         // Only a proven generated optional comma opts in a Linear
         // template; an auto-matched closing parenthesis alone is not proof.
@@ -839,8 +851,15 @@ bool hiddenSyntaxAt(const char *s,const Shape &p,int from,int end,int at,int dep
 }
 
 bool protectedBackspace(const char *s,int pos,int length) {
-    if (pos<=0 || pos>length || length>Shape::Max || !std::memchr(s,'(',length)) return false;
+    if (pos<=0 || pos>length || length>Shape::Max) return false;
     const int at=pos-1;
+    // All hidden named forms consist exclusively of lowercase letters;
+    // fraction/power scaffolding adds only (, ), comma, /, ^ and *.
+    // Don't rebuild the pair map for a number or another visible glyph.
+    const char ch=s[at];
+    if (!((ch>='a' && ch<='z') || ch=='(' || ch==')' || ch==',' ||
+          ch=='/' || ch=='^' || ch=='*')) return false;
+    if (!std::memchr(s,'(',length)) return false;
     int rowStart=at;
     while (rowStart>0 && s[rowStart-1]!='\n') --rowStart;
     int rowEnd=at;

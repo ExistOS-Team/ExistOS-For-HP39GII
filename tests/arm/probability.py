@@ -4,7 +4,7 @@ import argparse,hashlib,math,statistics
 from fatfs import FatFs
 from keypad import KEYS,run
 left='';right='F2 ';between='F2 '*2;inv='F2 '*3;pdf='LEFT '
-law=[('8 '+'F1 '*n) for n in range(6)]
+law=[('7 '+'F1 '*n) for n in range(6)]
 norm,t,chi,f,bi,po=law
 one=t+'UP 1 ENTER '
 two=f+'UP UP 2 ENTER 2 ENTER '
@@ -52,7 +52,7 @@ CASES=[
     ('deep',po+'UP 1 0 0 0 ENTER 1 0 0 0 F5 F5',.508409367168506),
     ('help',norm+'F4 F5 SH F1 SH F2 3 F5 F5',atom(3)),
     ('clip',norm+'NEG 9 F5 F5',gauss(-9)),
-    ('draft','2 PLUS SH F5 8 0 F5 F4 APPS SH RP',2.5)
+    ('draft','2 PLUS SH F5 7 0 F5 F4 APPS SH RP',2.5)
 ]
 def check(elf,capture=None,allow=None):
     out={}

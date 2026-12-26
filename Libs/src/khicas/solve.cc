@@ -382,7 +382,11 @@ namespace giac {
 #ifdef NO_STDEXCEPT
     sp=find_singularities(e,x,cplxmode,contextptr);
     if (is_undef(sp)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << sp << '\n';      
+#else
+      (void)0;
+#endif
       // sp.clear(); 
     }
 #else
@@ -391,7 +395,11 @@ namespace giac {
     }
     catch (std::runtime_error & e){
       last_evaled_argptr(contextptr)=NULL;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << e.what() << '\n';
+#else
+      (void)0;
+#endif
       sp=vecteur(1,undef);
       // sp.clear();
     }
@@ -479,7 +487,11 @@ namespace giac {
 	  break;
 	}
 	if (is_inf(l) || n.type!=_IDNT || n.print(contextptr).substr(0,2)!="n_" || !is_linear_wrt(expr,n,a,b,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Warning: unable to find ") <<n << gettext(" integer solutions for ") << expr << ">=" << l << gettext(" and <=") << m << gettext(", answer may be wrong.\nIf you are computing an integral with exact boundaries, replace by approx. boundaries") << '\n';
+#else
+	  (void)0;
+#endif
 	  if (v.size()!=1) v=vecteur(1,undef);
 	  return;
 	}
@@ -755,7 +767,11 @@ namespace giac {
 	    int iszero=-1;
 	    a=bisection_solver(e,x,a0,a1,iszero,contextptr);
 	    if (iszero==1 || iszero==0){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Unable to isolate ")+string(x.print(contextptr))+" in "+e.print(contextptr) << gettext(", switching to approx. solutions") << '\n';
+#else
+	      (void)0;
+#endif
 	      v=mergevecteur(v,a);
 	      return;
 	    }
@@ -768,7 +784,11 @@ namespace giac {
 	v.push_back(undef); // (string2gen(msg,false));
 	return;
       }
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << msg+gettext(", switching to approx. solutions") << '\n';
+#else
+      (void)0;
+#endif
       gen a=_fsolve(makesequence(e,x),contextptr);
       if (a.type==_VECT)
 	v=mergevecteur(v,*a._VECTptr);
@@ -1420,7 +1440,11 @@ namespace giac {
   static vecteur solve_inequation(const gen & e0,const identificateur & x,int direction,GIAC_CONTEXT){
     gen e=e0;
     if (has_num_coeff(e0)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Unable to solve inequations with approx coeffs ") << '\n';
+#else
+      (void)0;
+#endif
       e=exact(e0,contextptr);
     }    
     gen a1=e._SYMBptr->feuille[0];
@@ -1433,7 +1457,11 @@ namespace giac {
     if (is_inequation(e))
       return vecteur(1,gensizeerr(gettext("Inequation inside inequation not implemented ")+e.print()));
     if (is_zero(ratnormal(derive(e,x,contextptr),contextptr),contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) <<gettext("Inequation is constant with respect to ")+string(x.print(contextptr)) << '\n';
+#else
+      (void)0;
+#endif
     vecteur veq_not_singu,veq,singu;
     int cm=calc_mode(contextptr); 
     calc_mode(0,contextptr); // for solve(1/(log(abs(x))-x) > 0)
@@ -1457,7 +1485,11 @@ namespace giac {
     if (singuf.type!=_VECT || veq_not_singuf.type!=_VECT || !is_numericv(*singuf._VECTptr) || !is_numericv(*veq_not_singuf._VECTptr)){
       if (eids.size()>eid.size())
 	return vecteur(1,gensizeerr(gettext("Unable to find numeric values solving equation. For trigonometric equations this may be solved using assumptions, e.g. assume(x>-pi && x<pi)")));
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning! Solving parametric inequation requires assumption on parameters otherwise solutions may be missed. The solutions of the equation are ") << veq_not_singu << '\n';
+#else
+      (void)0;
+#endif
     }
     veq=mergevecteur(veq_not_singu,singu);
     vecteur range,excluded_not_singu(find_excluded(x,contextptr));
@@ -1941,7 +1973,11 @@ namespace giac {
 	int s1=int(lvarx(tmp,x).size());
 	if (s1<s){
 	  // Note: we are checking solutions numerically later
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Warning: solving in ") << x << gettext(" equation ") << tmp << "=0" << '\n';
+#else
+	  (void)0;
+#endif
 	  expr=tmp;
 	  s=s1;
 	}
@@ -2112,7 +2148,11 @@ namespace giac {
 	  continue;
 	}
 	if (contains(*it,x)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Warning, trying to solve ") << g << ">=0 with " << *it << '\n';
+#else
+	  (void)0;
+#endif
 	  gen tmp=symbolic(at_solve,gen(makevecteur(symbolic(at_superieur_egal,gen(makevecteur(g,0),_SEQ__VECT)),x),_SEQ__VECT));
 	  gen xval=eval(x,1,contextptr);
 	  tmp=_tilocal(gen(makevecteur(tmp,*it),_SEQ__VECT),contextptr);
@@ -2139,7 +2179,11 @@ namespace giac {
 	  continue;
 	}
 	if (contains(*it,x)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Warning, trying to solve ") << g << "<=0 with " << *it << '\n';
+#else
+	  (void)0;
+#endif
 	  gen tmp=symbolic(at_solve,gen(makevecteur(symbolic(at_inferieur_egal,gen(makevecteur(g,0),_SEQ__VECT)),x),_SEQ__VECT));
 	  gen xval=eval(x,1,contextptr);
 	  tmp=_tilocal(gen(makevecteur(tmp,*it),_SEQ__VECT),contextptr);
@@ -2225,7 +2269,11 @@ namespace giac {
 	for (;it!=itend;++it){
 	  vecteur algv=alg_lvar(evalf(*it,1,contextptr));
 	  if (!algv.empty() && algv.front().type==_VECT && !algv.front()._VECTptr->empty()){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << "Warning, " << *it << " not checked" << '\n';
+#else
+	    (void)0;
+#endif
 	    res.push_back(*it);
 	  }
 	  else {
@@ -2254,7 +2302,11 @@ namespace giac {
 	    if (is_undef(tmp)){
 #if defined(EMCC) || defined(EMCC2) // computation takes too long in emscripten, accept the solution without check
 	      tmp=0;
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << "Warning, " << *it << " not checked" << '\n';
+#else
+	      (void)0;
+#endif
 #else
 	      tmp=limit(e_check,x,*it,0,contextptr);
 #endif
@@ -2854,7 +2906,11 @@ namespace giac {
       arg1=w;
     }
     if (arg1.type!=_VECT && !is_equal(arg1) && !is_inequation(arg1))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning, argument is not an equation, solving ") << arg1 << "=0" << '\n';
+#else
+      (void)0;
+#endif
     else {
 #if 1 // ATESTER
       if (arg1.type==_VECT && arg1._VECTptr->size()==2 && v[1].type==_VECT && v[1]._VECTptr->size()==2){
@@ -3079,7 +3135,11 @@ namespace giac {
     if (is_equal(args) && args._SYMBptr->feuille[1]==0 && args._SYMBptr->feuille[0].type==_INT_){
       int v=args._SYMBptr->feuille[0].val;
       if (v==16 || v==10 || v==8 || v==2){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Integer format set to " << v << '\n';
+#else
+	(void)0;
+#endif
 	integer_format(v,contextptr);
 	return vecteur(0);
       }
@@ -4083,7 +4143,11 @@ namespace giac {
       if (1
 	  //abs_calc_mode(contextptr)==38
 	  ){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Solving by bisection with change of variable x=tan(t) and t=-1.57..1.57. Try fsolve(equation,x=guess) for iterative solver or fsolve(equation,x=xmin..xmax) for bisection.") << "\nEquation: " << v[0] << '\n';
+#else
+	(void)0;
+#endif
 	gen eq=subst(v[0],v[1],tan(v[1],contextptr),false,contextptr);
   //grad
 	vecteur v_=makevecteur(eq,symb_equal(v[1],angle_radian(contextptr)?symb_interval(-1.57,1.57):(angle_degree(contextptr)?symb_interval(-89.97,89.97):symb_interval(-99.97,99.97))));
@@ -4091,13 +4155,21 @@ namespace giac {
 	if (is_undef(res))
 	  return res;
 	if (res.type==_VECT && res._VECTptr->empty()){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("No solution found by bisection. Trying iterative method starting at 0") << '\n';
+#else
+	  (void)0;
+#endif
 	  v_=makevecteur(v[0],v[1],0);
 	  return in_fsolve(v_,contextptr);
 	}
 	return tan(res,contextptr);
       }
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Solving with initial guess 0. Try fsolve(equation,x=guess) for iterative solver or fsolve(equation,x=xmin..xmax) for bisection.") << '\n';
+#else
+      (void)0;
+#endif
     }
     gen gguess;
     if (v[1].type==_VECT && !v[1]._VECTptr->empty() && is_equal(v[1]._VECTptr->front())){
@@ -4203,7 +4275,11 @@ namespace giac {
       int iszero=0;
       vecteur res= bisection_solver(v0,v[1],gguess[0],gguess[1],iszero,contextptr);
       if (!res.empty() && iszero!=1)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << (iszero==-1?gettext("Warning: undefined"):gettext("Warning: sign reversal")) << '\n';
+#else
+	(void)0;
+#endif
       return res;
     }
 #endif
@@ -6592,7 +6668,11 @@ namespace giac {
     // replace variables in var_orig by true identificators
     vecteur var(var_orig);
     if (!lop(eq_orig,*at_unit).empty())
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Units are not supported"<<'\n';
+#else
+      (void)0;
+#endif
     // check if the whole system is linear
     if (is_zero(derive(derive(eq_orig,var,contextptr),var,contextptr),contextptr)){
       gen sol=_linsolve(makesequence(eq_orig,var),contextptr);
@@ -6932,7 +7012,11 @@ namespace giac {
 	  rurvar=Gv[1];
 #if 1
 	if (rur_do_certify!=0)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Rational univariate representation is not certified, run rur_certify(1) to certify" << '\n';
+#else
+	  (void)0;
+#endif
 #else
 	if (proba_epsilon(contextptr)<1e-16){
 	  // check the solution replace var by G[4..end]/G[3] in eq and divide by G[2]
@@ -6941,11 +7025,19 @@ namespace giac {
 	    check=_numer(check,contextptr);
 	    check=_rem(makesequence(check,Gv[2],rurvar),contextptr);
 	    if (!is_zero(check,contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << "Warning, solution does not seem to cancel " << eq[i] << '\n';
+#else
+	      (void)0;
+#endif
 	  }
 	}
 	else
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Rational univariate representation is not certified, set proba_epsilon:=0 to certify" << '\n';
+#else
+	  (void)0;
+#endif
 #endif
 	int deg=_degree(makesequence(Gv[2],rurvar),contextptr).val;
 	if (evalf_after & 1){
@@ -7175,7 +7267,11 @@ namespace giac {
 	  gen T=vart-dotvecteur(hasard,var);
 	  vecteur eqv=gen2vecteur(eq);
 	  eqv.push_back(T);
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Trying " << eqv << '\n';
+#else
+	  (void)0;
+#endif
 	  G=_gbasis(makesequence(eqv,var),contextptr);
 	  if (G.type==_VECT && G._VECTptr->size()>=varsize+1){ // bingo (probably)
 	    H = vecteur(G._VECTptr->begin()+1,G._VECTptr->begin()+varsize+1);
@@ -7374,7 +7470,11 @@ namespace giac {
     if (g.type==_INT_){
       if (g.val<0){
 	rur_certify_maxthreads=-g.val;
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "rur certification max number of threads " << rur_certify_maxthreads << "\n";
+#else
+	(void)0;
+#endif
 	return -g.val;
       }
       if (g.val==0) *logptr(contextptr) << "rur: no certification\n";
@@ -7704,7 +7804,11 @@ namespace giac {
       simult_primes2=giacmax(1,v[2].val);
       simult_primes_seuil3=v[3].val;
       simult_primes3=giacmax(1,v[4].val);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << simult_primes << ", n>" << simult_primes_seuil2 << ":" << simult_primes2 << " ,n>" << simult_primes_seuil3 << ":" << simult_primes3 << '\n';
+#else
+      (void)0;
+#endif
       return old;
     }
     if (g.type==_DOUBLE_)
@@ -7972,7 +8076,11 @@ namespace giac {
       }
     }
     if (elim.size()==1 && returngb!=1 && eqs.size()>1) {
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "1 variable to eliminate, using resultant. Run with last optional parameter gbasis if you want to force gbasis\n";
+#else
+      (void)0;
+#endif
       returngb=3; // for example for eliminate([((-((t)^(2)))*((((t)^(2))+(1))^(3)))+((((((t)^(4))+((x)*((((t)^(2))+(1))^(2))))+((6)*((t)^(2))))-(3))^(2)), (-((((t)^(2))+(1))^(3)))+((((-(8))*((t)^(3)))+((y)*((((t)^(2))+(1))^(2))))^(2))],[t])
     }
     vecteur linelim;
@@ -8005,7 +8113,11 @@ namespace giac {
     if (returngb==3 && neq>=2 && neq<=l.size()+3){
       bool ok=es>=1;
       if (ok){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Eliminating with resultant. Original equations may reduce further."<<'\n';
+#else
+	(void)0;
+#endif
 	vector<int> vtdeg;
 	// Choose lowest degree pivot 
 	int curdeg=_total_degree(makesequence(eqs.front(),l),contextptr).val;
@@ -8073,7 +8185,11 @@ namespace giac {
 	  gen G=_gcd(eqs,contextptr);
 	  // if G depends on bestvar, then we can not deduce anything
 	  if (!is_zero(derive(G,bestvar,contextptr))){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("No relation found, if following equation holds 0=") << G << '\n';
+#else
+	    (void)0;
+#endif
 	    return vecteur(0);
 	  }
 	  vecteur neweq;
@@ -8498,7 +8614,11 @@ namespace giac {
     if (cres==0)
       return res;
     return makevecteur(string2gen(gettext("Unable to minimize at given precision, last value "),false),res); // changed 2021/feb/22 to be able to process the result further
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Unable to minimize at given precision, last value ") << res << '\n';
+#else
+    (void)0;
+#endif
     return undef;
   }
 

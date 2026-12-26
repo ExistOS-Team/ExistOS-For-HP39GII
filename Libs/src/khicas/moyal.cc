@@ -659,7 +659,13 @@ namespace giac {
   static define_unary_function_eval (__randfisherd,&_randfisher,_randfisherd_s);
   define_unary_function_ptr5( at_randfisherd ,alias_at_randfisherd,&__randfisherd,0,true);
 
+#ifdef HP39
+  static bool hpNormalBadScale(const gen &s,GIAC_CONTEXT);
+#endif
   static gen normald(const gen & m,const gen & s,const gen & x,GIAC_CONTEXT){
+#ifdef HP39
+    if(hpNormalBadScale(s,contextptr))return gensizeerr(contextptr);
+#endif
     gen v(s*s);
     return inv(sqrt(2*cst_pi*v,contextptr),contextptr)*exp(-pow(x-m,2)/(2*v),contextptr);
   }
@@ -738,6 +744,9 @@ namespace giac {
       s +=2;
       // return normal_cdf(v[1],contextptr)-normal_cdf(v[0],contextptr); 
     }
+#ifdef HP39
+    if((s==3||s==4)&&hpNormalBadScale(v[1],contextptr))return gensizeerr(contextptr);
+#endif
     if (s==3)
       return normal_cdf((v[2]-v[0])/v[1],contextptr);
     if (s==4){
@@ -773,7 +782,65 @@ namespace giac {
     identificateur x(" x");
     return newton(erf(x/std::sqrt(2.0),contextptr)+2*y-1,x,utpn_initial_guess(y),NEWTON_DEFAULT_ITERATION,1e-5,1e-12,true,1,0,1,0,.5,contextptr);
   }
+#ifdef HP39
+  // Direct binary64 normal quantile. Work on the SMALL tail, never 1 minus
+  // an already tiny probability. In the far tail use the convergent Mills
+  // ratio continued fraction in log space to avoid binary64 underflow.
+  static bool distribution_rational(const gen &g);
+  static bool hpNormalBadScale(const gen &s,GIAC_CONTEXT){
+    if(s.type==_DOUBLE_) return !std::isfinite(s._DOUBLE_val) || s._DOUBLE_val<=0;
+    if(s.type==_CPLX || is_inf(s)) return true;
+    return distribution_rational(s) && !is_strictly_positive(s,contextptr);
+  }
+  static bool hpProbabilityInvalid(const gen &p,GIAC_CONTEXT){
+    if(p.type==_DOUBLE_) return !std::isfinite(p._DOUBLE_val) || p._DOUBLE_val<0 || p._DOUBLE_val>1;
+    if(p.type==_CPLX || is_inf(p)) return true;
+    return distribution_rational(p) && (is_strictly_greater(0,p,contextptr)||is_strictly_greater(p,1,contextptr));
+  }
+  static bool hpNormalTail(double p,double &z,GIAC_CONTEXT){
+    const double invsqrt2=.7071067811865475244,invsqrt2pi=.39894228040143267794;
+    if(p==0.5){z=0;return true;}
+    if(!(p>0 && p<0.5) || !std::isfinite(p)) return false;
+    if(p>.49999999){z=(.5-p)/invsqrt2pi;return true;}
+    const double lp=std::log(p);double lo=0,hi=40;
+    z=utpn_initial_guess(p);if(!(z>lo && z<hi))z=1;
+    for(unsigned i=0;i<24;++i){
+      if(ctrl_c || interrupted || kbd_interrupted) return false;
+      double ratio,lq;
+      if(z>=3){
+        // R(z) = 1/(z+1/(z+2/(z+...))); the next residual and derivative
+        // are calculated without forming the exponentially small density.
+        double r=0;for(int k=z>=8?24:64;k>=1;--k)r=double(k)/(z+r);
+        ratio=1/(z+r);lq=-.5*z*z-0.91893853320467274178+std::log(ratio);
+      }else{
+        const gen tail=erfc(gen(z*invsqrt2),contextptr);
+        if(tail.type!=_DOUBLE_)return false;
+        const double q=.5*tail._DOUBLE_val;
+        if(!(q>0))return false;
+        lq=std::log(q);ratio=q/(invsqrt2pi*std::exp(-.5*z*z));
+      }
+      const double f=lq-lp,step=f*ratio;
+      if(std::fabs(step)<=2e-14*(1+z)) return true;
+      if(f>0)lo=z;else hi=z;
+      const double candidate=z+step;
+      z=(candidate>lo && candidate<hi)?candidate:(lo+hi)*.5;
+    }
+    return false;
+  }
+#endif
   static gen normal_icdf(const gen & g_orig,GIAC_CONTEXT){
+#ifdef HP39
+    if(hpProbabilityInvalid(g_orig,contextptr))return gensizeerr(contextptr);
+    if(distribution_rational(g_orig)){
+      if(is_exactly_zero(g_orig))return minus_inf;
+      if(is_exactly_zero(g_orig-1))return plus_inf;
+      const bool right=is_strictly_greater(g_orig,plus_one_half,contextptr);
+      gen p=evalf_double(right?1-g_orig:g_orig,1,contextptr);double z;
+      if(p.type==_DOUBLE_ && hpNormalTail(p._DOUBLE_val,z,contextptr))return right?z:-z;
+      if(ctrl_c || interrupted || kbd_interrupted)return undef;
+      return gensizeerr("Normal quantile outside supported numeric range");
+    }
+#endif
     gen g=evalf_double(g_orig,1,contextptr);
     if (g.type!=_DOUBLE_ )
       return symbolic(at_normal_icdf,g);
@@ -783,7 +850,15 @@ namespace giac {
       return minus_inf;
     if (g._DOUBLE_val==1)
       return plus_inf;
+#ifdef HP39
+    if(!std::isfinite(g._DOUBLE_val))return gensizeerr(contextptr);
+    const double p=g._DOUBLE_val;double z;
+    if(hpNormalTail(p<=.5?p:1-p,z,contextptr))return p<=.5?-z:z;
+    if(ctrl_c || interrupted || kbd_interrupted)return undef;
+    return gensizeerr("Normal quantile outside supported numeric range");
+#else
     return utpn_inverse(1-g._DOUBLE_val,contextptr);
+#endif
     // identificateur x(" x");
     // plus_sqrt2*newton(erf(x)+1-2*g,x,0);
   }
@@ -799,6 +874,9 @@ namespace giac {
     }    
     if (s<3)
       return gensizeerr(contextptr);
+#ifdef HP39
+    if(hpNormalBadScale(v[1],contextptr)||hpProbabilityInvalid(v[2],contextptr))return gensizeerr(contextptr);
+#endif
     if (s==4 && v.back()==at_centre)
       v[2]=(1-v[2])/2;
     if (s==4 && v.back()==at_tail)
@@ -879,7 +957,11 @@ namespace giac {
       if (abs_calc_mode(contextptr)==38)
 	return gensizeerr(contextptr);
       if (calc_mode(contextptr)!=1)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Assuming probability=" << p << "\n"; 
+#else
+	(void)0;
+#endif
     }
     return comb(n,k,contextptr)*pow(p,k,contextptr)*pow(1-p,n-k,contextptr);
   }
@@ -1834,7 +1916,11 @@ namespace giac {
     if (!is_undef(res))
       return res;
     // for example student_icdf(100,0.95)
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Low accuracy" << "\n";
+#else
+    (void)0;
+#endif
     return x0;
   }
   gen _student_icdf(const gen & g,GIAC_CONTEXT){
@@ -2607,11 +2693,19 @@ namespace giac {
     return hpSpecialNumber(z,contextptr);
 #else
     if (y<=1e-13){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Underflow to 0" << "\n";
+#else
+      (void)0;
+#endif
       return 0;
     }
     if (y>=1-1e-13){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Overflow to 1" << "\n";
+#else
+      (void)0;
+#endif
       return 1;
     }
     // Initial guess
@@ -2729,11 +2823,19 @@ namespace giac {
       return gensizeerr(contextptr); // symbolic(at_gammad_icdf,makesequence(alpha_orig,beta_orig,t_orig));
     double y=t._DOUBLE_val;
     if (y<=1e-13){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Underflow" << "\n";
+#else
+      (void)0;
+#endif
       return 0;
     }
     if (y>=1-1e-13){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Overflow" << "\n";
+#else
+      (void)0;
+#endif
       return plus_inf;
     }
     identificateur x(" x");
@@ -2975,8 +3077,26 @@ namespace giac {
 	return v[0]+(giac_rand(contextptr)/(rand_max2+1.0))*(v[1]-v[0]);
       return symbolic(at_uniformd,makesequence(v[0],v[1]));
     }
-    if (s==3)
-      return inv(v[1]-v[0],contextptr);
+    if (s==3){
+      // Uniform PDF on a real, nonempty interval. Keep the two-argument
+      // distribution/random interfaces and retain unknown symbolic support.
+      const gen & a=v[0], & b=v[1], & x=v[2];
+      if (a.type==_CPLX || b.type==_CPLX || x.type==_CPLX ||
+          is_inf(a) || is_inf(b) || is_undef(a) || is_undef(b) || is_undef(x) ||
+          (a.type==_DOUBLE_ && !std::isfinite(a._DOUBLE_val)) ||
+          (b.type==_DOUBLE_ && !std::isfinite(b._DOUBLE_val)) || a==b)
+        return gensizeerr(contextptr);
+      if (weibull_number(a) && weibull_number(b)){
+        if (!is_strictly_greater(b,a,contextptr)) return gensizeerr(contextptr);
+        if (x==minus_inf || x==plus_inf) return zero;
+        if (weibull_number(x)){
+          if (is_strictly_greater(a,x,contextptr) ||
+              is_strictly_greater(x,b,contextptr)) return zero;
+          return inv(b-a,contextptr);
+        }
+      }
+      return symbolic(at_uniformd,g);
+    }
     return gensizeerr(contextptr);
   }
   gen _uniform(const gen & g,GIAC_CONTEXT){
@@ -3143,6 +3263,23 @@ namespace giac {
       return gensizeerr(contextptr);
     vecteur & v=*g._VECTptr;
     int s=int(v.size());
+#ifdef HP39
+    if((s==2||s==3) && (hpNormalBadScale(v[0],contextptr)||hpProbabilityInvalid(v[1],contextptr)||(s==3&&hpProbabilityInvalid(v[2],contextptr))))return gensizeerr(contextptr);
+    if((s==2||s==3) && weibull_number(v[0]) && weibull_number(v[1]) && (s==2||weibull_number(v[2]))){
+      double rate,p,q;
+      if((v[1].type==_DOUBLE_ || (s==3&&v[2].type==_DOUBLE_)) && cdf_binary64(v[0],rate) && cdf_binary64(v[1],p) && (s==2||cdf_binary64(v[2],q))){
+        if(s==2 && p>0 && p<1) return -std::log1p(-p)/rate;
+        // Q(q)-Q(p)=[log(1-p)-log(1-q)]/rate; swap if reversed,
+        // then preserve the sign. The one-sided log1p ratio avoids
+        // cancellation for adjacent probabilities near either endpoint.
+        if(s==3 && p!=q && p<1 && q<1){
+          double low=std::min(p,q),high=std::max(p,q);
+          const double width=std::log1p((high-low)/(1-high))/rate;
+          return q>p?width:-width;
+        }
+      }
+    }
+#endif
     if (s==2)
       return -ln(1-v[1],contextptr)/v[0];
     if (s==3)
@@ -3553,17 +3690,33 @@ namespace giac {
 	return gensizeerr(contextptr);
       int N=int(m._VECTptr->size()),M=int(x._VECTptr->size());
       gen combMN=comb(M+N,N);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Mann-Whitney 2-sample test, H0 same Median, H1 ";
+#else
+      (void)0;
+#endif
       if (typetest==0) *logptr(contextptr) << "<>";
       if (typetest==1) *logptr(contextptr) << ">";
       if (typetest==-1) *logptr(contextptr) << "<";
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "\nranksum "<< w << ", shifted ranksum " << w-M*(M+1.)/2 << "\n";
+#else
+      (void)0;
+#endif
       double W=M*N+M*(M+1.)/2-w._DOUBLE_val;
       if (typetest==0){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "u1=" << W << " ,u2=" << M*N-W ; 
+#else
+	(void)0;
+#endif
 	if (W>M*(N/2.))
 	  W=M*N-W;
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << ", u=min(u1,u2)=" << W << "\n";
+#else
+	(void)0;
+#endif
       }
       gen p=wilcoxonp(M,N,contextptr);
       if (p.type!=_VECT || p._VECTptr->size()<double(M)*N) return gensizeerr(contextptr);
@@ -3581,24 +3734,44 @@ namespace giac {
 	  if (um==-1 && typetest==0 && is_greater(Q,seuil,contextptr))
 	    um=int(i)-1;
 	}
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Limit value to reject H0 " << um << "\n";
+#else
+	(void)0;
+#endif
 	P=2*P;
       }
       if (typetest==1)
 	P=1-P;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "P-value " << P << " (" << evalf_double(P,1,contextptr) << "), alpha=" << alpha;
+#else
+      (void)0;
+#endif
       bool ok=is_greater(P,alpha,contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << (ok?" H0 not rejected":" H0 rejected") << "\n";
+#else
+      (void)0;
+#endif
       return ok?1:0;
     }
     gen w=wilcoxons(*x._VECTptr,m,contextptr);
     if (w.type!=_INT_)
       return gensizeerr(contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Wilcoxon 1-sample test, H0 Median=" << m << ", H1 M";
+#else
+    (void)0;
+#endif
     if (typetest==0) *logptr(contextptr) << "<>";
     if (typetest==1) *logptr(contextptr) << ">";
     if (typetest==-1) *logptr(contextptr) << "<";
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << m << "\n";
+#else
+    (void)0;
+#endif
     gen p=wilcoxonp(n);
     if (p.type!=_VECT)
       return gensizeerr(contextptr);
@@ -3623,7 +3796,11 @@ namespace giac {
     total=evalf_double(total/pow(plus_two,n,contextptr),1,contextptr);
     if (typetest==0)
       total=2*total;
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Wilcoxon statistic: ") << w << gettext(", p-value: ") << total << gettext(", confidence level: ") << alpha << "\n";
+#else
+    (void)0;
+#endif
     if (is_greater(total,alpha,contextptr))
       return 1;
     return 0;
@@ -3709,10 +3886,18 @@ namespace giac {
       int m=giacmin(X),M=giacmax(X);
       // guess if data=effectifs or data=values
       if (X.size()>=50 && int(X.size())>5*(M-m)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Guessing data is a list of values, adequation to uniform discret distribution between ")<<m << gettext(" and ") <<  M << "\n";
+#else
+	(void)0;
+#endif
 	return _chisquaret(makesequence(g,vecteur(M-m+1,1./(M-m))),contextptr);
       }
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Guessing data is the list of number of elements in each class, adequation to uniform distribution")<<"\n";
+#else
+      (void)0;
+#endif
       return _chisquaret(makesequence(g,vecteur(X.size(),1./X.size())),contextptr);     
     }
     // parse arguments for keyword classes
@@ -3888,7 +4073,11 @@ namespace giac {
 	case 1:
 	  w.push_back(moyenne);
 	  w.push_back(ecart);
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Normal density, estimating mean and stddev from data ") << moyenne << " " << ecart << "\n";
+#else
+	  (void)0;
+#endif
 	  break;
 	case 2:{
 	  // moyenne=n*p, ecart^2=n*p*(1-p)
@@ -3899,7 +4088,11 @@ namespace giac {
 	  p=moyenne/n;
 	  if (is_greater(0,p,contextptr) || is_greater(p,1,contextptr))
 	    return gensizeerr(contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Binomial: estimating n and p from data ") << n << " " << p << "\n";
+#else
+	  (void)0;
+#endif
 	  w.push_back(n);
 	  w.push_back(p);
 	  break;
@@ -3909,7 +4102,11 @@ namespace giac {
 	  if (is_greater(0,p,contextptr) || is_greater(p,1,contextptr))
 	    return gensizeerr(contextptr);
 	  gen n=_round(moyenne*p/(1-p),contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Negative binomial: estimating n and p from data ") << n << " " << p << "\n";
+#else
+	  (void)0;
+#endif
 	  w.push_back(n);
 	  w.push_back(p);
 	  break;
@@ -3924,7 +4121,11 @@ namespace giac {
 	  gen b=moyenne+std::sqrt(3.0)*ecart;
 	  w.push_back(a);
 	  w.push_back(b);
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Uniform density, estimating interval boundaries from data ") << a << " " << b << "\n";
+#else
+	  (void)0;
+#endif
 	  break;
 	}
 	default:
@@ -3939,20 +4140,32 @@ namespace giac {
 	    return gendimerr(contextptr);
 	  if (w[0].is_symb_of_sommet(at_equal)){
 	    if (w[0][1]==at_mean){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Normal density, estimating std deviation from data ") << ecart << "\n";
+#else
+	      (void)0;
+#endif
 	      w.push_back(ecart);
 	    }
 	    w[0]=w[0][2];
 	  }
 	  if (w.size()==1){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Normal density, estimating mean from data ") << moyenne << "\n";
+#else
+	    (void)0;
+#endif
 	    w.insert(w.begin(),moyenne);
 	  }
 	  break;
 	}
 	case 4:
 	  w.push_back(moyenne);
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Poisson distribution, estimating parameter from data mean ") << moyenne << "\n";
+#else
+	  (void)0;
+#endif
 	  break;
 	default:
 	  return gensizeerr(contextptr);
@@ -3976,7 +4189,11 @@ namespace giac {
       if (is_integer_vecteur(*xorig._VECTptr)){
 	if (classdef){
 	  // not yet supported...
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Warning, using default class minimum=0 and class_size=1 for discrete distribution" << "\n";
+#else
+	  (void)0;
+#endif
 	}
 	dof=Xclasses-1-dof;
 	gen res=0;
@@ -4072,7 +4289,11 @@ namespace giac {
       if (tmp.type!=_DOUBLE_)
 	return gensizeerr(contextptr);
       mu1=tmp._DOUBLE_val;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Estimated mean from sample(s)") << mu1 << "\n";
+#else
+      (void)0;
+#endif
     }
     else {
       if (MU1.type!=_DOUBLE_)
@@ -4100,6 +4321,10 @@ namespace giac {
 	return gensizeerr(contextptr);
       mu0=tmp._DOUBLE_val;
     }
+    // A Student test uses sample standard deviation s, with one estimated
+    // mean per sample. Z tests take a known population sigma instead.
+    if (!ztest && (n0<=1 || (data1 && n1<=1)))
+      return gendimerr(gettext("Student test requires at least two values in each sample"));
     if (v[2].type==_FUNC){
       // estimate sigma value from data
       --dof;
@@ -4112,7 +4337,11 @@ namespace giac {
       if (S.type!=_DOUBLE_ || S._DOUBLE_val<=0)
 	return gensizeerr(gettext("Unable to guess sigma using data"));
       sigma=std::sqrt(S._DOUBLE_val);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Estimated sigma from sample(s)") << sigma << "\n";
+#else
+      (void)0;
+#endif
       if (v.size()>4)
 	return gendimerr(contextptr);
       if (v.size()==4){
@@ -4124,6 +4353,7 @@ namespace giac {
       test=v[2];
     }
     else {
+      if (!ztest) --dof; // explicit sample s still estimates one mean per sample
       if (v.size()<4)
 	return gendimerr(contextptr);
       gen tmp=evalf_double(v[2],1,contextptr);
@@ -4146,36 +4376,71 @@ namespace giac {
       test=0;
     if (test!=0 && test!=-1 && test!=1)
       return gensizeerr(gettext("Bad alternative hypothesis, should be '>', '<' or '!='"));
-    // Ready to test: compare mu0 to mu1-f(alpha)*sigma
+    if (!ztest && dof<1) return gendimerr(contextptr);
+    // The two-sided test rejects in either tail, each of probability alpha/2.
     gen Falpha;
     if (test==0)
-      Falpha=ztest?_normal_icdf(makesequence(0,1,1-alpha/2),contextptr):_student_icdf(makesequence(dof,1-alpha),contextptr);
+      Falpha=ztest?_normal_icdf(makesequence(0,1,1-alpha/2),contextptr):_student_icdf(makesequence(dof,1-alpha/2),contextptr);
     else
       Falpha=ztest?_normal_icdf(makesequence(0,1,1-alpha),contextptr):_student_icdf(makesequence(dof,1-alpha),contextptr);
     double falpha=evalf_double(Falpha,1,contextptr)._DOUBLE_val;
     bool ok=true;
     double sqrtn0=std::sqrt(n0);
+    // The inferred two-sample s above is pooled within-sample variance
+    // (equal-variance t test). The estimated means contribute independently.
+    const double margin=!ztest && data1 ? sigma*falpha*std::sqrt(1/n0+1/n1) :
+      sigma*falpha/sqrtn0;
     if (test==-1){
-      if (mu0<mu1-sigma*falpha/sqrtn0)
+      if (mu0<mu1-margin)
 	ok=false;
     }
     if (test==0){
-      // mu0 should be < mu1 for test to fail
-      if (mu0<mu1-sigma*falpha/sqrtn0 || mu0>mu1+sigma*falpha/sqrtn0)
+      if (mu0<mu1-margin || mu0>mu1+margin)
 	ok=false;
     }
     if (test==1){
-      if (mu0>mu1+sigma*falpha/sqrtn0)
+      if (mu0>mu1+margin)
 	ok=false;
     }
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("*** TEST RESULT ") << (ok?"1 ***":"0 ***") << "\n" << "Summary " << (ztest?"Z-Test":"T-Test") << " null hypothesis H0 " << (proportion?"p1=p2":"mu1=mu2") << ", alt. hyp. H1 mu1" << (test==-1? "<":(test==0?"!=":">")) <<  "mu2." << "\n";
+#else
+    (void)0;
+#endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Test returns 0 if probability to observe data is less than ") << alpha << "\n";
+#else
+    (void)0;
+#endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("(null hyp. mu1=mu2 rejected with less than alpha probability error)") << "\n";
+#else
+    (void)0;
+#endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Test returns 1 otherwise (can not reject null hypothesis)") << "\n";
+#else
+    (void)0;
+#endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Data mean mu1=") << mu0 << gettext(", population mean mu2=") << mu1 ;
+#else
+    (void)0;
+#endif
     if (!ztest)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext(", degrees of freedom ") << dof;
-    *logptr(contextptr) << "\n" << "alpha level " << alpha << ", multiplier*stddev/sqrt(sample size)= " << falpha << "*" << sigma << "/" << sqrtn0 << "\n";
+#else
+      (void)0;
+#endif
+    if (!ztest && data1)
+      *logptr(contextptr) << "\n" << "alpha level " << alpha << ", multiplier*pooled standard error= " << falpha << "*" << sigma*std::sqrt(1/n0+1/n1) << "\n";
+    else
+#ifndef HP39 /* HP39_PRUNED_WARN */
+      *logptr(contextptr) << "\n" << "alpha level " << alpha << ", multiplier*stddev/sqrt(sample size)= " << falpha << "*" << sigma << "/" << sqrtn0 << "\n";
+#else
+      (void)0;
+#endif
     return (ok?1:0);
   }
   gen _normalt(const gen & g,GIAC_CONTEXT){
@@ -4393,7 +4658,7 @@ namespace giac {
 	}
 	return _polygone_ouvert(gen(res,_SEQ__VECT),contextptr);	  
       }
-      if (s!=2 || w0.type!=_VECT || !convert(*w0._VECTptr,D,false))
+      if (s!=2 || w0.type!=_VECT || !convert(*w0._VECTptr,D,false) || D.empty())
 	return gensizeerr(contextptr);
       sort(D.begin(),D.end());
       s=int(D.size());
@@ -4401,7 +4666,9 @@ namespace giac {
 	gen tmp=evalf_double(w[1],1,contextptr);
 	if (tmp.type!=_DOUBLE_)
 	  return gensizeerr(contextptr);
-	return gen(dichotomy(D,tmp._DOUBLE_val))/gen(s);
+        // dichotomy returns the last zero-based index with D[i]<=x,
+        // or -1 below the minimum. A cumulative probability is the count.
+	return gen(dichotomy(D,tmp._DOUBLE_val)+1)/gen(s);
       }
       vecteur res;
       for (int i=0;i<s;++i){

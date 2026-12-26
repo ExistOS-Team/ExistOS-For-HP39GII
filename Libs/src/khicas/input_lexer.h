@@ -77,7 +77,27 @@ namespace giac {
 #endif
   map_charptr_gen & lexer_functions();
 
+#if defined(HP39) && defined(__arm__) && defined(KHICAS) && defined(STATIC_BUILTIN_LEXER_FUNCTIONS) && !defined(USTL) && !defined(SMARTPTR64) && !defined(GIAC_HAS_STO_38) && !defined(DEVICE)
+#define HP39_COMPACT_LEXICON
+#endif
+
 #ifdef STATIC_BUILTIN_LEXER_FUNCTIONS
+#ifdef HP39_COMPACT_LEXICON
+  // Names and metadata have identical ordinal order to static_lexer_numworks.h.
+  // Metadata low seven bits encode the token; 127 represents -124.
+  // The high bit preserves the historical quoted flag independently.
+  extern const char * const hpBuiltinNames[];
+  extern const unsigned char hpBuiltinMeta[];
+  inline const char *hpBuiltinName(unsigned i) { return hpBuiltinNames[i]; }
+  inline int hpBuiltinToken(unsigned i) {
+    unsigned t=hpBuiltinMeta[i]&127;
+    return t==127 ? -124 : int(t);
+  }
+  inline unsigned hpBuiltinQuote(unsigned i) { return hpBuiltinMeta[i]>>7; }
+  // Preserve legacy full-range equal_range, including historical unsorted aliases.
+  int hpBuiltinFullIndex(const char *s);
+  gen hpBuiltinRaw(unsigned i);
+#else
     // gen alias for static initialization on 32 bits processor
     struct charptr_gen_unary {
       const char * s;
@@ -87,6 +107,7 @@ namespace giac {
       size_t _FUNC_; // unary_function_ptr *
     };
   extern const charptr_gen_unary builtin_lexer_functions[] ;
+#endif
   extern const unsigned builtin_lexer_functions_number;
 #else
   extern unsigned builtin_lexer_functions_number;
@@ -111,8 +132,10 @@ namespace giac {
   bool tri1(const lexer_tab_int_type & a,const lexer_tab_int_type & b);
  
   typedef std::pair<const char *,gen> charptr_gen;
+#ifndef HP39_COMPACT_LEXICON
   charptr_gen * builtin_lexer_functions_begin();
   charptr_gen * builtin_lexer_functions_end();
+#endif
 #ifdef STATIC_BUILTIN_LEXER_FUNCTIONS
 #if defined NSPIRE || defined FXCG
   std::vector<size_t> * builtin_lexer_functions_();

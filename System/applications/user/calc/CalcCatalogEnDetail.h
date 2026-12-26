@@ -338,3 +338,114 @@
     "Trial count, success probability", // randbinomial
     "Condition or equation; true/false", // evalb
     "Integrand, variable, lower, upper", // romberg
+    "Nonnegative degree; polynomial in x", // tchebyshev2
+    "Degree, variable, parameter; 0 standard", // laguerre
+    "Data list; lower quartile Q1", // quartile1
+    "Data list; upper quartile Q3", // quartile3
+    "Numeric list; discrete Fourier transform", // fft
+    "Coefficient list; inverse DFT", // ifft
+    "Nonzero vector; unit vector", // normalize
+    "X list, Y list, variable, degree", // spline
+    "List; pairs of value and count", // count
+    "Two data lists; covariance, correlation", // covariance_correlation
+    "Value; true if finite", // isfinite
+    "Matrix, source row, target row (0-based)", // rowAdd
+    "Expression, variable; polynomial test", // is_polynomial
+    "Expr; acos using atan", // acos2atan
+    "Expr; asin using atan", // asin2atan
+    "Expr; cos as sin/tan", // cos2sintan
+    "Expr; sin as cos*tan", // sin2costan
+    "Expr; tan as sin/cos", // tan2sincos
+    "Expr; (1-cos(2x))/sin(2x)", // tan2cossin2
+    "Expr; sin(2x)/(1+cos(2x))", // tan2sincos2
+    "Expression; expand trig terms", // trigexpand
+    "Expression; exp and log to powers", // exp2pow
+    "Expression; expand logarithms", // lnexpand
+    "Square matrix, exponent", // matpow
+    "Positive definite matrix, RHS list", // conjugate_gradient
+    "Matrix, RHS; Jacobi iteration", // jacobi_linsolve
+    "Rows, columns, min, max", // randmatrix
+    "Size, min, max", // randvector
+    "Success probability; failures count", // randgeometric
+    "Start, stop (exclusive)", // randrange
+    "List of polygon vertex coordinates", // area
+    "Polynomial coeffs, highest first", // realproot
+    "Expression, variable; singularities", // singular
+    "Integrand, variable, lower, upper", // gaussquad
+    "Two-row data, min, max, step > 0", // linear_interpolate
+    "Trial count, count list, probabilities", // multinomial
+    "Expression; powers to exp and log", // pow2exp
+    "Expression, function (e.g. exp)", // combine
+    "Legs a,b; same length unit", // pythagorean
+    "Radius r; area in square units", // circle_area
+    "Radius r; volume in cubic units", // sphere_volume
+    "Radius r, height h; same length unit", // cylinder_volume
+    "Base b, perpendicular height h", // triangle_area
+    "Positive integer n, first a, difference d", // arithmetic_sum
+    "First a, ratio q, positive integer n", // geometric_sum
+    "a != 0, b, c; roots of ax^2+bx+c=0", // quadratic_roots
+    "Initial a, decimal rate r, periods n", // compound_growth
+    "Expr, variable, positive step (0.001)", // nDeriv
+    "Expr, variable, nonzero step (0.001)", // avgRC
+    "RHS f(t,y), interval, y, initial y0", // odesolve
+    "Coordinate list or complex; x value", // abscissa
+    "A,B,C points; angle BAC in RAD/DEG", // angle
+    "Matrix; basis vectors as columns", // colspace
+    "Four point coordinates; cross-ratio", // cross_ratio
+    "Observed counts, class probabilities", // chisquaret
+    "Period increments, start time, initial total", // logistic_regression
+    "[mean,n], null mean, sigma, 0 two-sided", // normalt
+    "Positive degrees of freedom", // randchisquare
+    "Positive rate", // randexp
+    "Two positive degrees of freedom", // randfisher
+    "Recurrent class sizes, transient count", // randmarkov
+    "Probabilities, values; draw one value", // randmultinomial
+    "Count; random order of 0..n-1", // randperm
+    "Positive mean", // randpoisson
+    "Positive degrees of freedom", // randstudent
+    "List, head count, tail count", // accumulate_head_tail
+    "Expression; complex logs, RAD mode", // atrig2ln
+    "OR of equations; extract RHS values", // exp2list
+    "Value list, variable", // list2exp
+    "Expression; exp/log to trig", // expln2trig
+    "Quoted ordinary mathematical string", // expr
+    "Interval a..b; center value", // interval2center
+    "Expression; expand sum in exponent", // powexpand
+    "Polynomial; rational roots", // rationalroot
+    "Term, [n,k]; k=1..n, n to infinity", // sum_riemann
+    "Polynomial, variable, maximum degree", // truncate
+    "Data list, threshold; empirical CDF", // cdf
+    "Data list, probability; inverse CDF", // icdf
+    "[mean,n],mu0,SD,0;1 not reject", // studentt
+    "Matrix A, vector b; Gauss-Seidel solve", // gauss_seidel_linsolve
+    "Matrix, row index or range; zero-based", // delrows
+    "Matrix,col or range; zero-based", // delcols
+    "Square M; charpoly & adjoint coeffs", // adjoint_matrix
+    "[x,y,z]; radius, elevation, azimuth", // rectangular2spherical
+    "[radius,elevation,azimuth]; XYZ", // spherical2rectangular
+    "Point coordinates; y component", // ordinate
+    "Three points; 1 if collinear, else 0", // is_collinear
+    "Real x; 0 if negative, 1 otherwise", // Heaviside
+    "Delta; 0 off zero, infinite at zero", // Dirac
+    "Exponential integral; numeric x", // Ei
+    "Sine integral; numeric input for value", // Si
+    "Cosine integral; positive numeric x", // Ci
+    "Equation; left side minus right side", // equal2diff
+    "Equation; returns its two sides", // equal2list
+    "Expression,var; callable function", // unapply
+    "Function -> its derivative function", // function_diff
+    "Expression; true if infinite", // isinf
+    "Expression; true if undefined/NaN", // isnan
+    "Class center list, first left endpoint", // center2interval
+    "Rewrite trig & hyperbolic expression", // halftan_hyp2exp
+    "Iteration,[var,index],initial value", // seqsolve
+    "Two rows X,Y; start, stop, step", // parabolic_interpolate
+    "Expression,var; derivative zeros", // critical
+    "F, lower, upper, var; F(b)-F(a)", // preval
+    "Matrix; zero entries above diagonal", // lower
+    "Matrix; zero entries below diagonal", // upper
+    "Two lists; 1 if first subset of second", // is_included
+    "Two lines; 1 if parallel, else 0", // is_parallel
+    "Two lines; 1 if perpendicular", // is_perpendicular
+    "Four points; 1 if on same circle", // is_concyclic
+    "Four 3D points; 1 if coplanar, else 0", // is_coplanar

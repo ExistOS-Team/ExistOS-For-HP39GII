@@ -27,6 +27,7 @@
 static_assert(sizeof(mpz_t) == sizeof(mp_int), "HP39 Giac integer ABI");
 #include "gen.h"
 #include "plot.h"
+#include "hp39_legacy_raster.h"
 #include "plot3d.h"
 #include "tex.h"
 #include "help.h"
@@ -38,6 +39,15 @@ static_assert(sizeof(mpz_t) == sizeof(mp_int), "HP39 Giac integer ABI");
 #include "prog.h"
 #include "k_csdk.h"
 
+// The platform interface stays callable from an independent native module.
+// Do not inline the replaceable nothrow allocator into Giac callers or
+// discard buffered console stores just because the present UI has no reader.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 9
+#define HP39_NATIVE_BOUNDARY __attribute__((used,externally_visible,noipa))
+#else
+#define HP39_NATIVE_BOUNDARY
+#endif
+
 /* Global Giac context pointer (used by CalcEngine.cpp and libcas) */
 giac::context *contextptr = nullptr;
 
@@ -45,12 +55,12 @@ giac::context *contextptr = nullptr;
 static char g_cas_console_buf[512];
 static size_t g_cas_console_len = 0U;
 
-extern "C" void cas_console_clear(void) {
+extern "C" HP39_NATIVE_BOUNDARY void cas_console_clear(void) {
     g_cas_console_len = 0U;
     g_cas_console_buf[0] = '\0';
 }
 
-extern "C" const char *cas_console_get(void) {
+extern "C" HP39_NATIVE_BOUNDARY const char *cas_console_get(void) {
     return g_cas_console_buf;
 }
 
@@ -154,14 +164,13 @@ void sync_screen() {}
 void os_show_graph() {}
 void os_hide_graph() {}
 void os_fill_rect(int x, int y, int w, int h, int c) {
-    (void)x; (void)y; (void)w; (void)h; (void)c;
+    hp39_legacy_raster::ActiveSink::rectangle(x,y,w,h,c);
 }
 void os_set_pixel(int x, int y, int c) {
-    (void)x; (void)y; (void)c;
+    hp39_legacy_raster::ActiveSink::pixel(x,y,c);
 }
 int os_get_pixel(int x, int y) {
-    (void)x; (void)y;
-    return 0;
+    return hp39_legacy_raster::ActiveSink::sample(x,y);
 }
 void statusline(int mode) { (void)mode; }
 void statuslinemsg(const char *msg) { (void)msg; }
@@ -496,9 +505,10 @@ void dConsolePut(const char *s) {
 
 void displaylogo() {}
 
-void console_main(const giac::context *ctx, const char *s) {
+int console_main(const giac::context *ctx, const char *s) {
     (void)ctx;
     (void)s;
+    return 0;
 }
 
 int displaygraph(const giac::gen &ge, const giac::gen &gs, const giac::context *ctx) {
@@ -523,7 +533,7 @@ bool textedit(char *s, int bufsize, bool OKparse, const giac::context *ctx, cons
 // throwing new, which aborts on a failed malloc.  In this firmware
 // ordinary scalar delete (including sized delete) releases via free.
 // Keep throwing, array and over-aligned entry points untouched.
-void *operator new(std::size_t n, const std::nothrow_t &) noexcept {
+HP39_NATIVE_BOUNDARY void *operator new(std::size_t n, const std::nothrow_t &) noexcept {
     return std::malloc(n ? n : 1u);
 }
 #endif

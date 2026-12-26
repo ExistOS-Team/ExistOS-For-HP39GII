@@ -51,7 +51,7 @@ static void check(Search &s,unsigned n,unsigned anchor) {
     const unsigned direction[]={KEY_DOWN,KEY_UP,KEY_RIGHT,KEY_LEFT};
     for(unsigned j=0;j<96;++j) {
         const unsigned r=next()%4;
-        const int delta[]={1,-1,4,-4};
+        const int delta[]={1,-1,Search::Rows,-Search::Rows};
         const int i=int(rank)+delta[r];
         rank=ref.empty()||i<0?0:unsigned(i)>=ref.size()?unsigned(ref.size())-1:unsigned(i);
         s.press(direction[r],j%2==0);
@@ -74,6 +74,20 @@ int main() {
         lc[i]=fold(names[i]);entries[i]={names[i].c_str(),i%9==0};
     }
     assert(!s.active());
+    // One more matching name than a full visible page. The page key
+    // moves five, keeps the real last result, and never wraps to zero.
+    static_assert(Search::Rows==5,"five guest-visible search results");
+    const E boundary[]={{"0.py",false},{"0.txt",false},{"1.py",false},
+        {"2.py",false},{"3.py",false},{"4.py",false},{"5.py",false}};
+    s.open(true);s.index(boundary,7);
+    assert(s.count()==6 && s.first()==0 && s.rank()==0 && s.id(0)==0);
+    assert(s.press(KEY_RIGHT,false)==Search::Redraw);
+    assert(s.rank()==5 && s.first()==1 && s.id(5)==6);
+    assert(s.press(KEY_DOWN,false)==Search::Ignore && s.press(KEY_RIGHT,true)==Search::Ignore);
+    assert(s.press(KEY_LEFT,false)==Search::Redraw && s.first()==0 && s.rank()==0);
+    assert(s.press(KEY_F3,false)==Search::Rebuild);s.index(boundary,7);
+    assert(!s.count() && !s.first() && !s.rank() && s.id(0)==Search::Capacity);
+    assert(s.press(KEY_LEFT,false)==Search::Ignore && s.press(KEY_F5,false)==Search::Ignore);
     for(unsigned n=0;n<=256;++n) {
         s.open(false);assert(s.active());
         check(s,n,n?n-1:0);

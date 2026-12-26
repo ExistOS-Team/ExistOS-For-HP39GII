@@ -19,7 +19,11 @@
 #define _GIAC_CSTURM_H
 #include "first.h"
 #include <complex>
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #include "modpoly.h"
 
 #ifndef NO_NAMESPACE_GIAC

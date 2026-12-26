@@ -1,0 +1,78 @@
+{
+  "font_sha256": "fc2c41c77b976a27432bd997889efdea51e587a095bf097af8674e460f241821",
+  "glyphs": [
+    {
+      "cp": "4F73",
+      "path": "U+4F73.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002102fc410410dfe4004104fc4104105fe",
+      "review": "亻的斜撇与竖画清晰，右侧圭的四横与两次竖画区分；原生12px未缩放。",
+      "png_sha256": "74ff38ba1fb0b0df7e78ab7e5772fc3fa66d9cf7eecc3ad455edb0498f4b7c79",
+      "bitmap_hex": "0002102fc410410dfe4004104fc4104105fe",
+      "source_sites": [
+        "System/applications/user/calc/CalcLabBookPaint.h:227"
+      ],
+      "source_example": "R2高不表示模型最佳"
+    },
+    {
+      "cp": "7EC3",
+      "path": "U+7EC3.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0004205fe8409f0e904fe810e54052292c30",
+      "review": "纟左旁层次分明，右侧折画、横画及下方撇点各有空隙；原生12px未缩放。",
+      "png_sha256": "945fd5486ca9ed02c19fa10a3e9a7deaa018918c4121e9bb555d2ddf46f06b91",
+      "bitmap_hex": "0004205fe8409f0e904fe810e54052292c30",
+      "source_sites": [
+        "System/applications/user/calc/CalcLabBookPaint.h:226"
+      ],
+      "source_example": "同一Y，训练误差"
+    },
+    {
+      "cp": "8BAD",
+      "path": "U+8BAD.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000882492092092c92492492492492692502",
+      "review": "讠的点与折提分离，川的三列竖画宽度节奏明确；原生12px未缩放。",
+      "png_sha256": "4a954f0805c86a8dc96a0d1c108f5eeaa7dfb865bccadb0d0797bf8f202ab353",
+      "bitmap_hex": "000882492092092c92492492492492692502",
+      "source_sites": [
+        "System/applications/user/calc/CalcLabBookPaint.h:226"
+      ],
+      "source_example": "同一Y，训练误差"
+    },
+    {
+      "cp": "8BC4",
+      "path": "U+8BC4.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0008fe410092054c104fe410410510610410",
+      "review": "讠与平留有清晰间隙，平的横线和两点区分；原生12px未缩放。",
+      "png_sha256": "68045e7f4890dfde1c2f46d9498a2a9ec2d51cb8121276d6cc3d34e2baf0bb71",
+      "bitmap_hex": "0008fe410092054c104fe410410510610410",
+      "source_sites": [
+        "System/applications/user/calc/CalcLabBookPaint.h:116",
+        "System/applications/user/calc/workspace/CalcChrome.inc:503"
+      ],
+      "source_example": "拟合横评"
+    }
+  ],
+  "donor_archive_sha256": "bbf8efa39f165dee5e52ed1c2ccc21f7d7d32dd6e536190cba55065220b2c0a5",
+  "donor_zh_hans_bdf_sha256": "fce624869a7ddc228b45173d8a9f9a3a7a7f3e86ad8008d23d5611218d608f08",
+  "donor_member": "fusion-pixel-12px-monospaced-zh_hans.bdf",
+  "license_directory": "../licenses/fusion-2026.11.10"
+}

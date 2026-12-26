@@ -19,7 +19,11 @@
 #define _GIAC_INDEX_H_
 #include "first.h"
 #include "vector.h"
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #include <string>
 #include <cassert>
 
@@ -342,7 +346,7 @@ namespace giac {
       os << "] " ;
       return(os);
     }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
     friend std::ostream & operator << (std::ostream & os, const index_m & m ){
       os << ":index_m:[ " ;
       for (index_t::const_iterator it=m.begin();it!=m.end();++it)
@@ -546,7 +550,7 @@ namespace giac {
       os << "] " ;
       return(os);
     }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
     friend std::ostream & operator << (std::ostream & os, const index_m & m ){
       os << ":index_m:[ " ;
       for (index_t::const_iterator it=m.begin();it!=m.end();++it)

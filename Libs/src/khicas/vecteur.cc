@@ -24,14 +24,22 @@ using namespace std;
 #include <cmath>
 #include <stdexcept>
 #include <map>
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #if defined HAVE_SSTREAM || defined FXCG
+#ifndef HP39_NO_STDIOSTREAM
 #include <sstream>
+#endif
 #else
 #include <strstream>
 #endif
 #if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG 
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 #include "gen.h"
 #include "vecteur.h"
@@ -1009,6 +1017,10 @@ namespace giac {
   // each cell must be a vector of length 3: v[0] is the formula
   // v[1] is the value and v[2] is 0 (not evaluated), 1 (in eval), 2 (evaled)
   void makespreadsheetmatrice(matrice & m,GIAC_CONTEXT){
+#ifdef HP39
+    (void)m; (void)contextptr;
+    return;
+#endif
     int nr=int(m.size());
     if (!nr)
       return ;
@@ -1131,7 +1143,11 @@ namespace giac {
   static gen spread_eval(matrice & m,int m_row,int m_col,GIAC_CONTEXT){
     control_c();
     if (interrupted){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Interrupted ") << m_row << " " << m_col << '\n';
+#else
+      (void)0;
+#endif
       return undef;
     }
     const gen &g1=m[m_row][m_col];
@@ -1289,7 +1305,11 @@ namespace giac {
     spread_Row(-1,contextptr);
     spread_Col(-1,contextptr);
     if (interrupted)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Spreadsheet evaluation interrupted") << '\n';
+#else
+      (void)0;
+#endif
   }
 
   vecteur mergevecteur(const vecteur & a,const vecteur & b){
@@ -1736,7 +1756,11 @@ namespace giac {
 	*logptr(contextptr) << i << ": " << string(i-2,'*') << H1[i][i-2] << "," << H1[i][i-1] << "=" << H1[i][i] << "=";
 	if (i<dim-1)
 	  *logptr(contextptr) << H1[i][i+1] ;
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << '\n';
+#else
+	(void)0;
+#endif
       }
     }
     bool ans=true;
@@ -1745,7 +1769,11 @@ namespace giac {
       if (i<dim-1 && std::sqrt(eps)>absdouble(H1[i+1][i])){
 	if (dim*eps<absdouble(H1[i+1][i]) && (i==0 || dim*eps<absdouble(H1[i][i-1]))){
 #ifndef GIAC_HAS_STO_38
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("schur row ") << i+1 << " " << H1[i+1][i] << '\n';
+#else
+	  (void)0;
+#endif
 #endif
 	  ans=false;
 	}
@@ -1756,7 +1784,11 @@ namespace giac {
       if (i==dim-1 && std::sqrt(eps)>absdouble(H1[i][i-1])){
 	if (dim*eps<absdouble(H1[i][i-1])){
 #ifndef GIAC_HAS_STO_38
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("schur row ") << i << " " << H1[i][i-1] << '\n';
+#else
+	  (void)0;
+#endif
 #endif
 	  // ans=false; // 
 	}
@@ -1772,7 +1804,11 @@ namespace giac {
 	test=absdouble(H1[i+2][i+1])/(absdouble(H1[i+1][i+1])+absdouble(H1[i][i])+absdouble(H1[i+1][i])+absdouble(H1[i][i+1]));
       if (i<dim-2 && dim*eps<test){
 #ifndef GIAC_HAS_STO_38
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("schur row ") << i+2 << " " << H1[i+2][i+1] << '\n';
+#else
+	(void)0;
+#endif
 #endif
 	ans=false;
 	if (std::sqrt(eps)<test)
@@ -6725,7 +6761,11 @@ namespace giac {
       det=smod(det,pi_p)*factdet;
       if (rref_or_det_or_lu==1){
 	if (is_strictly_greater(h2,pi_p*pi_p,contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Probabilistic algorithm for determinant\n(run proba_epsilon:=0 for a deterministic answer, this is slower).\nError probability is less than ") << proba << '\n';
+#else
+	  (void)0;
+#endif
 	return 1;
       }
       h2=h20;
@@ -7453,7 +7493,11 @@ namespace giac {
 	res=*ev._VECTptr;
 	num_mat=is_fully_numeric(res);
 	if (!num_mat){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Converting to exact approx symbolic matrix\n" ;
+#else
+	  (void)0;
+#endif
 	  gen ex=exact(a,contextptr);
 	  if (ex.type!=_VECT)
 	    return 0;
@@ -12173,10 +12217,7 @@ namespace giac {
       Reader src={m};
       Entry e;
       if (!src.accept(contextptr)) return false;
-      if (!row_determinant(m.size(),src,e)) {
-        Certificate proof;
-        if (src.stop() || !proof.build(m.size(),src) || !proof.determinant(e)) return false;
-      }
+      if (!row_determinant(m.size(),src,e)) return false;
       if (src.stop()) return false;
       out=value(e);
       return true;
@@ -12499,7 +12540,11 @@ namespace giac {
     if (minor_det)
       return det_minor(a,convert_internal,contextptr);
     if (!is_squarematrix(a))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning: non-square matrix!") << '\n';
+#else
+      (void)0;
+#endif
 #if defined(HP39) && defined(__GNUC__)
     else if (convert_internal && algorithm==RREF_GUESS && last_col==-1) {
       gen word;
@@ -14467,7 +14512,11 @@ namespace giac {
       pipd += std::log10(double(currentp.val));
     }
     if (pipd<testvalue)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Probabilistic answer. Run proba_epsilon:=0 for a certified result. Error <") << proba << '\n';
+#else
+      (void)0;
+#endif
     return charpol;
   } // end if (is_integer_matrix)
 
@@ -14899,7 +14948,11 @@ namespace giac {
 	if (j==i) continue;
 #ifndef GIAC_HAS_STO_38
 	if (ans && j==i-1 && is_greater(abs(di[j]/di[j+1],contextptr),eps,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Low accuracy for Schur row ") << j << " " << d[i] << '\n';
+#else
+	  (void)0;
+#endif
 	  ans=false;
 	}
 #endif
@@ -15324,7 +15377,11 @@ namespace giac {
 	}
 #ifndef NO_RTTI
 	if (extdeg>1){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Creating splitting field extension GF(" << modulo << "," << extdeg << ")" << '\n';
+#else
+	  (void)0;
+#endif
 	  gen tmp=_galois_field(makesequence(modulo,extdeg),contextptr);
 	  tmp=tmp[plus_two];
 	  tmp=eval(tmp[2],1,contextptr); // field generator
@@ -15349,7 +15406,11 @@ namespace giac {
 	}
 	if (extdeg>1){
 	  extdeg *= gfsize(fieldpmin);
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Creating splitting field extension GF(" << modulo << "," << extdeg << ")" << '\n';
+#else
+	  (void)0;
+#endif
 	  gen tmp=_galois_field(makesequence(modulo,extdeg),contextptr);
 	  tmp=tmp[plus_two];
 	  tmp=eval(tmp[2],1,contextptr); // field generator
@@ -15490,7 +15551,11 @@ namespace giac {
 	      && is_numericm(*m0num._VECTptr)
 	      // && lidnt(m0num).empty()
 	      ){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Unable to find exact eigenvalues. Trying approx") << '\n';
+#else
+	    (void)0;
+#endif
 	    return egv(*m0num._VECTptr,p,d,contextptr,jordan,false,eigenvalues_only);
 	  }
 	}
@@ -15651,7 +15716,11 @@ namespace giac {
     bool b=complex_mode(contextptr);
     complex_mode(true,contextptr);
     if (!egv(e,m,d,contextptr,false,false,false))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Low accuracy or not diagonalizable at some eigenvalue. Try jordan if the matrix is exact.") << '\n';
+#else
+      (void)0;
+#endif
     complex_mode(b,contextptr);
     return m;
   }
@@ -15679,7 +15748,11 @@ namespace giac {
     bool b=complex_mode(contextptr);
     complex_mode(true,contextptr);
     if (!egv(e,m,d,contextptr,true,false,true))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Low accuracy") << '\n';
+#else
+      (void)0;
+#endif
     complex_mode(b,contextptr);
     return d;
   }
@@ -15700,7 +15773,11 @@ namespace giac {
     matrice m;
     vecteur d;
     if (!egv(e,m,d,contextptr,true,rational_jordan,false))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Low accuracy") << '\n';
+#else
+      (void)0;
+#endif
     return makevecteur(m,d);
   }
   gen symb_jordan(const gen & a){
@@ -17468,7 +17545,11 @@ namespace giac {
       return symbolic(at_svd,args);
     // if (!is_zero(im(args,contextptr),contextptr)) return gensizeerr(gettext("Complex entry!"));
     if (!has_num_coeff(args))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning: svd is implemented for numeric matrices") << '\n';
+#else
+      (void)0;
+#endif
     gen argsf=args;
     bool real=is_zero(im(argsf,contextptr));
     if (real && method>=0 && is_fully_numeric( (argsf=evalf_double(args,1,contextptr)) )){
@@ -17576,7 +17657,11 @@ namespace giac {
     if (!ckmatrix(argsf))
       return gensizeerr(contextptr);
     if (!lidnt(argsf).empty())
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Warning: SVD for symbolic matrix may fail!" << '\n';
+#else
+      (void)0;
+#endif
     matrice M=*argsf._VECTptr;
     bool transposed=M.size()<M.front()._VECTptr->size();
     if (transposed){
@@ -17640,7 +17725,11 @@ namespace giac {
       d[i]=vi;
     }
      if (smallsvl)
+#ifndef HP39 /* HP39_PRUNED_WARN */
        *logptr(contextptr) << "Warning, ill-conditionned matrix, " << smallsvl << " small singular values were replaced by 0. Result is probably wrong." << '\n';    
+#else
+       (void)0;
+#endif
     if (method==-2){
       if (transposed){
 	int add0=int(M.size()-M.front()._VECTptr->size());
@@ -18430,7 +18519,163 @@ namespace giac {
 
   // Read a CSV file (comma separated) with separator, newline, end of file
   // decsep = decimal separator (, -> .)
-#if !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38
+#ifdef HP39_NO_STDIOSTREAM
+  struct CsvReader {
+    const char *ptr;
+    size_t pos, len;
+    ::FILE *fp;
+    bool at_eof;
+    CsvReader(const char *s, size_t n) : ptr(s), pos(0), len(n), fp(0), at_eof(false) {}
+    CsvReader(::FILE *f) : ptr(0), pos(0), len(0), fp(f), at_eof(f==0) {}
+    ~CsvReader() { if (fp) fclose(fp); }
+    explicit operator bool() const { return !at_eof; }
+    bool eof() const { return at_eof; }
+    char get() {
+      if (fp) {
+        int ch = fgetc(fp);
+        if (ch == EOF) { at_eof = true; return 0; }
+        return char(ch);
+      }
+      if (!ptr || pos >= len) { at_eof = true; return 0; }
+      return ptr[pos++];
+    }
+    void putback(char c) {
+      if (fp) { if (!at_eof) ungetc((unsigned char)c, fp); }
+      else if (pos > 0 && !at_eof) --pos;
+    }
+  };
+  static matrice csv2gen_reader(CsvReader & i,char sep,char nl,char decsep,char eof,GIAC_CONTEXT){
+    vecteur res,line;
+    size_t nrows=0,ncols=0;
+    char c;
+    string s;
+    bool ok=true;
+    for (;ok && i;){
+      c=i.get();
+      if (i.eof() || c==eof){
+	if (s.empty())
+	  break;
+	ok=false;
+	c=nl;
+      }
+      if (c=='%')
+	c=' ';
+      if (c==sep || c==nl){
+	while (!s.empty() && s[0]==' ')
+	  s=s.substr(1,s.size()-1);
+	if (sep==' '){
+	  char c2;
+	  for (;;){
+	    c2=i.get();
+	    if (i.eof() || c2!=' '){
+	      i.putback(c2);
+	      break;
+	    }
+	  }
+	}
+	int ss=int(s.size());
+	if (s.empty())
+	  line.push_back(string2gen(s,false));
+	else {
+	  if (ss>2 && s[0]=='"' && s[1]=='=' && s[ss-1]=='"'){
+	    s=s.substr(1,ss-2);
+	    ss -= 2;
+	  }
+	  if (s[0]=='=' || s[0]=='-'){
+	    line.push_back(gen(s,contextptr));
+	  }
+	  else if (s[0]==decsep || (s[0]>='0' && s[0]<='9')){
+	    line.push_back(gen(s,contextptr));
+	  }
+	  else
+	    line.push_back(string2gen(s,s[0]=='"'));
+	}
+	s="";
+	if (c==nl){
+	  res.push_back(line);
+	  ncols=giacmax(int(ncols),int(line.size()));
+	  line.clear();
+	  nrows++;
+	  continue;
+	}
+      }
+      else {
+	if (c==decsep)
+	  s += '.';
+	else
+	  s += c;
+      }
+    }
+    for (unsigned j=0;j<nrows;j++){
+      res[j]=mergevecteur(*res[j]._VECTptr,vecteur(ncols-res[j]._VECTptr->size(),0));
+    }
+    return res;
+  }
+  gen _csv2gen(const gen & g,GIAC_CONTEXT){
+    if ( g.type==_STRNG && g.subtype==-1) return  g;
+    char sep(';'),nl('\n'),eof(0),decsep(',');
+    gen tmp,gs;
+    bool isfile=true;
+    int s=0;
+    if (g.type==_VECT && !g._VECTptr->empty()){
+      gs=g._VECTptr->front();
+      s=int(g._VECTptr->size());
+      tmp=g[s-1];
+      if (tmp==at_string){
+	isfile=false;
+	--s;
+      }
+      if (s>1){
+	tmp=g[1];
+	if (tmp.type==_STRNG && !tmp._STRNGptr->empty())
+	  sep=(*tmp._STRNGptr)[0];
+      }
+      if (s>2){
+	tmp=g[2];
+	if (tmp.type==_STRNG && !tmp._STRNGptr->empty())
+	  nl=(*tmp._STRNGptr)[0];
+      }
+      if (s>3){
+	tmp=g[3];
+	if (tmp.type==_STRNG && !tmp._STRNGptr->empty())
+	  decsep=(*tmp._STRNGptr)[0];
+      }
+      if (s>4){
+	tmp=g[4];
+	if (tmp.type==_STRNG && !tmp._STRNGptr->empty())
+	  eof=(*tmp._STRNGptr)[0];
+      }
+    }
+    else
+      gs=g;
+    if (gs.type!=_STRNG)
+      return gensizeerr(gettext("Expecting file name to convert"));
+    string file=*gs._STRNGptr;
+    if (isfile){
+      CsvReader r(fopen(file.c_str(),"r"));
+      return csv2gen_reader(r,sep,nl,decsep,eof,contextptr);
+    }
+    else {
+      int open=0,close=0,sp=0;
+      for (size_t i=0;i<file.size();++i){
+	if (file[i]=='[') ++open;
+	if (file[i]==']') ++close;
+	if (file[i]==' ') ++sp;
+      }
+      if (file.size()<=20 && sp==0)
+	return eval(gen(file,contextptr),1,contextptr);
+      if (open>=2 && absint(open-close)<=1)
+	return gen(file,contextptr);
+      CsvReader r(file.c_str(),file.size());
+      if (s==1)
+	csv_guess(file.c_str(),file.size(),sep,nl,decsep);
+      return csv2gen_reader(r,sep,nl,decsep,eof,contextptr);
+    }
+  }
+  static const char _csv2gen_s []="csv2gen";
+  static define_unary_function_eval (__csv2gen,&_csv2gen,_csv2gen_s);
+  define_unary_function_ptr5( at_csv2gen ,alias_at_csv2gen,&__csv2gen,0,true);
+#elif !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38
   matrice csv2gen(istream & i,char sep,char nl,char decsep,char eof,GIAC_CONTEXT){
     // return vecteur(1,gensizeerr(contextptr));
     vecteur res,line;
@@ -20146,7 +20391,7 @@ namespace giac {
     return os;
   }
 
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
 
   ostream & operator << (ostream & os,const vector<giac_double> & m){
     int s=int(m.size());
@@ -20187,6 +20432,8 @@ namespace giac {
     return os;
   }
 
+#else
+  void matrix_double::dbgprint() const { COUT << *this << '\n'; }
 #endif // NSPIRE
 
   void matrix_complex_double::dbgprint() const { COUT << *this << '\n'; }

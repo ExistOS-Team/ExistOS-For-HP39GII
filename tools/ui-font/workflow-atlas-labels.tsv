@@ -1,0 +1,207 @@
+id	lang	text	usable_px	face_px	source
+atlas_000	en	Repeat measurements	218	12	MeasurementPaint.h hub
+atlas_000	zh	重复测量	218	12	MeasurementPaint.h hub
+atlas_001	en	Lists / graph	218	12	MeasurementPaint.h hub
+atlas_001	zh	列表与图	218	12	MeasurementPaint.h hub
+atlas_002	en	Matrices	218	12	MeasurementPaint.h hub
+atlas_002	zh	矩阵数据	218	12	MeasurementPaint.h hub
+atlas_003	en	Mean, s, SE and combined uncertainty	218	8	MeasurementPaint.h hub
+atlas_003	zh	均值、标准差、SE及合成不确定度	218	12	MeasurementPaint.h hub
+atlas_004	en	L1-L9, Stats / Fit   SH+F5 Plot	218	8	MeasurementPaint.h hub
+atlas_004	zh	列表、统计拟合、SH+F5叠图	218	12	MeasurementPaint.h hub
+atlas_005	en	M1-M9 editor, linear algebra tools	218	8	MeasurementPaint.h hub
+atlas_005	zh	M1-M9编辑及矩阵运算	218	12	MeasurementPaint.h hub
+atlas_006	en	Choose a task; 4/5 still open grids	248	8	MeasurementPaint.h ribbon
+atlas_006	zh	按任务选择，4/5仍直达数据槽	248	12	MeasurementPaint.h ribbon
+atlas_007	en	Prev	40	12	MeasurementPaint.h softbar
+atlas_007	zh	上项	40	12	MeasurementPaint.h softbar
+atlas_008	en	Next	40	12	MeasurementPaint.h softbar
+atlas_008	zh	下项	40	12	MeasurementPaint.h softbar
+atlas_009	en	Open	40	12	MeasurementPaint.h softbar
+atlas_009	zh	打开	40	12	MeasurementPaint.h softbar
+atlas_010	en	Back	40	12	MeasurementPaint.h softbar
+atlas_010	zh	返回	40	12	MeasurementPaint.h softbar
+atlas_011	en	Manual	106	12	MeasurementPaint.h reading source
+atlas_011	zh	手输	106	12	MeasurementPaint.h reading source
+atlas_012	en	Imported values	106	12	MeasurementPaint.h reading source
+atlas_012	zh	导入数值	106	12	MeasurementPaint.h reading source
+atlas_013	en	Paste list or last result; replaces data	248	8	MeasurementPaint.h ribbon
+atlas_013	zh	导入列表或最近结果，替换数据	248	12	MeasurementPaint.h ribbon
+atlas_014	en	Enter saves / next; F1 loads a list	248	8	MeasurementPaint.h ribbon
+atlas_014	zh	ENTER 保存并下一项，F1读列表	248	12	MeasurementPaint.h ribbon
+atlas_015	en	Load	40	12	MeasurementPaint.h softbar
+atlas_015	zh	读取	40	12	MeasurementPaint.h softbar
+atlas_016	en	Del	40	12	MeasurementPaint.h softbar
+atlas_016	zh	删行	40	12	MeasurementPaint.h softbar
+atlas_017	en	Paste	40	12	MeasurementPaint.h softbar
+atlas_017	zh	粘贴	40	12	MeasurementPaint.h softbar
+atlas_018	en	uB	40	12	MeasurementPaint.h softbar
+atlas_018	zh	B项	40	12	MeasurementPaint.h softbar
+atlas_019	en	Last	40	12	MeasurementPaint.h softbar
+atlas_019	zh	上次	40	12	MeasurementPaint.h softbar
+atlas_020	en	Stats	40	12	MeasurementPaint.h softbar
+atlas_020	zh	统计	40	12	MeasurementPaint.h softbar
+atlas_021	en	Read an existing list	240	12	MeasurementPaint.h source title
+atlas_021	zh	读取已有列表	240	12	MeasurementPaint.h source title
+atlas_022	en	Reading only; list unchanged	248	8	MeasurementPaint.h ribbon
+atlas_022	zh	只读列表，不修改原数据	248	12	MeasurementPaint.h ribbon
+atlas_023	en	Load replaces readings and clears B	248	8	MeasurementPaint.h ribbon
+atlas_023	zh	载入替换数据并清空B	248	12	MeasurementPaint.h ribbon
+atlas_024	en	Wait	40	12	MeasurementPaint.h softbar
+atlas_024	zh	等待	40	12	MeasurementPaint.h softbar
+atlas_025	en	Load	40	12	MeasurementPaint.h softbar
+atlas_025	zh	载入	40	12	MeasurementPaint.h softbar
+atlas_026	en	uB: standard uncertainty	238	12	MeasurementPaint.h B field
+atlas_026	zh	uB 标准不确定度	238	12	MeasurementPaint.h B field
+atlas_027	en	Same unit as readings; supplied by you	238	12	MeasurementPaint.h B field
+atlas_027	zh	与数据同单位，用户给定	238	12	MeasurementPaint.h B field
+atlas_028	en	Blank: unknown; 0: explicit zero	238	12	MeasurementPaint.h B field
+atlas_028	zh	留空未知，0为明确零值	238	12	MeasurementPaint.h B field
+atlas_029	en	Not tolerance or expanded uncertainty	248	8	MeasurementPaint.h ribbon
+atlas_029	zh	不是公差或扩展不确定度	248	12	MeasurementPaint.h ribbon
+atlas_030	en	Clear	40	12	MeasurementPaint.h softbar
+atlas_030	zh	清空	40	12	MeasurementPaint.h softbar
+atlas_031	en	Same unit	112	12	MeasurementPaint.h result top
+atlas_031	zh	同单位	112	12	MeasurementPaint.h result top
+atlas_032	en	Mean	99	12	MeasurementPaint.h result left
+atlas_032	zh	均值	99	12	MeasurementPaint.h result left
+atlas_033	en	Sample SD	99	12	MeasurementPaint.h result left
+atlas_033	zh	样本SD	99	12	MeasurementPaint.h result left
+atlas_034	en	SE / uA	99	12	MeasurementPaint.h result left
+atlas_034	zh	标准误uA	99	12	MeasurementPaint.h result left
+atlas_035	en	Given uB	99	12	MeasurementPaint.h result left
+atlas_035	zh	给定uB	99	12	MeasurementPaint.h result left
+atlas_036	en	Combined uc	99	12	MeasurementPaint.h result left
+atlas_036	zh	合成uc	99	12	MeasurementPaint.h result left
+atlas_037	en	Copy [n,mean,s,uA,uB,uc]	248	8	MeasurementPaint.h ribbon
+atlas_037	zh	复制[n,均值,s,uA,uB,uc]	248	12	MeasurementPaint.h ribbon
+atlas_038	en	Mean of same-unit readings	248	8	MeasurementPaint.h ribbon
+atlas_038	zh	同单位测量值均值	248	12	MeasurementPaint.h ribbon
+atlas_039	en	Sample SD, n-1; needs 2 readings	248	8	MeasurementPaint.h ribbon
+atlas_039	zh	样本标准差，n-1，至少2项	248	12	MeasurementPaint.h ribbon
+atlas_040	en	Independent repeats: SD / sqrt(n)	248	8	MeasurementPaint.h ribbon
+atlas_040	zh	独立重复测量，SD/sqrt(n)	248	12	MeasurementPaint.h ribbon
+atlas_041	en	User-supplied B; blank is unknown	248	8	MeasurementPaint.h ribbon
+atlas_041	zh	用户给定B，留空未知	248	12	MeasurementPaint.h ribbon
+atlas_042	en	Independent A,B; no confidence claim	248	8	MeasurementPaint.h ribbon
+atlas_042	zh	A与B独立，不给置信区间	248	12	MeasurementPaint.h ribbon
+atlas_043	en	Check standard uncertainty B	248	8	MeasurementPaint.h ribbon
+atlas_043	zh	检查B项标准不确定度	248	12	MeasurementPaint.h ribbon
+atlas_044	en	Copy	40	12	MeasurementPaint.h softbar
+atlas_044	zh	复制	40	12	MeasurementPaint.h softbar
+atlas_045	en	Insert	40	12	MeasurementPaint.h softbar
+atlas_045	zh	插入	40	12	MeasurementPaint.h softbar
+atlas_046	en	Parametric	75	12	CalcApp.cpp mixed panel
+atlas_046	zh	参数	75	12	CalcApp.cpp mixed panel
+atlas_047	en	Polar	75	12	CalcApp.cpp mixed panel
+atlas_047	zh	极坐标	75	12	CalcApp.cpp mixed panel
+atlas_048	en	Vector field	75	12	CalcApp.cpp mixed panel
+atlas_048	zh	矢量场	75	12	CalcApp.cpp mixed panel
+atlas_049	en	Function	75	12	CalcApp.cpp mixed panel
+atlas_049	zh	函数	75	12	CalcApp.cpp mixed panel
+atlas_050	en	Check formula (real RPN)	248	8	CalcApp.cpp mixed panel
+atlas_050	zh	公式有误，请检查	248	12	CalcApp.cpp mixed panel
+atlas_051	en	Check parameter range	248	8	CalcApp.cpp mixed panel
+atlas_051	zh	检查参数范围	248	12	CalcApp.cpp mixed panel
+atlas_052	en	No defined samples	248	8	CalcApp.cpp mixed panel
+atlas_052	zh	此范围无定义	248	12	CalcApp.cpp mixed panel
+atlas_053	en	Layer too complex; narrow range	248	8	CalcApp.cpp mixed panel
+atlas_053	zh	图层过于复杂，缩小范围	248	12	CalcApp.cpp mixed panel
+atlas_054	en	Layer limit or memory full	248	8	CalcApp.cpp mixed panel
+atlas_054	zh	图层已满或内存不足	248	12	CalcApp.cpp mixed panel
+atlas_055	en	Stopped; toggle layer to retry	248	8	CalcApp.cpp mixed panel
+atlas_055	zh	已停止，重开图层再试	248	12	CalcApp.cpp mixed panel
+atlas_056	en	Layers	144	12	CalcApp.cpp mixed panel
+atlas_056	zh	图层	144	12	CalcApp.cpp mixed panel
+atlas_057	en	Choose layer type	248	8	CalcApp.cpp mixed panel
+atlas_057	zh	选择图层类型	248	12	CalcApp.cpp mixed panel
+atlas_058	en	Add	40	12	CalcApp.cpp mixed panel
+atlas_058	zh	新增	40	12	CalcApp.cpp mixed panel
+atlas_059	en	Cancel	40	12	CalcApp.cpp mixed panel
+atlas_059	zh	取消	40	12	CalcApp.cpp mixed panel
+atlas_060	en	Data	75	12	CalcApp.cpp mixed panel
+atlas_060	zh	数据	75	12	CalcApp.cpp mixed panel
+atlas_061	en	Some samples undefined or omitted	248	8	CalcApp.cpp mixed panel
+atlas_061	zh	部分点无定义或已省略	248	12	CalcApp.cpp mixed panel
+atlas_062	en	Remove layer? ENTER / F6	248	8	CalcApp.cpp mixed panel
+atlas_062	zh	删除图层？ ENTER / F6	248	12	CalcApp.cpp mixed panel
+atlas_063	en	Direction only; zero = dot	248	8	CalcApp.cpp mixed panel
+atlas_063	zh	方向归一化，零向量为点	248	12	CalcApp.cpp mixed panel
+atlas_064	en	Trace/NUM use f slots; VIEWS layers	248	8	CalcApp.cpp mixed panel
+atlas_064	zh	追踪 NUM 用函数项 VIEWS 图层	248	12	CalcApp.cpp mixed panel
+atlas_065	en	Delete	40	12	CalcApp.cpp mixed panel
+atlas_065	zh	删除	40	12	CalcApp.cpp mixed panel
+atlas_066	en	NoFit	40	12	CalcApp.cpp mixed panel
+atlas_066	zh	关拟合	40	12	CalcApp.cpp mixed panel
+atlas_067	en	Fit	40	12	CalcApp.cpp mixed panel
+atlas_067	zh	拟合	40	12	CalcApp.cpp mixed panel
+atlas_068	en	Edit	40	12	CalcApp.cpp mixed panel
+atlas_068	zh	编辑	40	12	CalcApp.cpp mixed panel
+atlas_069	en	Off	40	12	CalcApp.cpp mixed panel
+atlas_069	zh	关闭	40	12	CalcApp.cpp mixed panel
+atlas_070	en	On	40	12	CalcApp.cpp mixed panel
+atlas_070	zh	开启	40	12	CalcApp.cpp mixed panel
+atlas_071	en	Orig	40	12	CalcApp.cpp mixed panel
+atlas_071	zh	原视窗	40	12	CalcApp.cpp mixed panel
+atlas_072	en	Plot	40	12	CalcApp.cpp mixed panel
+atlas_072	zh	绘图	40	12	CalcApp.cpp mixed panel
+atlas_073	en	Back	40	12	CalcApp.cpp mixed panel
+atlas_073	zh	返回	40	12	CalcApp.cpp mixed panel
+atlas_074	en	X:x VARS:y; normalized arrows	248	8	CalcApp.cpp mixed panel
+atlas_074	zh	X: x VARS: y 方向归一化	248	12	CalcApp.cpp mixed panel
+atlas_075	en	X:x MATH:pi SH+F3:Draft	248	8	CalcApp.cpp mixed panel
+atlas_075	zh	X: x MATH: pi SH+F3 草稿	248	12	CalcApp.cpp mixed panel
+atlas_076	en	X:t MATH:pi SH+F3:Draft	248	8	CalcApp.cpp mixed panel
+atlas_076	zh	X: t MATH: pi SH+F3 草稿	248	12	CalcApp.cpp mixed panel
+atlas_077	en	Decimal bounds; save to apply	248	8	CalcApp.cpp mixed panel
+atlas_077	zh	请输入十进制范围，保存后生效	248	12	CalcApp.cpp mixed panel
+atlas_078	en	Preset	40	12	CalcApp.cpp mixed panel
+atlas_078	zh	预设	40	12	CalcApp.cpp mixed panel
+atlas_079	en	Draft	40	12	CalcApp.cpp mixed panel
+atlas_079	zh	草稿	40	12	CalcApp.cpp mixed panel
+atlas_080	en	Clear	40	12	CalcApp.cpp mixed panel
+atlas_080	zh	清空	40	12	CalcApp.cpp mixed panel
+atlas_081	en	Save	40	12	CalcApp.cpp mixed panel
+atlas_081	zh	保存	40	12	CalcApp.cpp mixed panel
+atlas_082	en	PlotXY	40	12	CalcApp.cpp stats transfer softbar
+atlas_082	zh	绘散点	40	12	CalcApp.cpp stats transfer softbar
+atlas_083	en	Function samples	160	12	CalcApp.cpp NUM/data snapshot
+atlas_083	zh	函数采样	160	12	CalcApp.cpp NUM/data snapshot
+atlas_084	en	Replace plotted data?	240	12	CalcApp.cpp NUM/data snapshot
+atlas_084	zh	替换图中的数据点？	240	12	CalcApp.cpp NUM/data snapshot
+atlas_085	en	Source lists and curves stay unchanged	240	12	CalcApp.cpp NUM/data snapshot
+atlas_085	zh	原列表和曲线保持不变	240	12	CalcApp.cpp NUM/data snapshot
+atlas_086	en	Plot	40	12	CalcApp.cpp NUM/data snapshot
+atlas_086	zh	同图	40	12	CalcApp.cpp NUM/data snapshot
+atlas_087	en	ToCalc	40	12	CalcApp.cpp NUM/data snapshot
+atlas_087	zh	到计算	40	12	CalcApp.cpp NUM/data snapshot
+atlas_088	en	Current snapshot only	248	12	CalcApp.cpp NUM/data snapshot
+atlas_088	zh	仅替换当前快照	248	12	CalcApp.cpp NUM/data snapshot
+atlas_089	en	y = a*x+b; not measured data	248	12	CalcApp.cpp NUM/data snapshot
+atlas_089	zh	y = a*x+b；不是实测数据	248	12	CalcApp.cpp NUM/data snapshot
+atlas_090	en	Session copy only; lists kept	216	12	CalcApp.cpp NUM/data snapshot
+atlas_090	zh	仅替换会话快照，列表保留	216	12	CalcApp.cpp NUM/data snapshot
+atlas_091	en	No RAM for data plot	248	12	CalcApp.cpp NUM/data snapshot
+atlas_091	zh	散点图内存不足	248	12	CalcApp.cpp NUM/data snapshot
+atlas_092	en	Data range outside plot	248	12	CalcApp.cpp NUM/data snapshot
+atlas_092	zh	数据超出绘图范围	248	12	CalcApp.cpp NUM/data snapshot
+atlas_093	en	Data tasks	144	12	DeskPaint.h data and unit/constant bridge
+atlas_093	zh	数据任务	144	12	DeskPaint.h data and unit/constant bridge
+atlas_094	en	Measurements	144	12	DeskPaint.h data and unit/constant bridge
+atlas_094	zh	重复测量	144	12	DeskPaint.h data and unit/constant bridge
+atlas_095	en	Data	40	12	DeskPaint.h data and unit/constant bridge
+atlas_095	zh	数据	40	12	DeskPaint.h data and unit/constant bridge
+atlas_096	en	L/R: unit; MATH: constants	248	8	DeskPaint.h data and unit/constant bridge
+atlas_096	zh	左右换单位，MATH 常数	248	12	DeskPaint.h data and unit/constant bridge
+atlas_097	en	MATH converts approx; F5 exact	248	8	DeskPaint.h data and unit/constant bridge
+atlas_097	zh	MATH 换算近似值，F5 精确值	248	12	DeskPaint.h data and unit/constant bridge
+atlas_098	en	No matching unit family; F5 exact	248	8	DeskPaint.h data and unit/constant bridge
+atlas_098	zh	无可换算单位，F5 精确值	248	12	DeskPaint.h data and unit/constant bridge
+atlas_099	en	No matching unit family	248	8	DeskPaint.h data and unit/constant bridge
+atlas_099	zh	无可换算单位	248	12	DeskPaint.h data and unit/constant bridge
+atlas_100	en	Yes	40	12	stats confirm
+atlas_100	zh	替换	40	12	stats confirm
+atlas_101	en	OK	40	12	NUM samples confirm
+atlas_101	zh	替换	40	12	NUM samples confirm
+atlas_102	en	1-9:Y  SH+F5:Plot XY	238	8	FIT report footer
+atlas_102	zh	1-9 选Y，SH+F5 同图	238	12	FIT report footer

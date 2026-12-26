@@ -1,351 +1,7 @@
 #pragma once
-
 #include "CalcEngine.h"
-#include "../../../utils/DegreeAngle.h"
+#include "CalcRealProgram.h"
 
-#include <cmath>
-#include <limits>
-#include <ctype.h>
-#include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-#ifndef M_E
-#define M_E  2.71828182845904523536
-#endif
-
-#ifdef __arm__
-#define CALC_PLOT_ARM_O2 __attribute__((noinline, target("arm"), optimize("O2")))
-#define CALC_PLOT_OPT_O2 __attribute__((target("arm"), optimize("O2")))
-#else
-#define CALC_PLOT_ARM_O2
-#define CALC_PLOT_OPT_O2
-#endif
-
-/* ============================================================================
- * Pure-C++ Double RPN Compiler, Equation Parser & 2D Implicit Rasterizer
- * ============================================================================ */
-
-enum RpnOp : uint8_t {
-    OP_CONST = 1,
-    OP_VAR_X,
-    OP_VAR_Y,
-    OP_ADD,
-    OP_SUB,
-    OP_MUL,
-    OP_DIV,
-    OP_POW,
-    OP_NEG,
-    OP_SIN,
-    OP_COS,
-    OP_TAN,
-    OP_ASIN,
-    OP_ACOS,
-    OP_ATAN,
-    OP_SINH,
-    OP_COSH,
-    OP_TANH,
-    OP_EXP,
-    OP_LN,
-    OP_LOG10,
-    OP_SQRT,
-    OP_ABS,
-    OP_FLOOR,
-    OP_CEIL,
-    OP_SIGN,
-    OP_SQUARE,
-    OP_CUBE
-};
-
-/** Recursive-descent compiler targeting stack-based RPN double bytecode. */
-struct RpnCompiler {
-    const char *p;
-    uint8_t *out_op;
-    uint8_t *out_arg;
-    double *out_consts;
-    int max_ops;
-    int max_consts;
-    int len;
-    int const_cnt;
-    bool err;
-    bool allow_y;
-    bool saw_x;
-    int depth, stackSize;
-
-    void skipWs() {
-        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
-            p++;
-        }
-    }
-
-    bool emit(uint8_t op, uint8_t arg = 0) {
-        if (err || len >= max_ops) {
-            err = true;
-            return false;
-        }
-        if (op == OP_VAR_X) saw_x = true;
-        if (op >= OP_CONST && op <= OP_VAR_Y) ++stackSize;
-        else if (op >= OP_ADD && op <= OP_POW) --stackSize;
-        if (stackSize < 1 || stackSize > 48) { err = true; return false; }
-        out_op[len] = op;
-        out_arg[len] = arg;
-        len++;
-        return true;
-    }
-
-    bool emitConst(double val) {
-        if (err || out_consts == NULL) {
-            err = true;
-            return false;
-        }
-        for (int i = 0; i < const_cnt; i++) {
-            if (memcmp(&out_consts[i], &val, sizeof(double)) == 0) {
-                return emit(OP_CONST, (uint8_t)i);
-            }
-        }
-        if (const_cnt >= max_consts || const_cnt >= 256) {
-            err = true;
-            return false;
-        }
-        int idx = const_cnt++;
-        out_consts[idx] = val;
-        return emit(OP_CONST, (uint8_t)idx);
-    }
-
-    // The independent surface editor runs on the smaller UI stack.
-    // Let that caller reserve recursion headroom without changing 2D limits.
-    bool parseAll(int budget = 32) {
-        if (budget < 1 || budget > 32) return false;
-        depth = 32 - budget;
-        stackSize = 0;
-        const_cnt = 0;
-        saw_x = false;
-        skipWs();
-        if (*p == '\0') {
-            err = true;
-            return false;
-        }
-        parseExpr();
-        skipWs();
-        if (*p != '\0') {
-            err = true;
-        }
-        return !err && len > 0 && stackSize == 1;
-    }
-
-    void parseExpr() {
-        parseTerm();
-        while (!err) {
-            skipWs();
-            if (*p == '+') {
-                p++;
-                parseTerm();
-                emit(OP_ADD);
-            } else if (*p == '-') {
-                p++;
-                parseTerm();
-                emit(OP_SUB);
-            } else {
-                break;
-            }
-        }
-    }
-
-    static bool startsImplicitMul(char c) {
-        return (c == '(') || (c == '.') ||
-               (c >= '0' && c <= '9') ||
-               (c >= 'a' && c <= 'z') ||
-               (c >= 'A' && c <= 'Z') ||
-               (c == '_');
-    }
-
-    void parseTerm() {
-        parseUnary();
-        while (!err) {
-            skipWs();
-            if (*p == '*') {
-                p++;
-                parseUnary();
-                emit(OP_MUL);
-            } else if (*p == '/') {
-                p++;
-                parseUnary();
-                emit(OP_DIV);
-            } else if (startsImplicitMul(*p)) {
-                /* Support implicit multiplication such as 2x, 2(x+1), x sin(x) */
-                parseUnary();
-                emit(OP_MUL);
-            } else {
-                break;
-            }
-        }
-    }
-
-    void parseUnary() {
-        if (err || depth >= 32) { err = true; return; }
-        ++depth;
-        skipWs();
-        if (*p == '+') {
-            p++;
-            parseUnary();
-        } else if (*p == '-') {
-            p++;
-            parseUnary();
-            emit(OP_NEG);
-        } else {
-            parsePower();
-        }
-        --depth;
-    }
-
-    void parsePower() {
-        parsePrimary();
-        skipWs();
-        if (!err && (*p == '^' || (p[0] == '*' && p[1] == '*'))) {
-            p += (*p == '^') ? 1 : 2;
-            /* Right-associative power, allowing unary sign in exponent (e.g. 2^-x) */
-            const int exponent = len;
-            parseUnary();
-            // Fold only a whole literal exponent. A nested power or
-            // unary minus must retain right-associative evaluation.
-            if (!err && len == exponent + 1 && out_op[exponent] == OP_CONST) {
-                const double c = out_consts[out_arg[exponent]];
-                if (c == 2.0 || c == 3.0) {
-                    out_op[exponent] = c == 2.0 ? OP_SQUARE : OP_CUBE;
-                    --stackSize;
-                    return;
-                }
-            }
-            emit(OP_POW);
-        }
-    }
-
-    static bool matchIdent(const char *id, size_t n, const char *lit) {
-        size_t m = strlen(lit);
-        if (n != m) return false;
-        for (size_t i = 0; i < n; i++) {
-            if (tolower((unsigned char)id[i]) != tolower((unsigned char)lit[i])) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    void parsePrimary() {
-        skipWs();
-        if (err) return;
-
-        if (*p == '(') {
-            if (depth >= 32) { err = true; return; }
-            ++depth;
-            p++;
-            parseExpr();
-            --depth;
-            skipWs();
-            if (*p != ')') {
-                err = true;
-                return;
-            }
-            p++;
-            return;
-        }
-
-        if ((*p >= '0' && *p <= '9') || *p == '.') {
-            char *endp = NULL;
-            double v = strtod(p, &endp);
-            // Do not reinterpret a broken decimal such as 1.2.3 as 1.2 * .3.
-            if (endp == p || *endp == '.' || !std::isfinite(v)) {
-                err = true;
-                return;
-            }
-            if (v == 0.0) {
-                // Reject an underflowed mantissa; 0e-999 is still zero.
-                for (const char *q=p; q<endp && *q!='e' && *q!='E'; ++q) {
-                    if (*q>='1' && *q<='9') { err=true; return; }
-                }
-            }
-            p = endp;
-            emitConst(v);
-            return;
-        }
-
-        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_') {
-            const char *start = p;
-            while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                   (*p >= '0' && *p <= '9') || *p == '_') {
-                p++;
-            }
-            size_t idlen = (size_t)(p - start);
-            skipWs();
-
-            if (*p == '(') {
-                uint8_t fn = 0;
-                if (matchIdent(start, idlen, "sin")) fn = OP_SIN;
-                else if (matchIdent(start, idlen, "cos")) fn = OP_COS;
-                else if (matchIdent(start, idlen, "tan")) fn = OP_TAN;
-                else if (matchIdent(start, idlen, "asin") || matchIdent(start, idlen, "arcsin")) fn = OP_ASIN;
-                else if (matchIdent(start, idlen, "acos") || matchIdent(start, idlen, "arccos")) fn = OP_ACOS;
-                else if (matchIdent(start, idlen, "atan") || matchIdent(start, idlen, "arctan")) fn = OP_ATAN;
-                else if (matchIdent(start, idlen, "sinh")) fn = OP_SINH;
-                else if (matchIdent(start, idlen, "cosh")) fn = OP_COSH;
-                else if (matchIdent(start, idlen, "tanh")) fn = OP_TANH;
-                else if (matchIdent(start, idlen, "exp")) fn = OP_EXP;
-                else if (matchIdent(start, idlen, "ln") || matchIdent(start, idlen, "log")) fn = OP_LN;
-                else if (matchIdent(start, idlen, "log10")) fn = OP_LOG10;
-                else if (matchIdent(start, idlen, "sqrt")) fn = OP_SQRT;
-                else if (matchIdent(start, idlen, "abs") || matchIdent(start, idlen, "fabs")) fn = OP_ABS;
-                else if (matchIdent(start, idlen, "floor")) fn = OP_FLOOR;
-                else if (matchIdent(start, idlen, "ceil")) fn = OP_CEIL;
-                else if (matchIdent(start, idlen, "sign")) fn = OP_SIGN;
-                else {
-                    err = true;
-                    return;
-                }
-
-                if (depth >= 32) { err = true; return; }
-                ++depth;
-                p++; /* consume '(' */
-                parseExpr();
-                --depth;
-                skipWs();
-                if (*p != ')') {
-                    err = true;
-                    return;
-                }
-                p++; /* consume ')' */
-                emit(fn);
-                return;
-            }
-
-            if (matchIdent(start, idlen, "x")) {
-                emit(OP_VAR_X);
-                return;
-            }
-            if (allow_y && matchIdent(start, idlen, "y")) {
-                emit(OP_VAR_Y);
-                return;
-            }
-            if (matchIdent(start, idlen, "pi")) {
-                emitConst(M_PI);
-                return;
-            }
-            if (matchIdent(start, idlen, "e")) {
-                emitConst(M_E);
-                return;
-            }
-
-            err = true;
-            return;
-        }
-
-        err = true;
-    }
-};
 
 /** Returns true if buffer slice contains standalone identifier 'y' or 'Y'. */
 static inline bool containsIdentY(const char *s, size_t len) {
@@ -452,300 +108,6 @@ static inline bool preparePlotEquation(const char *raw, char *work_out, size_t w
     if (n <= 0 || (size_t)n >= work_cap) return false;
     *is_implicit_out = true;
     return true;
-}
-
-// ARM926 soft-float implements each comparison/classification as a helper
-// call. Inspect IEC 60559 bits with memcpy (no aliasing or alignment tricks).
-// Keep both signs of zero on the contour; an invalid sample remains a hole.
-static inline CALC_PLOT_OPT_O2 uint64_t plotDoubleBits(double d) {
-    static_assert(sizeof(d) == sizeof(uint64_t) && std::numeric_limits<double>::is_iec559,
-                  "binary64 required");
-    uint64_t bits;
-    memcpy(&bits, &d, sizeof(bits));
-    return bits;
-}
-
-static inline CALC_PLOT_OPT_O2 bool plotFinite(double d) {
-    return (plotDoubleBits(d) >> 52 & 0x7ffU) != 0x7ffU;
-}
-
-static inline CALC_PLOT_OPT_O2 bool plotZero(double d) {
-    return (plotDoubleBits(d) << 1) == 0;
-}
-
-static inline CALC_PLOT_OPT_O2 bool plotNegative(double d) {
-    return (plotDoubleBits(d) >> 63) != 0;
-}
-
-// This is precisely min_abs < .75*(max-min) for a constant-sign,
-// all-finite coarse cell. Equal normal exponents imply a ratio below 2;
-// a gap >=3 implies a ratio above 4. Keep the original expression near
-// the decision boundary and throughout the subnormal range.
-static inline CALC_PLOT_OPT_O2 bool implNearContour(double a, double b, double c, double d) {
-    uint64_t aa = plotDoubleBits(a), bb = plotDoubleBits(b);
-    uint64_t cc = plotDoubleBits(c), dd = plotDoubleBits(d);
-    if (((aa ^ bb) | (aa ^ cc) | (aa ^ dd)) >> 63) return true;
-    const uint64_t magnitude = UINT64_MAX >> 1;
-    aa &= magnitude; bb &= magnitude; cc &= magnitude; dd &= magnitude;
-    const uint64_t mn1 = aa<bb ? aa : bb, mn2 = cc<dd ? cc : dd;
-    const uint64_t low = mn1<mn2 ? mn1 : mn2;
-    if (!low) return true;
-    const uint64_t mx1 = aa>bb ? aa : bb, mx2 = cc>dd ? cc : dd;
-    const uint64_t high = mx1>mx2 ? mx1 : mx2;
-    const unsigned exponent = low >> 52, top = high >> 52;
-    if (exponent) {
-        if (top == exponent) return false;
-        if (top >= exponent+3) return true;
-    }
-    double closest, farthest;
-    memcpy(&closest, &low, sizeof(closest));
-    memcpy(&farthest, &high, sizeof(farthest));
-    return closest < .75*(farthest-closest);
-}
-
-// Reduce in degrees before multiplying by the inexact radian constant. This
-// preserves quarter turns and the signed distance from a nearby tangent pole,
-// even when the original binary64 input is too large to retain radians.
-inline CALC_PLOT_ARM_O2 bool degreeTrigReduced(uint8_t op,double x,double &value) {
-    const auto q=hp39_degree::reduce(x);
-    if (op==OP_TAN) return hp39_degree::tangent(q,value);
-    const double rad=hp39_degree::radians(q.acute);
-    value=((op==OP_COS)!=q.complementary) ? cos(rad) : sin(rad);
-    if (op==OP_COS ? q.negativeCos : q.negativeSin) value=-value;
-    return true;
-}
-
-// Below 45 degrees no reduction or complement is needed. Compare
-// magnitude bits once; avoid four software floating-point comparisons
-// for each ordinary in-view sample. 45 itself uses the exact tan case.
-static inline CALC_PLOT_OPT_O2 __attribute__((always_inline)) bool
-degreeTrig(uint8_t op,double x,double &value) {
-    if ((uint32_t(plotDoubleBits(x)>>32)&0x7fffffffu)>=0x40468000u)
-        return degreeTrigReduced(op,x,value);
-    const double rad=x*(M_PI/180.);
-    value=op==OP_SIN ? sin(rad) : op==OP_COS ? cos(rad) : tan(rad);
-    return true;
-}
-
-// The regular graph evaluator and root-zero audit share the same bytecode.
-// No per-instruction audit branch is compiled into the regular evaluator.
-template<bool audit_zero>
-static inline CALC_PLOT_OPT_O2 __attribute__((always_inline)) bool
-evalRpnBody(const uint8_t *ops, const uint8_t *args, const double *consts, int len,
-            double x, double y, bool deg_mode, double *out_val) {
-    double stk[48];
-    int sp = 0;
-    const double r2d = 180.0 / M_PI;
-
-    for (int i = 0; i < len; i++) {
-        uint8_t op = ops[i];
-        const double top = audit_zero && sp >= 1 ? stk[sp-1] : 0;
-        const double lhs = audit_zero && sp >= 2 ? stk[sp-2] : 0;
-        switch (op) {
-        case OP_CONST:
-            if (sp >= 48) return false;
-            stk[sp++] = consts[args[i]];
-            break;
-        case OP_VAR_X:
-            if (sp >= 48) return false;
-            stk[sp++] = x;
-            break;
-        case OP_VAR_Y:
-            if (sp >= 48) return false;
-            stk[sp++] = y;
-            break;
-        case OP_ADD:
-            if (sp < 2) return false;
-            stk[sp - 2] = stk[sp - 2] + stk[sp - 1];
-            sp--;
-            break;
-        case OP_SUB:
-            if (sp < 2) return false;
-            stk[sp - 2] = stk[sp - 2] - stk[sp - 1];
-            sp--;
-            break;
-        case OP_MUL:
-            if (sp < 2) return false;
-            stk[sp - 2] = stk[sp - 2] * stk[sp - 1];
-            sp--;
-            break;
-        case OP_DIV:
-            if (sp < 2) return false;
-            if (plotZero(stk[sp - 1])) return false;
-            stk[sp - 2] = stk[sp - 2] / stk[sp - 1];
-            sp--;
-            break;
-        case OP_POW: {
-            if (sp < 2) return false;
-            double base = stk[sp - 2];
-            double expo = stk[sp - 1];
-            double r;
-            if (base == 0.0 && expo <= 0.0) return false;
-            if (expo == 2.0) {
-                r = base * base;
-            } else if (expo == 3.0) {
-                r = base * base * base;
-            } else if (expo == 0.5 && base >= 0.0) {
-                r = sqrt(base);
-            } else if (expo == -1.0) {
-                if (base == 0.0) return false;
-                r = 1.0 / base;
-            } else if (expo >= -8.0 && expo <= 8.0 && floor(expo) == expo) {
-                int ie = (int)expo;
-                int ae = (ie < 0) ? -ie : ie;
-                // Invert first: (1e155)^-2 is representable even though its square overflows.
-                double acc = 1.0, b = ie < 0 ? 1.0 / base : base;
-                while (ae > 0) {
-                    if (ae & 1) acc *= b;
-                    b *= b;
-                    ae >>= 1;
-                }
-                r = acc;
-            } else {
-                r = pow(base, expo);
-            }
-            stk[sp - 2] = r;
-            sp--;
-            break;
-        }
-        case OP_SQUARE:
-            if (sp < 1) return false;
-            stk[sp - 1] *= stk[sp - 1];
-            break;
-        case OP_CUBE: {
-            if (sp < 1) return false;
-            const double base = stk[sp - 1];
-            stk[sp - 1] = base * base * base;
-            break;
-        }
-        case OP_NEG:
-            if (sp < 1) return false;
-            stk[sp - 1] = -stk[sp - 1];
-            break;
-        case OP_SIN:
-        case OP_COS:
-        case OP_TAN: {
-            if (sp < 1) return false;
-            const double a=stk[sp-1];
-            if (deg_mode) {
-                if (!degreeTrig(op,a,stk[sp-1])) return false;
-            } else if (op==OP_SIN) stk[sp-1]=sin(a);
-            else if (op==OP_COS) stk[sp-1]=cos(a);
-            else {
-                // Preserve the existing radian singularity convention.
-                const double c=cos(a);
-                if (fabs(c)<1e-12) return false;
-                stk[sp-1]=sin(a)/c;
-            }
-            break;
-        }
-        case OP_ASIN: {
-            if (sp < 1) return false;
-            if (stk[sp - 1] < -1.0 || stk[sp - 1] > 1.0) return false;
-            double r = asin(stk[sp - 1]);
-            stk[sp - 1] = deg_mode ? (r * r2d) : r;
-            break;
-        }
-        case OP_ACOS: {
-            if (sp < 1) return false;
-            if (stk[sp - 1] < -1.0 || stk[sp - 1] > 1.0) return false;
-            double r = acos(stk[sp - 1]);
-            stk[sp - 1] = deg_mode ? (r * r2d) : r;
-            break;
-        }
-        case OP_ATAN: {
-            if (sp < 1) return false;
-            double r = atan(stk[sp - 1]);
-            stk[sp - 1] = deg_mode ? (r * r2d) : r;
-            break;
-        }
-        case OP_SINH:
-            if (sp < 1) return false;
-            stk[sp - 1] = sinh(stk[sp - 1]);
-            break;
-        case OP_COSH:
-            if (sp < 1) return false;
-            stk[sp - 1] = cosh(stk[sp - 1]);
-            break;
-        case OP_TANH:
-            if (sp < 1) return false;
-            stk[sp - 1] = tanh(stk[sp - 1]);
-            break;
-        case OP_EXP:
-            if (sp < 1) return false;
-            stk[sp - 1] = exp(stk[sp - 1]);
-            break;
-        case OP_LN:
-            if (sp < 1 || stk[sp - 1] <= 0.0) return false;
-            stk[sp - 1] = log(stk[sp - 1]);
-            break;
-        case OP_LOG10:
-            if (sp < 1 || stk[sp - 1] <= 0.0) return false;
-            stk[sp - 1] = log10(stk[sp - 1]);
-            break;
-        case OP_SQRT:
-            if (sp < 1 || stk[sp - 1] < 0.0) return false;
-            stk[sp - 1] = sqrt(stk[sp - 1]);
-            break;
-        case OP_ABS:
-            if (sp < 1) return false;
-            stk[sp - 1] = fabs(stk[sp - 1]);
-            break;
-        case OP_FLOOR:
-            if (sp < 1) return false;
-            stk[sp - 1] = floor(stk[sp - 1]);
-            break;
-        case OP_CEIL:
-            if (sp < 1) return false;
-            stk[sp - 1] = ceil(stk[sp - 1]);
-            break;
-        case OP_SIGN:
-            if (sp < 1) return false;
-            stk[sp - 1] = (stk[sp - 1] > 0.0) ? 1.0 : ((stk[sp - 1] < 0.0) ? -1.0 : 0.0);
-            break;
-        default:
-            return false;
-        }
-        // A later operation (e.g. sign or an inverse) can hide an overflow.
-        if (!plotFinite(stk[sp - 1])) return false;
-        if (audit_zero) {
-            const double v = stk[sp-1];
-            // Do not certify zeros produced by dropping a whole nonzero
-            // addend, or by cancelling two quantized subnormal results.
-            if ((op == OP_ADD || op == OP_SUB) && !plotZero(lhs) && !plotZero(top) &&
-                (v == lhs || v == (op == OP_ADD ? top : -top))) return false;
-            // Both signs of zero and subnormals have exponent field 0.
-            // Exact zero factors and identity operations remain valid.
-            if (((plotDoubleBits(v) >> 52) & 0x7ffU) == 0 &&
-                ((op == OP_MUL && !plotZero(lhs) && !plotZero(top) &&
-                  fabs(lhs) != 1 && fabs(top) != 1) ||
-                 (op == OP_DIV && !plotZero(lhs) && fabs(top) != 1) ||
-                 (op == OP_POW && !plotZero(lhs) && top != 1) ||
-                 ((op == OP_SQUARE || op == OP_CUBE || op == OP_SIN ||
-                   op == OP_TAN) && !plotZero(top) &&
-                  !(deg_mode && (op==OP_SIN || op==OP_TAN) && fmod(top,180.)==0.)) || op == OP_EXP)) return false;
-        }
-    }
-
-    if (sp != 1) {
-        return false;
-    }
-    *out_val = stk[0];
-    return true;
-}
-
-static CALC_PLOT_ARM_O2 bool
-evalRpnProgram(const uint8_t *ops, const uint8_t *args, const double *consts, int len,
-               double x, double y, bool deg_mode, double *out_val) {
-    return evalRpnBody<false>(ops,args,consts,len,x,y,deg_mode,out_val);
-}
-
-// One strict evaluator for the root, equation, and literal-compile checks.
-// Keep the large interpreter out of each caller; audit is off the pixel path.
-inline CALC_PLOT_ARM_O2 bool
-auditedRpn(const uint8_t *ops,const uint8_t *args,const double *constants,int n,
-           double x,double y,bool deg,double *value) {
-    return evalRpnBody<true>(ops,args,constants,n,x,y,deg,value);
 }
 
 // Partial evaluation after the full parser has accepted the expression. Reduce
@@ -893,15 +255,19 @@ static inline CALC_PLOT_OPT_O2 void plotDrawImplSeg(uint8_t *bits, double x0_px,
 template <typename EvalFn>
 static CALC_PLOT_OPT_O2 bool evalImplEdgeCross(const ImplSubCorner &a, const ImplSubCorner &b,
                                                double x_min, double y_max, double dx_px, double dy_px,
-                                               const EvalFn &evalFn,
+                                               const EvalFn &evalFn,bool vertical,
                                                double *cx_out, double *cy_out) {
     if (!a.ok || !b.ok) return false;
     if (plotZero(a.v)) { *cx_out = a.px; *cy_out = a.py; return true; }
     if (plotZero(b.v)) { *cx_out = b.px; *cy_out = b.py; return true; }
     if (plotNegative(a.v) == plotNegative(b.v)) return false;
 
-    double mpx = 0.5 * (a.px + b.px);
-    double mpy = 0.5 * (a.py + b.py);
+    // Every supplied edge is exactly horizontal or vertical in finite
+    // LCD coordinates. Carry its fixed coordinate without soft-float
+    // midpoint/interpolation work (including in partial-NaN cells).
+    const double start=vertical?a.py:a.px,end=vertical?b.py:b.px;
+    const double mid=.5*(start+end);
+    const double mpx=vertical?a.px:mid,mpy=vertical?mid:a.py;
     double fm = 0.0;
     if (!evalFn(x_min + mpx * dx_px, y_max - mpy * dy_px, &fm)) {
         return false;
@@ -913,28 +279,19 @@ static CALC_PLOT_OPT_O2 bool evalImplEdgeCross(const ImplSubCorner &a, const Imp
         return true;
     }
 
-    double afa = fabs(a.v);
-    double afb = fabs(b.v);
-    double afm = fabs(fm);
-    if ((fm * a.v > 0.0 && afm > 1.6 * afa && fabs(a.v - b.v) > 1e-6) ||
-        (fm * b.v > 0.0 && afm > 1.6 * afb && fabs(a.v - b.v) > 1e-6)) {
-        return false; /* Pole / vertical asymptote jump rejected */
-    }
-
-    double p0x, p0y, v0, p1x, p1y, v1;
-    if (plotNegative(a.v) != plotNegative(fm)) {
-        p0x = a.px; p0y = a.py; v0 = a.v;
-        p1x = mpx;  p1y = mpy;  v1 = fm;
-    } else {
-        p0x = mpx;  p0y = mpy;  v0 = fm;
-        p1x = b.px; p1y = b.py; v1 = b.v;
-    }
-
+    // Nonzero ends are opposite in sign, hence at most one of the old
+    // product comparisons can pass. Keep the exact multiply last since a
+    // real subnormal underflow must still behave as the original predicate.
+    const bool crossA=plotNegative(a.v)!=plotNegative(fm);
+    const double same=crossA?b.v:a.v;
+    if(fabs(fm)>1.6*fabs(same)&&fabs(a.v-b.v)>1e-6&&fm*same>0.)return false;
+    const double p0=crossA?start:mid,p1=crossA?mid:end;
+    const double v0=crossA?a.v:fm,v1=crossA?fm:b.v;
     double denom = v0 - v1;
     double t = (!plotFinite(denom) || plotZero(denom)) ? 0.5 : (v0 / denom);
     if (!plotFinite(t) || t < 0.0 || t > 1.0) t = 0.5;
-    *cx_out = p0x + t * (p1x - p0x);
-    *cy_out = p0y + t * (p1y - p0y);
+    const double pos=p0+t*(p1-p0);
+    *cx_out=vertical?a.px:pos;*cy_out=vertical?pos:a.py;
     return true;
 }
 
@@ -1002,7 +359,7 @@ static inline CALC_PLOT_OPT_O2 bool implCrossing(const ImplSubCorner &a, const I
         *y = vertical ? *p : a.py;
         return true;
     }
-    const bool ok = evalImplEdgeCross(a, b, xmin, ymax, dx, dy, eval, x, y);
+    const bool ok = evalImplEdgeCross(a, b, xmin, ymax, dx, dy, eval, vertical, x, y);
     if (p) *p = ok ? (vertical ? *y : *x) : -1.0;
     return ok;
 }
@@ -1092,7 +449,7 @@ static CALC_PLOT_OPT_O2 void rasterizeImplSubCell(const ImplSubCorner &c00, cons
     for (int e = 0; e < 4; e++) {
         if (ea[e]->ok && eb[e]->ok &&
             evalImplEdgeCross(*ea[e], *eb[e], x_min, y_max, dx_px, dy_px,
-                              evalFn, &cx[ccnt], &cy[ccnt])) {
+                              evalFn, (e&1)!=0, &cx[ccnt], &cy[ccnt])) {
             ccnt++;
         }
     }
@@ -1251,13 +608,23 @@ struct CalcAxisGrid {
  * Adaptive 2-level Marching Squares implicit curve rasterizer (`F(x,y) = 0`) into 1-bit lcd bitmap.
  * Streams coarse rows in O(coarse_nx) stack space on CalcEval.
  */
-template <typename EvalFn, typename AbortFn>
-static CALC_PLOT_ARM_O2 bool rasterizeImplicitField(const EvalFn &evalFn, const AbortFn &abortedFn,
-                                                   double x_min, double x_max,
-                                                   double y_min, double y_max,
-                                                   int coarse_nx, int coarse_ny,
-                                                   CalcPlotData *out, const CalcAxisGrid *grid = NULL,
-                                                   ImplCrossings *crossings = NULL) {
+// The sampler and cancellation source vary; the marching-squares algorithm
+// does not. Bind only two tiny callbacks. noipa prevents the compiler from
+// recreating whole specialized copies for each caller (including under LTO).
+template<class E> static bool evalErased(const void *p,double x,double y,double *v){return (*static_cast<const E*>(p))(x,y,v);}
+template<class A> static bool stopErased(const void *p){return (*static_cast<const A*>(p))();}
+struct ImplSampleRef {
+    const void *object;
+    bool (*run)(const void *,double,double,double *);
+    bool operator()(double x,double y,double *v)const{return run(object,x,y,v);}
+};
+struct ImplStopRef{
+    const void *object; bool (*run)(const void *);
+    bool operator()()const{return run(object);}
+};
+static __attribute__((noipa)) CALC_PLOT_ARM_O2 bool rasterCore(const ImplSampleRef &evalFn,const ImplStopRef &abortedFn,
+                           double x_min,double x_max,double y_min,double y_max,
+                           int coarse_nx,int coarse_ny,CalcPlotData *out,const CalcAxisGrid *grid,ImplCrossings *crossings) {
     static const int MAX_COARS_X = ImplCrossings::NX;
     if (out == NULL || coarse_nx < 8 || coarse_nx > MAX_COARS_X || coarse_ny < 4 ||
         (crossings && coarse_ny > 255) ||
@@ -1292,6 +659,12 @@ static CALC_PLOT_ARM_O2 bool rasterizeImplicitField(const EvalFn &evalFn, const 
     uint8_t row_ok[MAX_COARS_X + 1];
     double row_mid_v[MAX_COARS_X] = {};
     uint8_t row_mid_state[MAX_COARS_X] = {}; /* 0=empty, 1=NaN, 2=ok */
+    double px_tab[MAX_COARS_X + 1];
+    double wx_tab[MAX_COARS_X + 1];
+    for (int gx = 0; gx <= coarse_nx; gx++) {
+        px_tab[gx] = (double)gx * cell_w_px;
+        if (!grid) wx_tab[gx] = x_min + px_tab[gx] * dx_px;
+    }
 
     const bool raw = !grid || !grid->combine;
     auto samplePoint = [&](int ix, int iy, double px, double py, ImplSubCorner *c) CALC_PLOT_OPT_O2 {
@@ -1303,9 +676,8 @@ static CALC_PLOT_ARM_O2 bool rasterizeImplicitField(const EvalFn &evalFn, const 
 
     for (int gx = 0; gx <= coarse_nx; gx++) {
         if (abortedFn()) { out->aborted = true; return false; }
-        double px = (double)gx * cell_w_px;
         row_ok[gx] = grid ? grid->sample(2*gx, 0, &row_v[gx], evalFn)
-                          : evalFn(x_min + px * dx_px, y_max, &row_v[gx]);
+                          : evalFn(wx_tab[gx], y_max, &row_v[gx]);
     }
 
     ImplVisible visible;
@@ -1314,19 +686,18 @@ static CALC_PLOT_ARM_O2 bool rasterizeImplicitField(const EvalFn &evalFn, const 
         double py0 = (double)gy * cell_h_px;
         double py1 = (double)(gy + 1) * cell_h_px;
         double pym = 0.5 * (py0 + py1);
+        double wy1 = y_max - py1 * dy_px;
 
         if (abortedFn()) { out->aborted = true; return false; }
         double bl_v = 0.0;
-        bool bl_ok = !raw ? grid->sample(0, 2*gy+2, &bl_v, evalFn) : evalFn(x_min, y_max - py1 * dy_px, &bl_v);
+        bool bl_ok = !raw ? grid->sample(0, 2*gy+2, &bl_v, evalFn) : evalFn(x_min, wy1, &bl_v);
         double right_mid_v = 0.0;
         uint8_t right_mid_state = 0U;
 
         for (int gx = 0; gx < coarse_nx; gx++) {
             if (abortedFn()) { out->aborted = true; return false; }
-            // Inactive axis-cached cells need no screen-space arithmetic.
-            double px1 = grid ? 0.0 : (double)(gx + 1) * cell_w_px;
             double br_v = 0.0;
-            bool br_ok = grid ? grid->sample(2*gx+2, 2*gy+2, &br_v, evalFn) : evalFn(x_min + px1 * dx_px, y_max - py1 * dy_px, &br_v);
+            bool br_ok = grid ? grid->sample(2*gx+2, 2*gy+2, &br_v, evalFn) : evalFn(wx_tab[gx + 1], wy1, &br_v);
 
             bool ok00 = (row_ok[gx] != 0U);
             bool ok10 = (row_ok[gx + 1] != 0U);
@@ -1357,13 +728,13 @@ static CALC_PLOT_ARM_O2 bool rasterizeImplicitField(const EvalFn &evalFn, const 
                 continue;
             }
 
-            if (grid) px1 = (double)(gx + 1) * cell_w_px;
-            double px0 = (double)gx * cell_w_px;
+            double px0 = px_tab[gx];
+            double px1 = px_tab[gx + 1];
             double pxm = 0.5 * (px0 + px1);
 
             ImplSubCorner cc, ct, cb, cl, cr;
             samplePoint(2*gx+1, 2*gy+1, pxm, pym, &cc);
-            if (raw && row_mid_state[gx] != 0U) {
+            if (row_mid_state[gx] != 0U) {
                 ct.px = pxm; ct.py = py0;
                 ct.ok = (row_mid_state[gx] == 2U);
                 ct.v = row_mid_v[gx];
@@ -1371,11 +742,11 @@ static CALC_PLOT_ARM_O2 bool rasterizeImplicitField(const EvalFn &evalFn, const 
                 samplePoint(2*gx+1, 2*gy, pxm, py0, &ct);
             }
             samplePoint(2*gx+1, 2*gy+2, pxm, py1, &cb);
-            if (raw) {
+            {
                 row_mid_v[gx] = cb.v;
                 row_mid_state[gx] = cb.ok ? 2U : 1U;
             }
-            if (raw && right_mid_state != 0U) {
+            if (right_mid_state != 0U) {
                 cl.px = px0; cl.py = pym;
                 cl.ok = (right_mid_state == 2U);
                 cl.v = right_mid_v;
@@ -1383,7 +754,7 @@ static CALC_PLOT_ARM_O2 bool rasterizeImplicitField(const EvalFn &evalFn, const 
                 samplePoint(2*gx, 2*gy+1, px0, pym, &cl);
             }
             samplePoint(2*gx+2, 2*gy+1, px1, pym, &cr);
-            if (raw) {
+            {
                 right_mid_v = cr.v;
                 right_mid_state = cr.ok ? 2U : 1U;
             }
@@ -1442,6 +813,17 @@ static CALC_PLOT_ARM_O2 bool rasterizeImplicitField(const EvalFn &evalFn, const 
     return true;
 }
 
+template <typename EvalFn, typename AbortFn>
+static bool rasterizeImplicitField(const EvalFn &evalFn, const AbortFn &abortedFn,
+                                                   double x_min, double x_max,
+                                                   double y_min, double y_max,
+                                                   int coarse_nx, int coarse_ny,
+                                                   CalcPlotData *out, const CalcAxisGrid *grid = NULL,
+                                                   ImplCrossings *crossings = NULL) {
+    ImplSampleRef e{&evalFn,evalErased<EvalFn>};
+    ImplStopRef stop{&abortedFn,stopErased<AbortFn>};
+    return rasterCore(e,stop,x_min,x_max,y_min,y_max,coarse_nx,coarse_ny,out,grid,crossings);
+}
 struct CalcRpnImplEvalFn {
     const uint8_t *ops;
     const uint8_t *args;

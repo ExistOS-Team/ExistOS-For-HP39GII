@@ -2,6 +2,7 @@
 #include "../KeyChars.h"
 #include <cstring>
 #include "PythonLens.h"
+#include "graphics/DatumNavigation.h"
 
 namespace pyapp {
 
@@ -192,7 +193,7 @@ struct Scratch {
         }
         return Repaint;
     }
-    Action starter(int key) {
+    Action starter(int key,char number) {
         const int d=key==KEY_UP || key==KEY_LEFT ? -1 :
                     key==KEY_RIGHT || key==KEY_DOWN ? 1 : 0;
         if (key==KEY_ON || key==KEY_F6) palette=0;
@@ -202,18 +203,25 @@ struct Scratch {
             if (insert(code,int(strlen(code)))) {
                 palette=alpha=left=top=pos=0;numbered=true;preferred=-1;
             }
+        } else if (number>='1' && number<'1'+lens::Examples) {
+            choice=number-'1'; // select only: insertion still requires ENTER/F5
         } else choice=(choice+lens::Examples+d)%lens::Examples;
         return Repaint;
     }
     Action edit(int k,bool shift,char numeric) {
         warn=nullptr;
         if (palette==4) return chooseLine(k,numeric);
-        if (palette==5) return starter(k);
+        if (palette==5) return starter(k,numeric);
         if (palette==3) { palette=0; return Repaint; }
         if (palette) {
-            const int cols=palette==1 ? 6 : 3;
-            const int delta=k==KEY_DOWN ? cols : k==KEY_UP ? -cols :
-                            k==KEY_LEFT ? -1 : k==KEY_RIGHT ? 1 : 0;
+            const bool sym=palette==1;
+            const int cols=sym?5:2, count=sym?30:15, per=sym?30:10;
+            if(!sym && numeric>='0' && numeric<='9') {
+                const int at=(choice/per)*per+(numeric=='0'?9:numeric-'1');
+                if(at>=count)return Repaint;
+                choice=at;k=KEY_ENTER;
+            }
+            const int dir=k==KEY_DOWN?2:k==KEY_UP?-2:k==KEY_LEFT?-1:k==KEY_RIGHT?1:0;
             if (k==KEY_ON || k==KEY_F6) palette=0;
             else if (k==KEY_F3 || k==KEY_F4) { palette=k==KEY_F3 ? 1 : 2; choice=0; }
             else if (k==KEY_ENTER || k==KEY_F5) {
@@ -223,7 +231,7 @@ struct Scratch {
                     insert(q.code,strlen(q.code),q.back);
                 }
                 palette=alpha=0;
-            } else choice=(choice+delta+5*cols)%(5*cols);
+            } else if(dir)choice=int(datum::PageCursor::movePaged(choice,count,cols,per,dir).index);
             return Repaint;
         }
         if (k==KEY_NUM) {

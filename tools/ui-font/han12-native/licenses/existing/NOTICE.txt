@@ -1,0 +1,8 @@
+ExistOS Han12 Optical R3 - derived bitmap font, distributed under SIL OFL 1.1.
+This is NOT an official release of any upstream font. No reserved font name is used as the name of the derived font. Keep this directory with font-bearing firmware and with source bundles.
+Ark Pixel Font: Copyright (c) 2021 TakWolf. Source: https://github.com/TakWolf/ark-pixel-font/releases/tag/2026.11.10 ; see ark/OFL.txt.
+Fusion Pixel Font: Copyright (c) 2022 TakWolf. Source: https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10 ; see fusion/OFL.txt and all sub-licenses under fusion/LICENSES (Ark Pixel, Cubic 11, Galmuri) included unchanged from the official 12px release.
+Z Labs Pixel 12px CN: Copyright (c) 2023-2025 Astro_2539; reserved names Z工坊/ZLabs. Source: https://github.com/Astro-2539/ZLabs-Pixel-12px/releases/tag/Build_20260519 ; see ZLabs-OFL.txt.
+Historical ExistOS Datum 12 font: original Ark/Noto licensing is preserved. Original Noto Sans CJK SC font license: Original-Noto-OFL.txt.
+Row labels Ark/Fusion/ZLabs denote complete native upstream glyphs; Han12R1, Han12R3, and Han12R3Z denote optical revisions (last label uses a native Z Labs grid as its starting point).
+WenQuanYi was displayed only in reference images, never copied into this firmware font. Its separate notice for the reference images is in references/license/ in the design archive.

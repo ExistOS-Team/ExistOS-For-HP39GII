@@ -18,7 +18,11 @@
 #ifndef _GIAC_MONOMIAL_H_
 #define _GIAC_MONOMIAL_H_
 #include "first.h"
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 //#include <fstream>
 #include <functional>
 #include <algorithm>
@@ -49,7 +53,7 @@ namespace giac {
   nio::ios_base<I> & operator << (nio::ios_base<I> & os,const std::pair<T,U> & p){
     return os << "<" << p.first << "," << p.second << ">";
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   template<class T,class U>
   std::ostream & operator << (std::ostream & os,const std::pair<T,U> & p){
     return os << "<" << p.first << "," << p.second << ">";
@@ -355,7 +359,7 @@ namespace giac {
   nio::ios_base<I> & operator << (nio::ios_base<I> & os, const monomial<T> & m ){
     return os << m.print();
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   template <class T>
   std::ostream & operator << (std::ostream & os, const monomial<T> & m ){
     return os << m.print();
@@ -395,7 +399,7 @@ namespace giac {
     os << "]" ;
     return os;
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   template <class T>
   std::ostream & operator << (std::ostream & os, const  std::vector<T> v){
     typename std::vector<T>::const_iterator it=v.begin();

@@ -42,11 +42,25 @@ class FatFs:
         if op == 'f_open':
             assert file not in self.handles
             name = bytes(u.mem_read(ptr, 32)).split(b'\0')[0].decode()
-            assert name in (PRIMARY, ALTERNATE, TEMP, '/history5.txt', '/history5.bak', '/history5.tmp', '/calc_history.txt',
+            assert name in (PRIMARY, ALTERNATE, TEMP, '/labdata1.dat', '/labdata2.dat', '/labmodel.dat', '/formula1.dat', '/formula2.dat', '/labxy1.dat', '/labxy2.dat', '/history5.txt', '/history5.bak', '/history5.tmp', '/calc_history.txt',
                             '/calc_history.bak', '/calc_history.tmp',
                             '/existos_config.json', '/existos_config.tmp', '/existos_config.bak')
-            assert count in (1, 10)  # FA_READ or FA_WRITE | FA_CREATE_ALWAYS
-            if count == 10:
+            tag=name=='/labmodel.dat'
+            formula=name in ('/formula1.dat','/formula2.dat')
+            guarded=tag or formula
+            # Tag never uses truncating create-always. Formula old firmware
+            # still uses mode10; newer guarded paths may use modes3/6.
+            assert count in ((1,3,6) if tag else (1,3,6,10) if formula else (1,10))
+            if guarded and count in (3,6):
+                self.writes += 1
+                assert not self.handles
+                if self.fail_save:
+                    result=1
+                elif count==6:
+                    if name in self.files:result=8 # FR_EXIST, never truncate
+                    else:self.files[name]=b''
+                elif name not in self.files:result=4
+            elif count == 10:
                 self.writes += 1
                 assert not self.handles
                 if self.fail_save:
@@ -71,7 +85,7 @@ class FatFs:
                 assert ptr <= len(self.files[name])
                 self.handles[file][1] = ptr
             elif op == 'f_read':
-                assert mode == 1
+                assert mode == 1 or (name in ('/labmodel.dat','/formula1.dat','/formula2.dat') and mode==3)
                 self.reads += 1
                 if self.read_error == name:
                     result = 1
@@ -85,15 +99,16 @@ class FatFs:
                 self.handles[file][1] += count
                 u.mem_write(actual, struct.pack('<I', count))
             elif op == 'f_write':
-                assert mode == 10
+                assert mode == 10 or (name in ('/labmodel.dat','/formula1.dat','/formula2.dat') and mode in (3,6))
                 if self.short_write is not None:
                     count = min(count, self.short_write)
                     self.short_write -= count
-                self.files[name] += bytes(u.mem_read(ptr, count))
+                chunk=bytes(u.mem_read(ptr,count))
+                self.files[name]=self.files[name][:offset]+chunk+self.files[name][offset+count:]
                 self.handles[file][1] += count
                 u.mem_write(actual, struct.pack('<I', count))
             else:
-                assert op == 'f_sync' and mode == 10
+                assert op=='f_sync' and (mode==10 or (name in ('/labmodel.dat','/formula1.dat','/formula2.dat') and mode in (3,6)))
         if file in self.handles:
             # FF_FS_LOCK=FF_FS_EXFAT=0. f_tell reads FIL.fptr directly.
             u.mem_write(file + 20, struct.pack('<I', self.handles[file][1]))

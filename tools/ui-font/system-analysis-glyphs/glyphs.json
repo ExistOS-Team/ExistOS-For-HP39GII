@@ -1,0 +1,132 @@
+{
+  "baseline_sha256": "903bb1ad33f7cda77f7e86efd05b4dfaac3930eadd57d4a42c6ee9c203ee57b6",
+  "source_sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+  "source": "Existing system Noto TTC (OFL-1.1); generate.py raster_noto + pack",
+  "license": "../OFL-Noto-Sans-CJK.txt",
+  "glyphs": [
+    {
+      "cp": "0x544a",
+      "path": "U+544A.png",
+      "sha256": "0338492b9fe226710028aa97fa62b540cc8fdaf6d04c59c72859874598621b27",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0001203fc2606207fe0003fc30430c3fc000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h"
+      ]
+    },
+    {
+      "cp": "0x5948",
+      "path": "U+5948.png",
+      "sha256": "c1340cf53f65025d67a63a26c46cb7e86384fbc0696a3cfaff63422483eecaa0",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000407fe0901986f64003fc16836c0e0000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h",
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x594e",
+      "path": "U+594E.png",
+      "sha256": "593b85fd678f8cc165a56926b021e4876a258809a8461e011ba9d0ae7cb6912e",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000407fe1983fc6623fc0603fc0607fe000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h",
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x5e45",
+      "path": "U+5E45.png",
+      "sha256": "de4ccecba53353c7f6e044884a1c27ad5e45e3053da1015d58dad51f76868d4a",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00037e3007bc7a47bc7fe7da7fe35a37e000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h"
+      ]
+    },
+    {
+      "cp": "0x62a5",
+      "path": "U+62A5.png",
+      "sha256": "ba3770aa434beccee720209a1f13761c6d4e47bc65bf7bf45c0fbd42bdeb1c76",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00037c3447c434c37e7f475435c35c676000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h"
+      ]
+    },
+    {
+      "cp": "0x7070",
+      "path": "U+7070.png",
+      "sha256": "e4b644e01318f71bf8a01fb11da6fc3897b02c500425332f047d067673b1285d",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000807fe1801101543fc23023844c086000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h"
+      ]
+    },
+    {
+      "cp": "0x88d5",
+      "path": "U+88D5.png",
+      "sha256": "da4bc2ece2b919dc71693d0303f05880ddf1a9378f1d626224748f2acfe97b8d",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00022c3647d21183ac3e67fe36436437c000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h",
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x8d8a",
+      "path": "U+8D8A.png",
+      "sha256": "bdc0c18a67c70de795edd22d045aade3c18821393363af120485884f08e18277",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00010c7ca13e7ea12e1ac5fe71e7124fe000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h"
+      ]
+    },
+    {
+      "cp": "0x8f68",
+      "path": "U+8F68.png",
+      "sha256": "808605748845d9766f9aafdeaa72c6f00d9a61bfc2c02ce90a45721107577c7d",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0003107d023c3947947941b47a41a61c6000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h",
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x8f74",
+      "path": "U+8F74.png",
+      "sha256": "09aa6470b7865edaf0bcb38fcfa914aa55bd143fbc18666a66ace7fbe9ca4201",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00031879827e37a7fa7fe1fa7fa17a17e000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h"
+      ]
+    },
+    {
+      "cp": "0x955c",
+      "path": "U+955C.png",
+      "sha256": "891580175aa93edb9f4f6883e0a79b66b3de8dbc014a6b123ce9311d845645b1",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0002183b443c3fe37e7fe37e33c3aa26e000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h"
+      ]
+    },
+    {
+      "cp": "0x9988",
+      "path": "U+9988.png",
+      "sha256": "6f9fb5f73491059a002f1e3739322dc50ccf260cebd874f5b03eb89ed35f7a91",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0002103d47fc5fe60027c25425433c2e6000",
+      "uses": [
+        "applications/user/workbench/AnalysisPaint.h"
+      ]
+    }
+  ]
+}

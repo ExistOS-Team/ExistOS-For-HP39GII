@@ -6,14 +6,14 @@ from fatfs import snapshot
 
 CASES = [
     ('solver-expression-paste',
-     '. 2 TIMES X PLUS 3 SH LP ON SH F5 7 F1 F1 SH RP F5 F5 ENTER . .',
+     '. 2 TIMES X PLUS 3 SH LP ON SH F5 3 F1 F1 SH RP F5 F5 ENTER . .',
      b'(-1.5)\t-1.5'),
     ('probability-field-copy',
-     '. SH F5 8 5 SH LP F6 F6 SH RP ENTER . .', b'5\t5'),
+     '. SH F5 7 5 SH LP F6 F6 SH RP ENTER . .', b'5\t5'),
     ('algebra-field-copy',
-     '. SH F5 9 7 SH LP F6 F6 SH RP ENTER . .', b'7\t7'),
+     '. SH F5 8 7 SH LP F6 F6 SH RP ENTER . .', b'7\t7'),
     ('probability-result-paste-preserves-clipboard',
-     '. 7 SH LP ON SH F5 8 0 F5 SH RP F6 F6 APPS SH RP ENTER . .', b'7\t7'),
+     '. 7 SH LP ON SH F5 7 0 F5 SH RP F6 F6 APPS SH RP ENTER . .', b'7\t7'),
 ]
 
 def verify(path):

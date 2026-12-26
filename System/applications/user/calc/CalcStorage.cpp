@@ -189,7 +189,8 @@ struct Snapshots {
 };
 
 CalcLoadStatus loadSnapshot(FIL *file, const CalcStoragePaths &paths, size_t max_payload,
-                            char **data, size_t *size, const CalcStorageReader *reader = nullptr) {
+                            char **data, size_t *size, const CalcStorageReader *reader = nullptr,
+                            CalcStorageId *id = nullptr) {
     using Result = CalcLoadStatus;
     FIL other{};
     Snapshots slots{inspect(file, paths.primary, max_payload, paths.allowLegacy()),
@@ -234,6 +235,7 @@ CalcLoadStatus loadSnapshot(FIL *file, const CalcStoragePaths &paths, size_t max
     }
     if (!selected.close() || !ok) return Result::Failed;
     if (size) *size = payload;
+    if (id&&!legacy) *id={selected.generation,selected.expected,true};
     return Result::Loaded;
 }
 
@@ -245,16 +247,69 @@ CalcLoadStatus calcStorageStream(FIL *file, const CalcStoragePaths &paths,
     return loadSnapshot(file, paths, limit, nullptr, nullptr, &reader);
 }
 
-CalcLoadStatus calcStorageLoad(FIL *file, const CalcStoragePaths &paths, char *&data,
-                               size_t capacity, size_t &size) {
-    size = 0;
-    data = nullptr;
-    const auto status = loadSnapshot(file, paths, capacity, &data, &size);
-    if (status != CalcLoadStatus::Loaded) {
-        free(data);
-        data = nullptr;
-    }
+CalcLoadStatus calcStorageStreamId(FIL *file,const CalcStoragePaths &paths,size_t limit,
+                                   const CalcStorageReader &reader,CalcStorageId &id) {
+    id={};
+    if(!reader.chunk||!reader.capacity||!reader.consume)return CalcLoadStatus::Failed;
+    return loadSnapshot(file,paths,limit,nullptr,nullptr,&reader,&id);
+}
+static CalcLoadStatus loadPayload(FIL *file,const CalcStoragePaths &paths,char *&data,
+                                  size_t capacity,size_t &size,CalcStorageId *id) {
+    size=0;data=nullptr;
+    if(id)*id={};
+    const auto status=loadSnapshot(file,paths,capacity,&data,&size,nullptr,id);
+    if(status!=CalcLoadStatus::Loaded){free(data);data=nullptr;}
     return status;
+}
+CalcLoadStatus calcStorageLoad(FIL *file,const CalcStoragePaths &paths,char *&data,
+                               size_t capacity,size_t &size) {
+    return loadPayload(file,paths,data,capacity,size,nullptr);
+}
+CalcLoadStatus calcStorageLoadId(FIL *file,const CalcStoragePaths &paths,char *&data,
+                                 size_t capacity,size_t &size,CalcStorageId &id) {
+    return loadPayload(file,paths,data,capacity,size,&id);
+}
+CalcLoadStatus calcStorageLoadOne(FIL *file,const char *path,char *&data,
+                                   size_t capacity,size_t &size,CalcStorageId &id) {
+    data=nullptr;size=0;id={};
+    auto slot=inspect(file,path,capacity,false);
+    verify(slot,nullptr,0,&data,nullptr);
+    const auto state=slot.state;
+    const auto n=state==SlotState::Complete?f_size(file)-HEADER_SIZE:0;
+    const bool closed=slot.close();
+    if(closed&&state==SlotState::Complete){
+        size=n;id={slot.generation,slot.expected,true};return CalcLoadStatus::Loaded;
+    }
+    free(data);data=nullptr;
+    return closed&&state==SlotState::Missing?CalcLoadStatus::Missing:CalcLoadStatus::Failed;
+}
+bool calcStorageWriteOwned(FIL *file,const char *path,const CalcStorageId &before,
+                           uint32_t generation,const char *data,size_t size,
+                           bool (*owns)(const char *,size_t)) {
+    if(!owns||!data||!size||!owns(data,size))return false;
+    if(before.checksummed){
+        if(f_open(file,path,FA_READ|FA_WRITE)!=FR_OK)return false;
+        auto slot=readHeader(file,size,false);slot.file=file;
+        char *old=nullptr;
+        verify(slot,nullptr,0,&old,nullptr);
+        const bool safe=slot.state==SlotState::Complete&&f_size(file)==HEADER_SIZE+size&&
+            slot.generation==before.generation&&slot.expected==before.crc&&owns(old,size);
+        free(old);
+        if(!safe||f_lseek(file,0)!=FR_OK){slot.close();return false;}
+    }else if(f_open(file,path,FA_CREATE_NEW|FA_WRITE)!=FR_OK)return false;
+    // This writer never changes the length of an existing complete slot.
+    // The other already verified generation is not opened for writing.
+    char header[HEADER_SIZE];
+    memcpy(header,MAGIC,GENERATION_OFFSET);
+    writeHex(header+GENERATION_OFFSET,generation);header[CHECKSUM_OFFSET-1]=' ';
+    writeHex(header+CHECKSUM_OFFSET,checksum(checksum(UINT32_MAX,header,CHECKSUM_OFFSET),data,size)^UINT32_MAX);
+    header[HEADER_SIZE-1]='\n';
+    const bool written=writeAll(file,header,sizeof(header))&&writeAll(file,data,static_cast<UINT>(size));
+    if(written)(void)f_sync(file);
+    return f_close(file)==FR_OK&&written;
+}
+uint32_t calcStorageCrc32(const char *data,size_t size){
+    return checksum(UINT32_MAX,data,size)^UINT32_MAX;
 }
 
 namespace {
@@ -285,8 +340,8 @@ bool writeSnapshot(FIL *file, const CalcStoragePaths &paths, const Slot &selecte
 }
 } // namespace
 
-bool calcStorageSave(FIL *file, const CalcStoragePaths &paths, const char *data,
-                     size_t size, size_t max_payload, char *scratch, UINT capacity) {
+static bool saveSnapshot(FIL *file, const CalcStoragePaths &paths, const char *data,
+                     size_t size, size_t max_payload, char *scratch, UINT capacity,bool force) {
     if (size > max_payload || (size && !data)) return false;
     FIL other{};
     Snapshots slots{inspect(file, paths.primary, max_payload, paths.allowLegacy()),
@@ -295,9 +350,18 @@ bool calcStorageSave(FIL *file, const CalcStoragePaths &paths, const char *data,
     const Slot &selected = slots.latest(data, size, nullptr, scratch && capacity ? &verifier : nullptr);
     const bool primary_closed = slots.primary.close();
     if (!slots.alternate.close() || !primary_closed || slots.ioError()) return false;
-    if (selected.matches) return true;
+    if (selected.matches&&!force) return true;
 
     return writeSnapshot(file, paths, selected, &selected == &slots.primary, data, size);
+}
+
+bool calcStorageSave(FIL *file,const CalcStoragePaths &paths,const char *data,
+                     size_t size,size_t max_payload,char *scratch,UINT capacity){
+    return saveSnapshot(file,paths,data,size,max_payload,scratch,capacity,false);
+}
+bool calcStorageSaveNext(FIL *file,const CalcStoragePaths &paths,const char *data,
+                         size_t size,size_t max_payload){
+    return saveSnapshot(file,paths,data,size,max_payload,nullptr,0,true);
 }
 
 CalcRewriteStatus calcStorageRewrite(FIL *file, const CalcStoragePaths &paths,

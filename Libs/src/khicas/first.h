@@ -103,7 +103,36 @@ inline Bidon operator << (Bidon,const char *){return Bidon();}
 #define CERR Bidon(0) //std::cout
 typedef unsigned pid_t;
 double lgamma(double);
-#else // FXCG
+#elif defined(HP39_NO_STDIOSTREAM)
+#include <iosfwd>
+struct Bidon {
+  int i;
+  Bidon(int i_=0):i(i_){}
+  void flush(){}
+  Bidon & put(char){ return *this; }
+  Bidon & write(const char *, long){ return *this; }
+  bool good() const { return false; }
+  bool fail() const { return true; }
+  bool eof() const { return true; }
+  explicit operator bool() const { return false; }
+  bool operator!() const { return true; }
+  int get(){ return -1; }
+  Bidon & get(char & c){ c=0; return *this; }
+  Bidon & putback(char){ return *this; }
+  Bidon & getline(char * b, long n, char='\n'){ if (b && n>0) b[0]=0; return *this; }
+  Bidon & read(char *, long){ return *this; }
+  void close(){}
+};
+template<class T> inline Bidon operator << (Bidon ,const T&){ return Bidon(); }
+inline Bidon operator << (Bidon,const char *){ return Bidon(); }
+inline Bidon operator << (Bidon,std::ostream & (*)(std::ostream &)){ return Bidon(); }
+template<class T> inline Bidon operator >> (Bidon ,T&){ return Bidon(); }
+#define CIN Bidon(0)
+#define COUT Bidon(0)
+#define CERR Bidon(0)
+#define CLOCK clock
+#define CLOCK_T clock_t
+#else // FXCG / HP39_NO_STDIOSTREAM
 
 #ifdef NSPIRE
 #define clock() 0
@@ -199,33 +228,48 @@ int my_sprintf(char * s, const char * format, ...);
 
 #ifdef NO_UNARY_FUNCTION_COMPOSE
 
-#define define_unary_function_eval(name,ptr,name_s) const alias_unary_function_eval name={name_s,0,taylor,0,0,0,ptr,0}
-#define define_unary_function_eval2(name,ptr,name_s,printptr) const alias_unary_function_eval name={name_s,0,taylor,printptr,0,0,ptr,0}
-#define define_unary_function_eval3(name,ptr,derivee,name_s) const alias_unary_function_eval name={name_s,derivee,taylor,0,0,0,ptr,0}
-#define define_unary_function_eval4(name,ptr,name_s,printptr,texprintptr) const alias_unary_function_eval name={name_s,0,taylor,printptr,texprintptr,0,ptr,0}
-#define define_unary_function_eval5(name,ptr,derive,name_s,printptr,texprintptr) const alias_unary_function_eval name={name_s,derive,taylor,printptr,texprintptr,0,ptr,0}
-#define define_unary_function_eval_taylor(name,ptr,derive,taylors,name_s) const alias_unary_function_eval name={name_s,derive,taylors,0,0,0,ptr,0}
-#define define_unary_function_eval_taylor2(name,ptr,derive,taylors,name_s,printptr,texprintptr) const alias_unary_function_eval name={name_s,derive,taylors,printptr,texprintptr,0,ptr,0}
-#define define_unary_function_eval_quoted(name,ptr,name_s) const alias_unary_function_eval name={name_s,0,taylor,0,0,0,ptr,1}
-#define define_unary_function_eval2_quoted(name,ptr,name_s,printptr) const alias_unary_function_eval name={name_s,0,taylor,printptr,0,0,ptr,1}
-#define define_unary_function_eval3_quoted(name,ptr,derivee,name_s) const alias_unary_function_eval name={name_s,derivee,taylor,0,0,0,ptr,1}
-#define define_unary_function_eval4_quoted(name,ptr,name_s,printptr,texprintptr) const alias_unary_function_eval name={name_s,0,taylor,printptr,texprintptr,0,ptr,1}
-#define define_unary_function_eval5_quoted(name,ptr,derive,name_s,printptr,texprintptr) const alias_unary_function_eval name={name_s,derive,taylor,printptr,texprintptr,0,ptr,1}
-#define define_unary_function_eval_taylor_quoted(name,ptr,derive,taylors,name_s) const alias_unary_function_eval name={name_s,derive,taylors,0,0,0,ptr,1}
-#define define_unary_function_eval_taylor2_quoted(name,ptr,derive,taylors,name_s,printptr,texprintptr) const alias_unary_function_eval name={name_s,derive,taylors,printptr,texprintptr,0,ptr,1}
+#if defined(HP39) && !defined(GIAC_HAS_STO_38)
+#define HP39_COMPACT_FUNCTIONS
+#define GIAC_FN_MEMBER(k) hp_properties->k
+#define GIAC_OWN_MEMBER(k) hp_owned.k
+#define GIAC_STATIC_DESCRIPTOR(n,s,d,t,p,tex,c,op,q) \
+  const hp_function_properties n##_properties={(const partial_derivative *)(d),t,p,q}; \
+  const alias_unary_function_eval n={s,op,(!(d) && (taylortype)(t)==(taylortype)taylor && !(p)) ? &hp_default_properties<q>::value : &n##_properties}
+#else
+#define GIAC_FN_MEMBER(k) k
+#define GIAC_OWN_MEMBER(k) k
+#define GIAC_STATIC_DESCRIPTOR(n,s,d,t,p,tex,c,op,q) const alias_unary_function_eval n={s,d,t,p,tex,c,op,q}
+#endif
 
-#define define_unary_function_eval_index(u,name,ptr,name_s) const alias_unary_function_eval name={name_s,0,taylor,0,0,0,ptr,u}
-#define define_unary_function_eval2_index(u,name,ptr,name_s,printptr) const alias_unary_function_eval name={name_s,0,taylor,printptr,0,0,ptr,u}
-#define define_unary_function_eval3_index(u,name,ptr,derivee,name_s) const alias_unary_function_eval name={name_s,derivee,taylor,0,0,0,ptr,u}
-#define define_unary_function_eval4_index(u,name,ptr,name_s,printptr,texprintptr) const alias_unary_function_eval name={name_s,0,taylor,printptr,texprintptr,0,ptr,u}
-#define define_unary_function_eval5_index(u,name,ptr,derive,name_s,printptr,texprintptr) const alias_unary_function_eval name={name_s,derive,taylor,printptr,texprintptr,0,ptr,u}
-#define define_unary_function_eval_taylor_index(u,name,ptr,derive,taylors,name_s) const alias_unary_function_eval name={name_s,derive,taylors,0,0,0,ptr,u}
-#define define_unary_function_eval_taylor2_index(u,name,ptr,derive,taylors,name_s,printptr,texprintptr) const alias_unary_function_eval name={name_s,derive,taylors,printptr,texprintptr,0,ptr,u}
+#define define_unary_function_eval(name,ptr,name_s) GIAC_STATIC_DESCRIPTOR(name,name_s,0,taylor,0,0,0,ptr,0)
+#define define_unary_function_eval2(name,ptr,name_s,printptr) GIAC_STATIC_DESCRIPTOR(name,name_s,0,taylor,printptr,0,0,ptr,0)
+#define define_unary_function_eval3(name,ptr,derivee,name_s) GIAC_STATIC_DESCRIPTOR(name,name_s,derivee,taylor,0,0,0,ptr,0)
+#define define_unary_function_eval4(name,ptr,name_s,printptr,texprintptr) GIAC_STATIC_DESCRIPTOR(name,name_s,0,taylor,printptr,texprintptr,0,ptr,0)
+#define define_unary_function_eval5(name,ptr,derive,name_s,printptr,texprintptr) GIAC_STATIC_DESCRIPTOR(name,name_s,derive,taylor,printptr,texprintptr,0,ptr,0)
+#define define_unary_function_eval_taylor(name,ptr,derive,taylors,name_s) GIAC_STATIC_DESCRIPTOR(name,name_s,derive,taylors,0,0,0,ptr,0)
+#define define_unary_function_eval_taylor2(name,ptr,derive,taylors,name_s,printptr,texprintptr) GIAC_STATIC_DESCRIPTOR(name,name_s,derive,taylors,printptr,texprintptr,0,ptr,0)
+#define define_unary_function_eval_quoted(name,ptr,name_s) GIAC_STATIC_DESCRIPTOR(name,name_s,0,taylor,0,0,0,ptr,1)
+#define define_unary_function_eval2_quoted(name,ptr,name_s,printptr) GIAC_STATIC_DESCRIPTOR(name,name_s,0,taylor,printptr,0,0,ptr,1)
+#define define_unary_function_eval3_quoted(name,ptr,derivee,name_s) GIAC_STATIC_DESCRIPTOR(name,name_s,derivee,taylor,0,0,0,ptr,1)
+#define define_unary_function_eval4_quoted(name,ptr,name_s,printptr,texprintptr) GIAC_STATIC_DESCRIPTOR(name,name_s,0,taylor,printptr,texprintptr,0,ptr,1)
+#define define_unary_function_eval5_quoted(name,ptr,derive,name_s,printptr,texprintptr) GIAC_STATIC_DESCRIPTOR(name,name_s,derive,taylor,printptr,texprintptr,0,ptr,1)
+#define define_unary_function_eval_taylor_quoted(name,ptr,derive,taylors,name_s) GIAC_STATIC_DESCRIPTOR(name,name_s,derive,taylors,0,0,0,ptr,1)
+#define define_unary_function_eval_taylor2_quoted(name,ptr,derive,taylors,name_s,printptr,texprintptr) GIAC_STATIC_DESCRIPTOR(name,name_s,derive,taylors,printptr,texprintptr,0,ptr,1)
+
+#define define_unary_function_eval_index(u,name,ptr,name_s) GIAC_STATIC_DESCRIPTOR(name,name_s,0,taylor,0,0,0,ptr,u)
+#define define_unary_function_eval2_index(u,name,ptr,name_s,printptr) GIAC_STATIC_DESCRIPTOR(name,name_s,0,taylor,printptr,0,0,ptr,u)
+#define define_unary_function_eval3_index(u,name,ptr,derivee,name_s) GIAC_STATIC_DESCRIPTOR(name,name_s,derivee,taylor,0,0,0,ptr,u)
+#define define_unary_function_eval4_index(u,name,ptr,name_s,printptr,texprintptr) GIAC_STATIC_DESCRIPTOR(name,name_s,0,taylor,printptr,texprintptr,0,ptr,u)
+#define define_unary_function_eval5_index(u,name,ptr,derive,name_s,printptr,texprintptr) GIAC_STATIC_DESCRIPTOR(name,name_s,derive,taylor,printptr,texprintptr,0,ptr,u)
+#define define_unary_function_eval_taylor_index(u,name,ptr,derive,taylors,name_s) GIAC_STATIC_DESCRIPTOR(name,name_s,derive,taylors,0,0,0,ptr,u)
+#define define_unary_function_eval_taylor2_index(u,name,ptr,derive,taylors,name_s,printptr,texprintptr) GIAC_STATIC_DESCRIPTOR(name,name_s,derive,taylors,printptr,texprintptr,0,ptr,u)
 
 #define define_partial_derivative_onearg_unary_function_ptr(name,fcn) const size_t name=(const size_t) &fcn
-#define define_partial_derivative_onearg_genop(name,name_s,genop) const alias_unary_function_eval name##unary_function_eval={name_s,0,taylor,0,0,0,genop,0}; const size_t name##unary_function_ptr = (const size_t)(&name##unary_function_eval); const size_t name=(const size_t) &name##unary_function_ptr
+#define define_partial_derivative_onearg_genop(name,name_s,genop) GIAC_STATIC_DESCRIPTOR(name##unary_function_eval,name_s,0,taylor,0,0,0,genop,0); const size_t name##unary_function_ptr = (const size_t)(&name##unary_function_eval); const size_t name=(const size_t) &name##unary_function_ptr
 
 #else //  NO_UNARY_FUNCTION_COMPOSE
+#define GIAC_FN_MEMBER(k) k
+#define GIAC_OWN_MEMBER(k) k
 
 #define define_unary_function_eval(name,ptr,name_s) const unary_function_eval name(0,ptr,name_s)
 #define define_unary_function_eval2(name,ptr,name_s,printptr) const unary_function_eval name(0,ptr,name_s,printptr)

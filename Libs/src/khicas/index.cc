@@ -328,14 +328,14 @@ namespace giac {
   template<class T> nio::ios_base<T> & operator << (nio::ios_base<T> & os, const index_t & m ){
     return os << ":index_t: " << print_INT_(m) << " " ;
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   ostream & operator << (ostream & os, const index_t & m ){
     return os << ":index_t: " << print_INT_(m) << " " ;
   }
 #endif
 
   void dbgprint(const index_t & i){
-    COUT << i << endl;
+    COUT << i << '\n';
   }
 
   index_t mergeindex(const index_t & i,const index_t & j){

@@ -20,7 +20,11 @@ using namespace std;
 #include <cmath>
 #include <stdexcept>
 #include <map>
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #include "gen.h"
 #include "sparse.h"
 #include "vecteur.h"

@@ -37,7 +37,10 @@ struct Chart {
             const int h=ratio>=1 ? high:ratio>0?int(high*ratio+.5):0;
             cols[i]=uint8_t(h | (shaded(at)?fill:0));
         };
-        if (bars) {
+        if (bars && d.law==Law::Geometric){
+            lo=1;hi=fmin(double(span),ceil(a==1?1:log(.01)/d.base));count=uint8_t(hi);
+            for(unsigned i=0;i<count;++i){const double w=a==1?double(i==0):exp(i*d.base);put(i,i+1,w);}
+        } else if (bars) {
             const bool bin=d.law==Law::Binomial;
             const double mu=bin?a*b:a;
             const double sd=sqrt(bin?mu*(1-b):mu);
@@ -71,7 +74,9 @@ struct Chart {
         } else {
             count=span/2;
             double mode=0;
-            if (d.law==Law::Normal) {lo=a-4*b;hi=a+4*b;mode=a;}
+            if (d.law==Law::Uniform){lo=a;hi=b;mode=a;}
+            else if(d.law==Law::Exponential){lo=0;hi=5/a;mode=0;}
+            else if (d.law==Law::Normal) {lo=a-4*b;hi=a+4*b;mode=a;}
             else if (d.law==Law::Student) {hi=a<=3?6:4;lo=-hi;}
             else if (d.law==Law::Chi2) {
                 const double pad=4*sqrt(2*a);

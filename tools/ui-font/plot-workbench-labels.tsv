@@ -1,0 +1,181 @@
+id	lang	text	usable_px	face_px	source
+eng_00	en	Digital logic	116	12	EngineeringPaint.h engineering hub card title
+eng_00	zh	数字逻辑	116	12	EngineeringPaint.h engineering hub card title
+eng_01	en	Analog RC	116	12	EngineeringPaint.h engineering hub card title
+eng_01	zh	模拟RC	116	12	EngineeringPaint.h engineering hub card title
+eng_02	en	Control response	116	12	EngineeringPaint.h engineering hub card title
+eng_02	zh	控制响应	116	12	EngineeringPaint.h engineering hub card title
+eng_03	en	Formula ref.	116	12	EngineeringPaint.h engineering hub card title
+eng_03	zh	旧公式	116	12	EngineeringPaint.h engineering hub card title
+eng_04	en	Truth tables, adders, 8-slot waves	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_04	zh	真值表、加法器与八格波形	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_05	en	Low/high-pass gain and phase	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_05	zh	低通、高通增益及相位	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_06	en	First/second order unit-step response	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_06	zh	一阶与二阶单位阶跃响应	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_07	en	Original 12 insertion templates	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_07	zh	原有12个公式模板	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_08	en	Prev	40	12	EngineeringPaint.h physical softkey content width
+eng_08	zh	上项	40	12	EngineeringPaint.h physical softkey content width
+eng_09	en	Next	40	12	EngineeringPaint.h physical softkey content width
+eng_09	zh	下项	40	12	EngineeringPaint.h physical softkey content width
+eng_10	en	Open	40	12	EngineeringPaint.h physical softkey content width
+eng_10	zh	打开	40	12	EngineeringPaint.h physical softkey content width
+eng_11	en	Back	40	12	EngineeringPaint.h physical softkey content width
+eng_11	zh	返回	40	12	EngineeringPaint.h physical softkey content width
+eng_12	en	Half adder	128	12	EngineeringPaint.h digital gate title
+eng_12	zh	半加器	128	12	EngineeringPaint.h digital gate title
+eng_13	en	Full adder	128	12	EngineeringPaint.h digital gate title
+eng_13	zh	全加器	128	12	EngineeringPaint.h digital gate title
+eng_14	en	Ideal wave	108	12	EngineeringPaint.h digital view title
+eng_14	zh	理想波形	108	12	EngineeringPaint.h digital view title
+eng_15	en	Truth table	108	12	EngineeringPaint.h digital view title
+eng_15	zh	真值表	108	12	EngineeringPaint.h digital view title
+eng_16	en	Up/Down selects row; insert output	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_16	zh	上下选行，插入选中结果	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_17	en	Arrows: input/slot; 0/1 or Toggle	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_17	zh	上下选输入，左右选格，0/1或翻转	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_18	en	Table	40	12	EngineeringPaint.h physical softkey content width
+eng_18	zh	真值	40	12	EngineeringPaint.h physical softkey content width
+eng_19	en	Wave	40	12	EngineeringPaint.h physical softkey content width
+eng_19	zh	波形	40	12	EngineeringPaint.h physical softkey content width
+eng_20	en	Toggle	40	12	EngineeringPaint.h physical softkey content width
+eng_20	zh	翻转	40	12	EngineeringPaint.h physical softkey content width
+eng_21	en	Insert	40	12	EngineeringPaint.h physical softkey content width
+eng_21	zh	插入	40	12	EngineeringPaint.h physical softkey content width
+eng_22	en	RC high-pass	122	12	EngineeringPaint.h RC top left title
+eng_22	zh	RC高通	122	12	EngineeringPaint.h RC top left title
+eng_23	en	RC low-pass	122	12	EngineeringPaint.h RC top left title
+eng_23	zh	RC低通	122	12	EngineeringPaint.h RC top left title
+eng_24	en	Phase / deg	111	8	EngineeringPaint.h RC view title
+eng_24	zh	相位 / deg	111	12	EngineeringPaint.h RC view title
+eng_25	en	Gain / dB	111	8	EngineeringPaint.h RC view title
+eng_25	zh	增益 / dB	111	12	EngineeringPaint.h RC view title
+eng_26	en	R / C / f	111	8	EngineeringPaint.h RC view title
+eng_26	zh	R / C / f	111	12	EngineeringPaint.h RC view title
+eng_27	en	Gain	40	12	EngineeringPaint.h physical softkey content width
+eng_27	zh	增益	40	12	EngineeringPaint.h physical softkey content width
+eng_28	en	Phase	40	12	EngineeringPaint.h physical softkey content width
+eng_28	zh	相位	40	12	EngineeringPaint.h physical softkey content width
+eng_29	en	Insert linear gain; graph: F3	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_29	zh	插入线性增益，F3 图形	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_30	en	R,C > 0; f >= 0	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_30	zh	R、C 为正，f 非负	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_31	en	L/R: frequency; Up/Down: decade	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_31	zh	左右换频率，上下十倍变化	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_32	en	Complete parameters	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_32	zh	请填完参数	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_33	en	Low	40	12	EngineeringPaint.h physical softkey content width
+eng_33	zh	低通	40	12	EngineeringPaint.h physical softkey content width
+eng_34	en	High	40	12	EngineeringPaint.h physical softkey content width
+eng_34	zh	高通	40	12	EngineeringPaint.h physical softkey content width
+eng_35	en	Fields	40	12	EngineeringPaint.h physical softkey content width
+eng_35	zh	参数	40	12	EngineeringPaint.h physical softkey content width
+eng_36	en	Graph	40	12	EngineeringPaint.h physical softkey content width
+eng_36	zh	图形	40	12	EngineeringPaint.h physical softkey content width
+eng_37	en	Second-order step	134	12	EngineeringPaint.h control top left title
+eng_37	zh	二阶阶跃	134	12	EngineeringPaint.h control top left title
+eng_38	en	First-order step	134	12	EngineeringPaint.h control top left title
+eng_38	zh	一阶阶跃	134	12	EngineeringPaint.h control top left title
+eng_39	en	OS	46	8	EngineeringPaint.h control overshoot label
+eng_39	zh	过冲	46	12	EngineeringPaint.h control overshoot label
+eng_40	en	Window too wide	240	12	EngineeringPaint.h graph notice
+eng_40	zh	时间窗过长	240	12	EngineeringPaint.h graph notice
+eng_41	en	F3: shorten T	240	12	EngineeringPaint.h graph notice action
+eng_41	zh	F3：缩短T	240	12	EngineeringPaint.h graph notice action
+eng_42	en	Positive time/scale; zeta >= 0	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_42	zh	尺度及时间为正，阻尼比非负	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_43	en	Arrows: time; dotted line: K	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_43	zh	方向键移动时间，点线为K	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_45	en	First	40	12	EngineeringPaint.h physical softkey content width
+eng_45	zh	一阶	40	12	EngineeringPaint.h physical softkey content width
+eng_46	en	Second	40	12	EngineeringPaint.h physical softkey content width
+eng_46	zh	二阶	40	12	EngineeringPaint.h physical softkey content width
+eng_47	en	End	40	12	EngineeringPaint.h physical softkey content width
+eng_47	zh	末点	40	12	EngineeringPaint.h physical softkey content width
+home_engineer	en	Engineer	72	12	DeskPaint.h home tile
+home_engineer	zh	工程	72	12	DeskPaint.h home tile
+home_desc	en	Logic, RC, step response and formulas	248	8	DeskPaint.h home ribbon
+home_desc	zh	数字逻辑、模拟RC及阶跃响应	248	12	DeskPaint.h home ribbon
+title_engineering	en	Engineering	144	12	DeskPaint.h page title
+title_engineering	zh	工程工具	144	12	DeskPaint.h page title
+title_digital	en	Digital logic	144	12	DeskPaint.h page title
+title_digital	zh	数字逻辑	144	12	DeskPaint.h page title
+title_analog	en	Analog RC	144	12	DeskPaint.h page title
+title_analog	zh	模拟RC	144	12	DeskPaint.h page title
+title_control	en	Step response	144	12	DeskPaint.h page title
+title_control	zh	阶跃响应	144	12	DeskPaint.h page title
+guide_engineering	en	Engineering	177	12	DeskPaint.h guide title
+guide_engineering	zh	工程工具	177	12	DeskPaint.h guide title
+guide_1	en	1: logic / 2: RC / 3: step.	238	12	DeskPaint.h guide
+guide_1	zh	1 数字逻辑，2 RC，3 阶跃	238	12	DeskPaint.h guide
+guide_2	en	F1/F2 select gate or system.	238	12	DeskPaint.h guide
+guide_2	zh	F1/F2 换门或系统	238	12	DeskPaint.h guide
+guide_3	en	F3 toggles table/graph. F5 inserts.	238	12	DeskPaint.h guide
+guide_3	zh	F3 切换图表，F5 插入	238	12	DeskPaint.h guide
+guide_4	en	4 opens the original formulas.	238	12	DeskPaint.h guide
+guide_4	zh	4 打开旧公式模板	238	12	DeskPaint.h guide
+plot_hint	en	ENTER Edit F2 On VIEWS Layers PLOT	248	8	CalcApp.cpp Symb ribbon
+plot_hint	zh	ENTER 编辑 F2 选用 VIEWS 图层	248	12	CalcApp.cpp Symb ribbon
+plot_00	en	Parametric	82	12	CalcApp.cpp MixedPanel layer list label (editor title width 115 also fits)
+plot_00	zh	参数	82	12	CalcApp.cpp MixedPanel layer list label (editor title width 115 also fits)
+plot_01	en	Polar	82	12	CalcApp.cpp MixedPanel layer list label (editor title width 115 also fits)
+plot_01	zh	极坐标	82	12	CalcApp.cpp MixedPanel layer list label (editor title width 115 also fits)
+plot_02	en	Vector field	82	12	CalcApp.cpp MixedPanel layer list label (editor title width 115 also fits)
+plot_02	zh	矢量场	82	12	CalcApp.cpp MixedPanel layer list label (editor title width 115 also fits)
+plot_03	en	Check formula (real RPN)	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_03	zh	公式有误，请检查	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_04	en	Check parameter range	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_04	zh	检查参数范围	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_05	en	No defined samples	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_05	zh	此范围无定义	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_06	en	Layer too complex; narrow range	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_06	zh	图层过于复杂，缩小范围	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_07	en	Stopped; toggle layer to retry	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_07	zh	已停止，重开图层再试	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_08	en	Layers	130	12	CalcApp.cpp MixedPanel layer topbar title
+plot_08	zh	图层	130	12	CalcApp.cpp MixedPanel layer topbar title
+plot_09	en	Direction only; zero = dot	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_09	zh	方向归一化，零向量为点	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_10	en	Trace/NUM use f slots; VIEWS layers	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_10	zh	追踪 NUM 用函数项 VIEWS 图层	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_11	en	Edit	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_11	zh	编辑	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_12	en	Off	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_12	zh	关闭	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_13	en	On	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_13	zh	开启	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_14	en	Plot	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_14	zh	绘图	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_15	en	Back	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_15	zh	返回	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_16	en	X:x VARS:y; normalized arrows	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_16	zh	X: x VARS: y 方向归一化	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_17	en	X:t MATH:pi SH+F3:Draft	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_17	zh	X: t MATH: pi SH+F3 草稿	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_18	en	Decimal bounds; save to apply	248	8	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_18	zh	请输入十进制范围，保存后生效	248	12	CalcApp.cpp MixedPanel Datum bottom ribbon
+plot_19	en	Preset	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_19	zh	预设	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_20	en	Draft	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_20	zh	草稿	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_21	en	Clear	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_21	zh	清空	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_22	en	Save	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_22	zh	保存	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_23	en	Cancel	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_23	zh	取消	40	12	CalcApp.cpp MixedPanel softkey content width
+plot_toast_0	en	Layer memory full	208	8	CalcApp.cpp toast safe text width
+plot_toast_0	zh	图层内存不足	208	12	CalcApp.cpp toast safe text width
+plot_toast_1	en	Trace/NUM need a function	208	8	CalcApp.cpp toast safe text width
+plot_toast_1	zh	追踪 NUM 需要函数项	208	12	CalcApp.cpp toast safe text width
+plot_partial	en	Some samples undefined or omitted	248	8	CalcApp.cpp MixedPanel bottom ribbon partial notice
+plot_partial	zh	部分点无定义或已省略	248	12	CalcApp.cpp MixedPanel bottom ribbon partial notice
+eng_zero_damping	en	zeta=0; no settling	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_zero_damping	zh	阻尼比为0，不收敛	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_transfer_first	en	K/(tau*s+1)	248	8	EngineeringPaint.h shared ASCII transfer ribbon
+eng_transfer_second	en	K*wn^2/(s^2+2*zeta*wn*s+wn^2)	248	8	EngineeringPaint.h shared ASCII transfer ribbon
+eng_rc_outside	en	f outside plot; L/R adjusts	248	8	EngineeringPaint.h Datum bottom ribbon
+eng_rc_outside	zh	频率超出图形，左右换频率	248	12	EngineeringPaint.h Datum bottom ribbon
+eng_rc_axis	en	f/fc	30	8	EngineeringPaint.h shared ASCII graph axis label
+eng_rc_freq	en	f Hz	34	8	EngineeringPaint.h shared ASCII frequency label

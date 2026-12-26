@@ -16,6 +16,8 @@ def verify(path):
         symbols = ELFFile(fp).get_section_by_name('.symtab')
         def table(key, width, offset=0):
             sym = symbols.get_symbol_by_name(key)
+            if not sym and key.startswith('_ZN12_GLOBAL__N_1L'):
+                sym=symbols.get_symbol_by_name(key.replace('_ZN12_GLOBAL__N_1L','_ZN13calc_internalL',1))
             assert sym and all(s['st_size'] == sym[0]['st_size'] for s in sym)
             assert not sym[0]['st_size'] % width
             def strings(s):
@@ -29,12 +31,15 @@ def verify(path):
             assert all(strings(s) == result for s in sym)
             return result
 
-        quick = table('_ZL8kCatalog', 16)
+        from catalog_abi import has_r11,rows as catalog_rows
+        rr=catalog_rows(c) if has_r11(c) else None
+        quick = [r[0] for r in rr] if rr else table('_ZL8kCatalog',16)
         catalog = set(quick)
         guide = table('_ZN5guideL7catalogE', 12)
         cas = table('_ZN12_GLOBAL__N_1L13kCasTemplatesE', 12, 4)
         func = table('_ZN12_GLOBAL__N_1L14kFuncTemplatesE', 12, 4)
-    assert len(catalog) == 339 and {'zip', 'complex', 'find', 'nInt', 'mRowAdd', 'realroot', 'choice', 'shuffle', 'rectangular_coordinates', 'sortd', 'piecewise', 'left', 'select', 'right'} <= catalog
+    from catalog_expansion_review import EXPECTED_ROWS
+    assert len(catalog) == EXPECTED_ROWS and {'zip', 'complex', 'find', 'nInt', 'mRowAdd', 'realroot', 'choice', 'shuffle', 'rectangular_coordinates', 'sortd', 'piecewise', 'left', 'select', 'right'} <= catalog
     assert set(['linspace', 'range', 'prepend', 'rotate', 'shift', 'mRow', 'rowspace', 'pivot', 'classes', 'randNorm', 'randbinomial', 'evalb', 'romberg']) <= catalog
     assert len(cas) == len(func) == 10
     assert len(guide) == len(DEMOS) == 43
@@ -47,9 +52,9 @@ def verify(path):
     hardware = {"sqrt", "abs", "sum", "pi", "i", "e", "sin", "cos", "tan",
                 "asin", "acos", "atan", "ln", "exp", "log10"}
     assert not hardware.intersection(x.split("(", 1)[0] for x in func)
-    flags = [c.u.mem_read(c.sym['_ZL8kCatalog']+16*i+15,1)[0] for i in range(len(quick))]
+    flags = [r[-1] for r in rr] if rr else [c.u.mem_read(c.sym['_ZL8kCatalog']+16*i+15,1)[0] for i in range(len(quick))]
     assert calls <= {n for n,f in zip(quick,flags) if f & 1}
-    homes = [(f >> 1,n) for n,f in zip(quick,flags) if f >> 1]
+    homes = [((f & 14) >> 1,n) for n,f in zip(quick,flags) if f & 14]
     assert sorted(homes)==list(enumerate(('fsolve','linsolve','inv','gcd','mean'),1))
     assert not calls.intersection(n for _,n in homes)
     assert constants == {'infinity'}
@@ -86,9 +91,15 @@ def verify(path):
     assert not requests and H not in rejected.files
     # The failed ENTER puts the caret in the missing lower-bound field.
     submit(path, "SH PLUS X SH DOWN SH DOWN SH DOWN 4 ENTER 2", "sum(x,x,2,4)", "9")
-    # Saving from SYMB must keep the draft open, including via its F5 Save.
-    submit(path, "SYMB DOWN ENTER SH PLUS X SH DOWN SH DOWN SH DOWN 4 F5 2 "
-                 "ENTER . . ENTER SH LP F6 APPS SH RP", "sum(x,x,2,4)", "9")
+    # The scalar object registry replaced the old pre-populated F2 row.
+    # Use the real new-object, save, reopen and two-level return keys on R11.
+    # Both routes copy the saved expression out of SYMB and re-evaluate in Calc.
+    if rr is not None:
+        submit(path,"SYMB F1 1 SH PLUS X SH DOWN SH DOWN SH DOWN 4 F5 2 "
+                    "F5 . . F5 SH LP F6 F6 SH RP","sum(x,x,2,4)","9")
+    else:
+        submit(path,"SYMB DOWN ENTER SH PLUS X SH DOWN SH DOWN SH DOWN 4 F5 2 "
+                    "ENTER . . ENTER SH LP F6 APPS SH RP","sum(x,x,2,4)","9")
     print('PASS guide 42 exact + log/ln, F1+F2 19/19 distinct calls + infinity, no F2 hardware duplicates')
     print('PASS log vs log10, series and Taylor at center zero, order five')
 

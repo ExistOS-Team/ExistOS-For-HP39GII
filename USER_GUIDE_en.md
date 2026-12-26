@@ -1,12 +1,21 @@
-# ExistOS for HP 39gII `v4.3 Datum` User Guide
+# ExistOS for HP 39gII `v4.5 Datum` User Guide
 
-[简体中文](USER_GUIDE.md) · [v4.3 Release Notes](RELEASE_NOTES.md) · [Natural Input Guide](docs/NATURAL_INPUT.en.md) · [Installation & Build](README_en.md) · [Validation Ledger](docs/DEVICE_VALIDATION.md)
+[简体中文](USER_GUIDE.md) · [v4.5 Release Notes](RELEASE_NOTES.md) · [Natural Input Guide](docs/NATURAL_INPUT.en.md) · [Installation & Build](README_en.md) · [Validation Ledger](docs/DEVICE_VALIDATION.md)
 
-> **Version & verification status**: This guide matches **`v4.3 Datum`** (bilingual **English / Simplified Chinese** System UI, English by default; paired System + OSLoader milestone `existos-rtc-availability-r9`, GCC 10.3.1, **hardware-verified on HP 39gII**; USB charging OFF by default; GCC 14.2.1 verified offline).
+> **Version & verification status**: This guide matches **`v4.5 Datum`** (bilingual **English / Simplified Chinese** System UI, English by default; corresponding to **`existos-datum-r11`**, **offline dual-toolchain gates passed, physical HP 39gII hardware verification pending**; USB charging OFF by default).
 
 Press sequences separated by `→` in order; `F1`–`F6` follow the shared 6-cell `UI_SoftBar` at the bottom of the screen (a short underline marks the current tab or mode, not a one-shot command; dynamic `SHIFT` layers darken the top border).
 
-## `v4.3` Quick Reference
+## `v4.5` (R11) Quick Reference
+
+- **2D Layer Revolution (Solo vs. Overlay)**: Factory `SYMB` starts empty (no `sin(x)` pollution). In `Calc`, **`PLOT`** = **Solo** (hides others non-destructively and resets/fits the window); **`SHIFT + PLOT`** = **Overlay**; in `SYMB`, **`SHIFT + F2`** solos the selection and **`SHIFT + F4`** freezes up to 24 valid data pairs as an independent snapshot (up to 16 mixed objects, tag `07` persistence migrating tag `02`).
+- **FFT Amplitude Spectrum (`Apps 4 → F3 → 5`)**: 8/16/32/64/128/256 uniformly spaced real samples (rectangular window, no zero padding). `F1` peak, `F2` DC toggle, `F3` send frequency to Calc, `F5` send amplitude, `F4` non-overwriting CSV export.
+- **Control Response Export (`Apps 7 → 1 → F5`)**: From Bode, Nyquist, or Step plots, **`SHIFT + F1`** sends to an empty Data sheet and **`SHIFT + F2`** exports non-overwriting `/BODE*.CSV`, `/NYQ*.CSV`, or `/STEP*.CSV` (61 rows with units & model coefficients).
+- **`MATH` `abc` / `123` Contract**: Default `abc` mode searches names/pinyin with no misleading row badges (16 px wider signatures); **`SHIFT + 1..5`** moves focus; **`ALPHA`** toggles true numbered `123` mode (`1–5` select visible rows, `ENTER` inserts).
+- **Dynamic Parameter Slider & Python Science Bridge**: Slider supports `0.1x / 1x / 10x` step scaling and live extremum/root tracking; Python exposes native `fit`, `fft`, `roots`, `croot`, `send_calc`, `matrix_get`, and `matrix_set`.
+- **UI & Chinese Fixes**: `"ExistOS"` top-bar branding, unified gray desktop badges, 15 native `6×12` Greek glyphs in `SHIFT + VARS`, localized `弧度/角度` & 3D labels, persistent `A B [VIEWS]` during `BUSY.`, and `UILang.h`/`CalcPlotCanvas.cpp`/`WorkbenchRef.cpp` UTF-8 marker fixes.
+
+## Previous `v4.3` Reference
 
 - **`v4.3` RTC shutdown hardening & Natural editing unification (R8 + R9)**:
   - **RTC anti-spurious-restart hardening (`OSLoader.sb`)**: Extends `OFFPOL` with `ALARM_WAKE` (`0x30096`), clears `WATCHDOGEN` if set, removes the slow-copy `READ_LATE` bypass, refreshes the analog master and verifies `OFFPOL` clear up to twice on failed/busy RTC (plus `STALE` best-effort fallback when `NEW_REGS == 0`, 0 µs / 0 writes on healthy clocks), and raises `ON` key-release debounce to ~25 ms.

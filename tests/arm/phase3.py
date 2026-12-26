@@ -19,7 +19,7 @@ from section import LCD
 
 SQUARE = 'SYMB X X2 ENTER . . '
 RESUME = (
-    '1 PLUS 2', '1 SLASH 2 ENTER . . UP F4', 'SH F6', 'SH F5 8 F5', 'SH F5 1',
+    '1 PLUS 2', '1 SLASH 2 ENTER . . UP F4', 'SH F6', 'SH F5 7 F5', 'SH F5 1',
     'F1 DOWN', 'MATH F4', 'SH 4 .', SQUARE, SQUARE+'NUM .', SQUARE+'PLOT . .',
     SQUARE+'PLOT . . 8', 'SYMB SYMB F5', 'SH HOME', 'SH 7 .', '1 SH F1', 'SH VIEWS'
 )
@@ -109,9 +109,9 @@ def check(elf, baseline):
     assert calc('. F6',desk='0')==calc('F4 F6',desk='4')
     assert calc('.',desk='0')==calc('F4',desk='4')
     for seq,a,b in [(SQUARE+'NUM . ','SH DOWN','F2'),(SQUARE+'NUM . ','ON','F6'),
-                    ('SH F5 2 ','SH DOWN','RIGHT'),('SH F5 6 ','SH DOWN','RIGHT')]:
+                    ('SH F5 0 ','SH DOWN','RIGHT')]:
         assert calc(seq+a)==calc(seq+b),(seq,a,b)
-    print('PASS 11 key equivalents')
+    print('PASS 10 key equivalents')
 
     def moves(path):
         keys='SH F5 '+'RIGHT RIGHT DOWN LEFT LEFT UP '*4

@@ -26,7 +26,9 @@ using namespace std;
 #include <stdio.h>
 
 #if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG 
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 
 #if !defined HAVE_NO_SYS_TIMES_H && defined HAVE_SYS_TIME_H
@@ -423,7 +425,11 @@ namespace giac {
     //clear_context((context *) contextptr);
     init_context((context *) ((void *) contextptr));
     gen res= _rm_all_vars(args,contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "============== restarted ===============" << '\n';
+#else
+    (void)0;
+#endif
     if (args.type==_VECT && args.subtype==_SEQ__VECT && args._VECTptr->empty())
       _srand(_time(gen(vecteur(0),_SEQ__VECT),contextptr),contextptr);
     return res;
@@ -1563,7 +1569,11 @@ namespace giac {
       return gendimerr();
     vecteur a,b;
     if (!egcd_pade(Np,fp,p,a,b,0))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Solution may be wrong since a and b are not prime together: ")+gen(a).print(contextptr)+","+gen(b).print(contextptr) << '\n';
+#else
+      (void)0;
+#endif
     gen res=poly12polynome(a,1,ls);
     res=res/(fd*gen(poly12polynome(b,1,ls)));
     res=r2sym(res,l,contextptr);
@@ -2023,7 +2033,11 @@ namespace giac {
 	return gensizeerr(gettext("Invalid sound data"));
     }
     if (data_size){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Using sound parameters: channels, rate, bits, records ") << format.channels << "," << format.rate << "," << format.bits << "," << data_size << '\n';
+#else
+      (void)0;
+#endif
       device = ao_open_live(default_driver, &format, NULL /* no options */);
       if (device == NULL) 
 	return gensizeerr(gettext("Error opening audio device."));
@@ -2078,7 +2092,11 @@ namespace giac {
 	return gensizeerr(gettext("Invalid sound data"));
     }
     if (data_size){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Using sound parameters: channels, rate, bits, records ") << nchannels << "," << nrate << "," << data_size << '\n';
+#else
+      (void)0;
+#endif
       unsigned nDataBytes=data_size*nchannels*sizeof(float);
       // copy data from v into buffer and play it
       unsigned b=nbits/8;
@@ -2698,12 +2716,20 @@ namespace giac {
     vecteur v;
     polynome P,Q,R;
     if (!is_hypergeometric(e,*n._IDNTptr,v,P,Q,R,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Cst part must be hypergeometric") << '\n';
+#else
+      (void)0;
+#endif
       remains=e;
       return 0;
     }
     if (Q.lexsorted_degree() || R.lexsorted_degree()){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Cst part must be of type a^n*P(n)") << '\n';
+#else
+      (void)0;
+#endif
       remains=e;
       return 0;
     }
@@ -2884,7 +2910,11 @@ namespace giac {
 	vecteur v;
 	polynome P,Q,R;
 	if (!is_hypergeometric(l,*n._IDNTptr,v,P,Q,R,contextptr)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Cst part must be hypergeometric") << '\n';
+#else
+	  (void)0;
+#endif
 	  return symbolic(at_seqsolve,args);
 	}
 	// l(n+1)/l(n) = P(n+1)/P(n)*Q(n)/R(n+1)
@@ -2893,7 +2923,11 @@ namespace giac {
 	it=R.coord.begin();
 	polynome r0=Tnextcoeff<gen>(it,R.coord.end()).untrunc1();
 	if (!is_zero(r0*Q-q0*R)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Unable to handle coeff of homogeneous part") << '\n';
+#else
+	  (void)0;
+#endif
 	  return symbolic(at_seqsolve,args);
 	}
 	// -> l(n)=l(0)*P(n)/P(0) -> product(l(n))
@@ -2933,12 +2967,20 @@ namespace giac {
 	    return sol+C*res;
 	  }
 	}
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Unable to find a particular solution for inhomogeneous part") << '\n';
+#else
+	(void)0;
+#endif
 	return symbolic(at_seqsolve,args);
       }
       gen d=linear_apply(c,n,l,remains,contextptr,rsolve);
       if (!is_zero(remains))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Unable to solve recurrence") << '\n';
+#else
+	(void)0;
+#endif
       // d is a particular solution of u(n+1)=l*u(n)+c(n)
       // add a general solution d(n)+C*l^n
       // such that at n=0 we get u0 -> C+d(0)=u0
@@ -2974,7 +3016,11 @@ namespace giac {
       c=normal(c,contextptr);
       gen remains,d=linear_apply(c,n,l,remains,contextptr,rsolve);
       if (!is_zero(remains))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Unable to solve recurrence") << '\n';
+#else
+	(void)0;
+#endif
       gen C=normal(vzero[i]-quotesubst(d,n,0,contextptr),contextptr);
       if (is_zero(l))
 	res[i]=d+C*symbolic(at_same,gen(makevecteur(n,0),_SEQ__VECT));
@@ -3958,6 +4004,7 @@ namespace giac {
     return 0;
   }
 
+#ifndef HP39
   std::string cprintvars(const gen & f0,bool cst,bool ctx0,const string & sep,int * typeptr,const vecteur & allnames,const vecteur & allchecks,GIAC_CONTEXT){
     vecteur fv=gen2vecteur(f0);
     if (fv.size()==2 && fv[0].type==_VECT)
@@ -4403,8 +4450,8 @@ namespace giac {
       }
       return "// Unable to convert "+args.print(contextptr)+"\n";
     }
-    if (u.ptr()->cprint)
-      return u.ptr()->cprint(args._SYMBptr->feuille,u.ptr()->s,contextptr);
+    if (u.ptr()->GIAC_FN_MEMBER(cprint))
+      return u.ptr()->GIAC_FN_MEMBER(cprint)(args._SYMBptr->feuille,u.ptr()->s,contextptr);
     // operators: if all vars are double or int args.print()
     // otherwise or not an operator giac::opname(,contextptr)
     string res=u.ptr()->print(contextptr);
@@ -4416,7 +4463,7 @@ namespace giac {
     }
     else
       res = '_'+res;
-    if (u.ptr()->printsommet==printsommetasoperator || u==at_division || 
+    if (u.ptr()->GIAC_FN_MEMBER(printsommet)==printsommetasoperator || u==at_division || 
 	(idf0 && (u==at_inferieur_strict || u==at_inferieur_egal || u==at_superieur_strict || u==at_superieur_egal))){
       int rs=int(res.size());
       if ( (idf && (rs!=2 || res[1]!='^')) || (rs==2 && (res[1]=='+' || res[1]=='*' || res[1]=='>' || res[1]=='<')) || (rs==3 && (res[1]=='>' || res[1]=='<') && res[2]=='=') ){
@@ -4511,8 +4558,16 @@ namespace giac {
   std::string cprint(const gen & args,GIAC_CONTEXT){
     return cprint(args,0,contextptr);
   }
+#else
+  std::string cprint(const gen &,const gen &,GIAC_CONTEXT){ return ""; }
+  std::string cprint(const gen &,GIAC_CONTEXT){ return ""; }
+#endif
 
   gen _cprint(const gen & args,GIAC_CONTEXT){
+#ifdef HP39
+    (void)args; (void)contextptr;
+    return gensizeerr("Not available");
+#else
     if ( args.type==_STRNG && args.subtype==-1) return  args;
     int x=xcas_mode(contextptr),l=language(contextptr);
     xcas_mode(0,contextptr);
@@ -4522,6 +4577,7 @@ namespace giac {
     xcas_mode(x,contextptr);
     language(l,contextptr);
     return string2gen(s,false);
+#endif
   }
   static const char _cprint_s []="cprint";
   static define_unary_function_eval_quoted (__cprint,&_cprint,_cprint_s);
@@ -4550,23 +4606,43 @@ namespace giac {
     of << "unary_function_ptr at_"+funcname+"(&__"+funcname+",0,true);" << '\n';
     of << "}" << '\n';
     of.close();
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "File " << filename << " created." << '\n';
+#else
+    (void)0;
+#endif
     string cmd="indent -br -brf -l256 giac_"+funcname+".cpp"; int not_ok;
 #ifndef __APPLE__
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Running " << cmd << '\n';
+#else
+    (void)0;
+#endif
     not_ok=system_no_deprecation(cmd.c_str());
     if (not_ok)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Warning, indent not found, please install for nice output" << '\n';
+#else
+      (void)0;
+#endif
 #endif
 #ifdef __APPLE__
     cmd="g++ -Wall -fno-strict-aliasing -dynamiclib -I/Applications/usr/include -I.. -I. -fPIC -DPIC -g -O2 -dy giac_"+funcname+".cpp -o libgiac_"+funcname+".dylib -L/Applications/usr/lib -L/Applications/usr/64/local/lib -lgiac";
 #else
     cmd="c++ -Wall -fno-strict-aliasing -I.. -I. -fPIC -DPIC -g -O2 -c giac_"+funcname+".cpp -o giac_"+funcname+".lo";
 #endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "Running\n" << cmd << '\n';
+#else
+    (void)0;
+#endif
     not_ok=system_no_deprecation(cmd.c_str());
     if (not_ok){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Unable to compile, please fix cpp file" << '\n';
+#else
+      (void)0;
+#endif
       return -1;
     }
     //cmd="ln -sf giac_"+funcname+".lo giac_"+funcname+".o";
@@ -4574,19 +4650,35 @@ namespace giac {
     //not_ok=system_no_deprecation(cmd.c_str());
 #ifndef __APPLE__
     cmd="cc -shared giac_"+funcname+".lo -lgiac -lc -Wl,-soname -Wl,libgiac_"+funcname+".so.0 -o libgiac_"+funcname+".so.0.0.0";
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << cmd << '\n';
+#else
+    (void)0;
+#endif
     not_ok=system_no_deprecation(cmd.c_str());
     if (not_ok){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Unable to create shared library, perhaps missing libraries?" << '\n';
+#else
+      (void)0;
+#endif
       return -2;
     }
     //cmd="ln -sf libgiac_"+funcname+".so.0.0.0 libgiac_"+funcname+".so.0";
     //system_no_deprecation(cmd.c_str());
     cmd="ln -sf libgiac_"+funcname+".so.0.0.0 libgiac_"+funcname+".so";
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << cmd << '\n';
+#else
+    (void)0;
+#endif
     not_ok=system_no_deprecation(cmd.c_str());
 #endif
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << "You can now run insmod(\"" << funcname << "\")" << '\n';
+#else
+    (void)0;
+#endif
     return 1;
   }
 

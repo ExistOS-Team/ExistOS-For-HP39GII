@@ -1,0 +1,31 @@
+{
+  "font_sha256": "6b2581537a365422a4d94260f401388144da9e53acffb75cec444eb1a3f3196f",
+  "glyphs": [
+    {
+      "cp": "5907",
+      "path": "U+5907.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0001003f8d100e0318c067fc4447fc4447fc",
+      "review": "上半夂的交叉与两侧撇捺分开；下半田含四个独立白口，右缘一列留白，与择并排不粘。未重采样。",
+      "png_sha256": "ce1be5c29c05bc375d66a6a1c9753eea8f3f85c82af7e29733efe34bc2773f83",
+      "bitmap_hex": "0001003f8d100e0318c067fc4447fc4447fc"
+    },
+    {
+      "cp": "6D4E",
+      "path": "U+6D4E.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0008105fe084848430048186484484884904",
+      "review": "原生三点水三笔分开，齐字交叉下有明确留白；两竖落脚区分。原样引入，不缩放、不加粗。",
+      "png_sha256": "d76a09a0c1056bd0cee575107c8e145cefe6635bbb4aaacc63519a3742cf22cb",
+      "bitmap_hex": "0008105fe084848430048186484484884904"
+    }
+  ]
+}

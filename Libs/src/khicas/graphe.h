@@ -25,7 +25,9 @@
 #include "moyal.h"
 #include <string>
 #include "iostream"
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #include <queue>
 #include <stack>
 #include <set>

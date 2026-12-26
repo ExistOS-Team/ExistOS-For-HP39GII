@@ -1,0 +1,195 @@
+{
+  "baseline_sha256": "01356120a20ba0883f327fc4cb6cb8a59e1ad7a6bef837f980ac43d3bb22ae21",
+  "source_sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+  "source": "Existing system Noto TTC (OFL-1.1); generate.py raster_noto + pack",
+  "license": "../OFL-Noto-Sans-CJK.txt",
+  "glyphs": [
+    {
+      "cp": "0x4e13",
+      "path": "U+4E13.png",
+      "sha256": "9484410e4e4df41381d05d961b82601eaa8d75be31a42429d95e0d54fcdfd031",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000403fc0807fe0801fc0180100f0018000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/workbench/DeskPaint.h",
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "0x4e1a",
+      "path": "U+4E1A.png",
+      "sha256": "91432da1e2cda650da699a9f130dc55c3cb9840dceed8b2906e14275497308b5",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00009009009029629439c1980900907fe000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/workbench/DeskPaint.h",
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "0x4e3b",
+      "path": "U+4E3B.png",
+      "sha256": "e38d4807eb7f6fe59781a83cf9268ef833f96c764c2782c96769beca1af8553f",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000400603fc0600603fc0600600607fe000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x5916",
+      "path": "U+5916.png",
+      "sha256": "ff57a1baadda89d3cc78320a59e237501e6c674e234343aeed202bc1320a88e2",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0001103d03d02587dc196090190310610000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x5c40",
+      "path": "U+5C40.png",
+      "sha256": "52b4c372c0745dc21b805af5d94b03573dbfe3a82df18b97707e7d81f548ef07",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0003fc2043fc2003fe2f22964944f400c000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x5e7f",
+      "path": "U+5E7F.png",
+      "sha256": "1b19e691fb3a51109a19002d63c48ebcadfef2a9cf8239a1a8abf5ab464633ed",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000203fe200200200200200200600400000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/workbench/SlotPicker.h"
+      ]
+    },
+    {
+      "cp": "0x5ed3",
+      "path": "U+5ED3.png",
+      "sha256": "223f441670972558ea69f2010f9fa19501714ad5be86689a2b5f61c82738a754",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000203fe3fe3fa33c3fc1fa4fa5de4d8000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x624d",
+      "path": "U+624D.png",
+      "sha256": "bd6ef89389f18850953c7b71b8466c9798bd2486a8cd564b695590574a29438e",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000100107fe030050090190310410070000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x6765",
+      "path": "U+6765.png",
+      "sha256": "d9f362ccdf64cd48e9ccd8189517b4c8806182798db90eda0de8d74343509e54",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000603fc1641681f87fe0f01f876c462000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x6838",
+      "path": "U+6838.png",
+      "sha256": "fa7491706c7f7ce152a296dfb0480b912f9aa83eb17211afed938bfd671f8aa6",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00031037e79032437839a76474c33c3e2000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x6bcf",
+      "path": "U+6BCF.png",
+      "sha256": "5461feb1b0524330803eab9c0c59143f7453d2010f5bfde9644c9813d080a056",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0001003fe2007fc1647fe3ec22c3fe018000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x6c34",
+      "path": "U+6C34.png",
+      "sha256": "5efcd550316acaed2fae7a812e068913db387965ee2dc41248bd651a9c2198aa",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000600600647ec0f01f036826c6660e0000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x7269",
+      "path": "U+7269.png",
+      "sha256": "0ba81673500a6a04a68d18af693dcf181ea17d82b53e8934a7a8a9f9020015dc",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00012053e7fe55e13a3aa75a15213616c000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x7ba1",
+      "path": "U+7BA1.png",
+      "sha256": "a0753c67ebd47413dd6028a2a5a955fa1c592991d018cd179ff1f2514ef28a2c",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0002107bc4e03fe3fe1081f81fc1041fc000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x8054",
+      "path": "U+8054.png",
+      "sha256": "240f07de8fe675a3d018b8cfc5a66f40b93334b63453c9d4f728f29cb5519dff",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0007a409c3fe2902983fe0987980a40c2000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h",
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x8584",
+      "path": "U+8584.png",
+      "sha256": "fc3dd5fafa2fd55c09cbcfb48e36361fc2bbe39ab0b3102d220722e4b086311b",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00019819c2fe1fe4fc2fc0fc3fe248418000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x8bba",
+      "path": "U+8BBA.png",
+      "sha256": "911ea6aba3776a86a9f3ac819b58c8d8c1ed4ad8876d6954a265fcf723376c9e",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00021033806c6c636036c3703e03e223c000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x8f6e",
+      "path": "U+8F6E.png",
+      "sha256": "39ae309fc8967b6615835309e29aa68e877030e066662a88f66a87b2d1b8f001",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00021879822c3667a07ac1307a012213c000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    }
+  ]
+}

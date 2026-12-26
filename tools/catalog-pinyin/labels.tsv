@@ -338,3 +338,114 @@ randNorm	正态抽样	zheng tai chou yang
 randbinomial	二项抽样	er xiang chou yang
 evalb	逻辑判断	luo ji pan duan
 romberg	梯形加速积分	ti xing jia su ji fen
+tchebyshev2	第二类切比雪夫	di er lei qie bi xue fu
+laguerre	拉盖尔多项式	la gai er duo xiang shi
+quartile1	下四分位点	xia si fen wei dian
+quartile3	上四分位点	shang si fen wei dian
+fft	快速傅里叶变换	kuai su fu li ye bian huan
+ifft	逆傅里叶变换	ni fu li ye bian huan
+normalize	向量单位化	xiang liang dan wei hua
+spline	样条插值	yang tiao cha zhi
+count	数据计数	shu ju ji shu
+covariance_correlation	协方差和相关	xie fang cha he xiang guan
+isfinite	有限值判断	you xian zhi pan duan
+rowAdd	矩阵行相加	ju zhen hang xiang jia
+is_polynomial	多项式判断	duo xiang shi pan duan
+acos2atan	反余弦转反正切	fan yu xian zhuan fan zheng qie
+asin2atan	反正弦转反正切	fan zheng xian zhuan fan zheng qie
+cos2sintan	余弦转正弦正切	yu xian zhuan zheng xian zheng qie
+sin2costan	正弦转余弦正切	zheng xian zhuan yu xian zheng qie
+tan2sincos	正切转正弦余弦	zheng qie zhuan zheng xian yu xian
+tan2cossin2	正切转倍角式	zheng qie zhuan bei jiao shi
+tan2sincos2	正切转倍角余弦式	zheng qie zhuan bei jiao yu xian shi
+trigexpand	三角展开	san jiao zhan kai
+exp2pow	指数转幂	zhi shu zhuan mi
+lnexpand	对数展开	dui shu zhan kai
+matpow	矩阵乘方	ju zhen cheng fang
+conjugate_gradient	共轭梯度法	gong e ti du fa
+jacobi_linsolve	雅可比迭代	ya ke bi die dai
+randmatrix	随机矩阵	sui ji ju zhen
+randvector	随机向量	sui ji xiang liang
+randgeometric	几何分布抽样	ji he fen bu chou yang
+randrange	范围抽样	fan wei chou yang
+area	多边形面积	duo bian xing mian ji
+realproot	系数列表实根	xi shu lie biao shi gen
+singular	奇点查找	qi dian cha zhao
+gaussquad	高斯求积	gao si qiu ji
+linear_interpolate	线性插值	xian xing cha zhi
+multinomial	多项分布	duo xiang fen bu
+pow2exp	幂转指数	mi zhuan zhi shu
+combine	合并同类函数	he bing tong lei han shu
+pythagorean	勾股定理	gou gu ding li
+circle_area	圆面积	yuan mian ji
+sphere_volume	球体积	qiu ti ji
+cylinder_volume	圆柱体积	yuan zhu ti ji
+triangle_area	三角形面积	san jiao xing mian ji
+arithmetic_sum	等差数列和	deng cha shu lie he
+geometric_sum	等比数列和	deng bi shu lie he
+quadratic_roots	一元二次方程公式	yi yuan er ci fang cheng gong shi
+compound_growth	复合增长	fu he zeng zhang
+nDeriv	数值导数	shu zhi dao shu
+avgRC	平均变化率	ping jun bian hua lv
+odesolve	微分方程数值解	wei fen fang cheng shu zhi jie
+abscissa	横坐标	heng zuo biao
+angle	有向夹角	you xiang jia jiao
+colspace	列空间基	lie kong jian ji
+cross_ratio	交比	jiao bi
+chisquaret	卡方检验	ka fang jian yan
+logistic_regression	逻辑增长回归	luo ji zeng zhang hui gui
+normalt	正态均值检验	zheng tai jun zhi jian yan
+randchisquare	卡方抽样	ka fang chou yang
+randexp	指数抽样	zhi shu chou yang
+randfisher	F分布抽样	f fen bu chou yang
+randmarkov	马尔可夫矩阵	ma er ke fu ju zhen
+randmultinomial	多类别抽样	duo lei bie chou yang
+randperm	随机排列	sui ji pai lie
+randpoisson	泊松抽样	bo song chou yang
+randstudent	t分布抽样	t fen bu chou yang
+accumulate_head_tail	合并列表首尾	he bing lie biao shou wei
+atrig2ln	反三角转复对数	fan san jiao zhuan fu dui shu
+exp2list	析取式转列表	xi qu shi zhuan lie biao
+list2exp	列表转析取式	lie biao zhuan xi qu shi
+expln2trig	指数转三角	zhi shu zhuan san jiao
+expr	数学文本计算	shu xue wen ben ji suan
+interval2center	区间中点	qu jian zhong dian
+powexpand	指数幂展开	zhi shu mi zhan kai
+rationalroot	多项式有理根	duo xiang shi you li gen
+sum_riemann	黎曼和极限	li man he ji xian
+truncate	多项式截断	duo xiang shi jie duan
+cdf	累计分布	lei ji fen bu
+icdf	反累计分布	fan lei ji fen bu
+studentt	t均值检验	t jun zhi jian yan
+gauss_seidel_linsolve	高斯迭代解	gao si die dai jie
+delrows	删除矩阵行	shan chu ju zhen hang
+delcols	删除矩阵列	shan chu ju zhen lie
+adjoint_matrix	特征与伴随多项式	te zheng yu ban sui duo xiang shi
+rectangular2spherical	直角转球坐标	zhi jiao zhuan qiu zuo biao
+spherical2rectangular	球转直角坐标	qiu zhuan zhi jiao zuo biao
+ordinate	纵坐标	zong zuo biao
+is_collinear	三点共线	san dian gong xian
+Heaviside	阶跃函数	jie yue han shu
+Dirac	Dirac函数	d i r a c han shu
+Ei	指数积分	zhi shu ji fen
+Si	正弦积分	zheng xian ji fen
+Ci	余弦积分	yu xian ji fen
+equal2diff	等式转差	deng shi zhuan cha
+equal2list	等式转两侧	deng shi zhuan liang ce
+unapply	表达式转函数	biao da shi zhuan han shu
+function_diff	函数转导函数	han shu zhuan dao han shu
+isinf	是否无穷	shi fou wu qiong
+isnan	是否未定义	shi fou wei ding yi
+center2interval	组中值转区间	zu zhong zhi zhuan qu jian
+halftan_hyp2exp	半角双曲转换	ban jiao shuang qu zhuan huan
+seqsolve	递推数列求解	di tui shu lie qiu jie
+parabolic_interpolate	二次插值	er ci cha zhi
+critical	导数零点	dao shu ling dian
+preval	原函数端点差	yuan han shu duan dian cha
+lower	下三角矩阵	xia san jiao ju zhen
+upper	上三角矩阵	shang san jiao ju zhen
+is_included	列表包含判断	lie biao bao han pan duan
+is_parallel	两线平行	liang xian ping xing
+is_perpendicular	两线垂直	liang xian chui zhi
+is_concyclic	四点共圆	si dian gong yuan
+is_coplanar	四点共面	si dian gong mian

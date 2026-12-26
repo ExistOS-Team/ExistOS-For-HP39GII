@@ -13,7 +13,11 @@
 extern const unsigned char VGA_Ascii_5x8[];
 extern const unsigned char orp_Ascii_6x12[];
 extern const unsigned char VGA_Ascii_8x16[];
+extern const unsigned short hp39_ascii_live8[],hp39_ascii_live12[];
 extern "C" uint8_t *SystemGetSharedUiBuffer(void);
+#if defined(__arm__) && defined(__ARMEL__) && defined(HP39_FAST_PAINT_ROWS)
+extern "C" void hp39_paint_rows(uint32_t *,unsigned,unsigned,unsigned,uint32_t,uint32_t,uint32_t);
+#endif
 
 #ifdef __cplusplus
 
@@ -98,7 +102,11 @@ private:
 
     // Share the clipping loop; avoid inlining it at every stroke in large
     // math symbols and parentheses on the paged ARM image.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2"),noinline))
+#else
     __attribute__((noinline))
+#endif
     void vline_raw(int x, int y0, int y1, uint8_t c) {
         if (disp_buf == NULL || x < clip_x0 || x > clip_x1) {
             return;
@@ -117,6 +125,16 @@ private:
         uint8_t *p = &disp_buf[bx + y0 * disp_stride];
         uint8_t mask = (x&1) ? 0xF0 : 0x0F;
         uint8_t ink = (x&1) ? nib : (uint8_t)(nib<<4);
+        const int stride=disp_stride;
+        // Four rows per test. Touch exactly the clipped nibble in each;
+        // a guard or inaccessible row beyond the buffer must never be read.
+        for (int n=y1-y0+1; n>4; n-=4) {
+            p[0]=uint8_t((p[0]&mask)|ink);
+            p[stride]=uint8_t((p[stride]&mask)|ink);
+            p[2*stride]=uint8_t((p[2*stride]&mask)|ink);
+            p[3*stride]=uint8_t((p[3*stride]&mask)|ink);
+            p+=4*stride; y0+=4;
+        }
         for (int y=y0;;++y) {
             *p = (uint8_t)((*p & mask) | ink);
             if (y==y1) break; // never form a pointer beyond the bottom row
@@ -163,7 +181,25 @@ private:
             const uint8_t *c=take>2 ? glyph(p[2]) : blank, *d=take>3 ? glyph(p[3]) : blank;
             const int start=((x+6*n)>>3)*4;
             uint8_t *row=disp_buf+y*disp_stride+start;
-            for (int i=0;i<h;++i) {
+            int first=0,end=h;
+#if defined(__arm__)
+            // Union of ink rows for this group. Transparent rows outside it
+            // cannot alter the destination. The mask is derived from the same
+            // source as the font; no mutable cache, buffer, or font I/O.
+            const unsigned short *live=h==8 ? hp39_ascii_live8 : hp39_ascii_live12;
+            auto bits=[=](unsigned ch){return live[(ch>126?'?':ch)-32];};
+            unsigned occupied=bits(p[0])|bits(p[1]);
+            if (take>2) occupied|=bits(p[2]);
+            if (take>3) occupied|=bits(p[3]);
+            if (occupied) {
+                first=__builtin_ctz(occupied);end=32-__builtin_clz(occupied);
+#if defined(HP39_TEXT6)
+                a+=first;b+=first;c+=first;d+=first;
+#endif
+                row+=first*disp_stride;
+            } else end=0;
+#endif
+            for (int i=first;i<end;++i) {
 #if defined(HP39_TEXT6) && defined(__arm__)
                 // A32 can blend one word in a single scratch register:
                 // ink ^ ((old ^ ink) & ~mask). Stream the carry between
@@ -175,8 +211,6 @@ private:
                 __asm__ volatile(
                     "ldrb %[u], [%[a]], #1\n\t"
                     "ldrb %[v], [%[b]], #1\n\t"
-                    "bic %[u], %[u], #3\n\t"
-                    "bic %[v], %[v], #3\n\t"
                     "ldr %[u], [%[tab], %[u]]\n\t"
                     "ldr %[v], [%[tab], %[v]]\n\t"
                     "ldr %[t], [%[q]]\n\t"
@@ -187,7 +221,6 @@ private:
                     "str %[t], [%[q]]\n\t"
                     "ldrb %[w], [%[c]], #1\n\t"
                     "mov %[u], %[u], lsr %[rev]\n\t"
-                    "bic %[w], %[w], #3\n\t"
                     "ldr %[w], [%[tab], %[w]]\n\t"
                     "mov %[v], %[v], lsr #8\n\t"
                     "orr %[v], %[v], %[w], lsl #16\n\t"
@@ -199,7 +232,6 @@ private:
                     "str %[t], [%[q], #4]\n\t"
                     "ldrb %[u], [%[d]], #1\n\t"
                     "mov %[v], %[v], lsr %[rev]\n\t"
-                    "bic %[u], %[u], #3\n\t"
                     "ldr %[u], [%[tab], %[u]]\n\t"
                     "mov %[w], %[w], lsr #16\n\t"
                     "orr %[w], %[w], %[u], lsl #8\n\t"
@@ -234,7 +266,7 @@ private:
                 q[2]^=(q[2]^ink)&((w2<<shift)|((w1>>1)>>back));
                 if (x&7) q[3]^=(q[3]^ink)&(((md>>24)<<shift)|((w2>>1)>>back));
 #endif
-                if (i+1<h) row+=disp_stride;
+                if (i+1<end) row+=disp_stride;
             }
             n+=take;
             if (take!=4) break;
@@ -308,24 +340,35 @@ public:
     int height() const { return disp_h; }
     bool hasBuffer() const { return disp_buf != NULL; }
 
-    // Opaque 2-bit stamp for integer-aligned static launcher icons.
-    // Code 3 maps to paper too. No temporary image nor extra framebuffer.
+    // Opaque native 2-bit glyph stamp; pair palette can be shared by
+    // repeated artwork in the same card paint state. Both parities preserve
+    // neighboring nibbles. The general API still accepts arbitrary colors.
+    void stamp2(int x,int y,int w,int h,const uint8_t *bits,uint8_t paper,uint8_t ink,uint8_t detail) {
+        const uint8_t c[]={uint8_t(paper>>4),uint8_t(ink>>4),uint8_t(detail>>4),UI_COL_GROUP>>4};
+        uint8_t pairs[16];
+        for(unsigned v=0;v<16;++v)pairs[v]=(c[v>>2]<<4)|c[v&3];
+        stamp2Palette(x,y,w,h,bits,pairs);
+    }
 #ifdef __arm__
     __attribute__((target("arm"),optimize("O2"),noinline))
 #endif
-    void stamp2(int x,int y,int w,int h,const uint8_t *bits,uint8_t paper,uint8_t ink,uint8_t detail) {
-        if (!disp_buf || !bits || (x&1) || w<=0 || h<=0 || (w&3) ||
+    void stamp2Palette(int x,int y,int w,int h,const uint8_t *bits,const uint8_t *pairs) {
+        if (!disp_buf || !bits || w<=0 || h<=0 || (w&3) ||
             x<clip_x0 || y<clip_y0 || x>clip_x1-w+1 || y>clip_y1-h+1) return;
-        paper>>=4; ink>>=4; detail>>=4;
-        const uint8_t c[]={paper,ink,detail,paper};
-        uint8_t pairs[16];
-        for (int i=0;i<4;++i)
-            for(int j=0;j<4;++j) pairs[i*4+j]=(c[i]<<4)|c[j];
         for (int r=0;r<h;++r) {
             uint8_t *dst=&disp_buf[(y+r)*disp_stride+(x>>1)];
-            for (int i=0;i<w/4;++i) {
+            if(!(x&1))for(int i=0;i<w/4;++i){
                 const unsigned v=*bits++;
                 *dst++=pairs[v>>4];*dst++=pairs[v&15];
+            }else {
+                unsigned carry=*dst & 0xf0;
+                for(int i=0;i<w/4;++i){
+                    const unsigned v=*bits++,a=pairs[v>>4],b=pairs[v&15];
+                    *dst++=uint8_t(carry|(a>>4));
+                    *dst++=uint8_t((a<<4)|(b>>4));
+                    carry=b<<4;
+                }
+                *dst=uint8_t(carry|(*dst&15));
             }
         }
         mark_dirty(x,y,x+w-1,y+h-1);
@@ -378,6 +421,9 @@ public:
         }
     }
 
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2"),noinline))
+#endif
     void mark_dirty(int x0, int y0, int x1, int y1) {
         if (disp_buf == NULL || disp_w <= 0 || disp_h <= 0) {
             return;
@@ -516,8 +562,14 @@ public:
         return true;
     }
 
-    // Toggle once on a stable text row. Only D/F paper has bit 3; ink
-    // stays intact. Repaint the marker separately because it uses ink.
+    // Within each nibble only D (1101) and F (1111) have bits 3,2,0
+    // all set. Toggle bit 1 only there. C (shortcut badge), E (alternate
+    // row) and every glyph/graphic retain their original shade. One
+    // word maps eight LCD pixels independently, with no carry or lookup.
+    static constexpr uint32_t swapPickerPaper(uint32_t v) {
+        return v^(((v & (v>>2) & (v>>3)) & UINT32_C(0x11111111))<<1);
+    }
+    // Toggle once on a stable text row. Repaint the focus rail separately.
 #ifdef __arm__
     __attribute__((target("arm"),optimize("O2")))
 #endif
@@ -535,12 +587,12 @@ public:
         const uint8_t bg=selected?UI_COL_FOCUS_BG:UI_COL_WHITE;
         for (int j=0;j<h;++j) {
             auto row=disp_buf+(y+j)*disp_stride;
-            for (int k=left;k<first;++k) row[k]^=(row[k]&0x88U)>>2;
+            for (int k=left;k<first;++k) row[k]=uint8_t(swapPickerPaper(row[k]));
             for (int k=first;k+4<=end;k+=4) {
                 PixelWord &v=*reinterpret_cast<PixelWord *>(row+k);
-                v^=(v&UINT32_C(0x88888888))>>2;
+                v=swapPickerPaper(v);
             }
-            for (int k=end&~3;k<end;++k) row[k]^=(row[k]&0x88U)>>2;
+            for (int k=end&~3;k<end;++k) row[k]=uint8_t(swapPickerPaper(row[k]));
             row[left]=(selected && j>=2 && j<h-2) ? UI_COL_FOCUS_FG : bg;
         }
         mark_dirty(x,y,x+w-1,y+h-1);
@@ -554,10 +606,10 @@ public:
 #ifdef __arm__
     __attribute__((target("arm"),optimize("O2")))
 #endif
-    bool moveNumRow(int src,int dst,bool odd,bool selected) {
+    bool moveNumRow(int src,int dst,bool odd,bool selected,int rows=13) {
         static_assert(UI_COL_FOCUS_BG==221 && UI_COL_ALT_ROW==238 && UI_COL_WHITE==255 &&
                       UI_COL_INK==17 && UI_COL_BORDER==170,"packed NUM palette");
-        constexpr int rows=13;
+        if(rows<5||rows>16)return false;
         if (!disp_buf || clip_x0!=0 || clip_x1!=255 || disp_w!=256 ||
             disp_stride!=128 || rows>disp_h || dst<clip_y0 || dst>clip_y1-rows+1 ||
             src<clip_y0 || src>clip_y1-rows+1 || (src<dst+rows && dst<src+rows) ||
@@ -794,42 +846,7 @@ public:
 #ifdef __arm__
         __attribute__((target("arm"),optimize("O2")))
 #endif
-        void edge(int x0,int y0,int x1,int y1,uint8_t c) {
-            if (!d.disp_buf) return;
-            if (x0<d.clip_x0 || x0>d.clip_x1 || x1<d.clip_x0 || x1>d.clip_x1 ||
-                y0<d.clip_y0 || y0>d.clip_y1 || y1<d.clip_y0 || y1>d.clip_y1) {
-                d.line_raw(x0,y0,x1,y1,c);
-                return;
-            }
-            const int dx=x0<x1 ? x1-x0 : x0-x1, dy=y0<y1 ? y1-y0 : y0-y1;
-            const int sx=x0<x1 ? 1 : -1;
-            const int sy=y0<y1 ? d.disp_stride : -d.disp_stride;
-            const uint8_t pair=pack_pair(c);
-            uint8_t *row=d.disp_buf+y0*d.disp_stride;
-            if (dx>=dy) {
-                int err=dx/2;
-                for (int left=dx; ; --left) {
-                    const unsigned keep=x0&1 ? 0xf0 : 0x0f;
-                    uint8_t &b=row[x0>>1];
-                    b=uint8_t((b&keep)|(pair&~keep));
-                    if (!left) break;
-                    x0+=sx;
-                    err-=dy;
-                    if (err<0) { err+=dx; row+=sy; }
-                }
-            } else {
-                int err=dy/2;
-                for (int left=dy; ; --left) {
-                    const unsigned keep=x0&1 ? 0xf0 : 0x0f;
-                    uint8_t &b=row[x0>>1];
-                    b=uint8_t((b&keep)|(pair&~keep));
-                    if (!left) break;
-                    row+=sy;
-                    err-=dx;
-                    if (err<0) { err+=dy; x0+=sx; }
-                }
-            }
-        }
+        void edge(int x0,int y0,int x1,int y1,uint8_t c);
     };
 
     void draw_box(uint32_t ux0, uint32_t uy0, uint32_t ux1, uint32_t uy1, int16_t borderColor, int16_t fillColor) {
@@ -902,6 +919,12 @@ private:
                     }
                     return;
                 }
+#if defined(__arm__) && defined(__ARMEL__) && defined(HP39_FAST_PAINT_ROWS)
+                // Fixed clipped start, interior word count, and masks for
+                // every scanline. A32 batches the middle four words/store.
+                hp39_paint_rows(reinterpret_cast<PixelWord *>(row)+first,
+                    unsigned(last-1),unsigned(h),unsigned(disp_stride),ink,a,b);
+#else
                 for (int j=0;j<h;++j) {
                     PixelWord *p=reinterpret_cast<PixelWord *>(row)+first;
                     p[0]^=(p[0]^ink)&a;
@@ -914,6 +937,7 @@ private:
                     p[last]^=(p[last]^ink)&b;
                     if (j+1<h) row+=disp_stride;
                 }
+#endif
             }
             return;
         }
@@ -1136,6 +1160,9 @@ public:
 #ifdef __arm__
     __attribute__((target("arm"),optimize("O2")))
 #endif
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2"),noinline))
+#endif
     bool drawEditorCell(int x,int y,char ch,bool caret,int mark=0,bool temporary=false) {
         if (ch==MathInfinity && (mark&MathCell))
             return drawEditorInfinity(x,y,caret,mark&~MathCell,temporary);
@@ -1181,12 +1208,12 @@ public:
         return true;
     }
 
-    // Transparent, MSB-first math masks (6 or 7 columns, up to 10 rows).
+    // Transparent, MSB-first math masks (6 or 7 columns, up to 12 native rows).
     // Clip once per glyph, retain both outside nibbles, and report a
     // single dirty box instead of running the damage path per ink pixel.
     void draw_math_glyph(int x, int y, const uint8_t *rows, int w, int h, uint8_t fg) {
-        if (!disp_buf || !rows || w<1 || w>7 || h<1 || h>10 ||
-            x>clip_x1 || y>clip_y1 || x<clip_x0-6 || y<clip_y0-9) return;
+        if (!disp_buf || !rows || w<1 || w>7 || h<1 || h>12 ||
+            x>clip_x1 || y>clip_y1 || x<clip_x0-6 || y<clip_y0-11) return;
         const int l=x<clip_x0 ? clip_x0 : x;
         const int t=y<clip_y0 ? clip_y0 : y;
         const int r=x+w-1>clip_x1 ? clip_x1 : x+w-1;
@@ -1229,6 +1256,64 @@ private:
         }
     }
 
+    // One display word represents eight adjacent grayscale pixels. Restrict
+    // the source bits first, so a partial clip still only touches visible ink.
+    struct EightMasks {
+        PixelWord word[256]={};
+        constexpr EightMasks() {
+            for (unsigned k=0;k<256;++k)
+                for (unsigned j=0;j<8;++j) if(k&(128>>j)) word[k]|=15U<<((j^1)*4);
+        }
+    };
+#ifdef __arm__
+    __attribute__((noinline,target("arm"),optimize("O2")))
+#endif
+    void transparentCell(int x,int y,int w,int h,uint8_t color,const uint8_t *glyph) {
+        static constexpr EightMasks m{};
+        const int top=y<clip_y0 ? clip_y0-y : 0;
+        const int end=y+h-1>clip_y1 ? clip_y1-y+1 : h;
+        const int left=x<clip_x0 ? clip_x0-x : 0;
+        const int right=x+w-1>clip_x1 ? clip_x1-x : w-1;
+        const unsigned visible=(255U>>left)&(255U<<(7-right));
+        const PixelWord ink=pack_pair(color)*UINT32_C(0x01010101);
+        auto row=reinterpret_cast<PixelWord *>(disp_buf+(y+top)*disp_stride)+(x>>3);
+        const unsigned shift=x&7,back=8-shift;
+        for(int i=top;i<end;++i) {
+            const unsigned bits=glyph[i]&visible;
+            if(bits) {
+                PixelWord a=m.word[bits>>shift];
+                row[0]^=(row[0]^ink)&a;
+                unsigned carry=(bits<<back)&255U;
+                if(carry) row[1]^=(row[1]^ink)&m.word[carry];
+            }
+            if(i+1<end) row+=disp_stride/4;
+        }
+    }
+
+    // Opaque text has no reason to read and blend the interior bytes.
+    // Expand all six glyph bits in one lookup, preserving only the two
+    // neighbouring nibbles at an odd origin. Works for any byte alignment.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2")))
+#endif
+    void glyph6Opaque(int x,int y,int h,uint8_t fg,uint8_t bg,const uint8_t *glyph) {
+        const bool odd=x&1;
+        const PixelWord *m=textMasks(odd);
+        const PixelWord paper=pack_pair(bg)*UINT32_C(0x01010101);
+        const PixelWord delta=paper^(pack_pair(fg)*UINT32_C(0x01010101));
+        uint8_t *row=disp_buf+y*disp_stride+(x>>1);
+        for (int i=0;i<h;++i) {
+            const PixelWord pixels=paper^(delta&m[glyph[i]>>2]);
+            if (odd) {
+                row[0]=(row[0]&0xf0)|(pixels&15);
+                row[3]=(row[3]&15)|((pixels>>24)&0xf0);
+            } else row[0]=pixels;
+            row[1]=pixels>>8;
+            row[2]=pixels>>16;
+            if (i+1<h) row+=disp_stride;
+        }
+    }
+
 public:
     void draw_char_ascii(int x0, int y0, char ch, uint8_t fontSize, uint8_t fg, int16_t bg) {
         if (disp_buf == NULL) return;
@@ -1263,9 +1348,26 @@ public:
         if (x0>clip_x1 || y0>clip_y1 || x0<clip_x0-font_w+1 || y0<clip_y0-font_h+1)
             return;
 
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        if (bg==-1 && !(disp_w&7) && !((uintptr_t)disp_buf&3U) && x0>=0 &&
+            x0<=disp_w-font_w && clip_x0<=clip_x1 && clip_y0<=clip_y1 &&
+            (font_w==8 || x0<clip_x0 || x0+font_w-1>clip_x1 ||
+             y0<clip_y0 || y0+font_h-1>clip_y1)) {
+            transparentCell(x0,y0,font_w,font_h,fg,pCh);
+            mark_dirty(x0,y0,x0+font_w-1,y0+font_h-1);
+            return;
+        }
+#endif
+        // Avoid per-pixel blending for fully visible opaque 6px glyphs.
+        if (font_w==6 && bg!=-1 && x0>=clip_x0 && y0>=clip_y0 &&
+            x0<=clip_x1-5 && y0<=clip_y1-font_h+1) {
+            glyph6Opaque(x0,y0,font_h,fg,(uint8_t)bg,pCh);
+            mark_dirty(x0,y0,x0+5,y0+font_h-1);
+            return;
+        }
         // Common path: two pixels per byte. A transparent odd-x glyph
-        // has a zero mask at either outside nibble. Opaque odd-x and
-        // clipped glyphs retain the scalar reference path.
+        // has a zero mask at either outside nibble. Other clipped glyphs
+        // and odd-x 8px opaque glyphs retain the scalar path.
         const int odd = x0 & 1;
         if ((bg == -1 || !odd) && x0 >= clip_x0 && y0 >= clip_y0 &&
             x0 <= clip_x1 - font_w + 1 && y0 <= clip_y1 - font_h + 1) {
@@ -1336,13 +1438,7 @@ public:
                    const char *s, bool ellipsis=true, Utf8Lookup extension=nullptr, bool centered=false);
 #endif
 
-    int measure_text_px(const char *s, uint8_t fontSize) const {
-#ifdef EXISTOS_UI_ZH
-        if (UIFontIsLabel(s)) return UIFontMeasure(UIFontLabelStart(s), fontSize);
-#endif
-        const int adv = (fontSize == 16U) ? 8 : 6;
-        return (s == NULL) ? 0 : (int)strlen(s) * adv;
-    }
+    static int measure_text_px(const char *s, uint8_t fontSize);
 
     void draw_text_raw(int x, int y, uint8_t fontSize, uint8_t fg, int16_t bg, const char *s) {
         if (disp_buf == NULL || s == NULL) return;
@@ -1367,7 +1463,10 @@ public:
         }
 #endif
         const int adv = (fontSize == 16U) ? 8 : 6;
-        const int capacity = max_w / adv;
+        // At physical widths up to 256, floor(w/6) == (171*w)>>10;
+        // larger virtual canvases use the unrestricted expression.
+        const int capacity = adv==8 ? max_w>>3 :
+                             max_w<=256 ? int((unsigned(max_w)*171)>>10) : max_w/6;
         if ((size_t)capacity >= strlen(s)) {
             draw_text_raw(x, y, fontSize, fg, bg, s);
             return;
@@ -1423,87 +1522,98 @@ public:
     }
 };
 
+// Datum content contracts: complete rows, never the first/last half of one.
+template<int Top,int Count,int Pitch> struct DatumRows {
+    static constexpr int top=Top,count=Count,pitch=Pitch,end=Top+Count*Pitch;
+    static_assert(top>=UI_CONTENT_Y && end<=UI_SOFTKEY_Y && Pitch>=12,"Datum row envelope");
+    static constexpr int at(int i){return top+i*pitch;}
+    static constexpr int glyph(int i,int face=12){return at(i)+(pitch-face)/2;}
+};
+
 // Shared metrics for a 6-pixel type grid. All helpers participate in the
 // caller's damage transaction; no second buffer, heap or implicit full repaint.
 struct UI_Chrome {
     static constexpr int row=16, dense=13, margin=5, right=251;
-    static void browseFocus(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
-        d->draw_rect(x,y,w,h,-1,selected ? UI_COL_FOCUS_BG : base);
-        if (selected) d->draw_rect(x,y+2,2,h-4,-1,UI_COL_FOCUS_FG);
-    }
+    static constexpr int top=UI_CONTENT_Y,bottom=UI_SOFTKEY_Y;
+    using MenuRows=DatumRows<top,5,row>;
+    using FullRows=DatumRows<top,6,row>;
+    static constexpr int descriptionRule=MenuRows::end, descriptionY=descriptionRule+1;
+    static_assert(top==14 && descriptionRule==94 && FullRows::end==110 && bottom==112,
+                  "Five rows plus a ruled tray, or six complete body rows");
+    static void browseFocus(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE);
     static void rowFocus(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
         browseFocus(d,x,y,w,h,selected,base);
     }
     static void tile(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
         d->draw_rect(x,y,w,h,selected ? UI_COL_FOCUS_FG : -1,selected ? UI_COL_FOCUS_BG : base);
     }
+    // A filled badge identifies an enabled numeric shortcut. Data/row
+    // numbers belong to the text renderer, NOT to cap/index.
     static void cap(UI_Display *d,int x,int y,char digit,bool) {
-        d->draw_char_ascii(x+4,y+2,digit,8,UI_COL_MUTED,-1);
+        index(d,x+2,y,digit); // leave the two-pixel navigation rail untouched
+    }
+    static constexpr int baseline(int y,int h,int face) {
+        return y+(h-face)/2;
+    }
+    static void listRow(UI_Display *d,int x,int y,int w,int h,bool selected,
+                        char shortcut,const char *label,int face=12);
+    // No extra cell stroke; the outer container owns the grid's rules.
+    static void gridTile(UI_Display *d,int x,int y,int w,int h,bool selected,
+                         char shortcut,const char *label,int face=12) {
+        listRow(d,x,y,w,h,selected,shortcut,label,face);
+    }
+    static void header(UI_Display *d,int x,int y,int w,const char *title,const char *end="") {
+        sheetTitle(d,x,y,w,title,end);
     }
     // Datum uses a border for a set of choices, not for every item.
     static void group(UI_Display *d,int x,int y,int w,int h,int base=UI_COL_WHITE) {
         d->draw_round_rect(x,y,w,h,UI_COL_GROUP,base);
     }
-    static void deckTile(UI_Display *d,int x,int y,int w,int h,bool selected,int base) {
-        // Any existing group edge is muted and independent of focus.
-        if (base==UI_COL_WHITE) {
-            d->draw_rect(x,y,w,h,-1,selected ? UI_COL_FOCUS_BG : base);
-        } else {
-            d->draw_round_rect(x,y,w,h,UI_COL_GROUP,selected ? UI_COL_FOCUS_BG : base);
-        }
-        if (selected) d->draw_rect(x+1,y+(h-11)/2,2,11,-1,UI_COL_FOCUS_FG);
+    static void deckTile(UI_Display *d,int x,int y,int w,int h,bool selected,int base=UI_COL_WHITE) {
+        d->draw_round_rect(x,y,w,h,selected ? UI_COL_INK : UI_COL_GROUP,
+                           selected ? UI_COL_FOCUS_BG : base);
+        if(selected)d->draw_rect(x+1,y+5,2,h-10,-1,UI_COL_FOCUS_FG);
     }
-    static void index(UI_Display *d,int x,int y,char digit) {
-        d->draw_round_rect(x,y,11,11,-1,UI_COL_INDEX);
-        d->draw_char_ascii(x+3,y+2,digit,8,UI_COL_INK,-1);
-    }
+    static void index(UI_Display *d,int x,int y,char digit);
+    static void indexStyled(UI_Display *d,int x,int y,char digit,bool active,bool quiet=false);
+    // Caller paints topBar() and the system/status cluster first; maxRight is its left edge.
+    static void segmentedHeader(UI_Display *d,const char *const *names,unsigned count,
+                                unsigned active,bool focus,int maxRight);
+    static int segmentedHeader(UI_Display *d,const char *identity,const char *const *names,
+                                unsigned count,unsigned active,bool focus,int maxRight);
+    static void inputField(UI_Display *d,int x,int y,int w,int h,uint8_t style);
+    static int pagePill(UI_Display *d,unsigned page1,unsigned totalPages,int maxRight);
+    static void descriptionBand(UI_Display *d,const char *left,const char *right=nullptr,bool alert=false);
+    static void gridDivider(UI_Display *d,int x,int y,int h);
     static void identitySplit(UI_Display *d,int x) {
         d->draw_vline(x,3,9,UI_COL_GROUP);
     }
     // Light paper header. y=13 is the only always-on separator; leave
     // titles unboxed so the darker data and the focused element lead.
-    static void topBar(UI_Display *d) {
-        d->draw_rect(0,UI_TOPBAR_Y,256,UI_TOPBAR_H-1,-1,UI_COL_WHITE);
-        d->draw_hline(0,255,UI_TOPBAR_Y+UI_TOPBAR_H-1,UI_COL_TOP_RULE);
+    static void topBar(UI_Display *d);
+    // One identity/context model. Context starts after the short vertical
+    // separator, never flush-right against a clock or modifier. maxRight
+    // is the first column owned by the separately painted system cluster.
+    static int titleBegin(UI_Display *d,const char *identity,int maxRight) {
+        const int avail=maxRight-margin;
+        if(avail<=0||!identity||!*identity)return maxRight;
+        const int w=d->measure_text_px(identity,12);
+        d->draw_text_clipped(margin,0,avail,12,UI_COL_INK,-1,identity);
+        return w+margin+7;
     }
-    static void topBadge(UI_Display *d,int x,int w,const char *s) {
-        d->draw_round_rect(x,2,w,10,-1,UI_COL_INK);
-        d->draw_text_raw(x+2,3,8,UI_COL_WHITE,-1,s);
-    }
+    static __attribute__((noinline)) void titleStatus(UI_Display *d,const char *identity,const char *context,int maxRight=251);
+    static void topBadge(UI_Display *d,int x,int w,const char *s);
     // Also clear both corner pairs on a partial release of SHIFT.
-    static void modifier(UI_Display *d,int x,bool shift) {
-        d->draw_rect(x,2,16,10,-1,UI_COL_WHITE);
-        if (shift) topBadge(d,x,16,"SH");
-    }
-    static void ribbon(UI_Display *d,const char *s,bool alert=false) {
-        d->draw_rect(0,99,256,13,-1,alert ? UI_COL_HELP : UI_COL_CARD);
-        #ifdef EXISTOS_UI_ZH
-        const bool wide=UIFontIsLabel(s);
-        #else
-        const bool wide=false;
-        #endif
-        d->draw_text_centered(4,wide ? 99 : 102,248,wide ? 12 : 8,alert ? UI_COL_WHITE : UI_COL_HELP,-1,s);
-    }
+    static void modifier(UI_Display *d,int x,bool shift);
     // Shared 13px title band for paper sheets. "end" is an optional short
     // page/group label, never the value of a calculation. Reserve it before
     // drawing the title; a long translated label cannot displace its peer.
-    static void sheetTitle(UI_Display *d,int x,int y,int w,const char *label,const char *end="") {
-        const int room=w-12;
-        if (room<=0) return;
-        int endW=0;
-        if (end && *end) {
-            endW=d->measure_text_px(end,12);
-            if (endW>room/2) endW=room/2;
-        }
-        if (label && *label)
-            d->draw_text_clipped(x+6,y+1,room-(endW ? endW+6 : 0),12,UI_COL_INK,-1,label);
-        if (endW) d->draw_text_clipped(x+w-6-endW,y+1,endW,12,UI_COL_HELP,-1,end);
-    }
+    static void sheetTitle(UI_Display *d,int x,int y,int w,const char *label,const char *end="");
     // White title, 1px inside stroke. Skip the fill only when the caller
     // has already painted the whole region white in this frame.
     static void sheet(UI_Display *d,int x,int y,int w,int h,bool paperReady=false) {
         if (h>UI_SOFTKEY_Y-y) h=UI_SOFTKEY_Y-y;
-        d->draw_rect(x,y,w,h,UI_COL_INK,paperReady ? -1 : UI_COL_WHITE);
+        d->draw_rect(x,y,w,h,UI_COL_GROUP,paperReady ? -1 : UI_COL_WHITE);
         if (h>14) d->draw_hline(x+1,x+w-2,y+13,UI_COL_RULE);
     }
 };
@@ -1521,25 +1631,6 @@ template<int Top,int Bottom,int Count,int Pitch> struct UI_RowBands {
     static constexpr int glyph(int i,int face) { return at(i)+(Pitch-face)/2; }
 };
 
-// Common work-area paper frame. Body geometry is not an input model;
-// a directory, a set of fields and a key reference keep their own routing.
-struct UI_WorkCard {
-    static constexpr int x=6,y=UI_CONTENT_Y,w=244,h=UI_CONTENT_H;
-    static constexpr int left=x+4,right=x+w-4,body=y+14,footer=99;
-    static constexpr int fieldPitch=16,densePitch=14;
-    using Rows5=UI_RowBands<body,y+h-1,5,fieldPitch>;
-    using Rows6=UI_RowBands<body,y+h-1,6,13>;
-    using RowsWithDetail=UI_RowBands<body,footer-1,5,densePitch>;
-
-    static_assert(y==14 && y+h==UI_SOFTKEY_Y && footer+12==y+h-1);
-    static void frame(UI_Display *d,bool paperReady=false) {
-        UI_Chrome::sheet(d,x,y,w,h,paperReady);
-    }
-    static void title(UI_Display *d,const char *label,const char *end="") {
-        UI_Chrome::sheetTitle(d,x,y,w,label,end);
-    }
-};
- 
 // Six cells on the physical panel. Keep the very last pixel (255,126)
 // inside F6. Titles use the 6x12 face and fit six full characters, including
 // the side bearings. A call may be nested in a larger damage transaction.
@@ -1549,41 +1640,23 @@ struct UI_SoftBar {
     // Round to the nearest physical column, just as the plots round
     // their y-axis at the center of a symmetric range. For 256 pixels:
     // boundaries 0/43/85/128/171/213/256, widths 43/42/43/43/42/43.
-    static constexpr int left(int i) { return (i*width+count/2)/count; }
+    // Every caller addresses physical boundary 0..6. These constants are
+    // derived from the original round-to-nearest grid, not new coordinates.
+    static constexpr uint16_t edges[count+1]={
+        0,(width+3)/6,(2*width+3)/6,(3*width+3)/6,(4*width+3)/6,(5*width+3)/6,width};
+    static constexpr int left(int i) { return edges[i]; }
     static_assert(width==256 && count==6,"panel softkey geometry");
     static_assert(FUNCKEY_ITEM_MAX_CHAR*6 <= width/count-2,"6x12 softkey label");
 
-    static void label(UI_Display *d,int i,const char *s,bool active) {
-        if (!s || !*s) return;
-        d->draw_text_centered(left(i)+1,line+1,left(i+1)-left(i)-2,12,
-                              active ? UI_COL_WHITE : UI_COL_TEXT,-1,s);
-    }
-    static void rail(UI_Display *d,int cells,bool shift,int current=-1,bool inverted=false) {
-        d->draw_hline(0,left(cells)-1,line,shift ? UI_COL_INK : UI_COL_BORDER);
-        if (current>=0 && current<cells)
-            d->draw_hline((left(current)+left(current+1)-20)/2,
-                          (left(current)+left(current+1)-20)/2+19,line,
-                          inverted ? UI_COL_WHITE : UI_COL_INK);
-    }
-    static void paint(UI_Display *d,const char *const labels[count],int current=-1,
-                      bool shift=false,bool firstOnly=false,int pressed=-1) {
-        const int n=firstOnly ? 1 : count;
-        d->beginFrame();
-        d->draw_rect(0,line+1,left(n),bottom-line,-1,UI_COL_KEYBAR);
-        d->draw_hline(0,left(n)-1,line,shift ? UI_COL_INK : UI_COL_BORDER);
-        for (int i=0; i<n; ++i) {
-            const bool on=i==pressed && labels[i] && *labels[i];
-            const int last=left(i+1)-1;
-            if (on) d->draw_box(left(i),line,last,bottom,-1,UI_COL_ACTION);
-            else if (i+1<n && i+1!=pressed &&
-                     labels[i] && *labels[i] && labels[i+1] && *labels[i+1])
-                d->draw_vline(left(i+1),line+3,bottom-2,UI_COL_BORDER);
-            label(d,i,labels[i],on);
-            if (i==current && labels[i] && *labels[i])
-                d->draw_rect((left(i)+last+1-20)/2,line,20,2,-1,on ? UI_COL_WHITE : UI_COL_INK);
-        }
-        d->endFrame();
-    }
+    static constexpr int labelY=line+1,labelFace=12;
+    static constexpr int labelWidth(int i){return left(i+1)-left(i)-2;}
+    static_assert(labelY+labelFace-1<bottom,"softkey baseline and breathing room");
+    // One linked entry point for all physical softkeys (including partial
+    // paint). Avoid per-language vertical offsets and enable ARM replay to
+    // audit the exact live captions without instrumented firmware.
+    static __attribute__((noinline)) void label(UI_Display *d,int i,const char *s,bool active);
+    static void paint(UI_Display *d,const char *const labels[count],int /*current*/=-1,
+                      bool /*shift*/=false,bool firstOnly=false,int pressed=-1);
 };
 
 // Short form, alert and confirmation share a footprint, not a key handler.
@@ -1593,7 +1666,7 @@ struct UI_CompactCard {
     static_assert(y>=UI_CONTENT_Y && y+h<=UI_SOFTKEY_Y);
     static void frame(UI_Display *d) { UI_Chrome::sheet(d,x,y,w,h); }
     static void title(UI_Display *d,const char *label,const char *end="") {
-        UI_Chrome::sheetTitle(d,x,y,w,label,end);
+        UI_Chrome::header(d,x,y,w,label,end);
     }
 };
 
@@ -1628,8 +1701,8 @@ public:
 #define SH_DISPX 2
 #define SH_DISPY 15
 #define SH_DISPW 252
-#define SH_DISPH 96
-#define SH_CONSH (SH_DISPH / 8) /* 12 */
+#define SH_DISPH (UI_SOFTKEY_Y-SH_DISPY)
+#define SH_CONSH (SH_DISPH / SH_FONTS) /* twelve complete rows, y15..110 */
 #define SH_CONSW (SH_DISPW / 6) /* 42 */
 
 struct SimpShell {
@@ -1695,6 +1768,7 @@ struct SimpShell {
         if (uidisp == NULL || !uidisp->hasBuffer()) return;
         uidisp->beginFrame();
         uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
+        const bool wasVisible=cursor_displaying; // a forced LCD repaint is not a blink
         for (int i = 0; i < SH_CONSH; i++) {
             for (int j = 0; j < SH_CONSW; j++) {
                 if (lin[i].col[j] != '\0') {
@@ -1703,10 +1777,8 @@ struct SimpShell {
                 }
             }
         }
-        cursor_displaying = false;
-        if (cursorBlink) {
-            showCursor();
-        }
+        cursor_displaying=false;
+        if(wasVisible)showCursor();
         uidisp->endFrame();
     }
 
@@ -1795,8 +1867,17 @@ struct SimpShell {
         if (s == NULL) return;
         if (uidisp != NULL) uidisp->beginFrame();
         hideCursor();
-        uint32_t min_y = cy;
-        const uint32_t start_y = cy;
+        // Track actual changed cells, rather than refreshing the entire
+        // terminal row for every key. Cursor erasure and insertion are
+        // already part of this same frame; a scroll still repaints fully.
+        uint32_t min_x=SH_CONSW,min_y=SH_CONSH,max_x=0,max_y=0;
+        auto change=[&]() {
+            if (cx>=SH_CONSW || cy>=SH_CONSH) return;
+            if (min_x>cx) min_x=cx;
+            if (min_y>cy) min_y=cy;
+            if (max_x<cx+1U) max_x=cx+1U;
+            if (max_y<cy+1U) max_y=cy+1U;
+        };
         bool scrolled = false;
         while (*s != '\0') {
             char ch = *s++;
@@ -1809,16 +1890,15 @@ struct SimpShell {
                     scrollNoRedraw(0);
                     scrolled = true;
                 }
-                min_y = 0;
             } else if (ch == '\b') {
                 if (cx > 0U) {
                     cx--;
                 } else if (cy > 0U) {
                     cy--;
                     cx = SH_CONSW - 1U;
-                    if (cy < min_y) min_y = cy;
                 }
                 if (cy < SH_CONSH && cx < SH_CONSW) {
+                    change();
                     lin[cy].col[cx] = 0;
                 }
             } else {
@@ -1826,14 +1906,18 @@ struct SimpShell {
                 if (uc < 0x20U || uc > 0x7EU) {
                     ch = '.';
                 }
+                change();
                 putRaw(ch, scrolled);
             }
         }
         if (scrolled || needs_full_refresh) {
             needs_full_refresh = false;
+            cursor_displaying=cursorBlink; // fresh output or user input wakes the insertion mark
             refresh();
+        } else if (min_x<max_x && min_y<max_y) {
+            refresh(min_x,min_y,max_x,max_y);
         } else {
-            refresh(0, min_y, SH_CONSW, (cy > start_y ? cy : start_y) + 1U);
+            showCursor();
         }
         if (uidisp != NULL) uidisp->endFrame();
     }

@@ -124,17 +124,31 @@ inline Result copy(const char *src,const char *dst) {
     const bool created=r==Result::Ok;
     if (created) {
         FSIZE_t left=f_size(&c->source);
+        // This device's FAT uses 2048-byte sectors and a shared tiny
+        // window. Alternating partial-sector reads and writes repeatedly
+        // displaces that window. Prefer whole sectors, but keep the original
+        // small buffer available when the heap cannot spare more.
+        char *block=c->block;
+        UINT capacity=sizeof(c->block);
+        const UINT wanted=left<FF_MAX_SS?static_cast<UINT>(left):FF_MAX_SS;
+        if (wanted>capacity) {
+            if (char *larger=static_cast<char *>(malloc(wanted))) {
+                block=larger;
+                capacity=wanted;
+            }
+        }
         while (left && r==Result::Ok) {
-            const UINT n=left<sizeof(c->block)?static_cast<UINT>(left):sizeof(c->block);
+            const UINT n=left<capacity?static_cast<UINT>(left):capacity;
             UINT got=0,put=0;
-            r=status(f_read(&c->source,c->block,n,&got));
+            r=status(f_read(&c->source,block,n,&got));
             if (r!=Result::Ok) break;
             if (got!=n) { r=Result::Failed; break; }
-            r=status(f_write(&c->dest,c->block,n,&put));
+            r=status(f_write(&c->dest,block,n,&put));
             if (r!=Result::Ok) break;
             if (put!=n) { r=Result::NoSpace; break; }
             left-=n;
         }
+        if (block!=c->block) free(block);
         if (r==Result::Ok) r=status(f_sync(&c->dest));
         const FRESULT close=f_close(&c->dest);
         if (r==Result::Ok) r=status(close);

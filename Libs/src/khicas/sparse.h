@@ -21,7 +21,11 @@
 #include "index.h"
 #include "gen.h"
 #include <complex>
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 
 #ifndef NO_NAMESPACE_GIAC
 namespace giac {

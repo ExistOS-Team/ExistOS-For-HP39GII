@@ -2,7 +2,7 @@
 
 > 本文档整合早期《1.0 灰阶设计》《2.0 Precision Paper 顶栏与双端锚定》《3.0 Datum 准线规范》及 R3 / R8 / `v3.7` 实机校准细节，并纳入本轮键盘目录、Help 入口与二维数学规则，作为 UI 设计与回归对照基准。RC7 校准为离线验证候选，真机证据须另记。
 
-![ExistOS v4.0 Datum Chinese & Natural Input Showcase](../Image/showcase_v40.png)
+![ExistOS v4.5 Datum Chinese UI & Scientific Workflows Showcase](../Image/showcase_v45_1.png)
 
 **硬件约束**：**`256 × 127 px`** ｜ **`4 bpp`（16 级灰阶，`0..F`）** ｜ **`128 B` 行距，`16,256 B` 整帧**（高半字节在左）｜ **49 枚实体键 + 6 格底部软键**
 

@@ -22,7 +22,9 @@ using namespace std;
 #include <cstdlib>
 #include <string.h>
 #if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG 
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 // #include <numeric_limits>
 #include "misc.h"
@@ -699,12 +701,14 @@ namespace giac {
     vecteur v(gen2vecteur(g));
     if (v.size()==1)
       v.push_back(vx_var);
+#ifndef HP39
     if (v.size()==4) // fMin(func,[constraints],[variables],[guess])
       return fmin_cobyla(v[0],gen2vecteur(v[1]),gen2vecteur(v[2]),gen2vecteur(v[3]),undef,undef,contextptr);
     if (v.size()==5) // fMin(func,[constraints],[variables],[guess],eps)
       return fmin_cobyla(v[0],gen2vecteur(v[1]),gen2vecteur(v[2]),gen2vecteur(v[3]),v[4],undef,contextptr);
     if (v.size()==6) // fMin(func,[constraints],[variables],[guess],eps,maxiter)
       return fmin_cobyla(v[0],gen2vecteur(v[1]),gen2vecteur(v[2]),gen2vecteur(v[3]),v[4],v[5],contextptr);
+#endif
     gen w(fminmax(v,4,contextptr));
     if (is_undef(w)) return w;
     return solvepostprocess(w,v[1],contextptr);
@@ -718,12 +722,14 @@ namespace giac {
     vecteur v(gen2vecteur(g));
     if (v.size()==1)
       v.push_back(vx_var);
+#ifndef HP39
     if (v.size()==4) // fMax(func,[constraints],[variables],[guess])
       return fmin_cobyla(-v[0],gen2vecteur(v[1]),gen2vecteur(v[2]),gen2vecteur(v[3]),undef,undef,contextptr);
     if (v.size()==5) // fMax(func,[constraints],[variables],[guess],eps)
       return fmin_cobyla(-v[0],gen2vecteur(v[1]),gen2vecteur(v[2]),gen2vecteur(v[3]),v[4],undef,contextptr);
     if (v.size()==6) // fMax(func,[constraints],[variables],[guess],eps,maxiter)
       return fmin_cobyla(-v[0],gen2vecteur(v[1]),gen2vecteur(v[2]),gen2vecteur(v[3]),v[4],v[5],contextptr);
+#endif
     gen w(fminmax(v,5,contextptr));
     if (is_undef(w)) return w;
     return solvepostprocess(w,v[1],contextptr);
@@ -2879,7 +2885,7 @@ namespace giac {
   // archive is made of couples name/value
   static sym_string_tab read_ti_archive(const string & s,GIAC_CONTEXT){
     vecteur v;
-#if !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38
+#if !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38 && !defined HP39_NO_STDIOSTREAM
     ifstream inf(s.c_str());
     readargs_from_stream(inf,v,contextptr);
 #endif
@@ -2899,7 +2905,7 @@ namespace giac {
   }
   
   static void print_ti_archive(const string & s,const sym_string_tab & m){
-#if defined NSPIRE || defined FXCG || defined GIAC_HAS_STO_38
+#if defined NSPIRE || defined FXCG || defined GIAC_HAS_STO_38 || defined HP39_NO_STDIOSTREAM
     return;
 #else
     if (is_undef(check_secure()))
@@ -2991,6 +2997,9 @@ namespace giac {
 
   // French structure keywords
   static string printassialorssinon(const gen & feuille,const char * sommetstr,GIAC_CONTEXT){
+#ifdef HP39
+    return printasifte(feuille,sommetstr,contextptr);
+#else
     if (xcas_mode(contextptr)==3 || python_compat(contextptr))
       return printasifte(feuille,sommetstr,contextptr);
     int l=language(contextptr);
@@ -3021,6 +3030,7 @@ namespace giac {
     debug_ptr(contextptr)->indent_spaces -=2;
     res += indent(contextptr)+ localize("fsi",l);
     return res;
+#endif
   }
 
   gen _sialorssinon(const gen & g,GIAC_CONTEXT){
@@ -3044,6 +3054,9 @@ namespace giac {
   define_unary_function_ptr5( at_sinon ,alias_at_sinon,&__sinon,_QUOTE_ARGUMENTS,T_ELSE);
   
   static string printaspour(const gen & feuille,const char * sommetstr,GIAC_CONTEXT){
+#ifdef HP39
+    return printasfor(feuille,sommetstr,contextptr);
+#else
     if (xcas_mode(contextptr)==3 || python_compat(contextptr))
       return printasfor(feuille,sommetstr,contextptr);
     if ( (feuille.type!=_VECT) || (feuille._VECTptr->size()!=4) )
@@ -3150,6 +3163,7 @@ namespace giac {
     if (res[res.size()-1]!='}')
       res += "; ";
     return res;
+#endif
   }
   gen _pour(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
@@ -4888,7 +4902,7 @@ namespace giac {
     if ( g.type==_STRNG && g.subtype==-1) return  g;
     if (g.type!=_STRNG)
       return gensizeerr(contextptr);
-#if defined NSPIRE || defined FXCG || defined GIAC_HAS_STO_38
+#if defined NSPIRE || defined FXCG || defined GIAC_HAS_STO_38 || defined HP39_NO_STDIOSTREAM
       return gensizeerr(contextptr);
 #else
     if (access(g._STRNGptr->c_str(),R_OK))

@@ -1432,7 +1432,7 @@ namespace giac {
       s.erase(s.begin());
     else
       c=0;
-    gen se=u.ptr()->series_expansion(c,o.val,u,direction,shift_coeff,contextptr);
+    gen se=u.ptr()->GIAC_FN_MEMBER(series_expansion)(c,o.val,u,direction,shift_coeff,contextptr);
     if (se.type==_SPOL1){
       return false;
     }
@@ -1580,12 +1580,12 @@ namespace giac {
       // test for the special case var=f(x)
       if ((temp__SYMB.feuille.type==_IDNT) && (temp__SYMB.sommet!=at_abs)){ 
 	// Since e contains x feuille of e must be x
-	if (!temp__SYMB.sommet.ptr()->series_expansion){
+	if (!temp__SYMB.sommet.ptr()->GIAC_FN_MEMBER(series_expansion)){
 	  *logptr(contextptr) << gettext("no taylor method for ") << temp__SYMB.sommet.ptr()->print(contextptr) << '\n';
 	  return false; 
 	}
 	gen shift_coeff;
-	gen res=temp__SYMB.sommet.ptr()->series_expansion(lim_point,ordre,temp__SYMB.sommet,direction,shift_coeff,contextptr); 
+	gen res=temp__SYMB.sommet.ptr()->GIAC_FN_MEMBER(series_expansion)(lim_point,ordre,temp__SYMB.sommet,direction,shift_coeff,contextptr); 
 	if (res.type==_SPOL1)
 	  lvx_s.push_back(*res._SPOL1ptr);
 	else {// res must be a vecteur
@@ -1966,7 +1966,7 @@ namespace giac {
 	}
       }
       gen shift_coeff;
-      if (!temp__SYMB.sommet.ptr()->series_expansion){
+      if (!temp__SYMB.sommet.ptr()->GIAC_FN_MEMBER(series_expansion)){
 	*logptr(contextptr) << string(gettext("Not expandable "))+temp__SYMB.sommet.ptr()->s << '\n';
 	return false;
       }
@@ -1981,10 +1981,10 @@ namespace giac {
 	  return false;
 	}
 	if (temp__SYMB.sommet==at_Psi)
-	  expansion=at_Psi_minus_ln->ptr()->series_expansion(image_of_lim_point,ordre+addorder,temp__SYMB.sommet,image_of_direction,shift_coeff,contextptr); 
+	  expansion=at_Psi_minus_ln->ptr()->GIAC_FN_MEMBER(series_expansion)(image_of_lim_point,ordre+addorder,temp__SYMB.sommet,image_of_direction,shift_coeff,contextptr); 
       }
       if (expansion==0)
-	expansion=temp__SYMB.sommet.ptr()->series_expansion(image_of_lim_point,ordre+addorder,temp__SYMB.sommet,image_of_direction,shift_coeff,contextptr); 
+	expansion=temp__SYMB.sommet.ptr()->GIAC_FN_MEMBER(series_expansion)(image_of_lim_point,ordre+addorder,temp__SYMB.sommet,image_of_direction,shift_coeff,contextptr); 
       if (expansion.type==_VECT){
 	if (addorder){
 	  // derive expansion
@@ -2921,11 +2921,11 @@ namespace giac {
       }
       // (semi-)tractable functions?
       gen shift_coeff;
-      if (!temp._SYMBptr->sommet.ptr()->series_expansion){
+      if (!temp._SYMBptr->sommet.ptr()->GIAC_FN_MEMBER(series_expansion)){
 	invalidserieserr(string(gettext("no taylor method for "))+temp._SYMBptr->sommet.ptr()->print(contextptr));
 	return false;
       }
-      gen test=temp._SYMBptr->sommet.ptr()->series_expansion(l,0,temp._SYMBptr->sommet,0,shift_coeff,contextptr); // fixme: 0 should be image_of_direction 
+      gen test=temp._SYMBptr->sommet.ptr()->GIAC_FN_MEMBER(series_expansion)(l,0,temp._SYMBptr->sommet,0,shift_coeff,contextptr); // fixme: 0 should be image_of_direction 
       if (!is_undef(test)){
 	if (!mrv(temp._SYMBptr->feuille,x,faster_var,coeff_ln,slower_var,contextptr))
 	  return false;

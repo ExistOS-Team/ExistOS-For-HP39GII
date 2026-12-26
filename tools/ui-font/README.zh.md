@@ -34,3 +34,19 @@ PYTHONPATH=/path/to/arm-sim:tests/arm python3 -B tools/ui-font/arm-renderer-test
       -ISystem -Itools/viewer-font/test-includes tools/viewer-font/renderer-test.cpp -o /tmp/existos-viewer-font-test
   /tmp/existos-viewer-font-test
   ```
+
+## Plot / Engineering Workbench 字形增量
+
+本轮从已审计的 681 字核心表出发，不重做旧字位图。用源码字面量去重差集只追加 13 字（八、冲、想、控、旧、杂、波、益、矢、短、通、门、阻）；全表 694 字，新增 260 B 的 18 B 点阵加 16 位码点数据。ARM BMP 查表以低字节页索引替换码点表，不扩大字宽。使用上述固定 SHA256 Noto TTC、已有 raster_noto/pack 算法，独立 editable PNG 及逐字 SHA、源码使用位置、原表 SHA 保存在 `plot-workbench-glyphs/`，OFL 许可同上。无需联网或运行时读取额外字体。
+
+以保存的上一版 UIFontData.inc 作 `--baseline`：
+```sh
+/usr/bin/python3 -B tools/ui-font/extend-core-font.py --baseline /path/to/frozen/UIFontData.inc --snapshot tools/ui-font/plot-workbench-glyphs
+# 从固化编辑快照复建（不再打开 Noto TTC）；产物应与当前 UIFontData.inc 完全相同：
+/usr/bin/python3 -B tools/ui-font/extend-core-font.py --baseline /path/to/frozen/UIFontData.inc --snapshot tools/ui-font/plot-workbench-glyphs --from-snapshot
+```
+
+`plot-workbench-labels.tsv` 列出重点双语按钮、行标签、标题、提示的真实内容宽度（软键使用最窄可用 40 px，非含边距的物理列宽）。链接完成后使用以下两链验证，不将宽度检查替代实际用户入口的画面检查：
+```sh
+PYTHONPATH=/path/to/arm-sim:tests/arm python3 -B tools/ui-font/arm-label-widths.py gcc10/sys.elf gcc14/sys.elf --manifest tools/ui-font/plot-workbench-labels.tsv --new-glyphs tools/ui-font/plot-workbench-glyphs/glyphs.json
+```

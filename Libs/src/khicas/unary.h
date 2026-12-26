@@ -62,6 +62,64 @@ namespace giac {
 
 #ifdef NO_UNARY_FUNCTION_COMPOSE
 
+#ifdef HP39_COMPACT_FUNCTIONS
+  // HP39 calculator ABI, not the desktop Giac ABI. All 1,551 lexer slots
+  // retain distinct symbols and op identities. Common read-only metadata are
+  // interned; dynamically generated functions carry their own writable copy.
+  // There is no TeX printer backend on HP39 (its command already returns an
+  // explicit Not available error). Ordinary and C-format printers stay intact.
+  struct hp_function_properties {
+    const partial_derivative *D;
+    taylortype series_expansion;
+    printfunction printsommet;
+    unsigned index_quoted_function;
+  };
+  template<unsigned Q> struct hp_default_properties {
+    static const hp_function_properties value;
+  };
+  template<unsigned Q> const hp_function_properties hp_default_properties<Q>::value={0,taylor,0,Q};
+  struct hp_function_view {
+    const char *s;
+    gen_op_context op;
+    const hp_function_properties *hp_properties;
+  };
+  class unary_function_eval : public hp_function_view {
+  public:
+    hp_function_properties hp_owned;
+    unary_function_eval(const unary_function_eval &o)
+      : hp_function_view{o.s,o.op,&hp_owned},hp_owned(*o.hp_properties) {}
+    unary_function_eval &operator=(const unary_function_eval &o) {
+      if(this!=&o) { hp_owned=*o.hp_properties;s=o.s;op=o.op;hp_properties=&hp_owned; }
+      return *this;
+    }
+    // members functions
+    gen operator () (const gen & arg,const context * context_ptr) const { return op(arg,context_ptr); };    
+    // constructor
+    unary_function_eval(unsigned u,const gen_op_context & myop,const std::string & mys) : hp_function_view{mys.c_str(),myop,&hp_owned},hp_owned{0,taylor,0,u} {};
+    unary_function_eval(unsigned u,const gen_op_context & myop,const char * mys) : hp_function_view{mys,myop,&hp_owned},hp_owned{0,taylor,0,u} {};
+    unary_function_eval(unsigned u,const gen_op_context & myop,const partial_derivative * myD,const std::string & mys) : hp_function_view{mys.c_str(),myop,&hp_owned},hp_owned{myD,taylor,0,u} {};
+    unary_function_eval(unsigned u,const gen_op_context & myop,const partial_derivative * myD,const char * mys) : hp_function_view{mys,myop,&hp_owned},hp_owned{myD,taylor,0,u} {};
+    unary_function_eval(unsigned u,const gen_op_context & myop,const partial_derivative * myD, taylortype mytaylor,const std::string & mys) : hp_function_view{mys.c_str(),myop,&hp_owned},hp_owned{myD,mytaylor,0,u} { gen temp; mytaylor(0,-1,this,0,temp,0); };
+    unary_function_eval(unsigned u,const gen_op_context & myop,const partial_derivative * myD, taylortype mytaylor,const char * mys) : hp_function_view{mys,myop,&hp_owned},hp_owned{myD,mytaylor,0,u} { gen temp; mytaylor(0,-1,this,0,temp,0); };
+    unary_function_eval(unsigned u,const gen_op_context & myop,const std::string & mys,printfunction myprintsommet,printfunction mytexprint=0,printfunction mycprint=0) : hp_function_view{mys.c_str(),myop,&hp_owned},hp_owned{0,taylor,myprintsommet,u} {};
+    unary_function_eval(unsigned u,const gen_op_context & myop,const char * mys,printfunction myprintsommet,printfunction mytexprint=0,printfunction mycprint=0) : hp_function_view{mys,myop,&hp_owned},hp_owned{0,taylor,myprintsommet,u} {};
+    unary_function_eval(unsigned u,const gen_op_context & myop,const partial_derivative * myD, const std::string & mys,printfunction myprintsommet,printfunction mytexprint=0,printfunction mycprint=0) : hp_function_view{mys.c_str(),myop,&hp_owned},hp_owned{myD,taylor,myprintsommet,u} {};
+    unary_function_eval(unsigned u,const gen_op_context & myop,const partial_derivative * myD, const char * mys,printfunction myprintsommet,printfunction mytexprint=0,printfunction mycprint=0) : hp_function_view{mys,myop,&hp_owned},hp_owned{myD,taylor,myprintsommet,u} {};
+    unary_function_eval(unsigned u,const gen_op_context & myop,const partial_derivative * myD, taylortype mytaylor,const std::string & mys,printfunction myprintsommet,printfunction mytexprint=0,printfunction mycprint=0) : hp_function_view{mys.c_str(),myop,&hp_owned},hp_owned{myD,mytaylor,myprintsommet,u} { gen temp; mytaylor(0,-1,this,0,temp,0); };
+    unary_function_eval(unsigned u,const gen_op_context & myop,const partial_derivative * myD, taylortype mytaylor,const char * mys,printfunction myprintsommet,printfunction mytexprint=0,printfunction mycprint=0) : hp_function_view{mys,myop,&hp_owned},hp_owned{myD,mytaylor,myprintsommet,u} { gen temp; mytaylor(0,-1,this,0,temp,0); };
+    const char * print(GIAC_CONTEXT) const ;
+    void dbgprint() const { COUT << s << '\n'; };
+  };
+  std::ostream & operator << (std::ostream & os,const unary_function_eval & o);
+
+  struct alias_unary_function_eval {
+    const char *s;
+    gen_op_context op;
+    const hp_function_properties *hp_properties;
+  };
+  static_assert(sizeof(alias_unary_function_eval)==3*sizeof(void *) &&
+                sizeof(alias_unary_function_eval)==sizeof(hp_function_view), "compact unary descriptor ABI");
+#else
   class unary_function_eval {
   public:
     const char * s;
@@ -114,6 +172,7 @@ namespace giac {
 #define Defineunary_function_eval(name, u, func, pardev, str, print, index)  \
   static alias_unary_function_eval const unary##name= { str, pardev, NULL, print, NULL, NULL, func, index }
 
+#endif
   class partial_derivative {
   public:
     const unary_function_ptr df;

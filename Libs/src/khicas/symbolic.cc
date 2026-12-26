@@ -99,7 +99,7 @@ namespace giac {
 #endif
 
   int archive_function_index(const unary_function_ptr & f){
-    return f.ptr()?(f.ptr()->index_quoted_function >> 1):0;
+    return f.ptr()?(f.ptr()->GIAC_FN_MEMBER(index_quoted_function) >> 1):0;
     // return equalposcomp(archive_function_tab(),f);
   }
 
@@ -352,7 +352,7 @@ namespace giac {
     gen pui=g.feuille._VECTptr->back();
     gen arg=g.feuille._VECTptr->front();
 #ifndef GIAC_HAS_STO_38
-    if (__pow.printsommet==&cprintaspow){
+    if (__pow.GIAC_OWN_MEMBER(printsommet)==&cprintaspow){
       s+="pow(";
       add_print(s,arg,contextptr);
       s+=",";
@@ -421,7 +421,7 @@ namespace giac {
       s += ')';
       return s;
     }
-    if (arg.type==_IDNT || (arg.type==_SYMB && arg._SYMBptr->sommet!=at_neg && (arg._SYMBptr->sommet!=at_exp || calc_mode(contextptr)!=1) && !arg._SYMBptr->sommet.ptr()->printsommet)){
+    if (arg.type==_IDNT || (arg.type==_SYMB && arg._SYMBptr->sommet!=at_neg && (arg._SYMBptr->sommet!=at_exp || calc_mode(contextptr)!=1) && !arg._SYMBptr->sommet.ptr()->GIAC_FN_MEMBER(printsommet))){
       argpar=arg.is_symb_of_sommet(at_inv) || (arg.is_symb_of_sommet(at_exp) && abs_calc_mode(contextptr)==38);
       if (argpar) s +='(';
       if (pui.type==_SYMB || pui.type==_FRAC || pui.type==_CPLX){
@@ -533,8 +533,8 @@ namespace giac {
       s+=")";
       return s;
     }
-    if ( g.sommet.ptr()->printsommet && g.sommet!=at_plus && g.sommet!=at_prod && g.sommet!=at_pow){
-      s += g.sommet.ptr()->printsommet(g.feuille,g.sommet.ptr()->s,contextptr);
+    if ( g.sommet.ptr()->GIAC_FN_MEMBER(printsommet) && g.sommet!=at_plus && g.sommet!=at_prod && g.sommet!=at_pow){
+      s += g.sommet.ptr()->GIAC_FN_MEMBER(printsommet)(g.feuille,g.sommet.ptr()->s,contextptr);
       return s;
     }
     if ( g.feuille.type==_VECT && g.feuille._VECTptr->empty() ){
@@ -1838,7 +1838,7 @@ namespace giac {
 
 #ifdef NSPIRE
   template<class T> nio::ios_base<T> & operator << (nio::ios_base<T> & os,const symbolic & s) { return os << s.print(context0); }
-#else    
+#elif !defined(HP39_NO_STDIOSTREAM)    
   ostream & operator << (ostream & os,const symbolic & s) { return os << s.print(context0); }
 #endif
 

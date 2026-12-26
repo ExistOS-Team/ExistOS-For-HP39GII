@@ -87,6 +87,7 @@
 #include "config.h"
 #endif
 #include "first.h"
+#include <new>
 #include <stdexcept>
 #include <cstdlib>
 #include "giacPCH.h"
@@ -4090,6 +4091,45 @@ static const yytype_int16 yycheck[] =
 
 /* YYSTOS[STATE-NUM] -- The (internal number of the) accessing
    symbol of state STATE-NUM.  */
+// Keep error-list ordering and default states exactly as in generated Bison.
+static const int lr_missing=-32768;
+#ifdef HP39
+#include "hp39_yy_tables.inc"
+/* Low nibble: canonical rule length; high nibble: exact pass-through RHS slot, or 0. */
+static const yytype_uint8 hp39_rule_tag[] = {
+ 0,2,1,2,3,3,17,2,4,6,3,5,7,17,1,6,6,6,6,8,
+ 3,3,3,3,3,3,3,4,4,4,17,17,17,3,4,3,3,3,3,2,
+ 3,3,3,3,3,3,3,3,2,2,3,3,3,2,2,2,5,3,1,3,
+ 2,4,4,1,4,4,4,3,17,2,2,6,4,5,4,17,4,1,3,3,
+ 4,1,2,1,35,1,1,7,9,9,9,7,9,1,4,5,7,5,3,1,
+ 3,2,5,3,3,2,3,1,3,4,3,3,3,17,3,4,6,6,3,3,
+ 3,1,2,3,2,3,2,1,17,2,1,3,4,1,6,7,3,17,4,7,
+ 8,7,9,8,8,9,9,10,4,3,4,7,9,5,6,5,5,7,4,1,
+ 7,4,4,35,17,2,3,4,5,4,6,5,3,13,12,12,8,3,2,34,
+ 7,13,9,5,5,17,17,17,17,3,3,3,3,5,2,3,2,2,17,17,
+ 0,2,34,4,2,3,35,1,3,17,3,3,3,35,1,3,1,1,0,17,
+ 0,1,1,2,18,0,2,3,17,0,34,0,34,34,34,1,17,0,35,2,
+ 35,4,1,3,5,6,17,34,1,2,0,3,5,0,2,5,0,2,6,7,
+ 17,
+};
+static inline int lr_base(unsigned s) { return hp39_action_base[s]; }
+static inline bool lr_default(int b) { return b==65535; }
+static inline int lr_action(int b,unsigned t) { return hp39_action_decisions[hp39_action_block[b+(t>>3)]+(t&7)]; }
+static inline int lr_goto(unsigned n,unsigned s) { const yytype_uint16 *p=hp39_goto_cases+2u*hp39_goto_class[s]; unsigned a=p[0]; if ((a>>10)==n) return a&1023; unsigned b=p[1]; if ((b>>10)==n) return b&1023; return hp39_goto_default[n]; }
+#else
+static inline int lr_base(unsigned s) { return yypact[s]; }
+static inline bool lr_default(int b) { return yypact_value_is_default(b); }
+static inline int lr_action(int b,unsigned t) {
+  int i=b+int(t);return i>=0 && i<=YYLAST && yycheck[i]==int(t) ? yytable[i] : lr_missing;
+}
+static inline int lr_goto(unsigned n,unsigned s) {
+  int i=yypgoto[n]+int(s);return i>=0 && i<=YYLAST && yycheck[i]==int(s) ? yytable[i] : yydefgoto[n];
+}
+#endif
+static inline bool lr_valid(int b,unsigned t) {
+  int v=lr_action(b,t);return v!=lr_missing && !yytable_value_is_error(v);
+}
+
 static const yytype_uint8 yystos[] =
 {
        0,     1,     3,     4,     5,     6,     7,     9,    10,    11,
@@ -4182,11 +4222,17 @@ static const yytype_uint8 yystos[] =
 
 #define YYRECOVERING()  (!!yyerrstatus)
 
+#ifdef HP39
+#define HP39_BACKUP_TRANSLATE() (yytoken = yychar<=YYEOF ? YYEOF : YYTRANSLATE(yychar))
+#else
+#define HP39_BACKUP_TRANSLATE() ((void)0)
+#endif
+
 #define YYBACKUP(Token, Value)					\
 do								\
   if (yychar == YYEMPTY && yylen == 1)				\
     {								\
-      yychar = (Token);						\
+      yychar = (Token); HP39_BACKUP_TRANSLATE();						\
       yylval = (Value);						\
       YYPOPSTACK (1);						\
       goto yybackup;						\
@@ -4583,22 +4629,14 @@ yysyntax_error (YYSIZE_T *yymsg_alloc, char **yymsg,
   */
   if (yytoken != YYEMPTY)
     {
-      int yyn = yypact[*yyssp];
+      int yyn = lr_base(*yyssp);
       yyarg[yycount++] = yytname[yytoken];
-      if (!yypact_value_is_default (yyn))
+      if (!lr_default (yyn))
         {
-          /* Start YYX at -YYN if negative to avoid negative indexes in
-             YYCHECK.  In other words, skip the first -YYN actions for
-             this state because they are default actions.  */
-          int yyxbegin = yyn < 0 ? -yyn : 0;
-          /* Stay within bounds of both yycheck and yytname.  */
-          int yychecklim = YYLAST - yyn + 1;
-          int yyxend = yychecklim < YYNTOKENS ? yychecklim : YYNTOKENS;
-          int yyx;
-
-          for (yyx = yyxbegin; yyx < yyxend; ++yyx)
-            if (yycheck[yyx + yyn] == yyx && yyx != YYTERROR
-                && !yytable_value_is_error (yytable[yyx + yyn]))
+          // Excluded/out-of-range slots are precisely lr_missing. Scan in
+          // the original token order even when the compact row is sparse.
+          for (int yyx=0; yyx<YYNTOKENS; ++yyx)
+            if (yyx!=YYTERROR && lr_valid(yyn,(unsigned)yyx))
               {
                 if (yycount == YYERROR_VERBOSE_ARGS_MAXIMUM)
                   {
@@ -4701,10 +4739,73 @@ yydestruct (yymsg, yytype, yyvaluep, scanner)
 }
 
 
+// HP39 keeps the Bison limit and stack storage, but only constructs semantic
+// values as their slots are reached. Slots once constructed remain live until
+// return, preserving popped values, reduction ordering and error cleanup.
+// Cursor arithmetic stays inside a real array of slots, not across gen
+// members of separate objects. No dynamic allocation or scratch global.
+#if defined(HP39) && !YYDEBUG && !defined(YYSTACK_RELOCATE) && !defined(yyoverflow)
+#define HP39_LAZY_SEMANTIC_STACK 1
+union hp39_sem_slot {
+  YYSTYPE value;
+  hp39_sem_slot() {}
+  ~hp39_sem_slot() {}
+};
+static_assert(sizeof(hp39_sem_slot)==sizeof(YYSTYPE) && alignof(hp39_sem_slot)==alignof(YYSTYPE) && YYINITDEPTH>=2,"fixed HP39 parser slots");
+struct hp39_sem_cursor {
+  hp39_sem_slot *p;
+  hp39_sem_cursor(hp39_sem_slot *a=0):p(a){}
+  YYSTYPE &operator[](int i) const {return p[i].value;}
+  YYSTYPE &operator*() const {return p->value;}
+  hp39_sem_cursor &operator++(){++p;return *this;}
+  hp39_sem_cursor &operator-=(int n){p-=n;return *this;}
+  hp39_sem_cursor operator+(int n)const{return p+n;}
+  hp39_sem_cursor operator-(int n)const{return p-n;}
+  operator YYSTYPE *() const {return &p->value;}
+};
+struct hp39_sem_arena {
+  hp39_sem_slot slots[YYINITDEPTH];
+  hp39_sem_slot *next;
+  hp39_sem_arena(): next(slots) {}
+  void through(hp39_sem_slot *last){
+    while(next<=last){ new (&next->value) YYSTYPE(); ++next; }
+  }
+  ~hp39_sem_arena(){ while(next!=slots) (--next)->value.~gen(); }
+};
+typedef hp39_sem_cursor hp39_sem_pos;
+#else
+typedef YYSTYPE *hp39_sem_pos;
+#endif
 #if defined(HP39) && defined(__GNUC__)
 __attribute__((noinline,cold))
 #endif
-static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner)
+
+/* HP39_COMPACT_REDUCE_HELPERS */
+static __attribute__((noinline)) gen hp39_sy_seq2(const unary_function_ptr *at, const gen &a, const gen &b) {
+  return symbolic(at, gen(makevecteur(a, b), _SEQ__VECT));
+}
+static __attribute__((noinline)) gen hp39_sy_seq3(const unary_function_ptr *at, const gen &a, const gen &b, const gen &c) {
+  return symbolic(at, gen(makevecteur(a, b, c), _SEQ__VECT));
+}
+static __attribute__((noinline)) gen hp39_sy_seq4(const unary_function_ptr *at, const gen &a, const gen &b, const gen &c, const gen &d) {
+  return symbolic(at, gen(makevecteur(a, b, c, d), _SEQ__VECT));
+}
+static __attribute__((noinline)) gen hp39_sy_vec2(const unary_function_ptr *at, const gen &a, const gen &b) {
+  return symbolic(at, makevecteur(a, b));
+}
+static __attribute__((noinline)) gen hp39_sy_vec3(const unary_function_ptr *at, const gen &a, const gen &b, const gen &c) {
+  return symbolic(at, makevecteur(a, b, c));
+}
+static __attribute__((noinline)) gen hp39_sy_vec4(const unary_function_ptr *at, const gen &a, const gen &b, const gen &c, const gen &d) {
+  return symbolic(at, makevecteur(a, b, c, d));
+}
+static __attribute__((noinline)) gen hp39_mk_seq2(const gen &a, const gen &b) {
+  return gen(makevecteur(a, b), _SEQ__VECT);
+}
+static __attribute__((noinline)) gen hp39_mk_seq3(const gen &a, const gen &b, const gen &c) {
+  return gen(makevecteur(a, b, c), _SEQ__VECT);
+}
+static void hp39_reduce_cold(int yyn,hp39_sem_pos yyvsp,YYSTYPE &yyval,void *scanner)
 {
   // Generated semantic actions only. The parser retains ownership of the
   // stacks, default yyval assignment, lookahead, recovery, and state changes.
@@ -4728,28 +4829,28 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 213 "input_parser.yy"
-    {if (is_one((yyvsp[(1) - (2)]))) (yyval)=(yyvsp[(2) - (2)]); else (yyval)=symbolic(at_prod,gen(makevecteur((yyvsp[(1) - (2)]),(yyvsp[(2) - (2)])),_SEQ__VECT));}
+    {if (is_one((yyvsp[(1) - (2)]))) (yyval)=(yyvsp[(2) - (2)]); else (yyval)=hp39_sy_seq2(at_prod, (yyvsp[(1) - (2)]), (yyvsp[(2) - (2)]));}
     break;
 
   case 8:
 
 /* Line 1806 of yacc.c  */
 #line 214 "input_parser.yy"
-    {if (is_one((yyvsp[(1) - (4)]))) (yyval)=symb_pow((yyvsp[(2) - (4)]),(yyvsp[(4) - (4)])); else (yyval)=symbolic(at_prod,gen(makevecteur((yyvsp[(1) - (4)]),symb_pow((yyvsp[(2) - (4)]),(yyvsp[(4) - (4)]))),_SEQ__VECT));}
+    {if (is_one((yyvsp[(1) - (4)]))) (yyval)=symb_pow((yyvsp[(2) - (4)]),(yyvsp[(4) - (4)])); else (yyval)=hp39_sy_seq2(at_prod, (yyvsp[(1) - (4)]), symb_pow((yyvsp[(2) - (4)]),(yyvsp[(4) - (4)])));}
     break;
 
   case 9:
 
 /* Line 1806 of yacc.c  */
 #line 215 "input_parser.yy"
-    {if (is_one((yyvsp[(1) - (6)]))) (yyval)=symb_pow((yyvsp[(2) - (6)]),(yyvsp[(5) - (6)])); else (yyval)=symbolic(at_prod,gen(makevecteur((yyvsp[(1) - (6)]),symb_pow((yyvsp[(2) - (6)]),(yyvsp[(5) - (6)]))),_SEQ__VECT));}
+    {if (is_one((yyvsp[(1) - (6)]))) (yyval)=symb_pow((yyvsp[(2) - (6)]),(yyvsp[(5) - (6)])); else (yyval)=hp39_sy_seq2(at_prod, (yyvsp[(1) - (6)]), symb_pow((yyvsp[(2) - (6)]),(yyvsp[(5) - (6)])));}
     break;
 
   case 10:
 
 /* Line 1806 of yacc.c  */
 #line 216 "input_parser.yy"
-    {(yyval)=symbolic(at_prod,gen(makevecteur((yyvsp[(1) - (3)]),symb_pow((yyvsp[(2) - (3)]),(yyvsp[(3) - (3)]))) ,_SEQ__VECT));}
+    {(yyval)=hp39_sy_seq2(at_prod, (yyvsp[(1) - (3)]), symb_pow((yyvsp[(2) - (3)]),(yyvsp[(3) - (3)])));}
     break;
 
   case 11:
@@ -4766,12 +4867,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval) =(yyvsp[(1) - (7)])*symb_pow(symbolic(*(yyvsp[(2) - (7)])._FUNCptr,python_compat(giac_yyget_extra(scanner))?denest_sto(os_nary_workaround((yyvsp[(4) - (7)]))):os_nary_workaround((yyvsp[(4) - (7)]))),(yyvsp[(7) - (7)])); }
     break;
 
-  case 13:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 13:
 
 /* Line 1806 of yacc.c  */
 #line 220 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 14:
 
@@ -4791,14 +4896,14 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 225 "input_parser.yy"
-    {if (is_array_index((yyvsp[(1) - (6)]),(yyvsp[(3) - (6)]),giac_yyget_extra(scanner)) || (abs_calc_mode(giac_yyget_extra(scanner))==38 && (yyvsp[(1) - (6)]).type==_IDNT && strlen((yyvsp[(1) - (6)])._IDNTptr->id_name)==2 && check_vect_38((yyvsp[(1) - (6)])._IDNTptr->id_name))) (yyval)=symbolic(at_sto,gen(makevecteur((yyvsp[(6) - (6)]),symbolic(at_of,gen(makevecteur((yyvsp[(1) - (6)]),(yyvsp[(3) - (6)])) ,_SEQ__VECT))) ,_SEQ__VECT)); else { (yyval) = symb_program_sto((yyvsp[(3) - (6)]),(yyvsp[(3) - (6)])*zero,(yyvsp[(6) - (6)]),(yyvsp[(1) - (6)]),true,giac_yyget_extra(scanner)); (yyval)._SYMBptr->feuille.subtype=_SORTED__VECT;  } }
+    {if (is_array_index((yyvsp[(1) - (6)]),(yyvsp[(3) - (6)]),giac_yyget_extra(scanner)) || (abs_calc_mode(giac_yyget_extra(scanner))==38 && (yyvsp[(1) - (6)]).type==_IDNT && strlen((yyvsp[(1) - (6)])._IDNTptr->id_name)==2 && check_vect_38((yyvsp[(1) - (6)])._IDNTptr->id_name))) (yyval)=hp39_sy_seq2(at_sto, (yyvsp[(6) - (6)]), hp39_sy_seq2(at_of, (yyvsp[(1) - (6)]), (yyvsp[(3) - (6)]))); else { (yyval) = symb_program_sto((yyvsp[(3) - (6)]),(yyvsp[(3) - (6)])*zero,(yyvsp[(6) - (6)]),(yyvsp[(1) - (6)]),true,giac_yyget_extra(scanner)); (yyval)._SYMBptr->feuille.subtype=_SORTED__VECT;  } }
     break;
 
   case 17:
 
 /* Line 1806 of yacc.c  */
 #line 226 "input_parser.yy"
-    {if (is_array_index((yyvsp[(3) - (6)]),(yyvsp[(5) - (6)]),giac_yyget_extra(scanner)) || (abs_calc_mode(giac_yyget_extra(scanner))==38 && (yyvsp[(3) - (6)]).type==_IDNT && check_vect_38((yyvsp[(3) - (6)])._IDNTptr->id_name))) (yyval)=symbolic(at_sto,gen(makevecteur((yyvsp[(1) - (6)]),symbolic(at_of,gen(makevecteur((yyvsp[(3) - (6)]),(yyvsp[(5) - (6)])) ,_SEQ__VECT))) ,_SEQ__VECT)); else (yyval) = symb_program_sto((yyvsp[(5) - (6)]),(yyvsp[(5) - (6)])*zero,(yyvsp[(1) - (6)]),(yyvsp[(3) - (6)]),false,giac_yyget_extra(scanner));}
+    {if (is_array_index((yyvsp[(3) - (6)]),(yyvsp[(5) - (6)]),giac_yyget_extra(scanner)) || (abs_calc_mode(giac_yyget_extra(scanner))==38 && (yyvsp[(3) - (6)]).type==_IDNT && check_vect_38((yyvsp[(3) - (6)])._IDNTptr->id_name))) (yyval)=hp39_sy_seq2(at_sto, (yyvsp[(1) - (6)]), hp39_sy_seq2(at_of, (yyvsp[(3) - (6)]), (yyvsp[(5) - (6)]))); else (yyval) = symb_program_sto((yyvsp[(5) - (6)]),(yyvsp[(5) - (6)])*zero,(yyvsp[(1) - (6)]),(yyvsp[(3) - (6)]),false,giac_yyget_extra(scanner));}
     break;
 
   case 18:
@@ -4817,7 +4922,7 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 #line 231 "input_parser.yy"
     {
          const giac::context * contextptr = giac_yyget_extra(scanner);
-         gen g=symbolic(at_of,gen(makevecteur((yyvsp[(3) - (8)]),(yyvsp[(6) - (8)])) ,_SEQ__VECT)); (yyval)=parser_symb_sto((yyvsp[(1) - (8)]),g);
+         gen g=hp39_sy_seq2(at_of, (yyvsp[(3) - (8)]), (yyvsp[(6) - (8)])); (yyval)=parser_symb_sto((yyvsp[(1) - (8)]),g);
         }
     break;
 
@@ -4825,35 +4930,35 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 235 "input_parser.yy"
-    { if ((yyvsp[(3) - (3)]).type==_IDNT) { const char * ch=(yyvsp[(3) - (3)]).print(context0).c_str(); if (ch[0]=='_' && unit_conversion_map().find(ch+1) != unit_conversion_map().end()) (yyval)=symbolic(at_convert,gen(makevecteur((yyvsp[(1) - (3)]),symbolic(at_unit,makevecteur(1,(yyvsp[(3) - (3)])))) ,_SEQ__VECT)); else (yyval)=parser_symb_sto((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])); } else (yyval)=parser_symb_sto((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])); }
+    { if ((yyvsp[(3) - (3)]).type==_IDNT) { const char * ch=(yyvsp[(3) - (3)]).print(context0).c_str(); if (ch[0]=='_' && unit_conversion_map().find(ch+1) != unit_conversion_map().end()) (yyval)=hp39_sy_seq2(at_convert, (yyvsp[(1) - (3)]), hp39_sy_vec2(at_unit, 1, (yyvsp[(3) - (3)]))); else (yyval)=parser_symb_sto((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])); } else (yyval)=parser_symb_sto((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])); }
     break;
 
   case 21:
 
 /* Line 1806 of yacc.c  */
 #line 236 "input_parser.yy"
-    { (yyval)=symbolic(at_convert,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    { (yyval)=hp39_sy_seq2(at_convert, (yyvsp[(1) - (3)]), (yyvsp[(3) - (3)])); }
     break;
 
   case 22:
 
 /* Line 1806 of yacc.c  */
 #line 237 "input_parser.yy"
-    { (yyval)=symbolic(at_convert,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    { (yyval)=hp39_sy_seq2(at_convert, (yyvsp[(1) - (3)]), (yyvsp[(3) - (3)])); }
     break;
 
   case 23:
 
 /* Line 1806 of yacc.c  */
 #line 238 "input_parser.yy"
-    { (yyval)=symbolic(at_convert,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    { (yyval)=hp39_sy_seq2(at_convert, (yyvsp[(1) - (3)]), (yyvsp[(3) - (3)])); }
     break;
 
   case 24:
 
 /* Line 1806 of yacc.c  */
 #line 239 "input_parser.yy"
-    { (yyval)=symbolic(at_convert,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    { (yyval)=hp39_sy_seq2(at_convert, (yyvsp[(1) - (3)]), (yyvsp[(3) - (3)])); }
     break;
 
   case 25:
@@ -4874,7 +4979,7 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 242 "input_parser.yy"
-    { (yyval)=symbolic(at_convert,gen(makevecteur((yyvsp[(1) - (4)]),symb_unit(plus_one,(yyvsp[(4) - (4)]),giac_yyget_extra(scanner))),_SEQ__VECT)); opened_quote(giac_yyget_extra(scanner)) &= 0x7ffffffd;}
+    { (yyval)=hp39_sy_seq2(at_convert, (yyvsp[(1) - (4)]), symb_unit(plus_one,(yyvsp[(4) - (4)]),giac_yyget_extra(scanner))); opened_quote(giac_yyget_extra(scanner)) &= 0x7ffffffd;}
     break;
 
   case 29:
@@ -4884,12 +4989,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     {(yyval) = check_symb_of((yyvsp[(1) - (4)]),python_compat(giac_yyget_extra(scanner))?denest_sto(os_nary_workaround((yyvsp[(3) - (4)]))):os_nary_workaround((yyvsp[(3) - (4)])),giac_yyget_extra(scanner));}
     break;
 
-  case 32:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 32:
 
 /* Line 1806 of yacc.c  */
 #line 247 "input_parser.yy"
     {(yyval) = (yyvsp[(1) - (1)]);}
     break;
+#endif
+
 
   case 33:
 
@@ -4949,49 +5058,49 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 268 "input_parser.yy"
-    {if ((yyvsp[(2) - (3)]).type==_FUNC) (yyval)=symbolic(*(yyvsp[(2) - (3)])._FUNCptr,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])),_SEQ__VECT)); else (yyval) = symbolic(at_normalmod,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])),_SEQ__VECT));}
+    {if ((yyvsp[(2) - (3)]).type==_FUNC) (yyval)=symbolic(*(yyvsp[(2) - (3)])._FUNCptr,hp39_mk_seq2((yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]))); else (yyval) = hp39_sy_seq2(at_normalmod, (yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]));}
     break;
 
   case 47:
 
 /* Line 1806 of yacc.c  */
 #line 269 "input_parser.yy"
-    {(yyval) = symbolic(*(yyvsp[(2) - (3)])._FUNCptr,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    {(yyval) = symbolic(*(yyvsp[(2) - (3)])._FUNCptr,hp39_mk_seq2((yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]))); }
     break;
 
   case 48:
 
 /* Line 1806 of yacc.c  */
 #line 270 "input_parser.yy"
-    {(yyval) = symbolic(*(yyvsp[(2) - (2)])._FUNCptr,gen(makevecteur((yyvsp[(1) - (2)]),RAND_MAX) ,_SEQ__VECT)); }
+    {(yyval) = symbolic(*(yyvsp[(2) - (2)])._FUNCptr,hp39_mk_seq2((yyvsp[(1) - (2)]), RAND_MAX)); }
     break;
 
   case 49:
 
 /* Line 1806 of yacc.c  */
 #line 271 "input_parser.yy"
-    {(yyval) = symbolic(*(yyvsp[(1) - (2)])._FUNCptr,gen(makevecteur(0,(yyvsp[(2) - (2)])) ,_SEQ__VECT)); }
+    {(yyval) = symbolic(*(yyvsp[(1) - (2)])._FUNCptr,hp39_mk_seq2(0, (yyvsp[(2) - (2)]))); }
     break;
 
   case 50:
 
 /* Line 1806 of yacc.c  */
 #line 272 "input_parser.yy"
-    {(yyval) = makesequence(symbolic(*(yyvsp[(1) - (3)])._FUNCptr,gen(makevecteur(0,RAND_MAX) ,_SEQ__VECT)),(yyvsp[(3) - (3)])); }
+    {(yyval) = makesequence(symbolic(*(yyvsp[(1) - (3)])._FUNCptr,hp39_mk_seq2(0, RAND_MAX)),(yyvsp[(3) - (3)])); }
     break;
 
   case 51:
 
 /* Line 1806 of yacc.c  */
 #line 275 "input_parser.yy"
-    {(yyval) = symbolic(*(yyvsp[(2) - (3)])._FUNCptr,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])),_SEQ__VECT));}
+    {(yyval) = symbolic(*(yyvsp[(2) - (3)])._FUNCptr,hp39_mk_seq2((yyvsp[(1) - (3)]), (yyvsp[(3) - (3)])));}
     break;
 
   case 52:
 
 /* Line 1806 of yacc.c  */
 #line 276 "input_parser.yy"
-    {(yyval)= symbolic(at_deuxpoints,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT));}
+    {(yyval)= hp39_sy_seq2(at_deuxpoints, (yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]));}
     break;
 
   case 54:
@@ -5111,7 +5220,9 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 	}
     break;
 
-  case 68:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 68:
 
 /* Line 1806 of yacc.c  */
 #line 336 "input_parser.yy"
@@ -5119,6 +5230,8 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 	(yyval) = (yyvsp[(1) - (1)]);
 	}
     break;
+#endif
+
 
   case 70:
 
@@ -5157,12 +5270,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     {(yyval) = symbolic(*(yyvsp[(1) - (4)])._FUNCptr,(yyvsp[(3) - (4)]));}
     break;
 
-  case 75:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 75:
 
 /* Line 1806 of yacc.c  */
 #line 348 "input_parser.yy"
     {(yyval) = (yyvsp[(1) - (1)]);}
     break;
+#endif
+
 
   case 76:
 
@@ -5229,12 +5346,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     {(yyval) = gen(*(yyvsp[(1) - (1)])._FUNCptr,0);}
     break;
 
-  case 84:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 84:
 
 /* Line 1806 of yacc.c  */
 #line 368 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (3)]);}
     break;
+#endif
+
 
   case 85:
 
@@ -5386,7 +5507,7 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 #line 452 "input_parser.yy"
     {
           if ((yyvsp[(7) - (7)]).type==_INT_ && (yyvsp[(7) - (7)]).val && (yyvsp[(7) - (7)]).val!=4) giac_yyerror(scanner,"missing iferr end delimiter");
-           (yyval)=symbolic(at_try_catch,makevecteur(symb_bloc((yyvsp[(2) - (7)])),0,symb_bloc((yyvsp[(4) - (7)])),symb_bloc((yyvsp[(6) - (7)]))));
+           (yyval)=hp39_sy_vec4(at_try_catch, symb_bloc((yyvsp[(2) - (7)])), 0, symb_bloc((yyvsp[(4) - (7)])), symb_bloc((yyvsp[(6) - (7)])));
         }
     break;
 
@@ -5396,7 +5517,7 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 #line 456 "input_parser.yy"
     {
           if ((yyvsp[(5) - (5)]).type==_INT_ && (yyvsp[(5) - (5)]).val && (yyvsp[(5) - (5)]).val!=4) giac_yyerror(scanner,"missing iferr end delimiter");
-           (yyval)=symbolic(at_try_catch,makevecteur(symb_bloc((yyvsp[(2) - (5)])),0,symb_bloc((yyvsp[(4) - (5)])),symb_bloc(0)));
+           (yyval)=hp39_sy_vec4(at_try_catch, symb_bloc((yyvsp[(2) - (5)])), 0, symb_bloc((yyvsp[(4) - (5)])), symb_bloc(0));
         }
     break;
 
@@ -5435,21 +5556,21 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 467 "input_parser.yy"
-    {(yyval)=symb_dollar(gen(makevecteur((yyvsp[(1) - (5)]),(yyvsp[(3) - (5)]),(yyvsp[(5) - (5)])) ,_SEQ__VECT));}
+    {(yyval)=symb_dollar(hp39_mk_seq3((yyvsp[(1) - (5)]), (yyvsp[(3) - (5)]), (yyvsp[(5) - (5)])));}
     break;
 
   case 103:
 
 /* Line 1806 of yacc.c  */
 #line 468 "input_parser.yy"
-    { (yyval) = symb_dollar(gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    { (yyval) = symb_dollar(hp39_mk_seq2((yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]))); }
     break;
 
   case 104:
 
 /* Line 1806 of yacc.c  */
 #line 469 "input_parser.yy"
-    { (yyval) = symb_dollar(gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    { (yyval) = symb_dollar(hp39_mk_seq2((yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]))); }
     break;
 
   case 105:
@@ -5464,7 +5585,7 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 /* Line 1806 of yacc.c  */
 #line 471 "input_parser.yy"
     {  //CERR << $1 << " compose " << $2 << $3 << '\n';
-(yyval) = symbolic(*(yyvsp[(2) - (3)])._FUNCptr,gen(makevecteur((yyvsp[(1) - (3)]),python_compat(giac_yyget_extra(scanner))?denest_sto((yyvsp[(3) - (3)])):(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+(yyval) = symbolic(*(yyvsp[(2) - (3)])._FUNCptr,hp39_mk_seq2((yyvsp[(1) - (3)]), python_compat(giac_yyget_extra(scanner))?denest_sto((yyvsp[(3) - (3)])):(yyvsp[(3) - (3)]))); }
     break;
 
   case 107:
@@ -5478,28 +5599,28 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 474 "input_parser.yy"
-    { (yyval) = symbolic(((yyvsp[(2) - (3)]).type==_FUNC?*(yyvsp[(2) - (3)])._FUNCptr:*at_union),gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    { (yyval) = symbolic(((yyvsp[(2) - (3)]).type==_FUNC?*(yyvsp[(2) - (3)])._FUNCptr:*at_union),hp39_mk_seq2((yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]))); }
     break;
 
   case 109:
 
 /* Line 1806 of yacc.c  */
 #line 475 "input_parser.yy"
-    { (yyval) = symbolic(((yyvsp[(2) - (4)]).type==_FUNC?*(yyvsp[(2) - (4)])._FUNCptr:*at_union),gen(makevecteur((yyvsp[(1) - (4)]),(yyvsp[(1) - (4)])*(yyvsp[(3) - (4)])/100) ,_SEQ__VECT)); }
+    { (yyval) = symbolic(((yyvsp[(2) - (4)]).type==_FUNC?*(yyvsp[(2) - (4)])._FUNCptr:*at_union),hp39_mk_seq2((yyvsp[(1) - (4)]), (yyvsp[(1) - (4)])*(yyvsp[(3) - (4)])/100)); }
     break;
 
   case 110:
 
 /* Line 1806 of yacc.c  */
 #line 476 "input_parser.yy"
-    { (yyval) = symb_intersect(gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    { (yyval) = symb_intersect(hp39_mk_seq2((yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]))); }
     break;
 
   case 111:
 
 /* Line 1806 of yacc.c  */
 #line 477 "input_parser.yy"
-    { (yyval) = symb_minus(gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT)); }
+    { (yyval) = symb_minus(hp39_mk_seq2((yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]))); }
     break;
 
   case 112:
@@ -5507,16 +5628,20 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 /* Line 1806 of yacc.c  */
 #line 478 "input_parser.yy"
     {
-	(yyval)=symbolic(*(yyvsp[(2) - (3)])._FUNCptr,gen(makevecteur((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])) ,_SEQ__VECT));
+	(yyval)=symbolic(*(yyvsp[(2) - (3)])._FUNCptr,hp39_mk_seq2((yyvsp[(1) - (3)]), (yyvsp[(3) - (3)])));
 	}
     break;
 
-  case 113:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 113:
 
 /* Line 1806 of yacc.c  */
 #line 481 "input_parser.yy"
     { (yyval) = (yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 114:
 
@@ -5545,7 +5670,7 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 #line 491 "input_parser.yy"
     {
           const giac::context * contextptr = giac_yyget_extra(scanner);
-	  (yyval) = symbolic(at_of,gen(makevecteur((yyvsp[(1) - (6)]),(yyvsp[(4) - (6)])) ,_SEQ__VECT));
+	  (yyval) = hp39_sy_seq2(at_of, (yyvsp[(1) - (6)]), (yyvsp[(4) - (6)]));
         }
     break;
 
@@ -5620,12 +5745,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 	}
     break;
 
-  case 128:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 128:
 
 /* Line 1806 of yacc.c  */
 #line 559 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 129:
 
@@ -5692,18 +5821,22 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=symb_rpn_prog((yyvsp[(2) - (3)])); }
     break;
 
-  case 137:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 137:
 
 /* Line 1806 of yacc.c  */
 #line 577 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 138:
 
 /* Line 1806 of yacc.c  */
 #line 578 "input_parser.yy"
-    { (yyval)=symbolic(at_maple_lib,makevecteur((yyvsp[(1) - (4)]),(yyvsp[(3) - (4)]))); }
+    { (yyval)=hp39_sy_vec2(at_maple_lib, (yyvsp[(1) - (4)]), (yyvsp[(3) - (4)])); }
     break;
 
   case 139:
@@ -5808,28 +5941,28 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 617 "input_parser.yy"
-    {(yyval)=symbolic(at_member,makesequence((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)]))); if ((yyvsp[(2) - (3)])==at_not) (yyval)=symbolic(at_not,(yyval));}
+    {(yyval)=hp39_sy_seq2(at_member, (yyvsp[(1) - (3)]), (yyvsp[(3) - (3)])); if ((yyvsp[(2) - (3)])==at_not) (yyval)=symbolic(at_not,(yyval));}
     break;
 
   case 150:
 
 /* Line 1806 of yacc.c  */
 #line 618 "input_parser.yy"
-    {(yyval)=symbolic(at_not,symbolic(at_member,makesequence((yyvsp[(1) - (4)]),(yyvsp[(4) - (4)]))));}
+    {(yyval)=symbolic(at_not,hp39_sy_seq2(at_member, (yyvsp[(1) - (4)]), (yyvsp[(4) - (4)])));}
     break;
 
   case 151:
 
 /* Line 1806 of yacc.c  */
 #line 619 "input_parser.yy"
-    { (yyval)=symbolic(at_apply,makesequence(symbolic(at_program,makesequence((yyvsp[(4) - (7)]),0*(yyvsp[(4) - (7)]),vecteur(1,(yyvsp[(2) - (7)])))),(yyvsp[(6) - (7)]))); if ((yyvsp[(1) - (7)])==_TABLE__VECT) (yyval)=symbolic(at_table,(yyval));}
+    { (yyval)=hp39_sy_seq2(at_apply, hp39_sy_seq3(at_program, (yyvsp[(4) - (7)]), 0*(yyvsp[(4) - (7)]), vecteur(1,(yyvsp[(2) - (7)]))), (yyvsp[(6) - (7)])); if ((yyvsp[(1) - (7)])==_TABLE__VECT) (yyval)=symbolic(at_table,(yyval));}
     break;
 
   case 152:
 
 /* Line 1806 of yacc.c  */
 #line 620 "input_parser.yy"
-    { (yyval)=symbolic(at_apply,symbolic(at_program,makesequence((yyvsp[(4) - (9)]),0*(yyvsp[(4) - (9)]),vecteur(1,(yyvsp[(2) - (9)])))),symbolic(at_select,makesequence(symbolic(at_program,makesequence((yyvsp[(4) - (9)]),0*(yyvsp[(4) - (9)]),(yyvsp[(8) - (9)]))),(yyvsp[(6) - (9)])))); if ((yyvsp[(1) - (9)])==_TABLE__VECT) (yyval)=symbolic(at_table,(yyval));}
+    { (yyval)=symbolic(at_apply,hp39_sy_seq3(at_program, (yyvsp[(4) - (9)]), 0*(yyvsp[(4) - (9)]), vecteur(1,(yyvsp[(2) - (9)]))),hp39_sy_seq2(at_select, hp39_sy_seq3(at_program, (yyvsp[(4) - (9)]), 0*(yyvsp[(4) - (9)]), (yyvsp[(8) - (9)])), (yyvsp[(6) - (9)]))); if ((yyvsp[(1) - (9)])==_TABLE__VECT) (yyval)=symbolic(at_table,(yyval));}
     break;
 
   case 153:
@@ -5913,19 +6046,27 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=symb_case((yyvsp[(2) - (4)]),(yyvsp[(3) - (4)])); }
     break;
 
-  case 163:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 163:
 
 /* Line 1806 of yacc.c  */
 #line 642 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (3)]); }
     break;
+#endif
 
-  case 164:
+
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 164:
 
 /* Line 1806 of yacc.c  */
 #line 643 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 165:
 
@@ -5980,7 +6121,7 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 651 "input_parser.yy"
-    { vecteur v1(gen2vecteur((yyvsp[(1) - (3)]))),v3(gen2vecteur((yyvsp[(3) - (3)]))); (yyval)=symbolic(at_ti_semi,makevecteur(v1,v3)); }
+    { vecteur v1(gen2vecteur((yyvsp[(1) - (3)]))),v3(gen2vecteur((yyvsp[(3) - (3)]))); (yyval)=hp39_sy_vec2(at_ti_semi, v1, v3); }
     break;
 
   case 173:
@@ -6036,12 +6177,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=symbolic(*(yyvsp[(1) - (2)])._FUNCptr,(yyvsp[(2) - (2)])); }
     break;
 
-  case 179:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 179:
 
 /* Line 1806 of yacc.c  */
 #line 669 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (2)]); }
     break;
+#endif
+
 
   case 180:
 
@@ -6102,26 +6247,38 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 	}
     break;
 
-  case 185:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 185:
 
 /* Line 1806 of yacc.c  */
 #line 707 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
 
-  case 186:
+
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 186:
 
 /* Line 1806 of yacc.c  */
 #line 708 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
 
-  case 187:
+
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 187:
 
 /* Line 1806 of yacc.c  */
 #line 709 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 189:
 
@@ -6131,7 +6288,7 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 	       gen tmp((yyvsp[(3) - (3)]));
 	       // tmp.subtype=1;
 	       //$$=symb_check_type(makevecteur(tmp,$1),context0);
-               (yyval)=symbolic(at_deuxpoints,makesequence((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])));
+               (yyval)=hp39_sy_seq2(at_deuxpoints, (yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]));
           }
     break;
 
@@ -6185,7 +6342,7 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 	  gen tmp((yyvsp[(1) - (2)]));
 	  // tmp.subtype=1;
 	  // $$=symb_check_type(makevecteur(tmp,$2),context0);
-          (yyval)=symbolic(at_deuxpoints,makesequence((yyvsp[(2) - (2)]),(yyvsp[(1) - (2)])));
+          (yyval)=hp39_sy_seq2(at_deuxpoints, (yyvsp[(2) - (2)]), (yyvsp[(1) - (2)]));
 	  }
     break;
 
@@ -6196,19 +6353,27 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     {(yyval)=symbolic(*(yyvsp[(1) - (2)])._FUNCptr,(yyvsp[(2) - (2)])); }
     break;
 
-  case 198:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 198:
 
 /* Line 1806 of yacc.c  */
 #line 741 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
 
-  case 199:
+
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 199:
 
 /* Line 1806 of yacc.c  */
 #line 742 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 200:
 
@@ -6224,12 +6389,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { vecteur v1 =gen2vecteur((yyvsp[(1) - (2)])); vecteur v2=gen2vecteur((yyvsp[(2) - (2)])); (yyval)=makevecteur(mergevecteur(gen2vecteur(v1[0]),gen2vecteur(v2[0])),mergevecteur(gen2vecteur(v1[1]),gen2vecteur(v2[1]))); }
     break;
 
-  case 202:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 202:
 
 /* Line 1806 of yacc.c  */
 #line 747 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (2)]); }
     break;
+#endif
+
 
   case 203:
 
@@ -6252,12 +6421,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { if (!(yyvsp[(1) - (3)]).val) (yyval)=makevecteur((yyvsp[(2) - (3)]),vecteur(0)); else (yyval)=makevecteur(vecteur(0),(yyvsp[(2) - (3)]));}
     break;
 
-  case 206:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 206:
 
 /* Line 1806 of yacc.c  */
 #line 758 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (3)]); }
     break;
+#endif
+
 
   case 207:
 
@@ -6277,12 +6450,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 	     }
     break;
 
-  case 209:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 209:
 
 /* Line 1806 of yacc.c  */
 #line 769 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 210:
 
@@ -6302,15 +6479,19 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 
 /* Line 1806 of yacc.c  */
 #line 772 "input_parser.yy"
-    { (yyval)=symbolic(at_deuxpoints,makesequence((yyvsp[(1) - (3)]),(yyvsp[(3) - (3)])));  }
+    { (yyval)=hp39_sy_seq2(at_deuxpoints, (yyvsp[(1) - (3)]), (yyvsp[(3) - (3)]));  }
     break;
 
-  case 213:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 213:
 
 /* Line 1806 of yacc.c  */
 #line 773 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (3)]); }
     break;
+#endif
+
 
   case 214:
 
@@ -6361,12 +6542,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=plus_one;}
     break;
 
-  case 219:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 219:
 
 /* Line 1806 of yacc.c  */
 #line 795 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 220:
 
@@ -6393,12 +6578,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 			}
     break;
 
-  case 224:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 224:
 
 /* Line 1806 of yacc.c  */
 #line 809 "input_parser.yy"
     { (yyval) = (yyvsp[(1) - (2)]);}
     break;
+#endif
+
 
   case 225:
 
@@ -6421,12 +6610,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=mergevecteur(vecteur(1,(yyvsp[(1) - (3)])),*((yyvsp[(3) - (3)])._VECTptr));}
     break;
 
-  case 228:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 228:
 
 /* Line 1806 of yacc.c  */
 #line 817 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 229:
 
@@ -6435,12 +6628,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=plus_one; }
     break;
 
-  case 230:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 230:
 
 /* Line 1806 of yacc.c  */
 #line 888 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (2)]); }
     break;
+#endif
+
 
   case 231:
 
@@ -6449,26 +6646,38 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=plus_one; }
     break;
 
-  case 232:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 232:
 
 /* Line 1806 of yacc.c  */
 #line 892 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (2)]); }
     break;
+#endif
 
-  case 233:
+
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 233:
 
 /* Line 1806 of yacc.c  */
 #line 893 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (2)]); }
     break;
+#endif
 
-  case 234:
+
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 234:
 
 /* Line 1806 of yacc.c  */
 #line 894 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (2)]); }
     break;
+#endif
+
 
   case 235:
 
@@ -6477,12 +6686,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=plus_one; }
     break;
 
-  case 236:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 236:
 
 /* Line 1806 of yacc.c  */
 #line 898 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 237:
 
@@ -6491,12 +6704,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=0; }
     break;
 
-  case 238:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 238:
 
 /* Line 1806 of yacc.c  */
 #line 902 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (3)]); }
     break;
+#endif
+
 
   case 239:
 
@@ -6505,7 +6722,9 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=symb_bloc((yyvsp[(2) - (2)])); }
     break;
 
-  case 240:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 240:
 
 /* Line 1806 of yacc.c  */
 #line 907 "input_parser.yy"
@@ -6513,6 +6732,8 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 	(yyval) = (yyvsp[(2) - (3)]);
 	}
     break;
+#endif
+
 
   case 241:
 
@@ -6559,19 +6780,27 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
 	  }
     break;
 
-  case 246:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 246:
 
 /* Line 1806 of yacc.c  */
 #line 930 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
 
-  case 247:
+
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 247:
 
 /* Line 1806 of yacc.c  */
 #line 931 "input_parser.yy"
     { (yyval)=(yyvsp[(2) - (2)]); }
     break;
+#endif
+
 
   case 248:
 
@@ -6657,12 +6886,16 @@ static void hp39_reduce_cold(int yyn,YYSTYPE *yyvsp,YYSTYPE &yyval,void *scanner
     { (yyval)=mergevecteur(makevecteur((yyvsp[(2) - (7)]),symb_bloc((yyvsp[(4) - (7)]))),gen2vecteur((yyvsp[(7) - (7)])));}
     break;
 
-  case 260:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 260:
 
 /* Line 1806 of yacc.c  */
 #line 954 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
 
 
@@ -6738,9 +6971,14 @@ YYSTYPE yylval;
     yytype_int16 *yyssp;
 
     /* The semantic value stack.  */
+#ifdef HP39_LAZY_SEMANTIC_STACK
+    hp39_sem_arena arena;
+    hp39_sem_pos yyvs, yyvsp;
+#else
     YYSTYPE yyvsa[YYINITDEPTH];
     YYSTYPE *yyvs;
     YYSTYPE *yyvsp;
+#endif
 
     YYSIZE_T yystacksize;
 
@@ -6767,7 +7005,11 @@ YYSTYPE yylval;
 
   yytoken = 0;
   yyss = yyssa;
+#ifdef HP39_LAZY_SEMANTIC_STACK
+  yyvs = arena.slots;
+#else
   yyvs = yyvsa;
+#endif
   yystacksize = YYINITDEPTH;
 
   YYDPRINTF ((stderr, "Starting parse\n"));
@@ -6858,6 +7100,11 @@ YYSTYPE yylval;
 	YYABORT;
     }
 
+#ifdef HP39_LAZY_SEMANTIC_STACK
+  // Bison reads top+1 for an empty RHS. Capacity was checked above,
+  // and a shift can push by only one. The next slot is live for either.
+  if (yyvsp.p+1>=arena.next) arena.through(yyvsp.p+1);
+#endif
   YYDPRINTF ((stderr, "Entering state %d\n", yystate));
 
   if (yystate == YYFINAL)
@@ -6874,13 +7121,24 @@ yybackup:
      lookahead token if we need one and don't already have one.  */
 
   /* First try to decide what to do without reference to lookahead token.  */
-  yyn = yypact[yystate];
-  if (yypact_value_is_default (yyn))
+  yyn = lr_base(yystate);
+  if (lr_default (yyn))
     goto yydefault;
 
   /* Not known => get a lookahead token if don't already have one.  */
 
   /* YYCHAR is either YYEMPTY or YYEOF or a valid lookahead symbol.  */
+#ifdef HP39
+  if (yychar == YYEMPTY)
+    {
+      YYDPRINTF ((stderr, "Reading a token: "));
+      yychar=YYLEX;
+      if (yychar<=YYEOF) { yychar=yytoken=YYEOF; }
+      else { yytoken=YYTRANSLATE(yychar); }
+    }
+  if (yychar==YYEOF) { YYDPRINTF ((stderr, "Now at end of input.\n")); }
+  else { YY_SYMBOL_PRINT ("Next token is", yytoken, &yylval, &yylloc); }
+#else
   if (yychar == YYEMPTY)
     {
       YYDPRINTF ((stderr, "Reading a token: "));
@@ -6898,12 +7156,11 @@ yybackup:
       YY_SYMBOL_PRINT ("Next token is", yytoken, &yylval, &yylloc);
     }
 
+#endif
   /* If the proper action on seeing token YYTOKEN is to reduce or to
      detect an error, take that action.  */
-  yyn += yytoken;
-  if (yyn < 0 || YYLAST < yyn || yycheck[yyn] != yytoken)
-    goto yydefault;
-  yyn = yytable[yyn];
+  yyn = lr_action(yyn,(unsigned)yytoken);
+  if (yyn==lr_missing) goto yydefault;
   if (yyn <= 0)
     {
       if (yytable_value_is_error (yyn))
@@ -6944,7 +7201,27 @@ yydefault:
 `-----------------------------*/
 yyreduce:
   /* yyn is the number of a rule to reduce with.  */
+#ifdef HP39
+  {
+    const unsigned tag=hp39_rule_tag[yyn]; yylen=tag&15;
+    if (tag>=16) {
+      yyval=yyvsp[int(tag>>4)-yylen];
+      YY_REDUCE_PRINT (yyn);
+      if ((tag>>4)==1){
+        // $$=$1 already occupies the post-pop destination. yyval still
+        // receives an exactly normal assignment, so all persistent owners
+        // and side effects are preserved. Only the self writeback is skipped.
+        YYPOPSTACK(yylen);
+        yylen=0;
+        ++yyvsp;
+        goto hp39_after_semantic_store;
+      }
+      goto hp39_have_semantic_value;
+    }
+  }
+#else
   yylen = yyr2[yyn];
+#endif
 
   /* If YYLEN is nonzero, implement the default value of the action:
      `$$ = $1'.
@@ -6979,12 +7256,16 @@ yyreduce:
     { (yyval)=vecteur(1,(yyvsp[(1) - (2)])); }
     break;
 
-  case 6:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 6:
 
 /* Line 1806 of yacc.c  */
 #line 212 "input_parser.yy"
     {(yyval) = (yyvsp[(1) - (1)]);}
     break;
+#endif
+
 
   case 28:
 
@@ -6993,19 +7274,27 @@ yyreduce:
     {(yyval) = check_symb_of((yyvsp[(1) - (4)]),python_compat(giac_yyget_extra(scanner))?denest_sto(os_nary_workaround((yyvsp[(3) - (4)]))):os_nary_workaround((yyvsp[(3) - (4)])),giac_yyget_extra(scanner));}
     break;
 
-  case 30:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 30:
 
 /* Line 1806 of yacc.c  */
 #line 245 "input_parser.yy"
     {(yyval) = (yyvsp[(1) - (1)]);}
     break;
+#endif
 
-  case 31:
+
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 31:
 
 /* Line 1806 of yacc.c  */
 #line 246 "input_parser.yy"
     {(yyval) = (yyvsp[(1) - (1)]);}
     break;
+#endif
+
 
   case 38:
 
@@ -7147,12 +7436,16 @@ yyreduce:
         }
     break;
 
-  case 188:
+  
+#ifndef HP39 /* handled by the proved stack-slot fast path */
+case 188:
 
 /* Line 1806 of yacc.c  */
 #line 712 "input_parser.yy"
     { (yyval)=(yyvsp[(1) - (1)]); }
     break;
+#endif
+
 
   case 221:
 
@@ -7176,6 +7469,9 @@ yyreduce:
      case of YYERROR or YYBACKUP, subsequent parser actions might lead
      to an incorrect destructor call or verbose syntax error message
      before the lookahead is translated.  */
+#ifdef HP39
+hp39_have_semantic_value:
+#endif
   YY_SYMBOL_PRINT ("-> $$ =", yyr1[yyn], &yyval, &yyloc);
 
   YYPOPSTACK (yylen);
@@ -7183,6 +7479,9 @@ yyreduce:
   YY_STACK_PRINT (yyss, yyssp);
 
   *++yyvsp = yyval;
+#ifdef HP39
+hp39_after_semantic_store:
+#endif
 
   /* Now `shift' the result of the reduction.  Determine what state
      that goes to, based on the state we popped back to and the rule
@@ -7190,11 +7489,7 @@ yyreduce:
 
   yyn = yyr1[yyn];
 
-  yystate = yypgoto[yyn - YYNTOKENS] + *yyssp;
-  if (0 <= yystate && yystate <= YYLAST && yycheck[yystate] == *yyssp)
-    yystate = yytable[yystate];
-  else
-    yystate = yydefgoto[yyn - YYNTOKENS];
+  yystate=lr_goto(yyn-YYNTOKENS,*yyssp);
 
   goto yynewstate;
 
@@ -7301,16 +7596,11 @@ yyerrlab1:
 
   for (;;)
     {
-      yyn = yypact[yystate];
-      if (!yypact_value_is_default (yyn))
+      yyn = lr_base(yystate);
+      if (!lr_default (yyn))
 	{
-	  yyn += YYTERROR;
-	  if (0 <= yyn && yyn <= YYLAST && yycheck[yyn] == YYTERROR)
-	    {
-	      yyn = yytable[yyn];
-	      if (0 < yyn)
-		break;
-	    }
+          yyn=lr_action(yyn,YYTERROR);
+          if (yyn>0) break;
 	}
 
       /* Pop the current state because it cannot handle the error token.  */

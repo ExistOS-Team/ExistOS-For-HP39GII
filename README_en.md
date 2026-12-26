@@ -1,27 +1,33 @@
-# ExistOS for HP 39gII `v4.3 Datum` (GPT + Gemini Refactored Edition)
+# ExistOS for HP 39gII `v4.5 Datum` (GPT + Gemini Refactored Edition)
 
-> **Current release: `v4.3 Datum` (2026-12-21, paired System + OSLoader maintenance milestone `existos-rtc-availability-r9`, GCC 10.3.1 hardware-verified on HP 39gII)** — builds on `v4.2 Datum` (unified Datum dialogs & full bilingual UI, async RTC & `~HH:MM` session clock, low-battery/high-ESR cold-boot & anti-hang shutdown protection) with two targeted fixes: (1) **OSLoader RTC shutdown hardening & anti-spurious-restart** (`OFFPOL` includes `ALARM_WAKE` `0x30096`, clears `WATCHDOGEN` if set, removes `READ_LATE` bypass, master-domain refresh + double verified clear on failed/busy RTC, `STALE` fallback when `NEW==0`, `ON` release debounce raised to ~25 ms); (2) **Natural Input backspace & navigation unification** (`protectedBackspace()` guards only invisible 2D scaffolding so matrices/lists/sets/ordinary calls/literal overloads delete cleanly, and Left/Right arrows no longer skip visible `(` in `abs([1,2])` etc.; USB charging remains OFF by default). [v4.3 Notes & Comparison](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Natural Input Guide](./docs/NATURAL_INPUT.en.md) · [Validation Ledger](./docs/DEVICE_VALIDATION.md)
+> **Current release: `v4.5 Datum` (2026-12-26, `existos-datum-r11` major architecture upgrade, published to personal fork first)** — delivers **Giac partition LTO + dead-root pruning + catalog packing + full `.inc` decomposition** (GCC 10.3.1 `ExistOS.sys` down to **`3,429,460 B`**, **`764.8 KB`** free in 4 MiB, `−530.8 KB` vs R10 / `3.27×` headroom), **8.56×–8.78× faster 256-row first `F2` 7-model comparison** (`43.5M → 5.08M` ARM instructions), **61%–87% lower everyday arithmetic/history VROM model reads**, **2D Solo/Overlay layer revolution** (zero `sin(x)` pollution, 16 mixed objects + frozen data snapshots), **FFT amplitude spectrum, Bode/Nyquist/Step CSV export, dynamic parameter extremum tracking, Python native scientific bridge**, unified **`MATH` `abc/123` contract**, **true 12 px Greek glyphs**, and Chinese UTF-8 rendering fixes — plus `53399be` async RTC boot & LRADC USB-power verification (USB charging OFF by default). [v4.5 Notes & Comparison](./RELEASE_NOTES.md) · [User Guide](./USER_GUIDE_en.md) · [Natural Input Guide](./docs/NATURAL_INPUT.en.md) · [Validation Ledger](./docs/DEVICE_VALIDATION.md)
 
-[中文文档 (`README.md`)](./README.md) | [v4.3 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Natural Input](docs/NATURAL_INPUT.en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
+[中文文档 (`README.md`)](./README.md) | [v4.5 Release Notes](./RELEASE_NOTES.md) | [User Guide](USER_GUIDE_en.md) | [Natural Input](docs/NATURAL_INPUT.en.md) | [UI Design Spec (`docs/UI_DESIGN.md`)](./docs/UI_DESIGN.md) | [Hardening & Loader Guide](./docs/HARDENING_GUIDE.md) | [Validation Ledger](./docs/DEVICE_VALIDATION.md) | [License (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-![ExistOS v4.3 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
+![ExistOS v4.5 Datum Desktop, 2D Layers, Parameter Slider & 3D Plot](Image/showcase_v45_1.png)
 
-> **Hardware verification**: `v4.3 Datum` paired candidate (`existos-rtc-availability-r9`, GCC 10.3.1 `OSLoader.sb` + `ExistOS.sys`) has **passed physical HP 39gII hardware verification**; GCC 14.2.1 passed offline dual-toolchain checks (41/41 ARM926 regressions). This release also removes 92 uncompiled, unreferenced legacy KhiCAS/libtommath port sources and build scripts (~5.72 MiB more freed; ~22.5 MiB total freed since `v3.7`).
+![ExistOS v4.5 Datum Study Lab, 256-Row 7-Model Fit, FFT Spectrum & Python Science Bridge](Image/showcase_v45_2.png)
+
+> **Verification status**: `v4.5 Datum` (`existos-datum-r11`) passed full **offline dual-toolchain verification** (2×2 clean cold rebuilds on GCC 10.3.1 / 14.2.1, 35 host suites, 23 ARM contracts per chain, 106 CAS / 71 GiacPlot / 899 high-precision stats / 576 direct DFTs, 2,000+ pixel pairs). **Physical HP 39gII hardware verification is pending** (published to the personal fork first before upstream sync).
 
 Forked from [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII) (`main` @ `af62335`), refactored and hardened collaboratively with **GPT + Gemini** under **GNU GPL v3.0**. The bundled MicroPython 1.28.0 uses the MIT license.
 
-### `v4.3 Datum` vs. `v4.2` / `v4.1` / `v4.0` / `v3.7`
+### `v4.5 Datum` (R11) vs. `v4.3` / `v4.0` / `v3.7.1`
 
-| Area | `v3.7.1` | `v4.0` / `v4.1 Datum` | `v4.2 Datum` (R7) | **`v4.3 Datum` (Current Milestone, R9)** |
+| Area | `v3.7.1` | `v4.0 Datum` | `v4.3 Datum` (R9) | **`v4.5 Datum` (Current, R11)** |
 | :--- | :--- | :--- | :--- | :--- |
-| **Dialogs & Localization** | English only | Live EN/ZH + Param/Polar ZH | Unified Datum row contracts (`SH+VARS` 30 items), full localization | Keeps full `v4.2` localization & dialog contracts |
-| **Natural Input & Editing** | Linear / 312 entries | Auto-height Natural, `F2` fraction recall, 339 pinyin | Same as `v4.1` | **`protectedBackspace()` guards only hidden 2D syntax** (matrices/lists/sets/ordinary calls/literal overloads delete cleanly); **fixed arrow nav on `abs([1,2])` etc.** |
-| **RTC & Anti-Restart** | Isolated-sec `QuickOff` | Same as `v3.7.1` | Async RTC, `~HH:MM` session clock, bad RTC never vetoes shutdown | **+ Master refresh & double clear verify, `ALARM_WAKE` (`0x30096`)/`WATCHDOGEN` clear, `STALE` fallback, 25 ms `ON` release debounce** |
-| **Cold Boot & Shutdown** | Full-screen clear before throttle | `OSLoader R3` USB-A icon | Boot `1375 mV`, `ΔV>=64 mV`, throttle-first centered modal, LCDIF throttle, 4x PWD retries | Retains all `v4.2` low-battery & anti-hang protections (smaller Loader) |
-| **Reference Sizes (GCC 10.3.1)** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `3,915,392 B` / `101,552 B` | `3,932,592 B` / `101,616 B` | **`Sys`: `3,933,608 B`** / **`Ldr`: `101,552 B`** (SRAM cap `0x76000` intact) |
+| **GCC 10.3.1 `ExistOS.sys`** | `3,795,396 B` | `3,909,008 B` | `3,933,608 B` | **`3,429,460 B`** (`764.8 KB` free; `−530.8 KB` vs R10) |
+| **GCC 14.2.1 `ExistOS.sys`** | `3,849,952 B` | `3,961,364 B` | `3,984,892 B` | **`3,447,800 B`** (`746.5 KB` free; `−536.9 KB` vs R10) |
+| **256-row first `F2` 7-model fit** | — | — | `43.50M` (R10) | **`5.08M` ARM instructions (8.56×–8.78×)** |
+| **Everyday VROM reads (128×1 KiB)** | — | — | arith `64` / hist `103` | **arith `17–25` / hist `26–30` (−61% to −87%)** |
+| **Peak runtime heap** | — | — | `31,188 B` (basic) | **`22,236 B`** (on-demand 8,960 B history ring, 448 B inline) |
+| **2D plotting & layers** | 4 fixed slots | 4 slots + starter sine | 4 slots + starter sine | **Empty `SYMB` + Solo `PLOT` / Overlay `SH+PLOT` + 16 mixed objects + snapshots** |
+| **Engineering & science loops** | Basic plot/stats | 339 pinyin catalog | Matrices/CSV/eqns | **+ FFT spectrum, Bode/Nyquist/Step CSV, param tracking, Python bridge** |
+| **Branding, `MATH` & glyphs** | English only | EN/ZH + fake badges | EN/ZH + fake badges | **`ExistOS` header, gray badges, `MATH abc/123`, 12 px Greek glyphs** |
+| **Verification** | Hardware-verified | Hardware-verified | Hardware-verified | **Offline dual-GCC gates passed; hardware test pending** |
 
 ---
 

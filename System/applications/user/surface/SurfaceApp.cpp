@@ -1,12 +1,16 @@
+#include "../workbench/GridNavigation.h"
 #include "../../../graphics/UILang.h"
 #include "SurfaceApp.h"
 #include "SurfacePlot.h"
 #include "../calc/CalcDecimal.h"
 #include "../calc/CalcPairs.h"
+#include "../calc/CalcSession.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "SystemUI.h"
 #include "UICore.h"
+#include "../../../graphics/DatumChrome.h"
+#include "../../../graphics/DatumMenu.h"
 #include "sys_llapi.h"
 #include <new>
 
@@ -21,7 +25,7 @@ static const char *const examples[]={
     "sqrt(9-x^2-y^2)", "x*y", "exp(-(x^2+y^2)/4)"
 };
 
-enum { GraphTop=14, GraphBottom=99, DisplayRight=255 };
+enum { GraphTop=15, GraphBottom=97, DisplayRight=255 };
 
 struct Reciprocals {
     int32_t q23[128]{};
@@ -283,10 +287,12 @@ struct Section {
 };
 
 struct App {
+    bool parkRequested=false,historyPreview=false;
     Mesh mesh;
     Camera view;
     bool editing, trace, wire, shift, replace, help, redraw, traceOnly, progressOnly, cameraOnly, marker, traceSwitch;
-    bool section, alongY, resumeTrace;
+    bool section, alongY, resumeTrace, demoMenu;
+    uint8_t demoChoice;
     int8_t editColumn;  // -1: the committed row was still selected for replacement
     uint8_t editArrows, fresh;
     EditorMarks marks;
@@ -315,7 +321,7 @@ struct App {
 
     void repeatOrbit(unsigned held) {
         if (!cameraOnly || redraw || trace || traceSwitch || editing || help ||
-            section || dirty || message || mesh.busy || !mesh.ready) return;
+            section || demoMenu || dirty || message || mesh.busy || !mesh.ready) return;
         if (held!=KEY_LEFT && held!=KEY_RIGHT && held!=KEY_UP && held!=KEY_DOWN) return;
         // At the end stop the next repeat has no work to do. Already
         // display the final mesh, so a release causes no redundant flush.
@@ -332,6 +338,84 @@ struct App {
         orbit=Idle;
         wire=redraw=true;
         mesh.start(examples[0],4);
+    }
+
+    // Build canonical Datum R9 2x5 StandardMenu for 3D Surface Examples.
+    static const char *demoDesc(void *ctx,unsigned i,char *buf,size_t cap) {
+        const App &a=*static_cast<const App *>(ctx);
+        const char *expr=(i==DemoCount) ? a.savedUser : (i<DemoCount ? examples[i] : "");
+        if(!expr || !*expr) return "";
+        snprintf(buf,cap,"z = %s",expr);
+        return buf;
+    }
+
+    // A callback returns stable ROM labels. Descriptions still use the
+    // selected model; no resident mutable 7xMenuItem table or per-key rebuild.
+    static const char *demoLabel(void *,unsigned i,char *,size_t) {
+        static const char *const en[]={"Wave","Saddle","Ripple","Hemisphere","Product","Gaussian","Recall saved"};
+        static const char *const zh[]={UI_UTF8_MARK "波面",UI_UTF8_MARK "鞍面",UI_UTF8_MARK "涟漪",UI_UTF8_MARK "半球",UI_UTF8_MARK "乘积",UI_UTF8_MARK "高斯",UI_UTF8_MARK "召回曲面"};
+        static_assert(sizeof(en)/sizeof(*en)==DemoCount+1 && sizeof(zh)==sizeof(en),"each example has two labels");
+        return i<=DemoCount ? (ui_language_zh?zh:en)[i] : "";
+    }
+    datum::MenuSource makeDemoMenu() {
+        datum::MenuSource src{};
+        src.labelFn=demoLabel;
+        src.count=DemoCount+unsigned(hasRecall());
+        src.layout=datum::MenuLayout::TwoCol;
+        src.numbered=true;
+        src.ctx=this;
+        src.descFn=demoDesc;
+        return src;
+    }
+
+    bool restoreFromSession(const datum_session::Plot3DState &s) {
+        view.reset();
+        col=row=Half;
+        savedSpan=0;
+        orbit=Idle;
+        wire=redraw=true;
+        wire=(s.flags&1U)!=0;
+        section=(s.flags&2U)!=0;
+        alongY=(s.flags&4U)!=0;
+        trace=(s.flags&8U)!=0;
+        view.azimuth=(s.azimuth%24+24)%24;
+        view.elevation=s.elevation;
+        view.zoom=s.zoom;
+        col=s.col;
+        row=s.row;
+        savedSpan=s.savedSpan;
+        if (s.savedUser[0]) {
+            strncpy(savedUser,s.savedUser,sizeof(savedUser)-1U);
+            savedUser[sizeof(savedUser)-1U]='\0';
+        }
+        demo=s.demo;
+        nextDemo=s.demo;
+        if (!mesh.start(s.expr,s.span)) {
+            mesh.start(examples[0],4);
+            demo=nextDemo=0;
+            return false;
+        }
+        return true;
+    }
+
+    bool captureToSession(datum_session::Plot3DState &out) const {
+        memset(&out,0,sizeof(out));
+        const char *srcExpr=editing && draft[0] ? draft :
+                            mesh.busy && mesh.next.text[0] ? mesh.next.text :
+                            mesh.ready && mesh.shown.text[0] ? mesh.shown.text : "";
+        if (!srcExpr[0]) return false;
+        out.flags=uint8_t((wire?1U:0U)|(section?2U:0U)|(alongY?4U:0U)|(trace?8U:0U));
+        out.span=uint8_t(mesh.ready ? mesh.span : (mesh.busy ? mesh.nextSpan : 4));
+        out.savedSpan=savedSpan;
+        out.demo=int8_t(demo);
+        out.azimuth=int8_t(view.azimuth);
+        out.elevation=int8_t(view.elevation);
+        out.zoom=int8_t(view.zoom);
+        out.col=uint8_t(col);
+        out.row=uint8_t(row);
+        strncpy(out.expr,srcExpr,sizeof(out.expr)-1U);
+        if (savedSpan && savedUser[0]) strncpy(out.savedUser,savedUser,sizeof(out.savedUser)-1U);
+        return true;
     }
 
     void beginEdit() {
@@ -354,7 +438,7 @@ struct App {
     bool hasRecall() const { return demo>=0 && savedSpan; }
 
     bool recall(bool sh) const {
-        return hasRecall() && (sh || demo==DemoCount-1);
+        return hasRecall() && sh;
     }
 
     const char *demoLabel() const { return recall(shift) ? UI_TR("Recall","召回") : UI_TR("Demo","示例"); }
@@ -376,22 +460,28 @@ struct App {
         redraw=true;
         if (r==Mesh::NoSurface) {
             message=UI_TR("No drawable cells in this range","当前范围没有可绘制的曲面");
-            if (!mesh.ready && !editing) beginEdit();
+            if (!mesh.ready && !editing && !historyPreview) beginEdit();
             return;
         }
         editing=trace=section=false;
         demo=nextDemo;
         col=row=Half;
+        limits[0]=0;
+    }
+
+    const char *rangeLabel() {
+        if(*limits && (*limits==0x1f)==ui_language_zh) return limits;
         // Orbit has 26 glyphs after the camera readout. A cut-off
         // exponent or two identically rounded endpoints hides the range.
         const int n=mesh.localZ ? 0 :
-            snprintf(limits,sizeof(limits),"XY +/-%d  Z %.3g..%.3g",mesh.span,mesh.low,mesh.high);
+            snprintf(limits,sizeof(limits),UI_TR("XY +/-%d  Z %.3g..%.3g","XY±%d Z%.3g..%.3g"),mesh.span,mesh.low,mesh.high);
         if (mesh.localZ || n>26) {
             if (mesh.high>mesh.low)
-                snprintf(limits,sizeof(limits),"XY +/-%d  Zspan %.4g",mesh.span,mesh.high-mesh.low);
+                snprintf(limits,sizeof(limits),UI_TR("XY +/-%d  Zspan %.4g","XY±%d Z差%.4g"),mesh.span,mesh.high-mesh.low);
             else
-                snprintf(limits,sizeof(limits),"XY +/-%d  Z %.6g",mesh.span,mesh.origin);
+                snprintf(limits,sizeof(limits),UI_TR("XY +/-%d  Z %.6g","XY±%d Z=%.6g"),mesh.span,mesh.origin);
         }
+        return limits;
     }
 
     // Same pairing provenance as Calc. Only editor-generated closers
@@ -440,9 +530,9 @@ struct App {
     void editKey(int k,bool sh) {
         const int undo=fresh;
         fresh=0;
-        if (k==KEY_F6 || k==KEY_ON) {
+        if (k==KEY_F6) {
             if (mesh.ready) closeEdit();
-            else message=UI_TR("HOME: return to menu","HOME 返回桌面");
+            else message=UI_TR("APPS: return to apps","APPS 返回应用");
             return;
         }
         if (k==KEY_ENTER || k==KEY_F5 || k==KEY_PLOT) {
@@ -457,7 +547,7 @@ struct App {
             }
             return;
         }
-        if (k==KEY_F4 || (k==KEY_BACKSPACE && (replace || sh))) {
+        if (k==KEY_ON || k==KEY_F4 || (k==KEY_BACKSPACE && (replace || sh))) {
             replace=false;
             draft[0]=0; caret=0;
             generated.clear();
@@ -530,13 +620,24 @@ struct App {
         if (unsigned(next)<Side && next!=i) { i=next; traceOnly=true; }
     }
 
+    bool haveViews() const {return mesh.ready && !mesh.busy && !editing && !demoMenu && !help;}
+    void viewTitle(UI_Display *d,const char *identity,const char *context) const {
+        const char *const tabs[]={UI_TR("Surf","曲面"),UI_TR("Slice","截面")};
+        const int x=UI_Chrome::segmentedHeader(d,identity,tabs,2,section,false,203);
+        if(x<203)d->draw_text_clipped(x,3,203-x,8,UI_COL_SECONDARY,-1,context);
+    }
     int key(int k) {
         bool sh=shift;
-        if (k==KEY_HOME) return SURFACE_HOME;
-        if (k==KEY_APPS) return SURFACE_CALC;
-        if (k==KEY_ON && sh) return SURFACE_SHUTDOWN;
+        if (k==KEY_HOME||k==KEY_APPS){parkRequested=!historyPreview;return k==KEY_HOME?SURFACE_CALC:SURFACE_HOME;}
+        if (k==KEY_ON && sh) { parkRequested=!historyPreview; return SURFACE_SHUTDOWN; }
         if (k==KEY_SHIFT) { shift=!sh; dirty|=ShiftDirty; return -1; }
+        if(k==KEY_VIEWS&&!sh){
+            if(haveViews()){section=!section;redraw=true;message=nullptr;}
+            return -1;
+        }
+        if(k==KEY_VIEWS && mesh.busy){shift=false;dirty|=ShiftDirty;return -1;}
         if (mesh.busy) {
+            if(historyPreview&&!mesh.ready&&(k==KEY_F6||k==KEY_ON))return SURFACE_HISTORY;
             if (k==KEY_ON || k==KEY_F6) {
                 shift=false; redraw=true;
                 mesh.cancel();
@@ -548,6 +649,27 @@ struct App {
         if (sh) dirty|=ShiftDirty;
         redraw|=message!=NULL;
         shift=false; message=NULL;
+        if (demoMenu) {
+            if (k==KEY_F2) { demoMenu=false; redraw=true; return -1; }
+            const datum::MenuSource src=makeDemoMenu();
+            const datum::MenuKeyResult res=datum::StandardMenu::handleKey(src,demoChoice,unsigned(k));
+            if (res.action==datum::MenuAction::Cancelled) {
+                demoMenu=false; redraw=true;
+            } else if (res.action==datum::MenuAction::Moved || res.action==datum::MenuAction::PageChanged) {
+                demoChoice=uint8_t(res.index); redraw=true;
+            } else if (res.action==datum::MenuAction::Activated) {
+                const unsigned pick=res.index;
+                demoChoice=uint8_t(pick);
+                demoMenu=false;
+                if(pick==DemoCount) plot(savedUser,savedSpan,-1);
+                else {
+                    if(demo<0&&mesh.ready){strcpy(savedUser,mesh.shown.text);savedSpan=mesh.span;}
+                    plot(examples[pick],4,int(pick));
+                }
+                redraw=true;
+            }
+            return -1;
+        }
         if (help) {
             // Read-only: graph keys must not close Help and leak into
             // the underlying page during the same input burst.
@@ -558,16 +680,9 @@ struct App {
             }
             return -1;
         }
-        if (k==KEY_MATH || (k==KEY_VIEWS && sh)) { help=true; redraw=true; return -1; }
-        if (k==KEY_VIEWS) {
-            if (mesh.ready && !editing) {
-                section=!section;
-                redraw=true;
-            }
-            return -1;
-        }
+        if (k==KEY_MATH || (k==KEY_VIEWS && sh)) { help=true;redraw=true;return -1; }
         if (editing) {
-            if (!mesh.ready && (k==KEY_F6 || k==KEY_ON)) return SURFACE_HOME;
+            if (!mesh.ready && k==KEY_F6) { parkRequested=!historyPreview; return SURFACE_HOME; }
             editKey(k,sh);
             if (editing) dirty|=EditDirty;
             else redraw=true;
@@ -604,18 +719,12 @@ struct App {
             col=row=Half;
             return -1;
         } else if (k==KEY_F1 || k==KEY_SYMB) {
+            if(historyPreview){section=redraw=true;alongY=false;return -1;}
             beginEdit(); redraw=true; return -1;
         } else if (k==KEY_F2) {
-            if (recall(sh)) {
-                plot(savedUser,savedSpan,-1);
-            } else {
-                if (demo<0 && mesh.ready) {
-                    strcpy(savedUser,mesh.shown.text);
-                    savedSpan=mesh.span;
-                }
-                const int example=(demo+1)%DemoCount;
-                plot(examples[example],4,example);
-            }
+            if(historyPreview){section=redraw=true;alongY=true;return -1;}
+            if (recall(sh))plot(savedUser,savedSpan,-1);
+            else {demoMenu=true;demoChoice=uint8_t(demo>=0?demo:0);}
             redraw=true; return -1;
         } else if (k==KEY_F3) {
             wire=!wire; redraw=true; return -1;
@@ -626,7 +735,7 @@ struct App {
             trace=!trace; traceSwitch=true; return -1;
         } else if ((k==KEY_F6 || k==KEY_ON) && trace) {
             trace=false; traceSwitch=true; return -1;
-        } else if (k==KEY_F6 || k==KEY_ON) return SURFACE_HOME;
+        } else if (k==KEY_F6) { parkRequested=!historyPreview; return historyPreview?SURFACE_HISTORY:SURFACE_HOME; }
         else return -1;
         const Camera before=view;
         const int dz=(k==KEY_PLUS)-(k==KEY_SUBTRACTION);
@@ -671,10 +780,12 @@ struct App {
             // The one-pixel caret straddles the 12px text row.
             d->draw_vline(39+6*editColumn,21,35,UI_COL_WHITE);
         } else {
-            d->draw_rect(28,18,227,21,UI_COL_INK,replace ? UI_COL_FOCUS_BG : UI_COL_WHITE);
-            const int color=UI_COL_INK;
-            if (firstChar) d->draw_text_raw(30,22,12,color,-1,"<");
-            if (n>shown) d->draw_text_raw(244,22,12,color,-1,">");
+            // Unified Datum R9 rounded input field (retiring legacy black-framed box).
+            UI_Chrome::inputField(d,28,18,224,21,uint8_t(replace ? datum_chrome::InputStyle::Replace
+                                                                 : datum_chrome::InputStyle::Edit));
+            const int color=UI_COL_MUTED;
+            if (firstChar) d->draw_text_raw(32,22,12,color,-1,"<");
+            if (n>shown) d->draw_text_raw(243,22,12,color,-1,">");
         }
         if (replace) d->draw_text_raw(39,22,12,UI_COL_INK,-1,screen);
         else {
@@ -707,7 +818,7 @@ struct App {
         d->draw_text_clipped(7,ui_language_zh?57:59,242,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("Use x*y, x^2, sin(x), sqrt(x+y)","例如 x*y、x^2、sin(x)、sqrt(x+y)"));
         d->draw_text_clipped(7,ui_language_zh?70:72,242,ui_language_zh?12:8,UI_COL_MUTED,-1,
                              UI_TR("SH+LN: exp   SH+F3: abs   a b/c: pi","SH+LN 指数，SH+F3 绝对值，a b/c 圆周率"));
-        d->draw_text_clipped(7,ui_language_zh?83:85,242,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("Use radians. ENTER: plot   ON: back","角度用弧度  ENTER 绘图  ON 返回"));
+        d->draw_text_clipped(7,ui_language_zh?83:85,242,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("RAD. ENTER: plot; ON: clear","弧度制  ENTER 绘图  ON 清空"));
         keys(d,"x",shift ? UI_TR("Pair","配对") : "y",editLabel(),UI_TR("Clear","清空"),UI_TR("Draw","绘图"),UI_TR("Back","返回"),-1,shift);
     }
 
@@ -785,7 +896,7 @@ struct App {
             d->beginFrame();
         }
         if (!partial || !*readout || n>=int(sizeof(readout)) || !d->updateLabel8(4,101,readout,buf)) {
-            if (partial) d->draw_rect(0,100,256,12,-1,UI_COL_WHITE);
+            if (partial) d->draw_rect(0,99,256,13,-1,UI_COL_WHITE);
             d->draw_text_clipped(4,101,248,8,UI_COL_INK,-1,buf);
         }
         if (n<int(sizeof(readout))) memcpy(readout,buf,n+1);
@@ -797,37 +908,34 @@ struct App {
         if (trace) drawTrace(d,false);
         else {
             char angle[24];
-            snprintf(angle,sizeof(angle),"A%d E%d %d%%",view.azimuth*15,view.elevation*15,view.zoom*25);
-            d->draw_text_raw(4,101,8,UI_COL_INK,-1,angle);
+            snprintf(angle,sizeof(angle),UI_TR("A%d E%d %d%%","方%d 仰%d %d%%"),view.azimuth*15,view.elevation*15,view.zoom*25);
+            const int face=ui_language_zh?12:8,y=ui_language_zh?99:101;
+            d->draw_text_raw(4,y,face,UI_COL_INK,-1,angle);
+            const int edge=ui_language_zh?8+d->measure_text_px(angle,face):92;
             if (orbit==Preview) {
                 const char *status=UI_TR("Preview   Release for full mesh","预览，松开显示完整网格");
-                d->draw_text_clipped(92,ui_language_zh?99:101,160,
+                d->draw_text_clipped(edge,ui_language_zh?99:101,252-edge,
                                      ui_language_zh?12:8,UI_COL_MUTED,-1,status);
-            } else d->draw_text_clipped(92,101,160,8,UI_COL_MUTED,-1,limits);
+            } else d->draw_text_clipped(edge,y,252-edge,face,UI_COL_MUTED,-1,rangeLabel());
         }
     }
 
     void graphKeys(UI_Display *d) {
-        keys(d,UI_TR("Edit","编辑"),demoLabel(),wire ? UI_TR("Shade","阴影") : UI_TR("Mesh","网格"),UI_TR("Range","范围"),graphLabel(),
-             trace ? UI_TR("Back","返回") : UI_TR("Home","桌面"),-1,shift);
+        keys(d,historyPreview?"X-Z":UI_TR("Edit","编辑"),historyPreview?"Y-Z":demoLabel(),wire ? UI_TR("Shade","阴影") : UI_TR("Mesh","网格"),UI_TR("Range","范围"),graphLabel(),
+             trace ? UI_TR("Back","返回") : historyPreview?UI_TR("History","历史"):UI_TR("Back","返回"),-1,shift);
     }
 
     void drawIndicator(UI_Display *d) {
         UI_Chrome::modifier(d,207,shift);
     }
 
-    void graphTitle(UI_Display *d) {
-        // A long expression must never enter the Shift / RAD cluster.
-        d->draw_text_clipped(37,3,166,8,UI_COL_INK,-1,mesh.shown.text);
-    }
-
     static void updateKey(UI_Display *d,int slot,const char *label,int cells) {
-        // Same bearings as the shared bar. Keep the changed caption and
-        // rule in disjoint damage transactions (no mesh redraw on Shift).
+        // Same bearings as the shared bar. Clear both ASCII and Han
+        // baselines, including the final glyph row (no mesh redraw on Shift).
         const int w=ui_language_zh ? UI_SoftBar::left(slot+1)-UI_SoftBar::left(slot)-2 : cells*6;
         const int x=(UI_SoftBar::left(slot)+UI_SoftBar::left(slot+1)-w)/2;
         d->beginFrame();
-        d->draw_rect(x,UI_SOFTKEY_Y+1,w,12,-1,UI_COL_KEYBAR);
+        d->draw_rect(x,UI_SOFTKEY_Y+1,w,13,-1,UI_COL_KEYBAR);
         UI_SoftBar::label(d,slot,label,false);
         d->endFrame();
     }
@@ -836,10 +944,7 @@ struct App {
         d->beginFrame();
         drawIndicator(d);
         d->endFrame();
-        d->beginFrame();
-        UI_SoftBar::rail(d,UI_SOFTKEY_COUNT,shift);
-        d->endFrame();
-        if (help) return; // This sheet's softkey labels do not change.
+        if (help || demoMenu) return; // This sheet's softkey labels do not change.
         if (editing) updateKey(d,1,shift ? UI_TR("Pair","配对") : "y",4);
         else if (hasRecall() && !recall(false)) updateKey(d,1,demoLabel(),6);
         if (editing) updateKey(d,2,editLabel(),4);
@@ -870,7 +975,7 @@ struct App {
                 restoreMarker(d);
                 d->endFrame();
                 d->beginFrame();
-                d->draw_rect(0,100,256,12,-1,UI_COL_WHITE);
+                d->draw_rect(0,99,256,13,-1,UI_COL_WHITE);
                 drawInfo(d);
                 d->endFrame();
             }
@@ -892,33 +997,37 @@ struct App {
         marker=false;
         d->clear(UI_COL_WHITE);
         UI_Chrome::topBar(d);
-        d->draw_text_raw(5,0,12,UI_COL_INK,-1,"3D");
-        UI_Chrome::identitySplit(d,21);
-        d->draw_text_raw(233,3,8,UI_COL_SECONDARY,-1,"RAD");
+        const char *identity=UI_TR("3D","三维");
+        d->draw_text_raw(ui_language_zh?228:233,ui_language_zh?1:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,UI_TR("RAD","弧度"));
         drawIndicator(d);
         if (mesh.busy) {
-            d->draw_text_clipped(25,3,175,8,UI_COL_INK,-1,mesh.next.text);
+            UI_Chrome::titleStatus(d,identity,mesh.next.text,203);
             d->draw_text_centered(0,34,256,12,UI_COL_INK,-1,UI_TR("Building 25 x 25 surface","正在计算 25 x 25 曲面"));
             d->draw_progress_bar(34,53,188,9,100*mesh.row/Side);
             d->draw_text_centered(0,ui_language_zh?71:73,256,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("ON / F6: cancel","ON / F6 取消"));
             keys(d,"","","","","",UI_TR("Cancel","取消"));
+        } else if (demoMenu) {
+            UI_Chrome::titleStatus(d,identity,UI_TR("Examples","曲面示例"),203);
+            const datum::MenuSource src=makeDemoMenu();
+            datum::StandardMenu::draw(d,src,demoChoice,-1);
+            keys(d,"","","","",UI_TR("Open","打开"),UI_TR("Back","返回"));
         } else if (help) {
             const char *rows[]={UI_TR("Orbit: arrows   Zoom: +/-   BS: reset","方向键旋转，+/- 缩放，BS 重置"),
                 UI_TR("4/6: turn 90 deg   2/8: low/high tilt","4/6 转 90 度，2/8 改俯仰"),
                 UI_TR("F5: trace (LEFT/RIGHT x, UP/DOWN y)","F5 追踪：左右改 x，上下改 y"), UI_TR("F4: XY +/-1, 2, 4, 8, 16; Z auto","F4：XY ±1/2/4/8/16，Z 自动"),
                 UI_TR("F1: edit   F2: demo   F3: mesh/shade","F1 编辑 F2 示例 F3 网格/阴影"),
-                !editing && hasRecall() ? UI_TR("SHIFT+F2: recall your surface (RAD)","SHIFT+F2 召回曲面（RAD）") :
-                                          UI_TR("Use * for x*y. Auto-pairs. RAD.","x*y 用星号，括号自动配对，RAD"),
-                UI_TR("ON: back   HOME: menu   APPS: Calc","ON 返回 HOME 桌面 APPS 计算"), UI_TR("PLOT: slice through the traced point","PLOT 查看经过追踪点的截面")};
+                !editing && hasRecall() ? UI_TR("SHIFT+F2: recall your surface (RAD)","SHIFT+F2 召回曲面（弧度）") :
+                                          UI_TR("Use * for x*y. Auto-pairs. RAD.","x*y 用星号，括号自动配对，弧度制"),
+                UI_TR("F6: back   HOME Calc / APPS Hub","F6 返回 HOME 计算 APPS 应用"), UI_TR("PLOT: slice through the traced point","PLOT 查看经过追踪点的截面")};
             const char *cuts[]={UI_TR("F1 X-Z: fix y     F2 Y-Z: fix x","F1 X-Z 固定 y；F2 Y-Z 固定 x"),
                 UI_TR("Left/right: trace    Up/down: move cut","左右追踪，上下移动截面"),
                 UI_TR("F3/F4: first/last   BS: go to (0,0)","F3/F4 首末点，BS 回 (0,0)"),
                 UI_TR("25 samples; Z scale matches surface","25 个样点；Z 刻度同曲面"),
                 UI_TR("Down arrow at top = missing sample","向下箭头或 -- 表示缺采样"),
                 UI_TR("F5 / ENTER: show this point in 3D","F5/ENTER 在三维图中定位"),
-                UI_TR("F6: back   HOME: menu   APPS: Calc","F6 返回 HOME 桌面 APPS 计算"),
-                UI_TR("VIEWS: Slice   MATH: Help","VIEWS 切截面，MATH 帮助")};
-            d->draw_text_clipped(25,ui_language_zh?1:3,180,ui_language_zh?12:8,UI_COL_INK,-1,section ? UI_TR("Slice controls","截面操作") : UI_TR("Surface controls","曲面操作"));
+                UI_TR("F6: back   HOME Calc / APPS Hub","F6 返回 HOME 计算 APPS 应用"),
+                UI_TR("VIEWS: view   SH+VIEWS: help","VIEWS 切视图，SH+VIEWS 帮助")};
+            UI_Chrome::titleStatus(d,identity,section?UI_TR("Slice controls","截面操作"):UI_TR("Surface controls","曲面操作"),203);
             using HelpBands=UI_RowBands<UI_CONTENT_Y,UI_SOFTKEY_Y,8,12>;
             for (int i=0;i<8;++i) {
                 const int y=HelpBands::at(i);
@@ -931,26 +1040,23 @@ struct App {
             const int fixed=alongY ? col : row;
             char value[32];
             calc_decimal::format(value,Mesh::axis(fixed,mesh.span),4);
-            if (ui_language_zh)
-                d->draw_text_clipped(25,1,84,12,UI_COL_INK,-1,
-                    alongY ? UI_TR("","Y-Z 截面 x=") : UI_TR("","X-Z 截面 y="));
-            else d->draw_text_raw(25,3,8,UI_COL_INK,-1,alongY ? "Y-Z slice   x=" : "X-Z slice   y=");
-            d->draw_text_raw(109,3,8,UI_COL_INK,-1,value);
-            d->draw_text_centered(4,16,248,8,UI_COL_MUTED,-1,limits);
+            char context[40];snprintf(context,sizeof(context),alongY?"Y-Z x=%s":"X-Z y=%s",value);
+            viewTitle(d,identity,context);
+            d->draw_text_centered(4,ui_language_zh?14:16,248,ui_language_zh?12:8,UI_COL_MUTED,-1,rangeLabel());
             Section{mesh,fixed,alongY}.paint(d);
             drawTrace(d,false);
             keys(d,"X-Z","Y-Z",UI_TR("First","首点"),UI_TR("Last","末点"),UI_TR("Trace","追踪"),UI_TR("Back","返回"),alongY?1:0);
         } else if (editing) {
-            d->draw_text_clipped(25,ui_language_zh?1:3,180,ui_language_zh?12:8,UI_COL_INK,-1,UI_TR("Edit surface","编辑曲面"));
+            UI_Chrome::titleStatus(d,identity,UI_TR("Edit surface","编辑曲面"),203);
             drawEdit(d);
         } else if (mesh.ready) {
-            d->draw_text_raw(25,3,8,UI_COL_SECONDARY,-1,"z=");
-            graphTitle(d);
+            char context[48];snprintf(context,sizeof(context),"z=%s",mesh.shown.text);
+            viewTitle(d,identity,context);
             renderMesh(d,mesh,view,wire);
             drawInfo(d);
             graphKeys(d);
         }
-        if (message) UI_Chrome::ribbon(d,message);
+        if (message) UI_Chrome::descriptionBand(d,message);
         d->endFrame();
     }
 };
@@ -959,17 +1065,10 @@ static_assert(sizeof(App)<=6*1024, "3D heap budget");
 
 } // namespace surface
 
-int RunSurfaceApp(UI_Display *display) {
-    if (!display || !display->hasBuffer()) return SURFACE_HOME;
-    void *raw=malloc(sizeof(surface::App));
-    if (!raw) {
-        UI_Modal::drawCard(display,UI_TR("3D Plot","三维绘图"),UI_TR("Out of memory","内存不足"),
-                           UI_TR("Returning...","正在返回"));
-        vTaskDelay(pdMS_TO_TICKS(900));
-        return SURFACE_HOME;
-    }
-    surface::App *a=new (raw) surface::App();
-    a->init();
+// Both entry points drive the same keypad and physical LCD raster. App
+// ownership is deliberately outside the loop; the viewer has no way to
+// swap a transient history mesh into the retained desktop session.
+static int driveSurface(UI_Display *display,surface::App *a) {
     uint32_t held=~0U, next=0;
     int result=-1;
     while (result<0) {
@@ -1002,16 +1101,78 @@ int RunSurfaceApp(UI_Display *display) {
             int batch = 0;
             do {
                 a->advance();
+                if(a->historyPreview&&!a->mesh.busy&&!a->mesh.ready)return SURFACE_NO_POINTS;
                 batch++;
             } while (a->mesh.busy && batch < 5 &&
                      (uint32_t)(ll_get_time_ms() - t0) < 10U &&
                      !ll_vm_is_key_down(KEY_ON));
         }
         if (a->redraw || a->traceOnly || a->progressOnly || a->cameraOnly || a->traceSwitch || a->dirty) a->draw(display);
-        if (SystemCheckAutoPowerOff()) { result=SURFACE_SHUTDOWN; break; }
+        if (SystemCheckAutoPowerOff()) { a->parkRequested=!a->historyPreview; result=SURFACE_SHUTDOWN; break; }
         vTaskDelay(a->mesh.busy ? 1 : pdMS_TO_TICKS(10));
     }
+    return result;
+}
+static surface::App *parkedSurface=nullptr;
+
+static bool captureParkedSurface(datum_session::Writer &w) {
+    if (!parkedSurface) return false;
+    datum_session::Plot3DState st{};
+    if (!parkedSurface->captureToSession(st)) return false;
+    return datum_session::encodePlot3D(w, st);
+}
+
+static bool applyRestoredSurface(datum_session::Reader &r, void *ctx) {
+    auto *a = static_cast<surface::App *>(ctx);
+    datum_session::Plot3DState st{};
+    if (!datum_session::decodePlot3D(r, st)) return false;
+    return a->restoreFromSession(st);
+}
+
+int RunSurfaceApp(UI_Display *display) {
+    if (!display || !display->hasBuffer()) return SURFACE_HOME;
+    datum_session::registerCapture(datum_session::kSlotPlot3D, captureParkedSurface);
+    void *raw=parkedSurface?static_cast<void*>(parkedSurface):malloc(sizeof(surface::App));
+    if (!raw) {
+        UI_Modal::drawCard(display,UI_TR("3D Plot","三维绘图"),UI_TR("Out of memory","内存不足"),
+                           UI_TR("Returning...","正在返回"));
+        vTaskDelay(pdMS_TO_TICKS(900));
+        return SURFACE_HOME;
+    }
+    const bool resume=parkedSurface!=nullptr;
+    surface::App *a=resume?parkedSurface:new (raw) surface::App();
+    parkedSurface=nullptr;a->parkRequested=false;
+    if(!resume) {
+        if (!datum_session::takePendingTag(datum_session::Tag::Plot3DState, applyRestoredSurface, a)) {
+            a->init();
+        } else if (datum_session::takeRestoredNotice()) {
+            a->message=UI_TR("Session restored","已恢复上次工作现场");
+        }
+    } else { a->endOrbit(); a->redraw=true; }
+    const int result=driveSurface(display,a);
+    if(a->parkRequested){parkedSurface=a;return result;}
     a->~App();
     free(raw);
+    return result;
+}
+
+int RunHistorySurface(UI_Display *display,const char *expr,bool calcDegrees) {
+    if(!display||!display->hasBuffer()||!expr||strlen(expr)>=surface::ExprBytes)return SURFACE_INVALID;
+    void *memory=malloc(sizeof(surface::App));if(!memory)return SURFACE_NO_MEMORY;
+    auto *a=new(memory) surface::App();
+    a->historyPreview=true;a->view.reset();a->wire=a->redraw=true;
+    a->col=a->row=surface::Half;a->nextDemo=-1;
+    int result=SURFACE_INVALID;
+    if(a->mesh.start(expr,4)){
+        const auto &compiled=a->mesh.next;
+        // The regular 3D evaluator is radian-only. Non-trig polynomials
+        // are angle-neutral, but never reinterpret a degree trig function.
+        bool angular=false;
+        for(int i=0;i<compiled.len;++i)
+            angular|=compiled.ops[i]>=OP_SIN&&compiled.ops[i]<=OP_ATAN;
+        if(compiled.dependencies(0,compiled.len)==3)
+            result=calcDegrees&&angular?SURFACE_ANGLE:driveSurface(display,a);
+    }
+    a->~App();free(memory);
     return result;
 }

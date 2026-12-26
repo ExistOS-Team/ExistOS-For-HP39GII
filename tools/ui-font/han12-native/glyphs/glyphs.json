@@ -1,0 +1,1293 @@
+{
+  "name": "Datum Han12 Review R4 final frozen UI",
+  "baseline_table_sha256": "1dbf5150183d4b0ac749a9b6642a326fc293427d6612203fcb0e6f2f4d1d2e50",
+  "donor_zip_sha256": "bbf8efa39f165dee5e52ed1c2ccc21f7d7d32dd6e536190cba55065220b2c0a5",
+  "donor_bdf_sha256": "fce624869a7ddc228b45173d8a9f9a3a7a7f3e86ad8008d23d5611218d608f08",
+  "glyphs": [
+    {
+      "cp": "00B7",
+      "character": "·",
+      "path": "U+00B7.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000000000000000000060060000000000000",
+      "tag": "Fusion12",
+      "review": "在汉字格中心保留2×2圆点；这是全角12px宽变体，不作ASCII小数点。",
+      "png_sha256": "692cc1118baeb6a41fdba357d0b2197b77307a3660d8c4e8ff2958bbe0c1719c",
+      "bitmap_hex": "000000000000000000060060000000000000",
+      "uses": [
+        "applications/user/calc/CalcLabBook.h",
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "2264",
+      "character": "≤",
+      "path": "U+2264.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Original 12px geometric sign, drawn on the final lattice; SIL OFL-1.1",
+      "donor_hex": "00000c0300c03000c003000c0003fc000000",
+      "tag": "Datum12Own",
+      "review": "与反向不等号严格镜像，上部有夹角，下部横线独立。缝合简体固定版未收此码点，不使用轮廓降采样。",
+      "png_sha256": "18ceedee6c046a27af378c63efd8533cb7d371d6cbf91d9b7ddd01cdb7d00591",
+      "bitmap_hex": "00000c0300c03000c003000c0003fc000000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "2265",
+      "character": "≥",
+      "path": "U+2265.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00020038007001c0381c431c0e0300000000",
+      "donor": "Original 12px geometric sign, drawn on the final lattice; SIL OFL-1.1",
+      "donor_hex": "0003000c003000c0300c03000003fc000000",
+      "tag": "Datum12Own",
+      "review": "与反向不等号严格镜像，上部有夹角，下部横线独立。缝合简体固定版未收此码点，不使用轮廓降采样。",
+      "png_sha256": "709976cb5d700e4d8236ea3a7c712d3607bc8b6164987b03607dc345afaeaa54",
+      "bitmap_hex": "0003000c003000c0300c03000003fc000000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "4E13",
+      "character": "专",
+      "path": "U+4E13.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0000403fc0807fe0801fc0180100f0018000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000407fc080080ffe1003fc008190060018",
+      "tag": "Fusion12",
+      "review": "上横与贯穿折笔分明",
+      "png_sha256": "e6267af29e9f3fbfc721d46c6895b90db523f61cff5d042b50a234cec9e31ae1",
+      "bitmap_hex": "0000407fc080080ffe1003fc008190060018",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "4E1A",
+      "character": "业",
+      "path": "U+4E1A.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00009009009029629439c1980900907fe000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000110110110912912514514110110110ffe",
+      "tag": "Fusion12",
+      "review": "两竖各占一列，底横完整",
+      "png_sha256": "f2b0dcba12ec14dcb3343e96360ea80bfd6bb479080d6e4c129f52481eca7be4",
+      "bitmap_hex": "000110110110912912514514110110110ffe",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "4E3B",
+      "character": "主",
+      "path": "U+4E3B.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0000400603fc0600603fc0600600607fe000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000080040ffe0400400407fc040040040ffe",
+      "tag": "Fusion12",
+      "review": "点和三横拉开",
+      "png_sha256": "3c2f874f29afdfbfc5f5ed93047cc05c2fd61290332f9217ef1b0d5e838f3490",
+      "bitmap_hex": "000080040ffe0400400407fc040040040ffe",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "4F2A",
+      "character": "伪",
+      "path": "U+4F2A.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002902504105fec2243242a44a44248250c",
+      "tag": "Fusion12",
+      "review": "亻与为的弯折、点分开",
+      "png_sha256": "6bcb917746fb25f5281cca4f38efe5760a077d8cbb5587734498da78b4ac3799",
+      "bitmap_hex": "0002902504105fec2243242a44a44248250c",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "4F9D",
+      "path": "U+4F9D.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002202105fe420c504925944884884a44c2",
+      "character": "依",
+      "review": "亻与衣斜脚分开，「依赖」不串笔",
+      "png_sha256": "345aa0e315e6e7c3ee193a849e9c56724b20c479feb6dd77241be380fae27cd9",
+      "bitmap_hex": "0002202105fe420c504925944884884a44c2",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "504F",
+      "path": "U+504F.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002102fe4824fec804fe4aa4aa4fe4aa52a",
+      "review": "扁内两列和亻之间各留净空",
+      "png_sha256": "511a8643b8a6e45e9dcefd5df2eb7684d37e19a9c51a680999a9fa9bde35b4a2",
+      "bitmap_hex": "0002102fe4824fec804fe4aa4aa4fe4aa52a",
+      "character": "偏",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "5141",
+      "path": "U+5141.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000400801102087fc114110110112212c1e",
+      "review": "左撇和右竖弯钩分开，保留厶的斜笔",
+      "png_sha256": "54a8d6765bc6d6dd4ea403542dcea67713230013d297eb8dfc0735ced82802c8",
+      "bitmap_hex": "0000400801102087fc114110110112212c1e",
+      "character": "允",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "5146",
+      "character": "兆",
+      "path": "U+5146.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000120924528330120330528924120222c3e",
+      "tag": "Fusion12",
+      "review": "两侧小点不和儿的两脚合并",
+      "png_sha256": "5bc0a503e91f80fbbf5111b33c6ace3fd7b0444558987363e2735cbbb260b67d",
+      "bitmap_hex": "000120924528330120330528924120222c3e",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "5343",
+      "path": "U+5343.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00003c7c0040040040ffe040040040040040",
+      "character": "千",
+      "review": "首撇与十字纵轴分明，不读成干",
+      "png_sha256": "eba7dcdd5b877341c2002d3b9bf3c0a1366cb66b4f057c75a785764c608a1151",
+      "bitmap_hex": "00003c7c0040040040ffe040040040040040",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "5373",
+      "character": "即",
+      "path": "U+5373.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000fbe8a28a2fa28a28a2fa2922922aaeca0",
+      "tag": "Fusion12",
+      "review": "两部竖线间留出一列",
+      "png_sha256": "ce824dc70081d7d387fec3ced973e97fa12e60b5927b433a87b253748ee4cc0a",
+      "bitmap_hex": "000fbe8a28a2fa28a28a2fa2922922aaeca0",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "53F0",
+      "character": "台",
+      "path": "U+53F0.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0000c00901083fc2023fc3fc30c30c3fc000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000080100208404ffa0027fc4044044047fc",
+      "tag": "Datum12R4",
+      "review": "闭合厶末段；口内保留七列白，不改盒宽。",
+      "png_sha256": "32c4fef14fcc294f9ed97f885a4f443c773e3dcffce8af19fa3a854209fbcb2c",
+      "bitmap_hex": "000080100208404ffe0027fc4044044047fc",
+      "uses": []
+    },
+    {
+      "cp": "56FE",
+      "character": "图",
+      "path": "U+56FE.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "000ffe8828f2b128e2f1e8c2832982862ffe",
+      "donor": "existing Ark-tagged Datum R3 row",
+      "donor_hex": "000ffe8828f2b128e2f1e8c2832982862ffe",
+      "tag": "Datum12R4",
+      "review": "外框与冬的左右斜脚各留一列空隙，不再横向粘住两壁。",
+      "png_sha256": "8f4743e4cf200f83a3ae4f7ddb53000c76f6bb5dee4bee33c3b90ab70b449aec",
+      "bitmap_hex": "000ffe8828f2b128e2b1a8c2832982862ffe",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/calc/CalcLabBook.h",
+        "applications/user/calc/CalcStatsView.h",
+        "applications/user/python/PythonLens.h",
+        "applications/user/surface/SurfaceApp.cpp",
+        "applications/user/workbench/AnalysisPaint.h",
+        "applications/user/workbench/DeskPaint.h",
+        "applications/user/workbench/EngineeringPaint.h",
+        "applications/user/workbench/StudyPathPaint.h",
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "5730",
+      "path": "U+5730.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000410490496eba5d2492496690c8208207e",
+      "review": "土与也不贯通，右部竖弯钩及留空分明；文件保存在本地词组按原大复看",
+      "png_sha256": "6fc601480e8ca5a03f7a3c42f0c7c193b66a7c17ae6aea5a7a99724c5db620d4",
+      "bitmap_hex": "000410490496eba5d2492496690c8208207e",
+      "character": "地",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "5916",
+      "character": "外",
+      "path": "U+5916.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0001103d03d02587dc196090190310610000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000210210390490498a94112110210410810",
+      "tag": "Fusion12",
+      "review": "夕与卜之间可见中缝",
+      "png_sha256": "24290f52771731adc7ca705c212436df3b07675d5cf464edc0220b530c47cbb4",
+      "bitmap_hex": "000210210390490498a94112110210410810",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "59C6",
+      "character": "姆",
+      "path": "U+59C6.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00023c2767fa2ee5fe55475c37e3fe41c000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00027c244f5454c5fe54495454c27e504818",
+      "tag": "Datum12R4",
+      "review": "把女、母中段的接桥切开一列；保留母中两点及末钩。",
+      "png_sha256": "38825cceed765d5ea0bce61f56da0cd400054ed6335ab36d0ed9030a685e8c54",
+      "bitmap_hex": "00027c244f5454c57e54495454c27e504818",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h",
+        "applications/user/workbench/EngineeringPaint.h",
+        "applications/user/workbench/FormulaLibrary.h"
+      ]
+    },
+    {
+      "cp": "5C1A",
+      "path": "U+5C1A.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000444248040ffe8029f29129129f280280e",
+      "review": "三个点竖笔分离，外冂和内口之间有净空；表达式尚未保存词组按原大复看",
+      "png_sha256": "be5020e5762422637e1af778170cfb4e01163d550a14885cfe8cb45bc4e36cb4",
+      "bitmap_hex": "000444248040ffe8029f29129129f280280e",
+      "character": "尚",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "5C40",
+      "character": "局",
+      "path": "U+5C40.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0003fc2043fc2003fe2f22964944f400c000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0007fc4047fc4007fe4025f25125125f280c",
+      "tag": "Fusion12",
+      "review": "尸下小口留白",
+      "png_sha256": "94c2002cad15b628b29e7d49a606edf2b140a073232131ec6edc6e8b1b31c13e",
+      "bitmap_hex": "0007fc4047fc4007fe4025f25125125f280c",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "5E7F",
+      "character": "广",
+      "path": "U+5E7F.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0000203fe200200200200200200600400000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000203fe200200200200200200400400800",
+      "tag": "Fusion12",
+      "review": "不再用厚横堆起广头",
+      "png_sha256": "aa6ff01bfdbd7cd011f886ce9c60e08737d3205f3e75c1f5cff58e66cd5cba36",
+      "bitmap_hex": "0000203fe200200200200200200400400800",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/workbench/DeskPaint.h",
+        "applications/user/workbench/SlotPicker.h"
+      ]
+    },
+    {
+      "cp": "5E93",
+      "character": "库",
+      "path": "U+5E93.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000207fe4407fe4805205fc4207fe420820",
+      "tag": "Fusion12",
+      "review": "广与车的中轴和底横可辨",
+      "png_sha256": "87cbf3ffb0543657217eafc679ffeac06c934003695099e551f126266d40df4d",
+      "bitmap_hex": "0000207fe4407fe4805205fc4207fe420820",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "5ED3",
+      "character": "廓",
+      "path": "U+5ED3.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0000203fe3fe3fa33c3fc1fa4fa5de4d8000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000207fe4407fe52a5ea44c48a7ea48e988",
+      "tag": "Datum12R4",
+      "review": "广头之下，郭与右耳分列，拆开了第二道贯通横",
+      "png_sha256": "dcc6429cc9a969101f63748a515be4e2186c1ef5cf1f75a515df323af43c3350",
+      "bitmap_hex": "0000207fe4405ee52a5ea44c48a7ea48e988",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "5F6D",
+      "character": "彭",
+      "path": "U+5F6D.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000102fe41187c00027c44587c04822e4f18",
+      "tag": "Fusion12",
+      "review": "右侧三撇错落，不用三条厚横替代",
+      "png_sha256": "e9ec1e21902f8616e1cde7d340051d3e2b265b919c2b6e477fc0eff2c3894d2f",
+      "bitmap_hex": "000102fe41187c00027c44587c04822e4f18",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "5F8B",
+      "character": "律",
+      "path": "U+5F8B.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002204fc8242fe424cfc4204fc4205fe420",
+      "tag": "Fusion12",
+      "review": "彳、聿分列；中轴连续",
+      "png_sha256": "99d5d86ac7c23a9bddcacf57d818005721b5edd0a5cb2b7bcc608d6e06d45979",
+      "bitmap_hex": "0002204fc8242fe424cfc4204fc4205fe420",
+      "uses": [
+        "applications/user/workbench/FormulaLibrary.h"
+      ]
+    },
+    {
+      "cp": "6052",
+      "path": "U+6052.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002fe200a7cb44a44a7c24424427c2002fe",
+      "character": "恒",
+      "review": "忄旁不挤旦的两条日内白",
+      "png_sha256": "427556c435b6971efbf9a9ce0307977d6bd00483e34a9975725c2e409a43cbba",
+      "bitmap_hex": "0002fe200a7cb44a44a7c24424427c2002fe",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "611F",
+      "path": "U+611F.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000147fe5d04145c854a9d604052450a8fa",
+      "character": "感",
+      "review": "咸与心的弯钩分开",
+      "png_sha256": "2c6d8afc547b0e492e2e15c15e42c3106dc4bad518af029f56d0fe1c320bc7c3",
+      "bitmap_hex": "0000147fe5d04145c854a9d604052450a8fa",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "624D",
+      "character": "才",
+      "path": "U+624D.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0000100107fe030050090190310410070000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000010010ffe010030050090310c10010070",
+      "tag": "Fusion12",
+      "review": "保留直钩和左撇两个落点",
+      "png_sha256": "5118f4d2d675b4239085320c5d60986456a98aa115f7423878dff0d6c0147978",
+      "bitmap_hex": "000010010ffe010030050090310c10010070",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "6251",
+      "character": "扑",
+      "path": "U+6251.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000210210f10210218314e12210210210e10",
+      "tag": "Fusion12",
+      "review": "扌与卜之间有净空",
+      "png_sha256": "d91a5da6d9334002730a44f1cbcc5f3dbd5258a8887d853ac6f88868592b82fe",
+      "bitmap_hex": "000210210f10210218314e12210210210e10",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "6297",
+      "character": "抗",
+      "path": "U+6297.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0003103107fe30033c3ac76c36c34e686000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000420410efe400478648c4844844a48ad0e",
+      "tag": "Fusion12",
+      "review": "保留缝合原样。扌侧留白、亢的点和几脚在同一行能分别辨出。",
+      "png_sha256": "ac6d0350d8208dae95ba83d2d8945dd200e749003b384baf4af7c8b76039de1c",
+      "bitmap_hex": "000420410efe400478648c4844844a48ad0e",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "62D3",
+      "character": "拓",
+      "path": "U+62D3.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0004fe420e2042044067ecc2542442442c7e",
+      "tag": "Fusion12",
+      "review": "扌、石下口分别可读",
+      "png_sha256": "c6ebdb50fc5879175355fb633ae2eeaceab0a0cc7ee3a5f1aed3f17e91b0cf7b",
+      "bitmap_hex": "0004fe420e2042044067ecc2542442442c7e",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "632F",
+      "character": "振",
+      "path": "U+632F.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00027e2407fc24027e7fa67c2f42fc6b2000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0004fe480ebc4804fe6a8ca84aa4a44b4d22",
+      "tag": "Fusion12",
+      "review": "保留缝合原样。辰中三道横不叠在一起，下摆与扌分列。",
+      "png_sha256": "c6c7db0eaac1a56dfe4029465479476552ab790cfe30927072c1f2ffa6acdbe2",
+      "bitmap_hex": "0004fe480ebc4804fe6a8ca84aa4a44b4d22",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "6377",
+      "character": "捷",
+      "path": "U+6377.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00021027e7fc2162fe77c65025c2f06be000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0004205fee245fe4246fcc204bc4a0560d1e",
+      "tag": "Fusion12",
+      "review": "保留缝合原样。中轴穿过上框，疌下部留有止和捺的分叉。",
+      "png_sha256": "722ab7f2526e38c363154494160d6064007fc06bb25099762bf8f3e7d177481e",
+      "bitmap_hex": "0004205fee245fe4246fcc204bc4a0560d1e",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "641C",
+      "character": "搜",
+      "path": "U+641C.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000450496e924d64926fec104fe444438dc6",
+      "tag": "Fusion12",
+      "review": "保留叟的中竖及下方叉脚",
+      "png_sha256": "dbe7f6749423d86cee5618afc4569cf7742d814cca72c17f2bc016ed094fee92",
+      "bitmap_hex": "000450496e924d64926fec104fe444438dc6",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "6676",
+      "path": "U+6676.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0003f82083f82083f8000fbe8a2fbe8a2fbe",
+      "review": "三个日均有独立内白，下面两日中间留缝",
+      "png_sha256": "a82d6890a14f4f1e3b917b66f2c29698cacf56a8ed731055ba9a1f7492d89612",
+      "bitmap_hex": "0003f82083f82083f8000fbe8a2fbe8a2fbe",
+      "character": "晶",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "6682",
+      "character": "暂",
+      "path": "U+6682.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00031c3907fe1f47e40a43fc3fc30c3fc000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000206fb8420a3efa42447fc4047fc4047fc",
+      "tag": "Fusion12",
+      "review": "保留缝合原样。斩下的日留两层各一行白；不压成目。",
+      "png_sha256": "b1bd8ca867880524750f664761b087d31a008818f479251fd1d1aaf4dc156757",
+      "bitmap_hex": "000206fb8420a3efa42447fc4047fc4047fc",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "6765",
+      "character": "来",
+      "path": "U+6765.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0000603fc1641681f87fe0f01f876c462000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000407fc040248150ffe0e0150248c46040",
+      "tag": "Fusion12",
+      "review": "米粒、纵轴和左右脚区分",
+      "png_sha256": "93b5ffde603f9e9c355b21c8d7049b7b6fc1ff0e658c06fe7d82ffcc8cb6bc8e",
+      "bitmap_hex": "0000407fc040248150ffe0e0150248c46040",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "6838",
+      "character": "核",
+      "path": "U+6838.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00031037e79032437839a76474c33c3e2000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002102fef202442f8610722ac42082342c2",
+      "tag": "Fusion12",
+      "review": "木旁与亥中部错位",
+      "png_sha256": "b0c8a404582cc6b0e6957a2ee3210b3b5da8e79172f0145cc859fa62ae180b02",
+      "bitmap_hex": "0002102fef202442f8610722ac42082342c2",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "68B0",
+      "character": "械",
+      "path": "U+68B0.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00040a40aefe4084aaeaadfa4a44a44aa532",
+      "tag": "Fusion12",
+      "review": "戈的斜笔不和木旁粘合",
+      "png_sha256": "91a1a5fcd5bf482df8e767fc1f941f61fa89b2b41fcdc61d435116723a507f32",
+      "bitmap_hex": "00040a40aefe4084aaeaadfa4a44a44aa532",
+      "uses": [
+        "applications/user/workbench/FormulaLibrary.h"
+      ]
+    },
+    {
+      "cp": "6BCF",
+      "character": "每",
+      "path": "U+6BCF.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0001003fe2007fc1647fe3ec22c3fe018000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002003fe400bfc244224ffe4444247fe004",
+      "tag": "Fusion12",
+      "review": "母的两点与内横分开",
+      "png_sha256": "e198e252020495705347f4154b04713602269d8ca72fe4861dd5616fb9150081",
+      "bitmap_hex": "0002003fe400bfc244224ffe4444247fe004",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "6C34",
+      "character": "水",
+      "path": "U+6C34.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0000600600647ec0f01f036826c6660e0000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000040040042f641681502502484448421c0",
+      "tag": "Fusion12",
+      "review": "中竖钩独立、左右两撇不过粗",
+      "png_sha256": "3315ead7b4931e0b6e7164925bbf0219d69637490da99fb83f3b0e30c80801c0",
+      "bitmap_hex": "000040040042f641681502502484448421c0",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "6D9F",
+      "character": "涟",
+      "path": "U+6D9F.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0002102fe03843c3a80882be2882c853e000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0009084be0108245a40be0844be48494493e",
+      "tag": "Fusion12",
+      "review": "保留缝合原样。氵、辶、车各有起笔；保留辶水平长尾。",
+      "png_sha256": "a4f4d8756702d00ad49f572e7d8d326f6467824916d703b4b12289e3afac82c0",
+      "bitmap_hex": "0009084be0108245a40be0844be48494493e",
+      "uses": [
+        "applications/user/surface/SurfaceApp.cpp"
+      ]
+    },
+    {
+      "cp": "6DB2",
+      "character": "液",
+      "path": "U+6DB2.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0008205fe05085e4920aa1a44d44888948a2",
+      "tag": "Fusion12",
+      "review": "氵较轻，夜下的交叉不糊",
+      "png_sha256": "8ec01796e83a8a19744e4d1ba5f7c28554888b045eeeb342fc310816d191a7f2",
+      "bitmap_hex": "0008205fe05085e4920aa1a44d44888948a2",
+      "uses": [
+        "applications/user/workbench/FormulaLibrary.h",
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "6E05",
+      "character": "清",
+      "path": "U+6E05.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0004102fc0108fc4101fe0844fc4848fc884",
+      "donor": "existing Ark-tagged Datum R3 row",
+      "donor_hex": "0004102fc0108fc4101fe0844fc4848fc884",
+      "tag": "Datum12R4",
+      "review": "为青下月右侧竖钩补一个像素，保持两层内白不动。",
+      "png_sha256": "e6063f4cbed0f270798b660363be7e504e96b4c119c27b5427f8093c5e07fafa",
+      "bitmap_hex": "0004102fc0108fc4101fe0844fc4848fc88c",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/calc/CalcCatalogZhDetail.h",
+        "applications/user/calc/CalcLabBook.h",
+        "applications/user/python/PythonApp.cpp",
+        "applications/user/surface/SurfaceApp.cpp",
+        "applications/user/workbench/DeskPaint.h",
+        "applications/user/workbench/MeasurementPaint.h",
+        "applications/user/workbench/StudyPathPaint.h",
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "6EDA",
+      "character": "滚",
+      "path": "U+6EDA.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0002103fe04c4b62780fc2743cc24c462000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000109fe4480a492a4440fc4525948888e6",
+      "tag": "Fusion12",
+      "review": "保留缝合原样。不要为强行同宽放大氵而挤掉衮的下摆。",
+      "png_sha256": "d5d570843be3fcc5a0b2f7b736a977cd3f88a5dd0e305ea98dca842b783cf665",
+      "bitmap_hex": "0000109fe4480a492a4440fc4525948888e6",
+      "uses": []
+    },
+    {
+      "cp": "6EE4",
+      "character": "滤",
+      "path": "U+6EE4.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00083c4201fe92253c1e213e520550944aba",
+      "tag": "Fusion12",
+      "review": "虍和心各有收笔",
+      "png_sha256": "f8e583408ead0bf1421b7a5f984b893969d25285bccb10a7431faa0965657c8f",
+      "bitmap_hex": "00083c4201fe92253c1e213e520550944aba",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "6F2A",
+      "character": "漪",
+      "path": "U+6F2A.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0005482be09c5f22fe0da3fa27a4fa58c000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000a9057e110aa84c40fe1846bc4ac8bcb04",
+      "tag": "Datum12R4",
+      "review": "右侧口框与丁竖分占三列及一列，中间留一列白；右下钩有着落。",
+      "png_sha256": "2adcdf9dd639e8b4e700138efa1d80519862fdb6d3b580119560030d3bf75be8",
+      "bitmap_hex": "000a9057e110aa84c40fe1826ba4aa8bab06",
+      "uses": [
+        "applications/user/surface/SurfaceApp.cpp"
+      ]
+    },
+    {
+      "cp": "6F5C",
+      "character": "潜",
+      "path": "U+6F5C.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0004442ee0449ee4441aa0fc4844fc8848fc",
+      "tag": "Fusion12",
+      "review": "水旁不压夫夫；下日保留开口内部",
+      "png_sha256": "c7a0d10dd23b0a97c9815953751c432ce5d7d16235281b8174090cfcf8164538",
+      "bitmap_hex": "0004442ee0449ee4441aa0fc4844fc8848fc",
+      "uses": [
+        "applications/user/workbench/FormulaLibrary.h"
+      ]
+    },
+    {
+      "cp": "70ED",
+      "character": "热",
+      "path": "U+70ED.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000210f7c214214364e2425264a000524892",
+      "tag": "Fusion12",
+      "review": "四点底清楚（点底不是横带）",
+      "png_sha256": "61b564df1b03d8232ca1b98e8a29a5bc409cb79ed32c786435a50b08e4a45267",
+      "bitmap_hex": "000210f7c214214364e2425264a000524892",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h",
+        "applications/user/workbench/FormulaLibrary.h"
+      ]
+    },
+    {
+      "cp": "7126",
+      "character": "焦",
+      "path": "U+7126.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002207fec207fc4207fc4207fe000524892",
+      "tag": "Fusion12",
+      "review": "灬与隹分层、四个起落点明确",
+      "png_sha256": "e117ce40a4ff480c67c6666180371bfacafd661c0e7ce57168b844ea22aa30ce",
+      "bitmap_hex": "0002207fec207fc4207fc4207fe000524892",
+      "uses": [
+        "applications/user/workbench/FormulaLibrary.h"
+      ]
+    },
+    {
+      "cp": "7269",
+      "character": "物",
+      "path": "U+7269.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00012053e7fe55e13a3aa75a15213616c000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000240a40f7eaaa22a32ae4a25229222224c",
+      "tag": "Fusion12",
+      "review": "牜和勿之间不连成一片",
+      "png_sha256": "3ebd3c4a1a4d0c97ac188b17b5ab73c4b234361cea48d3f984790efc330104e3",
+      "bitmap_hex": "000240a40f7eaaa22a32ae4a25229222224c",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "73B0",
+      "character": "现",
+      "path": "U+73B0.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0007fc3443543543543543183ba67a08c000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000fce84494494494e9449441062ac4a18e",
+      "tag": "Fusion12",
+      "review": "保留缝合原样。见与王分开，儿的左右脚落点清楚。",
+      "png_sha256": "346a2b57f62cfd3d3a17feae5c8406e34fbadad1b0d5aa9992eb92342195cdc6",
+      "bitmap_hex": "0000fce84494494494e9449441062ac4a18e",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "74E6",
+      "path": "U+74E6.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000ffe1001001f02102902502304124d271e",
+      "character": "瓦",
+      "review": "两内点和底部横折不糊",
+      "png_sha256": "2362de2d9f5d8b9fc4ad3388f3fd5c1456d06e742db135f1658b5719da0e43f0",
+      "bitmap_hex": "000ffe1001001f02102902502304124d271e",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "77AC",
+      "character": "瞬",
+      "path": "U+77AC.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000fee52a54ffea82af4e9eaf4b14e3e0c4",
+      "tag": "Datum12R4",
+      "review": "拆开目中横与舜上横的横向粘连，避免读成一整条横带",
+      "png_sha256": "eed855f793248e65495def415595ddee354c91e5bcd7bb9d2d172abbf50f2cc0",
+      "bitmap_hex": "0000fee52a54efea82af4e9eaf4b14e3e0c4",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "7BA1",
+      "character": "管",
+      "path": "U+7BA1.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0002107bc4e03fe3fe1081f81fc1041fc000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0004207be948ffea0a3f82003fc2042043fc",
+      "tag": "Fusion12",
+      "review": "竹头成两组，官的两层各留内白",
+      "png_sha256": "d83ffb01883f69514293bd67745452b25f5e8815d539b3736c2e37e13a03999d",
+      "bitmap_hex": "0004207be948ffea0a3f82003fc2042043fc",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "7C97",
+      "character": "粗",
+      "path": "U+7C97.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00013c5a43a47bc3a43a43bc52452417e000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00027cb4464427cf4424467c744a442442fe",
+      "tag": "Fusion12",
+      "review": "保留缝合原样。且的两层较长留白与米旁区分。",
+      "png_sha256": "ec02a237ba2eed54f0ed07a5591b79269360c550c57444ba10eabcd1b32aacfd",
+      "bitmap_hex": "00027cb4464427cf4424467c744a442442fe",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "7D22",
+      "character": "索",
+      "path": "U+7D22.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000040ffe040ffe912660184ffa040248cc6",
+      "tag": "Fusion12",
+      "review": "糸底中竖与左右点分开",
+      "png_sha256": "4c5517f57995c824ae69392e015a00341f448dcd29e9c3b4121f4c22402f3f52",
+      "bitmap_hex": "000040ffe040ffe912660184ffa040248cc6",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "7EAF",
+      "character": "纯",
+      "path": "U+7EAF.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00011027e2987d27522527fe01239201e000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0004104fe810a92c924928fee10010212c0e",
+      "tag": "Fusion12",
+      "review": "保留缝合原样。纟下有独立提；屯的竖弯钩不改粗。",
+      "png_sha256": "b928d2508e38b9e468de445695d40e3fec3cb63a00a1485e7b9f06605820b6c5",
+      "bitmap_hex": "0004104fe810a92c924928fee10010212c0e",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "7EB2",
+      "path": "U+7EB2.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0004fe482882ac6caa4928aaec6082282c86",
+      "character": "纲",
+      "review": "纟与网内交叉分开",
+      "png_sha256": "ce05cf5277ff6d4e612bd90173876d67edb4defa3bfa9fe408227f1a7e13c648",
+      "bitmap_hex": "0004fe482882ac6caa4928aaec6082282c86",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "7F13",
+      "character": "缓",
+      "path": "U+7F13.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00037c2542d47fe77e26077c0747d80f6000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00040e4f2854afec204fe840e7c0a4318ce6",
+      "tag": "Datum12R4",
+      "review": "移掉左下连片的一格，让纟末提不与爰的斜脚连成一块。",
+      "png_sha256": "09ff45db37adfe96f0122eab8c4b8ec3f5365a586c2ea8f24b022c4d33953e48",
+      "bitmap_hex": "00040e4f2854afec204fe840e7c0a4218ce6",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "8003",
+      "character": "考",
+      "path": "U+8003.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0000847e8090ffe0401fc300dfc004004038",
+      "tag": "Fusion12",
+      "review": "下部折笔不做封闭方框",
+      "png_sha256": "d6ff3884b9c9c51a5573b97a3296256ceda2a27315629544ecea25ebd95fe5a7",
+      "bitmap_hex": "0000847e8090ffe0401fc300dfc004004038",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "8033",
+      "character": "耳",
+      "path": "U+8033.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000ffe2083f82082083f820820823efc8008",
+      "tag": "Fusion12",
+      "review": "区分两道内横与外侧竖",
+      "png_sha256": "d89f5c060a156a95bb4b000e93c4348fe66716dbc5fc23f210f941c03c9af3f7",
+      "bitmap_hex": "000ffe2083f82082083f820820823efc8008",
+      "uses": [
+        "applications/user/workbench/FormulaLibrary.h"
+      ]
+    },
+    {
+      "cp": "8054",
+      "character": "联",
+      "path": "U+8054.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0007a409c3fe2902983fe0987980a40c2000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000f4452877c5105107105fe5107a8d44182",
+      "tag": "Datum12R4",
+      "review": "去掉耳、关贴在一起的一个墨点",
+      "png_sha256": "f5af2cd0c2323d4beba14a4ec3455bbdabd9b68f969b766c6644479de4a8d8ed",
+      "bitmap_hex": "000f4452877c51051071057e5107a8d44182",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h",
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "8584",
+      "character": "薄",
+      "path": "U+8584.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00019819c2fe1fe4fc2fc0fc3fe248418000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000110ffe1108285fe0a48fc4a41fe44482c",
+      "tag": "Fusion12",
+      "review": "艹、氵、寸分区可读",
+      "png_sha256": "476df341640d648610acafcabc1dd7622e07e8b6bb8960752aaf29871872c171",
+      "bitmap_hex": "000110ffe1108285fe0a48fc4a41fe44482c",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "89C2",
+      "character": "观",
+      "path": "U+89C2.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00007cf4415495455455425421052a54a88e",
+      "tag": "Fusion12",
+      "review": "又和见的末笔分开",
+      "png_sha256": "f8fb1d4d071d332ac4d7c194e3df116a3ea878b2c0dde869b82ad023b574c891",
+      "bitmap_hex": "00007cf4415495455455425421052a54a88e",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp",
+        "applications/user/calc/CalcLabBook.h",
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "8BB8",
+      "path": "U+8BB8.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0008804fc110010c105fe410410410610410",
+      "review": "讠的提不与午的中横粘连",
+      "png_sha256": "58e8b941b02b6d5f6ef42e8b9d71fc17bf5f1ada26d5ffcafc3ab82029ad61aa",
+      "bitmap_hex": "0008804fc110010c105fe410410410610410",
+      "character": "许",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "8BBA",
+      "character": "论",
+      "path": "U+8BBA.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00021033806c6c636036c3703e03e223c000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000810428044182c4044444847044264243e",
+      "tag": "Fusion12",
+      "review": "讠与仑的起笔分列",
+      "png_sha256": "b5dbf8c080f83efa5bd5372473c49ea08bf7253b09069632185b3b1cb44cffcd",
+      "bitmap_hex": "000810428044182c4044444847044264243e",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "8C10",
+      "character": "谐",
+      "path": "U+8C10.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0002d83fe0d86fa3fe37c3443fc3c427c000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0008884ea08c0aacce4104fe4825fe6824fe",
+      "tag": "Datum12R4",
+      "review": "将白的中横止于其左竖，不与讠的提粘成整行。",
+      "png_sha256": "f83bc61ca9d7f1385ef578e984e73c7b33e4de526ae6ef04b2f2dcabe1eb918e",
+      "bitmap_hex": "0008884ea08c0aacce4104fe4824fe6824fe",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "8D56",
+      "path": "U+8D56.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000210fdc224ffeaa2aaafaa22a708ad4222",
+      "character": "赖",
+      "review": "束和负分别保留轴与内白",
+      "png_sha256": "999e19f088c48d0180e363ce557cb64f9e1dee5fd22a5b5941190de6dc13a671",
+      "bitmap_hex": "000210fdc224ffeaa2aaafaa22a708ad4222",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "8F6E",
+      "character": "轮",
+      "path": "U+8F6E.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "00021879822c3667a07ac1307a012213c000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000210f28444a82a40f44248370e4224223e",
+      "tag": "Fusion12",
+      "review": "车与仑的底部各自收笔",
+      "png_sha256": "ef493a00af4646783bd0993399e982a31e0479ebd3e46ac0b69c5261c51f68dd",
+      "bitmap_hex": "000210f28444a82a40f44248370e4224223e",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "8FF0",
+      "character": "述",
+      "path": "U+8FF0.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0008144120101fec10438454592410a009fe",
+      "tag": "Fusion12",
+      "review": "木的右上点和辶的末尾保留",
+      "png_sha256": "1562e49ddf1a24a2890d68b1bb3ea0df3702947d4dda4e11fe11c0069a273279",
+      "bitmap_hex": "0008144120101fec10438454592410a009fe",
+      "uses": [
+        "applications/user/calc/CalcLabBook.h"
+      ]
+    },
+    {
+      "cp": "95F2",
+      "path": "U+95F2.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0009fe402042842bfa8428e2952a4a84280e",
+      "review": "门框的钩内有木的独立左右脚",
+      "png_sha256": "c8e9310003e1d41569b4ca37f9892eb3a1973799a0979fbced0612511fdfe0b7",
+      "bitmap_hex": "0009fe402042842bfa8428e2952a4a84280e",
+      "character": "闲",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "978D",
+      "character": "鞍",
+      "path": "U+978D.png",
+      "group": "r3-fix",
+      "status": "reviewed",
+      "before": "0002987fe3e23907fe5b47a479c31c172000",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000510ffe542710210ffeaa4fc4228f98266",
+      "tag": "Datum12R4",
+      "review": "分开革、安两组横带，用错层保留宀、女的身份；靠独立间隙而非缩字。",
+      "png_sha256": "8dc2dffac2bc9bb8c2acb28e785d5a7fb7a209db518b9df4228a42dde7dc6500",
+      "bitmap_hex": "510f8857e742210f90abefa4244fb8214262",
+      "uses": [
+        "applications/user/surface/SurfaceApp.cpp"
+      ]
+    },
+    {
+      "cp": "9ED1",
+      "path": "U+9ED1.png",
+      "group": "r4-add",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0007fc4445544447fc0407fc040ffe524892",
+      "review": "里中点仍可拆辨，四点底不连成横条",
+      "png_sha256": "fecaf23ea196624f2f6db57666f551f203f3f9ceb9e6d5f0c9a483624ba97ec7",
+      "bitmap_hex": "0007fc4445544447fc0407fc040ffe524892",
+      "character": "黑",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    }
+  ],
+  "source_literal_count": 774
+}

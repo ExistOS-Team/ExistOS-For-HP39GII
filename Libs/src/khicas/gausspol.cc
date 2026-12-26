@@ -392,7 +392,7 @@ namespace giac {
   template<class T> nio::ios_base<T> & operator << (nio::ios_base<T> & os,const int_unsigned & i){
     return os << i.g << ":" << i.u ;
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   ostream & operator << (ostream & os,const int_unsigned & i){
     return os << i.g << ":" << i.u ;
   }

@@ -7,6 +7,9 @@
 // screen polyline, interpolate samples, or ask Giac to evaluate user code.
 // A finite quadrature rule alone can see a very convincing zero over a pole.
 // Screen the RPN domain and phase on every subinterval before accepting it.
+template<class Stop>
+inline bool calcIntegralStopThunk(void *c) { return (*static_cast<Stop *>(c))(); }
+
 struct CalcPlotIntegral {
     const uint8_t *ops, *args;
     const double *constants;
@@ -116,8 +119,14 @@ struct CalcPlotIntegral {
         return INTEGRAL_OK;
     }
 
+    using StopFn = bool (*)(void *);
     template<class Stop>
-    CALC_PLOT_ARM_O2 CalcIntegralStatus integrate(double from, double to, Stop stopped, double &result) const {
+    inline CalcIntegralStatus integrate(double from, double to, Stop stopped, double &result) const {
+        return integrateCore(from, to, &calcIntegralStopThunk<Stop>, &stopped, result);
+    }
+
+    CALC_PLOT_ARM_O2 __attribute__((noinline))
+    CalcIntegralStatus integrateCore(double from, double to, StopFn stop, void *stopCtx, double &result) const {
         // Positive Gauss 7 / Kronrod 15 nodes and weights; standard table
         // https://netlib.org/quadpack/dqk15.f . Both estimates share samples.
         static const double node[7]={.99145537112081264,.94910791234275852,.86486442335976907,
@@ -129,7 +138,7 @@ struct CalcPlotIntegral {
             .41795918367346939};
         if (!plotFinite(to-from) || length<1) return INTEGRAL_DOMAIN;
         auto sample=[&](double x,double &y) {
-            return !stopped() && evalRpnProgram(ops,args,constants,length,x,0,degrees,&y);
+            return !stop(stopCtx) && evalRpnProgram(ops,args,constants,length,x,0,degrees,&y);
         };
         double left=std::min(from,to),right=std::max(from,to);
         double unused;

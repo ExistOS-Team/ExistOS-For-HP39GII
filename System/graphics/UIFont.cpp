@@ -68,8 +68,19 @@ const uint8_t *UIFontCoreGlyph(uint32_t cp) {
 int UIFontMeasure(const char *s, uint8_t size, unsigned limit) {
     unsigned width=0;
     if (!s) return 0;
-    for (uint32_t cp; (cp=UIFontNext(s))!=0; ) {
-        width+=UIFontAdvance(cp,size);
+    const unsigned advance=size==16 ? 8 : 6;
+    // Width is a property of the input atom, not its numeric code point.
+    // ASCII and the common 3-byte BMP range can be measured without
+    // decoding twice. E0/ED, malformed and truncated sequences follow
+    // exactly the same replacement-and-advance rule as drawing.
+    while (unsigned c=static_cast<unsigned char>(*s)) {
+        if (c<128) { ++s; width+=advance; }
+        else {
+            if (c>=0xe1 && c<=0xec && (static_cast<unsigned char>(s[1])&0xc0)==0x80 &&
+                (static_cast<unsigned char>(s[2])&0xc0)==0x80) s+=3;
+            else (void)UIFontNext(s);
+            width+=12;
+        }
         if (width>limit) return int(limit+1);
     }
     return (int)width;
@@ -96,6 +107,7 @@ void UI_Display::draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8
         // clipping in this common case. Other alignments keep the guarded path.
         if ((x&7)<=4) {
             auto pair=[=](uint8_t *dst,unsigned bits) {
+                if (!bits) return;
                 const PixelWord a=tab[bits>>6], b=tab[bits&63];
                 const PixelWord lo=a|(b<<24), hi=b>>8;
                 PixelWord *row=reinterpret_cast<PixelWord *>(dst);
@@ -110,6 +122,7 @@ void UI_Display::draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8
             mark_dirty(x,y,x+11,y+11);return;
         }
         auto blend=[=](uint8_t *dst,unsigned bits) {
+            if (!bits) return;
             const PixelWord a=tab[bits>>6], b=tab[bits&63];
             const PixelWord lo=a|(b<<24), hi=b>>8;
             auto op=[=](unsigned off,PixelWord m) {
@@ -200,9 +213,12 @@ void UI_Display::draw_utf8(int x, int y, int width, uint8_t size, uint8_t fg, in
     if (!s || !disp_buf || width<=0 || x>clip_x1) return;
     const int adv=UIFontAdvance('A',size);
     const int dotWidth=3*adv;
-    const int measured=(centered || (ellipsis && width>=dotWidth))
-        ? UIFontMeasure(s,size,unsigned(width>0x7ffffff0 ? 0x7ffffff0 : width)) : 0;
-    const bool addDots=ellipsis && width>=dotWidth && measured>width;
+    // Centering needs the full width up front. A left-aligned label does
+    // not: while at least one complete glyph plus the ellipsis still fits,
+    // its prefix is identical whether or not the eventual tail overflows.
+    const int measured=centered ? UIFontMeasure(s,size,unsigned(width>0x7ffffff0 ? 0x7ffffff0 : width)) : 0;
+    bool pending=!centered && ellipsis && width>=dotWidth;
+    bool addDots=centered && ellipsis && width>=dotWidth && measured>width;
     if (centered && measured<=width) x+=(width-measured)/2;
     int left=width-(addDots ? dotWidth : 0);
     // A transparent mixed label anchored to the first physical scanline
@@ -218,12 +234,20 @@ void UI_Display::draw_utf8(int x, int y, int width, uint8_t size, uint8_t fg, in
         if (clip_y0>clip_y1) { clip_y0=clipTop; clip_y1=clipBottom; return; }
     }
     beginFrame();
-    for (uint32_t cp; left>0 && x<=clip_x1 && (cp=UIFontNext(s))!=0;) {
+    while (left>0 && x<=clip_x1 && *s) {
+        if (pending && left<dotWidth+12) {
+            // Test just the final few glyphs, before drawing into dot space.
+            // Width is bounded and uses the original malformed-UTF8 rules.
+            addDots=UIFontMeasure(s,size,unsigned(left))>left;
+            pending=false;
+            if (addDots && (left-=dotWidth)<=0) break;
+        }
+        const uint32_t cp=UIFontNext(s);
         const int dx=UIFontAdvance(cp,size);
         if (left<dx) break;
         if (cp>=32 && cp<=126) {
             int count=1;
-            const int cap=left/adv;
+            const int cap=(pending ? left-dotWidth : left)/adv;
             while (count<cap && (unsigned char)s[count-1]>=32 &&
                    (unsigned char)s[count-1]<=126) ++count;
             textSpan(x,y,adv,size,fg,bg,s-1,count);

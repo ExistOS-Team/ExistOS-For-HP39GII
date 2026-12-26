@@ -1662,7 +1662,11 @@ struct PrettyCtx {
     }
 
 #if defined(__arm__) && defined(HP39)
+#ifdef __arm__
+    __attribute__((target("arm"), optimize("O2")))
+#else
     __attribute__((optimize("O2")))
+#endif
 #endif
     void draw(UI_Display *disp, int id, int x, int baseline_y, bool small, uint8_t col) const {
         if (id < 0) return;
@@ -1738,6 +1742,33 @@ struct PrettyCtx {
             break;
         }
 
+        case NK_FRAC:
+        case NK_POW:
+        case NK_SUB:
+        case NK_SQRT:
+        case NK_ABS:
+        case NK_PAREN:
+        case NK_FUNC:
+        case NK_CALL:
+        case NK_INDEX:
+        case NK_LIST:
+        case NK_SET:
+        case NK_MATRIX:
+            drawStructure(disp,id,x,baseline_y,small,col);break;
+        case NK_INT:
+        case NK_BIGOP:
+        case NK_LIMIT:
+        case NK_DIFF:
+        case NK_BINOM:
+            drawCalculus(disp,id,x,baseline_y,small,col);break;
+        }
+    }
+
+    __attribute__((noinline)) void drawStructure(UI_Display *disp, int id, int x, int baseline_y, bool small, uint8_t col) const {
+        const PrettyNode &nd=nodes[id];
+        const uint8_t fsz=small ? 8 : 12;
+        const int ch_base=baselineFromTop(small),top_y=baseline_y-nd.base;
+        switch(nd.kind) {
         case NK_FRAC: {
             const int bar_above_base=axisFromBaseline;
             int bar_y = baseline_y - bar_above_base;
@@ -1874,6 +1905,15 @@ struct PrettyCtx {
             drawMatrix(disp, id, x, top_y, col);
             break;
 
+
+        default: break;
+        }
+    }
+    __attribute__((noinline)) void drawCalculus(UI_Display *disp, int id, int x, int baseline_y, bool small, uint8_t col) const {
+        const PrettyNode &nd=nodes[id];
+        const uint8_t fsz=small ? 8 : 12;
+        const int ch_base=baselineFromTop(small),top_y=baseline_y-nd.base;
+        switch(nd.kind) {
         case NK_INT: {
             const auto &body=nodes[nd.a];
             const int axis=baseline_y-axisFromBaseline;
@@ -2027,6 +2067,7 @@ struct PrettyCtx {
             drawParen(disp, x + nd.w - 4, top_y, nd.h, true, col);
             break;
         }
+        default: break;
         }
     }
 };

@@ -160,7 +160,8 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
 
 %%
 
-[ \t\\]+			/* skip whitespace */
+[ 
+\t\\]+			/* skip whitespace */
 \n                increment_lexer_line_number_setcol(yyscanner,yyextra); //CERR << "Scanning line " << lexer_line_number(yyextra) << endl;
   /* Strings */
   /* \"[^\"]*\"        yylval = string2gen( giac_yytext); return T_STRING; */
@@ -171,9 +172,10 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
                   return T_STRING; }
 <str>\n        increment_comment_s('\n',yyextra); increment_lexer_line_number_setcol(yyscanner,yyextra);
 <str>\\[0-7]{1,3} {
-                   /* octal escape sequence */
-                   int result=0;
-                   //(void) sscanf( yytext + 1, "%o", &result );
+                   // The <str>\\[0-7]{1,3} rule already validated every byte.
+                   unsigned result=0;
+                   for (int k=1;k<yyleng;++k)
+                     result=(result<<3)+unsigned(yytext[k]-'0');
                    increment_comment_s(char(result & 0xff),yyextra);
                    }
 <str>\\[0-9]+      {
@@ -714,6 +716,23 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
       /* if (l && ( (s[l-1]==';') || (s[l-1]==':')))
 	 l--; */
       string ss;
+#if defined(HP39) && defined(__GNUC__) && __GNUC__ == 10
+        // Native ASCII expressions with no special rewrite can keep the
+        // already normalized string rather than copy it through the loop.
+        bool plain=(xcas_mode(contextptr)==0 || xcas_mode(contextptr)==3);
+        if (plain) {
+          for (int j=0;j<l;++j) {
+            const unsigned char ch=s[j];
+            if (ch>=128 || (ch=='\\' && j+1<l && s[j+1]=='\n') ||
+                (ch=='.' && j>0 && j+1<l && s[j-1]!=' ' && s[j+1]=='.')) {
+              plain=false; break;
+            }
+          }
+        }
+        if (plain) ss.swap(s);
+        else
+#endif
+        {
       ss.reserve(s.size()+sizeof(" \n ÿ")-1);
       for (int i=0;i<l;++i){
 	if (s[i]=='\\' && i+1<l && s[i+1]=='\n'){
@@ -831,6 +850,7 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
 	    ss+=s[i];
 	}
       }
+      }
       // ofstream of("log"); of << s << endl << ss << endl; of.close();
       if (debug_infolevel>2)
 	CERR << "lexer " << ss << endl;
@@ -853,30 +873,39 @@ AN	[0-9a-zA-Z_~ ?\200-\355\357-\376]
     }
 
 #if 0 //def STATIC_BUILTIN_LEXER_FUNCTIONS
+#ifdef HP39_COMPACT_LEXICON
+#define HP39_LEX_NAME(i) hpBuiltinName(i)
+#define HP39_LEX_QUOTED(i) hpBuiltinQuote(i)
+#else
+#define HP39_LEX_NAME(i) builtin_lexer_functions[i].s
+#define HP39_LEX_QUOTED(i) builtin_lexer_functions[i]._FUNC_
+#endif
     bool CasIsBuildInFunction(char const *s, gen &g){ 
       // binary search in builtin_lexer_functions
       int i=0, j=builtin_lexer_functions_number-1;
       int cmp;
-      cmp= strcmp(s,builtin_lexer_functions[i].s);
+      cmp= strcmp(s,HP39_LEX_NAME(i));
       if (cmp==0) goto found; if (cmp<0) return false;
-      cmp= strcmp(s,builtin_lexer_functions[j].s);
+      cmp= strcmp(s,HP39_LEX_NAME(j));
       if (cmp==0) { i=j; goto found; } if (cmp>0) return false;
       while (1){
         if (i+1>=j) return false;
         int mid= (i+j)/2;
-        cmp= strcmp(s,builtin_lexer_functions[mid].s);
+        cmp= strcmp(s,HP39_LEX_NAME(mid));
         if (cmp==0) { i=mid; goto found; } 
         if (cmp>0) i= mid; else j=mid;
       }
     found:
 #if defined NSPIRE 
-      g= gen(int((*builtin_lexer_functions_())[i]+builtin_lexer_functions[i]._FUNC_));
+      g= gen(int((*builtin_lexer_functions_())[i]+HP39_LEX_QUOTED(i)));
 #else
-      g= gen(int(builtin_lexer_functions_[i]+builtin_lexer_functions[i]._FUNC_));
+      g= gen(int(builtin_lexer_functions_[i]+HP39_LEX_QUOTED(i)));
 #endif
       g= gen(*g._FUNCptr);
       return true;
     }
+#undef HP39_LEX_NAME
+#undef HP39_LEX_QUOTED
 #endif
 
 #ifndef NO_NAMESPACE_GIAC

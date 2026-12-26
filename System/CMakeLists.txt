@@ -98,8 +98,15 @@ set(TOMMATH_SRCS
 add_library(tommath_hp39 STATIC ${TOMMATH_SRCS})
 target_include_directories(tommath_hp39 PRIVATE ${TOMMATH_DIR})
 target_compile_options(tommath_hp39 PRIVATE
-    -O2 -marm -mthumb-interwork -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian
+    -Os -mthumb -mthumb-interwork -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian
     -mfloat-abi=soft --specs=nano.specs -fomit-frame-pointer -ffunction-sections -fdata-sections -w
+)
+set_source_files_properties(
+    ${TOMMATH_DIR}/bn_fast_s_mp_mul_digs.c
+    ${TOMMATH_DIR}/bn_fast_s_mp_sqr.c
+    ${TOMMATH_DIR}/bn_s_mp_add.c
+    ${TOMMATH_DIR}/bn_s_mp_sub.c
+    PROPERTIES COMPILE_OPTIONS "-O2;-marm;-mthumb-interwork"
 )
 
 set(KHICAS_DIR "${CMAKE_SOURCE_DIR}/Libs/src/khicas")
@@ -180,6 +187,18 @@ if(HP39_ENABLE_AUDITED_SQRT_STREAM AND NOT _hp39_sqrt_audited)
 endif()
 
 add_library(giac_cas STATIC ${GIAC_CAS_SRCS})
+# Only discard imperative rasterization if the same active sink used by
+# CasStubs consumes no pixels. Never discard symbolic objects or native draws.
+option(HP39_LEGACY_RASTER_DISPATCH "Use immediate raster sink capability" ON)
+option(HP39_SPARSE_TRACE_WORKSPACE "Tile implicit-curve trace origin records" ON)
+# Only our two translation units include this generated capability header.
+# Changing the backend must not force a rebuild of the entire CAS.
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/hp39_giac_plot_config.h" CONTENT
+"#pragma once
+#define HP39_DISPATCH_LEGACY_RASTER $<BOOL:${HP39_LEGACY_RASTER_DISPATCH}>
+#define HP39_SPARSE_TRACE_WORKSPACE $<BOOL:${HP39_SPARSE_TRACE_WORKSPACE}>
+")
+
 target_include_directories(giac_cas SYSTEM PRIVATE ${TOMMATH_DIR} ${KHICAS_DIR})
 target_compile_options(giac_cas PRIVATE
     -Os
@@ -199,6 +218,8 @@ target_compile_options(giac_cas PRIVATE
     -DHP39
     -DKHICAS
     -DHAVE_CONFIG_H
+    -DHP39_NO_STDIOSTREAM
+    -DNDEBUG
     -ffunction-sections
     -fdata-sections
     -fno-ipa-sra
@@ -206,11 +227,41 @@ target_compile_options(giac_cas PRIVATE
     -w
 )
 
+# The HP39 native message shim is an identity for valid C strings. Preserve
+# visible warning/print streams; only literal gettext round-trips are folded.
+target_compile_definitions(giac_cas PRIVATE HP39_INLINE_CATALOG_IDENTITY=1)
+option(HP39_GIAC_PARTITION_LTO "Use audited size-oriented LTO for the portable part of Giac" ON)
+# OFF = original IR output; SECTIONS = recover function/data GC and the old
+# VROM selectivity; COACCESS additionally orders audited Giac sections below UI.
+set(HP39_GIAC_COLD_PROFILE "OFF" CACHE STRING "Giac cold locality A/B/C: OFF, SECTIONS, or COACCESS")
+set_property(CACHE HP39_GIAC_COLD_PROFILE PROPERTY STRINGS OFF SECTIONS COACCESS)
+if(NOT HP39_GIAC_COLD_PROFILE MATCHES "^(OFF|SECTIONS|COACCESS)$")
+    message(FATAL_ERROR "Unknown HP39_GIAC_COLD_PROFILE: ${HP39_GIAC_COLD_PROFILE}")
+endif()
+set(_hp39_giac_ipo FALSE)
+if(HP39_GIAC_PARTITION_LTO AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   (CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "10.3.1" OR CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "14.2.1"))
+    # CMake selects gcc-ar/gcc-ranlib so the archive contains a real plugin index.
+    set_property(TARGET giac_cas PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+    set(_hp39_giac_ipo TRUE)
+    target_compile_options(giac_cas PRIVATE -fipa-sra -fipa-icf -fmerge-all-constants)
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "12")
+        target_compile_options(giac_cas PRIVATE -Oz)
+    endif()
+endif()
+
 # Native Calc CAS & 2D RPN plotter engine + Giac stubs (compiled with exact Giac C++11/KHICAS ABI)
 add_library(calc_engine OBJECT
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcEngine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CasStubs.cpp
 )
+# Fold only the compatibility backends into Giac; CalcEngine stays native.
+# Its observable console and replaceable allocation APIs retain native boundaries.
+if(_hp39_giac_ipo)
+    set_property(SOURCE
+        "${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CasStubs.cpp"
+        APPEND PROPERTY COMPILE_OPTIONS -flto -fno-fat-lto-objects -fconserve-stack)
+endif()
 target_include_directories(calc_engine PRIVATE
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -249,17 +300,61 @@ target_compile_options(calc_engine PRIVATE
     -DHP39
     -DKHICAS
     -DHAVE_CONFIG_H
+    -DHP39_NO_STDIOSTREAM
 )
+if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "12")
+    target_compile_options(calc_engine PRIVATE -Oz)
+endif()
 
 list(APPEND SYS_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcNaturalEdit.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcNaturalView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcApp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPageInput.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPlotApp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcGraphStore.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcGraphSampling.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcGraphScene.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcGraphKeys.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcGraphViews.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPlotCanvas.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcDataApp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcGridInput.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcWorkbookInput.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcSpectrumApp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcWorkbookMenu.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcWorkbookStudy.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcDataPreview.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/workbench/WorkbenchRef.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/workbench/WorkbenchSolver.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/workbench/WorkbenchEvaluate.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/workbench/WorkbenchProbSys.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcWorkspaceActions.cpp
+    applications/user/calc/CalcEditorActions.cpp
+    applications/user/calc/CalcStatusChrome.cpp
+    applications/user/calc/CalcHistoryInk.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcHistoryCodec.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcHistoryStore.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcNumericKernels.cpp
+    applications/user/calc/CalcDecimal.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPlotPaper.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcTraceLine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcViews.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcGraphMenu.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/GraphForm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/surface/SurfaceApp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/python/PythonApp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcCatalog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPickerUi.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPopupUi.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPretty.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcStorage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcLabCsv.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/VerifiedCsv.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcResponseBridge.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcWorkbenchSession.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcSession.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPySciBridge.cpp
 )
 
 # These profiles are tied to matching GCC versions. Unmeasured
@@ -274,7 +369,65 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
 endif()
 add_subdirectory(third_party/micropython)
 add_executable(sys.elf ${SYS_SRCS} $<TARGET_OBJECTS:calc_engine>)
-target_compile_definitions(sys.elf PRIVATE EXISTOS_UI_ZH=1)
+# Cold, independently measured portable services only. Native display/keyboard
+# and ABI/decimal owners remain directly visible to the pager and stack audit.
+option(HP39_NATIVE_SERVICE_LTO "Size-oriented LTO for tested cold service owners" OFF)
+if(HP39_NATIVE_SERVICE_LTO AND _hp39_giac_ipo)
+  set(_hp39_services
+    applications/user/workbench/WorkbenchRef.cpp applications/user/workbench/WorkbenchSolver.cpp applications/user/workbench/WorkbenchProbSys.cpp
+    # Surface has a different definition environment for low-level types;
+    # never merge its ABI through this partition (dual-chain ODR audit).
+    applications/user/python/PythonApp.cpp
+    applications/user/calc/CalcDataApp.cpp applications/user/calc/CalcCatalog.cpp
+    applications/user/calc/CalcGraphScene.cpp applications/user/calc/CalcPlotApp.cpp applications/user/calc/CalcGraphSampling.cpp
+    applications/user/calc/CalcGraphViews.cpp applications/user/calc/CalcWorkspaceActions.cpp
+    applications/user/calc/CalcNaturalView.cpp
+    applications/user/calc/CalcGridInput.cpp applications/user/calc/CalcPopupUi.cpp
+    applications/user/calc/CalcWorkbookMenu.cpp applications/user/calc/CalcGraphKeys.cpp
+    applications/user/calc/CalcGraphStore.cpp applications/user/calc/CalcPickerUi.cpp
+    applications/user/calc/CalcPageInput.cpp applications/user/calc/CalcWorkbookInput.cpp
+    applications/user/calc/CalcViews.cpp applications/user/calc/CalcGraphMenu.cpp applications/user/calc/CalcPretty.cpp
+    applications/user/calc/CalcHistoryCodec.cpp
+    applications/user/calc/CalcTraceLine.cpp applications/user/calc/GraphForm.cpp applications/user/calc/CalcStorage.cpp
+    applications/user/calc/CalcLabCsv.cpp applications/user/calc/VerifiedCsv.cpp applications/user/calc/CalcResponseBridge.cpp
+    applications/user/calc/CalcWorkbenchSession.cpp applications/user/calc/CalcSession.cpp
+    applications/user/calc/CalcDataPreview.cpp applications/user/calc/CalcPlotPaper.cpp
+    applications/user/calc/CalcPySciBridge.cpp)
+  foreach(_s IN LISTS _hp39_services)
+    get_filename_component(_name "${_s}" NAME_WE)
+    set_property(SOURCE "${_s}" APPEND PROPERTY COMPILE_OPTIONS -flto -fno-fat-lto-objects -fconserve-stack -fmerge-all-constants "-frandom-seed=hp39-${_name}")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "11")
+      set_property(SOURCE "${_s}" APPEND PROPERTY COMPILE_OPTIONS -fno-ipa-icf)
+    else()
+      set_property(SOURCE "${_s}" APPEND PROPERTY COMPILE_OPTIONS -fipa-icf -Oz)
+    endif()
+  endforeach()
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "12")
+    set_property(SOURCE
+      applications/user/calc/CalcWorkbookStudy.cpp
+      applications/user/workbench/WorkbenchEvaluate.cpp
+      applications/user/calc/CalcEditorActions.cpp
+      applications/user/calc/CalcApp.cpp
+      applications/user/calc/CalcHistoryInk.cpp
+      applications/user/calc/CalcStatusChrome.cpp
+      applications/user/calc/CalcHistoryStore.cpp
+      applications/user/calc/CalcNaturalEdit.cpp
+      applications/user/calc/CalcSpectrumApp.cpp
+      APPEND PROPERTY COMPILE_OPTIONS -Oz -fconserve-stack)
+  endif()
+endif()
+
+if(_hp39_giac_ipo)
+    # Keep the normal linker multilib and -T script.
+    target_link_options(sys.elf PRIVATE -flto=4 -Os -fno-strict-aliasing -fno-exceptions -fno-rtti -fconserve-stack -ffunction-sections -fdata-sections)
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "11")
+        target_link_options(sys.elf PRIVATE -fno-ipa-icf)
+    else()
+        target_link_options(sys.elf PRIVATE -fipa-icf -Oz)
+    endif()
+endif()
+target_compile_definitions(sys.elf PRIVATE EXISTOS_UI_ZH=1 HP39_WORKBENCH_SPLIT=1 HP39_SHARED_NUMERIC_KERNELS=1)
+target_compile_definitions(calc_engine PRIVATE HP39_SHARED_NUMERIC_KERNELS=1)
 if(_hp39_profile_known)
     # Stamp intended metadata explicitly for these measured GNU ARM linkers.
     target_link_options(sys.elf PRIVATE "LINKER:-z,noexecstack")
@@ -283,6 +436,9 @@ endif()
 option(HP39_TIMING_CARD "Expose last successful Calc worker milliseconds in Apps Info (diagnostic build only)" OFF)
 if(HP39_TIMING_CARD)
     target_compile_definitions(sys.elf PRIVATE HP39_TIMING_CARD=1)
+endif()
+if(EXISTOS_FAST_SYSTEM_MEMSET)
+    target_compile_definitions(sys.elf PRIVATE HP39_FAST_PAINT_ROWS=1)
 endif()
 option(HP39_TEXT6 "Stream packed 6px text rows in A32 on measured ARM926 builds" OFF)
 if(HP39_TEXT6)
@@ -297,6 +453,13 @@ set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/Script/sys_ld.script")
 # Enabling it never enables a different integral path or a Loader option.
 option(HP39_PROFILE_VROM "Use the measured System function order" ${_hp39_profile_known})
 option(HP39_PROFILE_VROM_OPT55 "Use the older opt55 order instead of the balanced one" OFF)
+# Opt-in independently reversible application UI co-use cluster. Lists were
+# derived once from frozen UI training, never from the held-out workflows.
+option(HP39_PROFILE_UI_COACCESS "Use the separated measured application UI co-use cluster" OFF)
+option(HP39_PROFILE_LCD_HOT "Place measured keyboard/paint code and read-only glyphs together; no pin-budget change" ${HP39_PROFILE_UI_COACCESS})
+if(HP39_PROFILE_UI_COACCESS AND (NOT HP39_PROFILE_VROM OR HP39_PROFILE_VROM_OPT55))
+    message(FATAL_ERROR "HP39_PROFILE_UI_COACCESS needs the balanced VROM profile (not opt55)")
+endif()
 option(HP39_DIRECT_BLX "System-only ARMv5 direct interworking trial" OFF)
 if(HP39_PROFILE_VROM_OPT55 AND NOT HP39_PROFILE_VROM)
     message(FATAL_ERROR "HP39_PROFILE_VROM_OPT55 needs HP39_PROFILE_VROM=ON")
@@ -329,6 +492,72 @@ if(HP39_PROFILE_VROM OR (HP39_FAST_VM AND HP39_PROFILE_VM))
         endif()
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_profile_file}")
         file(READ "${_profile_file}" _profile)
+        if(_hp39_giac_ipo AND HP39_GIAC_COLD_PROFILE STREQUAL "COACCESS")
+            if(HP39_PROFILE_VROM_OPT55)
+                message(FATAL_ERROR "Giac cold coaccess was audited on the normal profile, not OPT55")
+            endif()
+            set(_giac_selectors "${CMAKE_SOURCE_DIR}/Script/giac-cold-gcc${_profile_gcc}.ld")
+            if(_profile_gcc STREQUAL "10")
+                set(_giac_after ".text._ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE13_S_copy_charsEPcS5_S5_")
+            else()
+                set(_giac_after ".text.strchr")
+            endif()
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_giac_selectors}")
+            file(READ "${_giac_selectors}" _giac_rows)
+            set(_giac_anchor "        *(${_giac_after})\n")
+            string(FIND "${_profile}" "${_giac_anchor}" _giac_pos)
+            if(_giac_pos LESS 0)
+                message(FATAL_ERROR "Normal VROM profile lost its Giac cold insertion anchor")
+            endif()
+            string(REPLACE "${_giac_anchor}" "${_giac_anchor}${_giac_rows}" _profile "${_profile}")
+        endif()
+        if(HP39_PROFILE_UI_COACCESS)
+            set(_ui_file "${CMAKE_SOURCE_DIR}/Script/ui-coaccess-gcc${_profile_gcc}.ld")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ui_file}")
+            file(READ "${_ui_file}" _ui_profile)
+            file(STRINGS "${_ui_file}" _ui_lines REGEX "[.]text[.]")
+            set(_ui_names "")
+            set(_ui_owners CalcPopupUi.cpp.obj CalcPickerUi.cpp.obj CalcWorkbookMenu.cpp.obj CalcWorkbookStudy.cpp.obj CalcSpectrumApp.cpp.obj CalcWorkbenchSession.cpp.obj CalcSession.cpp.obj DatumChrome.cpp.obj DatumRaster.cpp.obj DatumNavigation.cpp.obj DatumMenu.cpp.obj DatumForm.cpp.obj CalcWorkbookInput.cpp.obj CalcDataPreview.cpp.obj CalcHistoryStore.cpp.obj CalcApp.cpp.obj CalcPlotApp.cpp.obj CalcPlotCanvas.cpp.obj CalcGraphStore.cpp.obj CalcDataApp.cpp.obj CalcGraphMenu.cpp.obj CalcViews.cpp.obj WorkbenchRef.cpp.obj WorkbenchSolver.cpp.obj WorkbenchProbSys.cpp.obj CalcNaturalEdit.cpp.obj CalcNaturalView.cpp.obj CalcPretty.cpp.obj UICore.cpp.obj UIFont.cpp.obj SystemConfig.c.obj SystemUI.c.obj CalcStorage.cpp.obj)
+            list(APPEND _ui_owners CalcStatusChrome.cpp.obj CalcHistoryInk.cpp.obj CalcEditorActions.cpp.obj CalcPageInput.cpp.obj)
+            list(APPEND _ui_owners CalcGraphSampling.cpp.obj CalcGraphScene.cpp.obj CalcGraphKeys.cpp.obj CalcGraphViews.cpp.obj)
+            foreach(_ui_line IN LISTS _ui_lines)
+                string(STRIP "${_ui_line}" _ui_line)
+                string(REGEX MATCH "^[*]([A-Za-z0-9_.]+[.]obj)[(]([.]text[.][A-Za-z0-9_.$]+)[)]$" _ui_match "${_ui_line}")
+                if(_ui_match STREQUAL "")
+                    message(FATAL_ERROR "Invalid UI coaccess selector: ${_ui_line}")
+                endif()
+                set(_ui_owner "${CMAKE_MATCH_1}")
+                set(_ui_name "${CMAKE_MATCH_2}")
+                list(FIND _ui_owners "${_ui_owner}" _ui_owner_index)
+                list(FIND _ui_names "${_ui_name}" _ui_duplicate)
+                if(_ui_owner_index LESS 0 OR _ui_duplicate GREATER_EQUAL 0)
+                    message(FATAL_ERROR "Unexpected owner or duplicate UI coaccess section: ${_ui_line}")
+                endif()
+                list(APPEND _ui_names "${_ui_name}")
+                # Remove only an exact, individually listed selector. No
+                # wildcards, CAS entries, or original profile file edits.
+                string(REPLACE "        *(${_ui_name})\n" "" _profile "${_profile}")
+            endforeach()
+            # Shared Chrome helpers must not retain duplicate individual
+            # generic selectors from the previous object owners. The chosen
+            # R8 UI profile keeps their explicit selectors contiguous. Exact
+            # suppression also makes the alternative natural-order A/B safe.
+            foreach(_chrome_local
+                _ZN9UI_Chrome8topBadgeEP10UI_DisplayiiPKc
+                _ZN9UI_Chrome6topBarEP10UI_Display
+                _ZN9UI_Chrome5indexEP10UI_Displayiic
+                _ZN9UI_Chrome11browseFocusEP10UI_Displayiiiibi)
+                string(REPLACE "        *(.text.${_chrome_local})\n" "" _profile "${_profile}")
+            endforeach()
+            list(LENGTH _ui_names _ui_count)
+            set(_ui_anchor "\t\t*UICore.cpp.obj(.text .text.*)")
+            string(FIND "${_script}" "${_ui_anchor}" _ui_index)
+            if(_ui_index LESS 0 OR _ui_profile STREQUAL "")
+                message(FATAL_ERROR "UI coaccess insertion anchor changed")
+            endif()
+            string(REPLACE "${_ui_anchor}" "${_ui_profile}${_ui_anchor}" _script "${_script}")
+            message(STATUS "Application UI .text coaccess: ${_ui_file} (${_ui_count} selectors)")
+        endif()
         set(_anchor "/* High-frequency small")
         string(FIND "${_script}" "${_anchor}" _index)
         if(_index LESS 0 OR _profile STREQUAL "")
@@ -336,6 +565,23 @@ if(HP39_PROFILE_VROM OR (HP39_FAST_VM AND HP39_PROFILE_VM))
         endif()
         string(REPLACE "${_anchor}" "${_profile}${_anchor}" _script "${_script}")
         message(STATUS "System .text profile: ${_profile_file}")
+        if(HP39_PROFILE_LCD_HOT AND NOT HP39_PROFILE_VROM_OPT55)
+            # The old first-priority region includes all platform/libgcc code;
+            # its size can exceed 16 KiB. The MMU still pins exactly the
+            # original first sixteen pages, NOT the whole .text.platform.
+            set(_hot_pivot "\t\t*(.vfp11_veneer .v4_bx)\n")
+            string(FIND "${_script}" "${_hot_pivot}" _hot_ix)
+            if(_hot_ix LESS 0)
+                message(FATAL_ERROR "Platform/keyboard hot-section anchor changed")
+            endif()
+            foreach(_kind text rodata)
+                set(_f "${CMAKE_SOURCE_DIR}/Script/lcd-hot-${_kind}-gcc${_profile_gcc}.ld")
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_f}")
+                file(READ "${_f}" _lcd_${_kind})
+            endforeach()
+            string(REPLACE "\t.text :\n" "\t.text.platform :\n" _script "${_script}")
+            string(REPLACE "${_hot_pivot}" "${_hot_pivot}\n  } >vmROM :code\n  .text.hot : {\n${_lcd_text}  } >vmROM :code\n  .rodata.hot : {\n${_lcd_rodata}  } >vmROM :code\n  .text : {\n" _script "${_script}")
+        endif()
     endif()
     # This archive already follows the rest of the image. Distribute
     # its frequently co-executed functions within that same final region,
@@ -370,8 +616,9 @@ target_link_options(sys.elf PRIVATE
     # only linker-generated System stubs, not the Boot ABI or instruction set.
     "LINKER:--stub-group-size=1048576"
     "LINKER:-Map=${CMAKE_CURRENT_BINARY_DIR}/sys.map"
-    "LINKER:-u,_printf_float"
-    "LINKER:-u,_scanf_float")
+    # On-device text using floating input is parsed by strtod. No scanf-family
+    # callers remain after the strict lexer octal escape conversion.
+    "LINKER:-u,_printf_float")
 set_property(TARGET sys.elf APPEND PROPERTY LINK_DEPENDS
     "${LINKER_SCRIPT}")
 
@@ -396,10 +643,8 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "-marm;-mthumb-interwork;-O2"
 )
 
-# Keep the pixel painter at -O2 (in CalcPretty.cpp). The larger typesetter
-# parser/cold layout cases use compact ARM code. Both toolchains are replayed.
-set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPretty.cpp
-    PROPERTIES COMPILE_OPTIONS "-marm;-mthumb-interwork;-Os")
+# Keep the pixel painter at -O2 ARM (annotated in CalcPretty.cpp). The larger
+# typesetter parser/cold layout cases use compact Thumb-1 -Os/-Oz code via sys.elf / LTO.
 
 target_compile_options(sys.elf PRIVATE
     -mtune=arm926ej-s
@@ -419,17 +664,77 @@ target_compile_options(sys.elf PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-use-cxa-atexit>
 )
 
+# R6 opt-in: select only the same toolchain's code-dense Thumb-1 nano C/C++
+# runtimes. Do not modify target/link architecture flags, libm, or libgcc.
+option(HP39_NANO_THUMB_RUNTIME "Use audited Thumb-1 nano C/C++ runtime archives" OFF)
+set(_hp39_nanocxx -lstdc++_nano)
+set(_hp39_nanoc -lc_nano)
+if(HP39_NANO_THUMB_RUNTIME)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR NOT _hp39_sqrt_audited)
+        message(FATAL_ERROR "Thumb nano runtime requires the tested GNU toolchain and audited original libm")
+    endif()
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "10.3.1")
+        set(_hp39_runtime_hashes
+            b9d61a1589b1227a40363bbaa72e44e81490aa701a9e21f1e6bca967cf5c342b
+            bf22d5b54ac060d96204bbd96940f9747d76e46347a9f60e2ea96e20107868c8
+            cb6b95f46fa9c81018c5dbc3f77748e8dfb516195c272eae07d16bfaa9fa5567
+            c627451989e51a183f5d92f4b42a02cc26c0dbf257cf00f16e5e88660dec87e9)
+    elseif(CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "14.2.1")
+        set(_hp39_runtime_hashes
+            c56649cc2441a0da48ea368600164c4deebd791d40533500669a66f56a0ed008
+            891fc87c8eb6440ef1f86816a64050414553161f0d508f6aa60ebbcc200ce2b0
+            76b07f749a700a8aa696b65f35ce730e4528ec076dcaee92490b26eac3ee358a
+            dd0bd3c77af2a4a9dd6d9d7a72bef7275bba8af50d89fc1aacc832a49bccc32d)
+    else()
+        message(FATAL_ERROR "Thumb nano runtime not verified on this compiler")
+    endif()
+    set(_hp39_runtime_paths)
+    set(_hp39_runtime_i 0)
+    foreach(_archive IN ITEMS libstdc++_nano.a libc_nano.a libm.a libgcc.a)
+        set(_hp39_arch)
+        if(_hp39_runtime_i LESS 2)
+            set(_hp39_arch -mthumb -mcpu=arm926ej-s -mfloat-abi=soft)
+        endif()
+        execute_process(COMMAND "${CMAKE_CXX_COMPILER}" --specs=nano.specs
+                        ${_hp39_arch} "-print-file-name=${_archive}"
+                        RESULT_VARIABLE _status OUTPUT_VARIABLE _path
+                        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(NOT _status EQUAL 0 OR NOT IS_ABSOLUTE "${_path}" OR NOT EXISTS "${_path}")
+            message(FATAL_ERROR "Unable to locate audited runtime archive ${_archive}")
+        endif()
+        get_filename_component(_path "${_path}" REALPATH)
+        file(SHA256 "${_path}" _actual)
+        list(GET _hp39_runtime_hashes ${_hp39_runtime_i} _expected)
+        if(NOT _actual STREQUAL _expected)
+            message(FATAL_ERROR "Unexpected Thumb nano runtime archive SHA for ${_archive}; opt out or revalidate")
+        endif()
+        list(APPEND _hp39_runtime_paths "${_path}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_path}")
+        math(EXPR _hp39_runtime_i "${_hp39_runtime_i}+1")
+    endforeach()
+    list(GET _hp39_runtime_paths 0 _hp39_nanocxx)
+    list(GET _hp39_runtime_paths 1 _hp39_nanoc)
+endif()
 target_link_libraries(sys.elf
     -Wl,--start-group
     giac_cas
     tommath_hp39
     micropython_hp39
-    -lstdc++_nano
-    -lc_nano
+    ${_hp39_nanocxx}
+    ${_hp39_nanoc}
     -lm
     -lgcc
     -Wl,--end-group
 )
+
+if(HP39_NANO_THUMB_RUNTIME)
+    add_custom_command(TARGET sys.elf POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" "-DEXPECTED_PATHS=${_hp39_runtime_paths}"
+                "-DEXPECTED_HASHES=${_hp39_runtime_hashes}"
+                "-DLINK_MAP=${CMAKE_CURRENT_BINARY_DIR}/sys.map"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/VerifyNanoRuntime.cmake"
+        VERBATIM)
+endif()
 
 if(_hp39_sqrt_audited)
     add_custom_command(TARGET sys.elf POST_BUILD

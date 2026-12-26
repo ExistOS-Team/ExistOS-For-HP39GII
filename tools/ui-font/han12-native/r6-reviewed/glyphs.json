@@ -1,0 +1,71 @@
+{
+  "baseline": "R5; original 788 bitmap records unchanged",
+  "donor": "Fusion Pixel Font zh_hans native 12px; 2026.11.10",
+  "glyphs": [
+    {
+      "cp": "62A4",
+      "path": "U+62A4.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000210208f7e24224237ee40240240240e80",
+      "review": "保留原生扌、户之间一整列间隔；右肩和横折留白可分。",
+      "png_sha256": "530eacb5d09e062ecc769ffd52f93bdd1004a47006efd35f23431d0b1fec45bf",
+      "bitmap_hex": "000210208f7e24224237ee40240240240e80"
+    },
+    {
+      "cp": "85CF",
+      "path": "U+85CF.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000110ffe11000abfeaa8efa29aef4aa4afa",
+      "review": "原生草字头与下部相隔行，底部虽密，左右笔势仍可辨；不以缩小轮廓作替代。",
+      "png_sha256": "bc5b12e647e4600cd51e69ca1c68a99259a58517383738bfdd9ca5dbe566b132",
+      "bitmap_hex": "000110ffe11000abfeaa8efa29aef4aa4afa"
+    },
+    {
+      "cp": "6865",
+      "path": "U+6865.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00020c270f102fe2287446a6a24224244284",
+      "review": "木字旁与乔的笔势可分，保留八字两撇的负空间。",
+      "png_sha256": "92e179f4b67264d20b635d750156929c5f4561ca60be25fb10aeb8e7fbed276c",
+      "bitmap_hex": "00020c270f102fe2287446a6a24224244284"
+    },
+    {
+      "cp": "7981",
+      "path": "U+7981.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000208fbe71caaa2087fc000ffe040248cc6",
+      "review": "两木并列，中间空列、林示之间留一行，示字左右点不黏。",
+      "png_sha256": "ed6cc3dea817055c62ee6592953e4176cdf8d55956cf7b2f0be3372b1a3fb960",
+      "bitmap_hex": "000208fbe71caaa2087fc000ffe040248cc6"
+    },
+    {
+      "cp": "8BAE",
+      "path": "U+8BAE.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000820492092082c444444444285106284c6",
+      "review": "讠与义之间留白，右部交叉处用对角点呈现，不再缩小轮廓。",
+      "png_sha256": "d6a3200b06c6d2969ddf9f6b056a1fd05d92d084f4d637608773b9ad765ea390",
+      "bitmap_hex": "000820492092082c444444444285106284c6"
+    }
+  ]
+}

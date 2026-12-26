@@ -25,10 +25,15 @@
 #define mp_hal_readline hp39_mpy_readline
 struct _vstr_t;
 int hp39_mpy_readline(struct _vstr_t *line, const char *prompt);
-// One explicit, read-only bridge from a script to the local result view.
+// Result plots and explicit, staged local worksheet transfer.
 extern const struct _mp_obj_fun_builtin_var_t hp39_show_data_obj;
+extern const struct _mp_obj_fun_builtin_fixed_t hp39_data_col_obj, hp39_write_col_obj, hp39_matrix_get_obj, hp39_matrix_set_obj;
 #define MICROPY_PORT_BUILTINS \
-    { MP_ROM_QSTR(MP_QSTR_show_data), MP_ROM_PTR(&hp39_show_data_obj) },
+    { MP_ROM_QSTR(MP_QSTR_show_data), MP_ROM_PTR(&hp39_show_data_obj) }, \
+    { MP_ROM_QSTR(MP_QSTR_data_col), MP_ROM_PTR(&hp39_data_col_obj) }, \
+    { MP_ROM_QSTR(MP_QSTR_write_col), MP_ROM_PTR(&hp39_write_col_obj) }, \
+    { MP_ROM_QSTR(MP_QSTR_matrix_get), MP_ROM_PTR(&hp39_matrix_get_obj) }, \
+    { MP_ROM_QSTR(MP_QSTR_matrix_set), MP_ROM_PTR(&hp39_matrix_set_obj) },
 #define MICROPY_GCREGS_SETJMP (1)
 #define MICROPY_VM_HOOK_INIT hp39_mpy_checkpoint();
 #define MICROPY_VM_HOOK_LOOP hp39_mpy_checkpoint();

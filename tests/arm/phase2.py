@@ -116,7 +116,7 @@ def check(elf):
     fit = STATS+'2 . SH F4 F6 F6 '
     route('fit-symb',fit+'SYMB DOWN ENTER SH RP ENTER . . NUM . 2 DOWN SH F3'+PASTE,
           '[0.5,4.0]',PAIR)
-    route('fit-solver',fit+'SH F5 7 F1 F1 SH F3 F5 F5 ENTER . .','(-1.5)',PAIR)
+    route('fit-solver',fit+'SH F5 3 F1 F1 SH F3 F5 F5 ENTER . .','(-1.5)',PAIR)
     route('raw-point',STATS+'2 . F4 RIGHT SH F5'+BACK,'[2.0,7.0]',PAIR)
     route('five-number',STATS+'2 . F2 SH F4'+BACK,'[5.0,5.0,7.0,9.0,9.0]',PAIR)
     route('sample',STATS+'SH F3'+BACK,'1.0',PAIR)
@@ -137,11 +137,11 @@ def check(elf):
     route('t-constant','7 SH LP ON '+STATS+'SH F5'+BACK,'7',b'L1\t[2,2]\n')
 
     route('last-units','1 SLASH 2 ENTER . . SH F5 1 F2 SH F4 F5 ENTER . .','32.9')
-    route('constant-units','SH F5 2 DOWN SH F4 F6 1 SH F3 F5 ENTER . .','32.17404855643')
-    route('constant-unit-copy','SH F5 2 DOWN SH F5 APPS SH RP ENTER . .','(9.80665_(m/s^2))')
-    route('last-probability','1 SLASH 2 ENTER . . SH F5 8 SH F4 F5 F5 ENTER . .','0.6914624613')
-    route('chance-complex','SH F5 8 0 F5 F4 F6 F6 9 SH RP F5 F5 ENTER . .','(0.5+4*i)')
-    route('last-linear','2 ENTER . . SH F5 7 F1 SH F4 F5 F5 ENTER . .','1.3333333333333')
+    route('constant-units','SH F5 0 DOWN SH F4 F6 1 SH F3 F5 ENTER . .','32.17404855643')
+    route('constant-unit-copy','SH F5 0 DOWN SH F5 APPS SH RP ENTER . .','(9.80665_(m/s^2))')
+    route('last-probability','1 SLASH 2 ENTER . . SH F5 7 SH F4 F5 F5 ENTER . .','0.6914624613')
+    route('chance-complex','SH F5 7 0 F5 F4 F6 F6 8 SH RP F5 F5 ENTER . .','(0.5+4*i)')
+    route('last-linear','2 ENTER . . SH F5 3 F1 SH F4 F5 F5 ENTER . .','1.3333333333333')
     route('unit-clipboard','SH F5 1 F2 0 SH F5'+PASTE,'32')
     route('bad-field','X SH LP ON SH F5 1 F2 2 0 SH F3 ENTER ENTER . .','68')
     route('draft-retained','3 PLUS '+STATS+'SH F1 F6 F6 SH RP ENTER . .','3+2.0',PAIR)
@@ -152,7 +152,7 @@ def check(elf):
     for seq in [
         SQUARE+'SH F4'+GRID+'F5 . F6 SH F5 SH 7 . RIGHT SH RP F5 . LEFT NUM . 2 . SH F4 F6 F6'+PASTE,
         'SH 7 . ENTER 1 ENTER 2 ENTER 3 F5 . NUM . SH F5 1 ENTER F2 F2 F4 F6 F6 F6',
-        'SH F5 2 DOWN SH F4 F6 1 SH F3 F5 ENTER . .',
+        'SH F5 0 DOWN SH F4 F6 1 SH F3 F5 ENTER . .',
         'NUM . . SH SH NUM SH SH F6 APPS']:
         shots,_ = replay(elf,seq)
         panel += len(shots)

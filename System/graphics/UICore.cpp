@@ -10,7 +10,11 @@
 #include <string.h>
 
 #include "HomeDeck.h"
+#include "applications/user/workbench/GridNavigation.h"
 #include "DatumIcons.h"
+#include "DatumChrome.h"
+#include "DatumMenu.h"
+#include "DatumForm.h"
 #include "FileSpot.h"
 #include "FileOps.h"
 #include "keyboard_gii39.h"
@@ -30,6 +34,7 @@
 #include "UILang.h"
 #include "ViewerFont.h"
 #include "applications/user/calc/CalcApp.h"
+#include "applications/user/calc/CalcSession.h"
 #include "applications/user/surface/SurfaceApp.h"
 #include "applications/user/python/PythonApp.h"
 
@@ -63,7 +68,6 @@ enum UIPage {
 };
 
 #define FM_PATH_MAX          (2048U)
-#define FM_VISIBLE_ROWS      (5U)
 #define FM_MAX_ENTRIES       (256U)
 #define FM_NAME_ARENA_BYTES  (4096U)
 #define VIEWER_MAX_BYTES     (4096U)
@@ -74,16 +78,14 @@ enum SettingRow {
     SET_POWER, SET_CONTRAST, SET_AUTO_OFF, SET_MEM_SWAP,
     SET_AUTO_START, SET_CLOCK, SET_USB_CHARGE, SET_LANGUAGE, SET_ITEM_COUNT
 };
-static constexpr uint32_t SET_HINT_DIRTY = 1U << SET_ITEM_COUNT;
-#define SET_VISIBLE_ROWS     (5)
+static constexpr unsigned SET_VISIBLE_ROWS=5U; // R9 1x5 standard settings menu + 18px Row 6 desc
 
 UI_Display *uidisp = NULL;
 SimpShell *console = NULL;
 volatile bool UIForceRefresh = false;
 
 static int curPage = PAGE_APPS;
-static int lastDesktopPage = -1; /* VIEWS: most recently left, distinct desktop tab */
-static int home_sel = 0; /* row-major: Calc, Files, Term / 3D, Python, Set */
+static int home_sel = 0; // published digits minus one; same order as the physical grid
 static int8_t desktop_help_page = -1; // above Apps; never changes current/recent tab
 static int set_sel = 0;
 static int set_scroll = 0;
@@ -175,7 +177,15 @@ struct FileActions {
 };
 // Store the optional modal owner with the existing heap path. Files is
 // the only page that allocates this context; no new permanent RAM.
-struct FilePath { FileActions *actions; char path[FM_PATH_MAX]; };
+struct FilePath {
+    FileActions *actions;
+    char path[FM_PATH_MAX];
+    char focus[sizeof(FILINFO::fname)];
+    char query[64];
+    uint32_t selection,scroll,viewerTop;
+    bool wasViewer,wasFinder;
+};
+static FilePath *parkedFiles=nullptr;
 static FilePath *fmPath() {
     return fm_path_buf ? reinterpret_cast<FilePath*>(fm_path_buf - offsetof(FilePath,path)) : nullptr;
 }
@@ -188,6 +198,10 @@ static uint16_t fm_count = 0U;  // At most 256 entries, including the full list.
 static bool fm_extra = false;   // At least one name did not fit.
 static uint32_t fm_sel = 0U;
 static uint32_t fm_scroll = 0U;
+static unsigned fmVisibleRows() {
+    return fm_notice && fm_count ? UI_Chrome::MenuRows::count : UI_Chrome::FullRows::count;
+}
+
 
 /* Built-in Text Viewer state (heap-allocated only while open) */
 static bool viewer_active = false;
@@ -220,10 +234,19 @@ static void renderContent(void);
 static uint32_t paintedClockMinute = UINT32_MAX;
 static uint32_t paintedClockSecond = UINT32_MAX;
 static uint32_t paintedBatteryMv;
+// Proof from the last full desktop top bar, not a second screen model.
+struct DesktopShiftProof {
+    uint32_t battery;
+    uint8_t rx,page,alpha,shift;
+    char power;
+    bool swap,zh,ready;
+};
+static DesktopShiftProof desktopShiftProof{};
 static void drawTopBar(const uint32_t *sample = nullptr);
 static void drawSoftkeyBar(void);
-static void drawPageApps(int previous = -1);
+static void drawPageApps(int previous = -1,bool busy=false);
 static void drawPageFiles(void);
+static uint32_t viewerVisibleLines(void);
 static void drawPageViewer(uint32_t previous = UINT32_MAX);
 static void drawPageSys(bool full = true);
 static void drawPageSet(uint32_t rows = UINT32_MAX);
@@ -464,15 +487,39 @@ static void sysRefreshDisk(void) {
     }
 }
 
+static datum_session::AppId sessionAppForDesk(unsigned desk,bool slots) {
+    using datum_session::AppId;
+    if (desk==KEY_PLOT || desk==KEY_SYMB || desk==KEY_NUM) return AppId::Plot2D;
+    if (slots) return desk==KEY_4 ? AppId::Matrix : AppId::Data;
+    switch (desk) {
+    case 0:      return AppId::Calc;
+    case KEY_4:  return AppId::Data;
+    case KEY_5:  return AppId::Solver;
+    case KEY_6:  return AppId::Matrix;
+    case KEY_7:  return AppId::Systems;
+    case KEY_8:  return AppId::Prob;
+    case KEY_9:  return AppId::Ref;
+    default:     return AppId::Calc;
+    }
+}
+
 static void launchCalc(unsigned desk=0,bool slots=false) {
-    /* Release file buffers before allocating Calc and always return to Apps. */
-    home_sel = 0;
+    /* Release file buffers before allocating Calc and always return to Apps.
+     * Study and graph shortcuts preserve their launcher origin. HOME (no
+     * shortcut) explicitly opens Calc; its return card is always 1. */
+    const bool graph=desk==KEY_PLOT||desk==KEY_SYMB||desk==KEY_NUM;
+    const int returnFocus=desk?home_sel:0;
+    home_sel=returnFocus;
     switchPage(PAGE_APPS, false);
     config_flush_if_dirty();
     drainKeyFifo();
-    int ret = slots ? RunCalcSlots(uidisp,desk==KEY_4) : !desk ? RunNativeCalc(uidisp) :
-              desk==KEY_4 ? RunStudyDesk(uidisp) : RunStudyTool(uidisp,desk);
+    datum_session::setActiveApp(sessionAppForDesk(desk,slots), uint8_t(returnFocus));
+    int ret = graph ? RunCalcGraph(uidisp,desk) : slots ? RunCalcSlots(uidisp,desk==KEY_4) :
+              !desk ? RunNativeCalc(uidisp) : RunStudyTool(uidisp,desk);
     drainKeyFifo();
+    // The locked busy launcher may temporarily require card 1. Returning
+    // from the session must restore the original entry, not that lock.
+    home_sel=returnFocus;
     shift = 0;
     alpha = 0;
     refreshIndicator();
@@ -480,6 +527,27 @@ static void launchCalc(unsigned desk=0,bool slots=false) {
         performShutdown();
         return;
     }
+    datum_session::setActiveApp(datum_session::AppId::Desktop, uint8_t(curPage));
+    renderFullUI();
+}
+
+static void launchSurface(void) {
+    home_sel = 2;
+    clearDesktopModifiers();
+    drainKeyFifo();
+    datum_session::setActiveApp(datum_session::AppId::Plot3D, 2U);
+    int ret = RunSurfaceApp(uidisp);
+    drainKeyFifo();
+    refreshIndicator();
+    if (ret == SURFACE_SHUTDOWN) {
+        performShutdown();
+        return;
+    }
+    if (ret == SURFACE_CALC) {
+        launchCalc();
+        return;
+    }
+    datum_session::setActiveApp(datum_session::AppId::Desktop, uint8_t(curPage));
     renderFullUI();
 }
 
@@ -535,6 +603,7 @@ void UI_CrashScreen(const char *desc, const char *task, uint32_t pc, uint32_t lr
 }
 
 void UI_OOM(void) {
+    desktopShiftProof.ready=false;
     if (uidisp == NULL) {
         return;
     }
@@ -558,12 +627,14 @@ void UI_Refrush(void) {
 }
 
 void UI_Suspend(void) {
+    desktopShiftProof.ready=false;
     if (uidisp != NULL) {
         uidisp->releaseBuffer();
     }
 }
 
 void UI_Resume(void) {
+    desktopShiftProof.ready=false;
     if (uidisp != NULL) {
         uidisp->restoreBuffer();
     }
@@ -576,7 +647,7 @@ void UI_Resume(void) {
 
 static const char *desktopTitle(int page) {
     switch (page) {
-    case PAGE_APPS:  return UI_TAB_APPS;
+    case PAGE_APPS:  return "ExistOS";
     case PAGE_FILES: return UI_TAB_FILES;
     case PAGE_TERM:  return UI_TAB_TERM;
     case PAGE_SYS:   return UI_TAB_SYS;
@@ -630,17 +701,74 @@ static const char *displayFilePath(const char *path, char (&out)[48], unsigned b
     return out;
 }
 
-static const char *activeTopTitle(char (&escaped)[48], unsigned budget) {
-    if (curPage == PAGE_FILES) {
-        if (!viewer_active && !finderActive()) return UI_TAB_FILES;
-        const char *path = (viewer_active && viewer_name[0] != '\0') ? viewer_name : fm_path_buf;
-        return displayFilePath((path != NULL && *path != '\0') ? path : "/", escaped,budget);
+static const char *activeTopContext(char (&escaped)[48],unsigned budget) {
+    if(curPage==PAGE_APPS)return UI_TR("Apps","应用");
+    if(curPage==PAGE_SET)return clock_edit_mode?UI_TR("Clock","时钟"):"";
+    if(curPage!=PAGE_FILES)return "";
+    if(viewer_active) {
+        const char *name=viewer_name[0]?viewer_name:fm_path_buf;
+        return displayFilePath(name&&*name?name:"/",escaped,budget);
     }
-    return desktopTitle(curPage);
+    if(finderActive()) {
+        const filefind::Search search(viewer_name);
+        const char *filter=search.filter()==filefind::Search::Scripts?".py":
+                    search.filter()==filefind::Search::Folders?UI_TR("folders","目录"):UI_TR("all","全部");
+        snprintf(escaped,sizeof(escaped),UI_TR("Find %s","查找 %s"),UIFontLabelStart(filter));
+        return escaped;
+    }
+    if(const auto *m=fmActions()) {
+        switch(m->mode) {
+        case FileActions::Menu:{
+            const char *label=UI_TR("Actions","操作");
+            const unsigned fixed=unsigned(uidisp->measure_text_px(label,12)/6)+1;
+            if(fm_entries && fm_sel<fm_count && budget>=fixed+4) {
+                char q[48];displayFilePath(fm_entries[fm_sel].name,q,budget-fixed);
+                snprintf(escaped,sizeof(escaped),"%s %s",label,q);return escaped;
+            }
+            return label;
+        }
+        case FileActions::Rename:return UI_TR("Rename","重命名");
+        case FileActions::Folder:return UI_TR("New folder","新建文件夹");
+        case FileActions::File:return UI_TR("New file","新建文件");
+        default:break;
+        }
+    }
+    // Count has priority; shorten the display copy of longer paths only.
+    char q[48],count[12];char *end=desktopDigits(count,fm_count);
+    if(fm_extra)*end++='+';
+    *end=0;
+    const unsigned fixed=unsigned(end-count)+(ui_language_zh?4U:2U);
+    if(budget>=fixed+4) {
+        displayFilePath(fm_path_buf&&*fm_path_buf?fm_path_buf:"/",q,budget-fixed);
+        snprintf(escaped,sizeof(escaped),UI_TR("%s %s","%s项 %s"),count,q);
+    } else snprintf(escaped,sizeof(escaped),UI_TR("%s items","%s项"),count);
+    return escaped;
+}
+
+static bool staticDesktopTitle() {
+    // The Files title includes dynamic path/count; Settings shows a dynamic 1/2 page pill.
+    return desktop_help_page<0 && !clock_edit_mode && curPage!=PAGE_FILES && curPage!=PAGE_SET;
+}
+
+// The key reference owns its top title and page status. Preserve both on
+// Shift / minute changes instead of restoring the underlying desktop title.
+static void drawDesktopHelpCard() {
+    uidisp->beginFrame();
+    DrawCalcKeymapCard(uidisp,unsigned(desktop_help_page));
+    UI_Chrome::modifier(uidisp,210,shift!=0);
+    uidisp->endFrame();
 }
 
 static void drawTopBar(const uint32_t *sample) {
+    desktopShiftProof.ready=false;
     if (uidisp == NULL || !uidisp->hasBuffer()) return;
+    if(desktop_help_page>=0) {
+        paintedClockSecond=sample?*sample:UIClockSample();
+        paintedClockMinute=UIClockMinute(paintedClockSecond);
+        paintedBatteryMv=ll_get_bat_voltage();
+        drawDesktopHelpCard();
+        return;
+    }
 
     uidisp->beginFrame();
     uidisp->setClip(0, UI_TOPBAR_Y, LCD_PIX_W - 1, UI_TOPBAR_Y + UI_TOPBAR_H - 1);
@@ -698,64 +826,59 @@ static void drawTopBar(const uint32_t *sample) {
         rx-=27;
         UI_Chrome::topBadge(uidisp,rx,22,alpha==1 ? "A-Z" : "a-z");
     }
+    const int unshiftedRx=rx;
     if (shift) {
         rx -= 21;
         UI_Chrome::modifier(uidisp,rx,true);
     }
 
-    /* Left title clipped cleanly before status cluster (y=0 aligns 12px font with 8px status) */
-    int max_title_w = rx - 10;
-    if (max_title_w > 16) {
-        char escaped[48];
-        uidisp->draw_text_clipped(5, UI_TOPBAR_Y, max_title_w, 12, UI_COL_INK, -1,
-                                  activeTopTitle(escaped,unsigned(max_title_w/6)));
-        if (curPage == PAGE_APPS) {
-            // Group this launcher shortcut with the title, not the status bar.
-            const int x = 5 + uidisp->measure_text_px(UI_TAB_APPS, 12) + 7;
-            if (x + 36 <= max_title_w) {
-                UI_Chrome::identitySplit(uidisp,x-4);
-                uidisp->draw_text_raw(x,UI_TOPBAR_Y+(ui_language_zh ? 1 : 3),ui_language_zh ? 12 : 8,UI_COL_SECONDARY,-1,UI_TR("0 Keys","0 按键"));
-            }
+    // A fixed identity and a separately bounded, immediately adjacent context.
+    if(rx>26) {
+        int titleRight=rx-5;
+        if(curPage==PAGE_SET && !clock_edit_mode && SET_ITEM_COUNT>SET_VISIBLE_ROWS) {
+            const unsigned setPages=(SET_ITEM_COUNT+SET_VISIBLE_ROWS-1U)/SET_VISIBLE_ROWS;
+            const unsigned setPage=unsigned(set_sel)/SET_VISIBLE_ROWS+1U;
+            titleRight=UI_Chrome::pagePill(uidisp,setPage,setPages,titleRight);
+        } else if(curPage==PAGE_FILES && !viewer_active && !finderActive() &&
+                  (!fmActions() || !fmActions()->mode)) {
+            const unsigned rows=fmVisibleRows();
+            if(fm_count>rows)titleRight=UI_Chrome::pagePill(uidisp,1U+fm_sel/rows,1U+(fm_count-1U)/rows,titleRight);
         }
+        const char *title=curPage==PAGE_SET?UI_TR("Settings","设置"):
+            curPage==PAGE_SYS?UI_TR("System","系统"):curPage==PAGE_TERM?UI_TR("Terminal","终端"):
+            desktopTitle(curPage);
+        char escaped[48];
+        const int titleWidth=uidisp->measure_text_px(title,12);
+        const int room=titleRight-titleWidth-14;
+        const char *context=activeTopContext(escaped,unsigned(room>0?room/6:0));
+        UI_Chrome::titleStatus(uidisp,title,context,titleRight);
+        // Partial SHIFT updates can be used only if neither glyph cluster
+        // needs reflow on the narrower frame.
+        const int full=titleWidth+(*context?uidisp->measure_text_px(context,UIFontIsLabel(context)?12:8)+7:0);
+        bool stable=staticDesktopTitle() && full<=unshiftedRx-31;
+        if(stable) desktopShiftProof={mv<400U ? 0U : mv/100U,uint8_t(unshiftedRx),
+            uint8_t(curPage),uint8_t(alpha),uint8_t(shift),ps,MemorySwapEnable,ui_language_zh,true};
     }
 
     uidisp->resetClip();
     uidisp->endFrame();
 }
 
-// Same active marker used by the full composer and the one-row SHIFT update.
-static int desktopActiveKey() {
-    if (desktop_help_page>=0) return -1;
-    if (curPage==PAGE_SET && clock_edit_mode) return -1;
-    if (curPage==PAGE_FILES) {
-        if (viewer_active || (fmActions() && fmActions()->mode)) return -1;
-        if (finderActive()) {
-            const auto filter=filefind::Search(viewer_name).filter();
-            return filter ? int(filter) : -1;
-        }
-    }
-    return curPage;
-}
-
 static void drawSoftkeyBar(void) {
     if (uidisp == NULL || !uidisp->hasBuffer()) return;
 
-    const char *labels[UI_SOFTKEY_COUNT];
+    const char *labels[UI_SOFTKEY_COUNT]={"","","","","",UI_SK_BACK};
 
     if (desktop_help_page>=0) {
         labels[0]=UI_TR("Prev","前页");
         labels[1]=UI_TR("Next","后页");
-        labels[2]=labels[3]=labels[4]="";
-        labels[5]=UI_SK_BACK;
     } else if (curPage == PAGE_FILES && viewer_active) {
         labels[0] = UI_SK_TOP;
         labels[1] = UI_SK_PGUP;
         labels[2] = UI_SK_PGDN;
         labels[3] = UI_TR("End","末尾");
-        labels[4] = "";
-        labels[5] = UI_SK_BACK;
     } else if (curPage==PAGE_FILES && fmActions() && fmActions()->mode) {
-        for(unsigned i=0;i<UI_SOFTKEY_COUNT;++i)labels[i]="";
+        labels[4]=fmActions()->mode==FileActions::Menu?UI_TR("Open","打开"):UI_TR("Save","保存");
         labels[5]=UI_TR("Cancel","取消");
     } else if (curPage == PAGE_FILES && finderActive()) {
         const filefind::Search search(viewer_name);
@@ -764,106 +887,125 @@ static void drawSoftkeyBar(void) {
         labels[2] = UI_TR("Dirs","目录");
         labels[3] = UI_TR("Reset","重置");
         labels[4] = search.count()?UI_TR("Find","查找"):"";
-        labels[5] = UI_TR("Back","返回");
+    } else if(curPage==PAGE_FILES) {
+        const bool ready=fm_path_buf && SystemFSIsMounted();
+        const bool item=ready && fm_entries && fm_sel<fm_count;
+        labels[0]=ready?UI_TR("Find","查找"):"";
+        labels[1]=UI_TR("Reload","重载");
+        labels[2]=ready?UI_TR("Action","操作"):"";
+        labels[3]=item?UI_TR("Delete","删除"):"";
+        labels[4]=item?UI_TR("Open","打开"):"";
     } else if (curPage == PAGE_SET && clock_edit_mode) {
         labels[0] = "-";
         labels[1] = "+";
         labels[2] = "<";
         labels[3] = ">";
         labels[4] = UI_SK_DONE;
-        labels[5] = UI_SK_BACK;
+    } else if(curPage==PAGE_SET) {
+        const bool adjust=CONFIG_ENABLE_USB_CHARGING||set_sel!=SET_USB_CHARGE;
+        labels[0]=UI_TR("Pg-","上页");
+        labels[1]=UI_TR("Pg+","下页");
+        labels[2]=adjust?"-":"";
+        labels[3]=adjust?"+":"";
+        labels[4]=adjust?(set_sel==SET_CLOCK?UI_TR("Edit","编辑"):UI_TR("Change","切换")):"";
+    } else if(curPage!=PAGE_APPS) {
+        if(curPage==PAGE_SYS)labels[0]=UI_TR("Reload","重载");
     } else {
         for (int i = 0; i < UI_SOFTKEY_COUNT; ++i) labels[i] = desktopTitle(i);
+        labels[0]=UI_TR("Open","打开");
     }
 
-    UI_SoftBar::paint(uidisp,labels,desktopActiveKey(),shift != 0);
+    UI_SoftBar::paint(uidisp,labels);
 }
 
 // Desktop SHIFT changes modifier status but not the commands' labels.
 static void drawDesktopShift() {
-    drawTopBar();
-    // Labels and row 113 stay untouched; only the common top rail changes.
-    uidisp->beginFrame();
-    UI_SoftBar::rail(uidisp,6,shift!=0,desktopActiveKey());
-    uidisp->endFrame();
+    auto &proof=desktopShiftProof;
+    bool partial=uidisp && uidisp->hasBuffer() && proof.ready && staticDesktopTitle() &&
+        proof.page==curPage && proof.alpha==alpha && proof.shift!=shift &&
+        proof.swap==MemorySwapEnable && proof.zh==ui_language_zh && proof.power==config_get_power_save();
+    if(partial) {
+        const uint32_t mv=ll_get_bat_voltage();
+        partial=proof.battery==(mv<400U ? 0U : mv/100U) &&
+            paintedClockMinute==UIClockMinute(UIClockSample());
+    }
+    if(partial) {
+        uidisp->beginFrame();
+        uidisp->setClip(0,UI_TOPBAR_Y,LCD_PIX_W-1,UI_TOPBAR_Y+UI_TOPBAR_H-1);
+        UI_Chrome::modifier(uidisp,int(proof.rx)-21,shift!=0);
+        uidisp->resetClip();
+        uidisp->endFrame();
+        proof.shift=shift;
+    } else drawTopBar();
+    // Desktop captions, active marker and rule do not change on Shift.
 }
 
 /* ============================================================================
  * Page 0: Apps (Modern Home Launcher)
  * ============================================================================ */
 
-// The six boxes are the only damage when the keyboard focus moves.
-struct AppSpot { uint8_t x,y,w,h; };
-static constexpr AppSpot appSpots[]={
-    {6,17,120,32},{132,19,57,30},{192,19,57,30},
-    {6,52,120,32},{132,52,57,30},{192,52,57,30},
-};
-
-static void drawAppSpot(unsigned i) {
-    const auto q=appSpots[i];
-    const bool selected=home_sel==int(i), big=i==0||i==3;
-    const int base=big ? UI_COL_CARD : UI_COL_WHITE;
-    const int paper=selected ? UI_COL_FOCUS_BG : base;
-    UI_Chrome::deckTile(uidisp,q.x,q.y,q.w,q.h,selected,base);
-    const auto &icon=datum_icons::icons[i];
-    uidisp->stamp2(icon.x,icon.y,icon.w,icon.h,icon.bits,paper,UI_COL_INK,icon.detail);
-    if (big) {
-        uidisp->draw_text_raw(q.x+45,q.y+3,12,UI_COL_INK,-1,i==0?UI_TR("Calc","计算"):UI_TR("3D Plot","三维绘图"));
-        uidisp->draw_text_raw(q.x+45,q.y+19,8,UI_COL_SECONDARY,-1,i==0?"APPS / CAS":"z = f(x,y)");
-        UI_Chrome::index(uidisp,q.x+q.w-15,q.y+4,i==0?'1':'3');
+// The nine equal cards preserve physical 1..9 assignments: on-screen
+// reading order matches the keyboard, and the focus rail matches list rows.
+static const char *homeTileName(unsigned i){
+    static constexpr const char *en[]={"Calc","Python","3D Plot","Data","Solver","Matrix","Systems","Chance","Reference"};
+    static constexpr const char *zh[]={"\x1f" "计算","Python","\x1f" "三维绘图","\x1f" "数据","\x1f" "求解","\x1f" "矩阵","\x1f" "系统电路","\x1f" "概率分布","\x1f" "工程速查"};
+    static_assert(sizeof(en)/sizeof(en[0])==appsdeck::count && sizeof(zh)/sizeof(zh[0])==appsdeck::count);
+    return ui_language_zh?zh[i]:en[i];
+}
+static void drawAppSpot(unsigned i,bool busy){
+    if(i>=appsdeck::count)return;
+    const auto q=appsdeck::spots[i];
+    const bool enabled=!busy||i==0,on=enabled&&i==unsigned(home_sel);
+    const uint8_t fg=enabled?UI_COL_INK:UI_COL_MUTED;
+    const uint8_t paper=on?UI_COL_FOCUS_BG:UI_COL_WHITE;
+    // Datum R9 Option A ("Precision Instrument"): airy white cards with hairline
+    // 187 border; focused card uses 221 wash + crisp 17 rounded border + 2px left
+    // accent rail + inverted 17/255 corner badge; disabled uses quiet 204 border.
+    if(enabled) {
+        UI_Chrome::deckTile(uidisp,q.x,q.y,q.w,q.h,on,UI_COL_WHITE);
     } else {
-        const char *label=i==1 ? UI_TAB_FILES : i==2 ? UI_TAB_TERM : i==4 ? "Python" : UI_TAB_SET;
-        uidisp->draw_text_centered(q.x+1,q.y+20,q.w-2,8,UI_COL_INK,-1,label);
-        if(i==4) UI_Chrome::index(uidisp,q.x+q.w-14,q.y+3,'2');
+        uidisp->draw_round_rect(q.x,q.y,q.w,q.h,UI_COL_PILL_BG,UI_COL_WHITE);
+    }
+    static_assert(datum_icons::height+1==30-13,"native icon meets label baseline");
+    datum_icons::draw(uidisp,i,q.x+(q.w-datum_icons::width)/2,q.y+1,enabled,paper);
+    uidisp->draw_text_centered(q.x+3,q.y+q.h-13,q.w-6,12,fg,-1,homeTileName(i));
+
+    if(enabled) {
+        if(on) {
+            // Anti-inversion rule: crisp white fill + 1px ink rounded border + ink digit.
+            uidisp->draw_round_rect(q.x+q.w-13,q.y+2,11,11,UI_COL_INK,UI_COL_WHITE);
+            uidisp->draw_char_ascii(q.x+q.w-10,q.y+4,char('1'+i),8,UI_COL_INK,-1);
+        } else {
+            UI_Chrome::indexStyled(uidisp,q.x+q.w-13,q.y+2,char('1'+i),false);
+        }
     }
 }
-
-static void drawPageApps(int previous) {
+static void drawPageApps(int previous,bool busy){
     uidisp->beginFrame();
-    if(previous<0) {
-        uidisp->draw_rect(0,UI_CONTENT_Y,256,UI_CONTENT_H,-1,UI_COL_WHITE);
-        UI_Chrome::group(uidisp,130,17,121,67);
-        uidisp->draw_vline(190,20,80,UI_COL_RULE);
-        uidisp->draw_hline(133,248,50,UI_COL_RULE);
-        for(unsigned i=0;i<6;++i) drawAppSpot(i);
-        for(unsigned i=0;i<appsdeck::count;++i) {
-            const auto &s=appsdeck::tool[i];
-            const int x=int(i*256/6);
-            UI_Chrome::index(uidisp,x+3,93,s.label[0]);
-            const char *labels[]={UI_TR("Lab","学具"),UI_TR("Unit","单位"),UI_TR("Base","进制"),
-                                  UI_TR("Solv","求解"),UI_TR("Prob","概率"),UI_TR("Cpx","复数")};
-            uidisp->draw_text_raw(x+17,95,8,UI_COL_INK,-1,labels[i]);
-        }
-    } else {
-        drawAppSpot(previous);
-        if(home_sel!=previous) drawAppSpot(home_sel);
-    }
+    if(previous<0){
+        uidisp->fillBand(0,UI_CONTENT_Y,256,UI_CONTENT_H,UI_COL_WHITE);
+        for(unsigned i=0;i<appsdeck::count;++i)drawAppSpot(i,busy);
+    }else{drawAppSpot(previous,busy);if(home_sel!=previous)drawAppSpot(home_sel,busy);}
     uidisp->endFrame();
 }
-
-static bool moveHomeFocus(int key) {
-    int before=home_sel;
-    switch (key) {
-    case KEY_RIGHT: if (home_sel%3!=2) ++home_sel; break;
-    case KEY_LEFT:  if (home_sel%3!=0) --home_sel; break;
-    case KEY_UP:    if (home_sel>=3) home_sel-=3; break;
-    case KEY_DOWN:  if (home_sel<3) home_sel+=3; break;
-    case KEY_HOME:  home_sel=0; break;
-    }
-    return before!=home_sel;
+static bool moveHomeFocus(int key){
+    const int old=home_sel;
+    home_sel=appsdeck::focus(old,key);
+    return old!=home_sel;
 }
-
 void SystemDrawCalcHome(int key, bool cancelling) {
+    desktopShiftProof.ready=false;
     // Same desktop and selection, same FIFO consumer. No second app,
     // config writes, file operations or recursion into keyMsg while busy.
     if (uidisp==NULL || !uidisp->hasBuffer()) return;
-    moveHomeFocus(key);
+    // No other app can take the single CAS worker until it has parked.
+    // Don't move focus to, or paint a numeric badge on, unavailable apps.
+    (void)key;home_sel=0;
     uidisp->beginFrame();
     UI_Chrome::topBar(uidisp);
-    uidisp->draw_text_raw(5,ui_language_zh ? 1 : 3,ui_language_zh ? 12 : 8,UI_COL_INK,-1,
-        cancelling ? UI_TR("Calc: cancelling...","正在取消计算") :
-                     UI_TR("Calc running   |   APPS: resume","正在计算  APPS 返回"));
-    drawPageApps();
+    UI_Chrome::titleStatus(uidisp,"ExistOS",cancelling?UI_TR("Cancelling","正在取消计算"):
+                                  UI_TR("Calculating  1: resume","正在计算  1 返回"));
+    drawPageApps(-1,true);
     uidisp->draw_rect(0,112,256,15,-1,UI_COL_SURFACE);
     uidisp->draw_text_centered(0,ui_language_zh ? 113 : 116,256,ui_language_zh ? 12 : 8,UI_COL_INK,-1,
         cancelling ? UI_TR("Please wait","请稍候") :
@@ -918,6 +1060,22 @@ static void freeFileManager(void) {
     fm_notice = NULL;
 }
 
+// Retain only the path, selected filename, search and unfinished action.
+// Releasing list/preview buffers avoids carrying a second working set into CAS.
+static void parkFileManager(){
+    if(!fm_path_buf)return;
+    auto *p=fmPath();
+    p->focus[0]=0;
+    if(fm_entries&&fm_sel<fm_count)strncpy(p->focus,fm_entries[fm_sel].name,sizeof(p->focus)-1);
+    p->focus[sizeof(p->focus)-1]=0;
+    p->selection=fm_sel;p->scroll=fm_scroll;
+    p->wasViewer=viewer_active;p->wasFinder=finderActive();p->viewerTop=viewer_top;
+    memcpy(p->query,viewer_name,sizeof(p->query));
+    closeFileViewer();freeDirEntries();fm_path_buf=nullptr;fm_notice=nullptr;parkedFiles=p;
+}
+static void openFileViewer(const char *,const char *);
+static void fmEnsureVisible(void);
+static bool fmAppendPath(const char *,size_t,bool);
 static bool fmLess(const FmEntry &a, const FmEntry &b) {
     if (a.is_dir != b.is_dir) return a.is_dir;
     return ciStrCmp(a.name, b.name) < 0;
@@ -1077,27 +1235,45 @@ static void refreshDir(void) {
 }
 
 static void openFileManager(void) {
-    freeFileManager();
-    auto *path=static_cast<FilePath*>(malloc(sizeof(FilePath)));
+    if(fm_path_buf)parkFileManager();
+    const bool resumed=parkedFiles!=nullptr;
+    auto *path=resumed?parkedFiles:static_cast<FilePath*>(malloc(sizeof(FilePath)));
     if (!path) {
         fm_notice = UI_FILES_OOM;
         return;
     }
-    path->actions=nullptr;
+    parkedFiles=nullptr;
     fm_path_buf=path->path;
-    fm_path_buf[0] = '/';
-    fm_path_buf[1] = '\0';
+    if(!resumed){memset(path,0,sizeof(*path));fm_path_buf[0]='/';}
     refreshDir();
+    if(resumed){
+        fm_sel=path->selection;fm_scroll=path->scroll;
+        bool found=false;
+        for(unsigned i=0;path->focus[0]&&i<fm_count;++i)if(!strcmp(path->focus,fm_entries[i].name)){
+            fm_sel=i;found=true;break;
+        }
+        fmEnsureVisible();
+        if(path->actions&&!found&&path->actions->mode==FileActions::Rename)path->actions->mode=FileActions::Closed;
+        if(path->wasViewer&&found&&!fm_entries[fm_sel].is_dir){
+            size_t len=strlen(fm_path_buf);
+            if(fmAppendPath(fm_entries[fm_sel].name,len,false)){
+                openFileViewer(fm_path_buf,fm_entries[fm_sel].name);fm_path_buf[len]=0;
+                const unsigned visible=viewerVisibleLines();
+                unsigned maxTop=viewer_line_count>visible?viewer_line_count-visible:0;
+                viewer_top=path->viewerTop<maxTop?path->viewerTop:maxTop;
+            }
+        }else if(path->wasFinder){
+            memcpy(viewer_name,path->query,sizeof(viewer_name));
+            filefind::Search(viewer_name).index(fm_entries,fm_count,fm_sel);
+        }
+    }
 }
 
 static uint32_t viewerVisibleLines(void) {
-    bool truncated = (viewer_file_size > VIEWER_MAX_BYTES);
-    const uint32_t line_h = viewer_utf8 ? 12U : 8U;
-    // Rows start three pixels below the header. Reserve the entire 13px
-    // footer so the last UTF-8 line cannot be painted underneath it.
-    uint32_t avail_h = (truncated || viewer_glyphs_incomplete) ? (UI_CONTENT_H - 16U) : (UI_CONTENT_H - 6U);
-    uint32_t vis = avail_h / line_h;
-    return (vis > 0U) ? vis : 1U;
+    constexpr unsigned first=UI_CONTENT_Y+2;
+    const unsigned bottom=(viewer_file_size>VIEWER_MAX_BYTES||viewer_glyphs_incomplete)?UI_Chrome::descriptionRule:UI_SOFTKEY_Y;
+    const unsigned pitch=viewer_utf8?12U:8U;
+    return (bottom-first)/pitch; // [first,bottom): no cropped row or warning overlap
 }
 
 static uint32_t viewerAdvanceLine(uint32_t pos) {
@@ -1192,7 +1368,7 @@ static void openFileViewer(const char *full_path, const char *display_name) {
 
     viewer_len = (uint32_t)bytes_read;
     viewer_buf[viewer_len] = '\0';
-    if(ui_language_zh){
+    {   // File encoding belongs to its contents, not to the UI language.
         const char *s=viewer_buf,*end=s+viewer_len;
         while(s<end){
             // ASCII, including embedded NUL, never selects the UTF-8
@@ -1231,7 +1407,7 @@ static void openFileViewer(const char *full_path, const char *display_name) {
 
 static void drawPageViewer(uint32_t previous) {
     uidisp->beginFrame();
-    const int start_y = UI_CONTENT_Y + 3;
+    const int start_y = UI_CONTENT_Y + 2;
     const uint32_t line_h = viewer_utf8 ? 12U : 8U;
     const uint32_t vis_lines = viewerVisibleLines();
     uint32_t first = 0, limit = vis_lines;
@@ -1249,7 +1425,7 @@ static void drawPageViewer(uint32_t previous) {
                          start_y + limit * line_h - 1, -1, UI_COL_WHITE);
         // The moved scanlines included the scrollbar, not only the text.
         uidisp->draw_box(LCD_PIX_W - 5, start_y, LCD_PIX_W - 3,
-                         UI_CONTENT_Y + UI_CONTENT_H - 5, -1, UI_COL_WHITE);
+                         start_y+vis_lines*line_h-1, -1, UI_COL_WHITE);
     } else {
         uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
     }
@@ -1297,36 +1473,32 @@ static void drawPageViewer(uint32_t previous) {
     }
 
     if ((truncated || viewer_glyphs_incomplete) && first == 0 && limit == vis_lines) {
-        char tbuf[48];
-        char fsz[12];
-        uidisp->draw_box(0, UI_CONTENT_Y + UI_CONTENT_H - 13, LCD_PIX_W - 7, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_SURFACE);
+        char tbuf[48];const char *notice=tbuf;
         if (viewer_glyphs_incomplete)
-            uidisp->draw_text_centered(2,UI_CONTENT_Y+UI_CONTENT_H-12,LCD_PIX_W-10,12,UI_COL_MUTED,-1,
-                truncated ? UI_TR("First 4K; some glyphs missing","预览前 4K，部分字形缺失") :
-                            UI_TR("Some glyphs are missing","部分字形缺失"));
+            notice=truncated ? UI_TR("First 4K; some glyphs missing","预览前 4K，部分字形缺失") :
+                               UI_TR("Some glyphs are missing","部分字形缺失");
         else {
-            formatHumanSize(viewer_file_size, fsz);
-            snprintf(tbuf,sizeof(tbuf),UI_TR("[Preview: first 4K of %s]","预览前 4K，总计 %s"),fsz);
-            uidisp->draw_text_centered(2,ui_language_zh ? 100 : 102,LCD_PIX_W-10,ui_language_zh ? 12 : 8,
-                                      UI_COL_MUTED,-1,tbuf);
+            char fsz[12];formatHumanSize(viewer_file_size,fsz);
+            snprintf(tbuf,sizeof(tbuf),UI_TR("Preview: first 4K of %s","预览前 4K，总计 %s"),fsz);
         }
+        UI_Chrome::descriptionBand(uidisp,notice,nullptr,true);
     }
 
     if (viewer_line_count > vis_lines) {
-        uidisp->draw_scrollbar(LCD_PIX_W - 5, UI_CONTENT_Y + 4, UI_CONTENT_H - 8,
+        uidisp->draw_scrollbar(LCD_PIX_W - 5, start_y, vis_lines*line_h,
                                viewer_line_count, vis_lines, viewer_top);
     }
 
     uidisp->endFrame();
 }
 
-static void drawFileRows(uint32_t previous) {
+static void drawFileRows(uint32_t previous,bool showDigits=true) {
     const bool full = previous == FM_MAX_ENTRIES;
-    const bool has_sb = (fm_count > FM_VISIBLE_ROWS);
-    int row_right = has_sb ? (LCD_PIX_W - 8) : (LCD_PIX_W - 2);
-    const int list_y0 = UI_CONTENT_Y + 15; /* y = 29 */
-
-    for (uint32_t r = 0U; r < FM_VISIBLE_ROWS; r++) {
+    const unsigned visible=fmVisibleRows();
+    const bool has_sb=(fm_count>visible);
+    const int row_right=has_sb?(LCD_PIX_W-8):(LCD_PIX_W-2);
+    const int list_y0=visible==UI_Chrome::MenuRows::count?UI_Chrome::MenuRows::top:UI_Chrome::FullRows::top;
+    for (uint32_t r=0;r<visible;++r) {
         uint32_t idx = fm_scroll + r;
         if (idx >= fm_count) break;
         if (!full && idx != previous && idx != fm_sel) continue;
@@ -1336,6 +1508,7 @@ static void drawFileRows(uint32_t previous) {
         UI_Chrome::rowFocus(uidisp,4,ry,row_right-3,15,selected);
         const uint8_t fg = UI_COL_TEXT, muted = UI_COL_MUTED;
 
+        if(showDigits)UI_Chrome::indexStyled(uidisp,22,UI_Chrome::baseline(ry,15,11),char('1'+r),selected);
         const FmEntry &e = fm_entries[idx];
         // Keep directory and document shapes distinguishable without
         // spending three character cells on a repeated "[D]" prefix.
@@ -1361,7 +1534,7 @@ static void drawFileRows(uint32_t previous) {
             name_right = row_right - 10 - sw;
         }
 
-        int name_x = 26;
+        int name_x = 38;
         int max_nw = name_right - name_x;
         if (max_nw >= 18 && e.name != NULL) {
             uidisp->setClip(name_x, ry, name_right, ry + 15);
@@ -1372,15 +1545,12 @@ static void drawFileRows(uint32_t previous) {
         }
     }
 
-    if (has_sb && full) {
-        uidisp->draw_scrollbar(LCD_PIX_W - 5, list_y0 + 1, 78, fm_count, FM_VISIBLE_ROWS, fm_scroll);
-    }
+    if(has_sb && full)uidisp->draw_scrollbar(LCD_PIX_W-5,list_y0+1,16*visible-2,fm_count,visible,fm_scroll);
+
 }
 
 static void drawFinder(int previous = -1, unsigned first = 0) {
     const filefind::Search search(viewer_name);
-    const bool scripts=search.filter()==filefind::Search::Scripts;
-    const bool dirs=search.filter()==filefind::Search::Folders;
     uidisp->beginFrame();
     const bool full = previous < 0;
     if (full) {
@@ -1412,7 +1582,7 @@ static void drawFinder(int previous = -1, unsigned first = 0) {
                i<filefind::Search::Rows && at<search.count();++i,++at) {
         const bool focus=at==search.rank();
         if (!full && first==search.first() && !focus && at!=unsigned(previous)) continue;
-        // The four visible ranks are consecutive. Resolve only the first
+        // The five visible ranks are consecutive. Resolve only the first
         // changed row from rank zero, then advance through the same bitmap.
         if (id==filefind::Search::Capacity) id=search.id(at);
         else while (last<at && id<filefind::Search::Capacity) {
@@ -1422,7 +1592,8 @@ static void drawFinder(int previous = -1, unsigned first = 0) {
         if(id>=fm_count)break;
         last=at;
         const FmEntry &e=fm_entries[id];
-        const int y=34+int(i)*16;
+        using ResultRows=UI_RowBands<33,UI_SOFTKEY_Y,filefind::Search::Rows,15>;
+        const int y=ResultRows::at(i);
         UI_Chrome::rowFocus(uidisp,4,y,248,15,focus);
         if(e.is_dir && ui_language_zh)
             uidisp->draw_text_raw(8,y+1,12,UI_COL_MUTED,-1,UI_TR("DIR","目录"));
@@ -1431,15 +1602,8 @@ static void drawFinder(int previous = -1, unsigned first = 0) {
         search.label(e.name,text);
         uidisp->draw_text_raw(34,y+4,8,UI_COL_TEXT,-1,text);
     }
-    if (full) {
-        uidisp->draw_hline(6,249,99,UI_COL_BORDER);
-        const int y=ui_language_zh ? 100 : 102, size=ui_language_zh ? 12 : 8;
-        uidisp->draw_text_raw(8,y,size,UI_COL_TEXT,-1,
-                             dirs ? UI_TR("Folders","文件夹") : scripts ? UI_TR("Scripts","脚本") : UI_TR("All","全部"));
-        uidisp->draw_text_clipped(61,y,187,size,UI_COL_MUTED,-1,
-                             fm_extra ? UI_TR("+ loaded only | ENTER: locate","+ 仅已加载  ENTER 定位")
-                                      : UI_TR("L/R: page   |   ENTER: locate","左右翻页  ENTER 定位"));
-    }
+    // Filter is already shown by its active softkey, and a '+' by the
+    // result count denotes a partial directory. Leave the fifth row to names.
     uidisp->endFrame();
 }
 
@@ -1454,49 +1618,8 @@ static void drawPageFiles(void) {
     uidisp->beginFrame();
     uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
 
-    /* Compact breadcrumb bar: y = 14..28 (height 15px) */
-    uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + 13, -1, UI_COL_SURFACE);
-    uidisp->draw_hline(0, LCD_PIX_W - 1, UI_CONTENT_Y + 14, UI_COL_BORDER);
-
-    char count_buf[24];
-    static_assert(sizeof(count_buf) >= 9U + sizeof(UI_FILES_ITEMS), "directory count label");
-    char *digits=count_buf;
-    if(ui_language_zh)*digits++='\x1f';
-    char *suffix = desktopDigits(digits, fm_count);
-    if (fm_extra) *suffix++ = '+';
-    *suffix++ = ' ';
-    if(ui_language_zh)memcpy(suffix,"项",sizeof("项"));
-    else memcpy(suffix, UI_FILES_ITEMS, sizeof(UI_FILES_ITEMS));
-    const int count_font=ui_language_zh ? 12 : 8;
-    int cw = uidisp->measure_text_px(count_buf, count_font);
-    uidisp->setClip(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + 13);
-    uidisp->draw_text_raw(LCD_PIX_W-5-cw,UI_CONTENT_Y+(ui_language_zh ? 1 : 3),count_font,UI_COL_MUTED,-1,count_buf);
-    int max_path_w = LCD_PIX_W - 14 - cw;
-    if (max_path_w > 24) {
-        if (fm_count > 0U && fm_notice != NULL) {
-            uidisp->draw_text_clipped(5, UI_CONTENT_Y + 1, max_path_w, 12, UI_COL_TEXT, -1, fm_notice);
-        } else {
-            char escaped[48];
-            const char *label=displayFilePath(fm_path_buf != NULL ? fm_path_buf : "/", escaped,unsigned(max_path_w/6));
-            uidisp->draw_text_clipped(5, UI_CONTENT_Y + 3, max_path_w, 8, UI_COL_TEXT, -1,label);
-            const int path_w=int(strlen(label))*6;
-            if(ui_language_zh){
-                const char *hints=UI_TR("MATH:Find  VARS:Edit","MATH 查找  VARS 操作");
-                int w=uidisp->measure_text_px(hints,12);
-                if(path_w+w+6>max_path_w){
-                    hints=UI_TR("VARS:Edit","VARS 操作");
-                    w=uidisp->measure_text_px(hints,12);
-                }
-                if(path_w+w+6<=max_path_w)
-                    uidisp->draw_text_raw(5+max_path_w-w,UI_CONTENT_Y+1,12,UI_COL_MUTED,-1,hints);
-            } else if(path_w+132<=max_path_w)
-                uidisp->draw_text_raw(5+max_path_w-126,UI_CONTENT_Y+3,8,UI_COL_MUTED,-1,"MATH:Find  VARS:Edit");
-            else if(path_w+78<=max_path_w)
-                uidisp->draw_text_raw(5+max_path_w-72,UI_CONTENT_Y+3,8,UI_COL_MUTED,-1,"VARS:Edit");
-        }
-    }
-    uidisp->resetClip();
-
+    // Directory path/count lives in the top bar. Only a meaningful
+    // operation notice earns the lower band; six full rows otherwise.
     if (!SystemFSIsMounted()) {
         uidisp->draw_text_centered(8, UI_CONTENT_Y + 50, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, UI_FILES_NO_FS);
         uidisp->endFrame();
@@ -1511,6 +1634,7 @@ static void drawPageFiles(void) {
     }
 
     drawFileRows(FM_MAX_ENTRIES);
+    if(fm_notice)UI_Chrome::descriptionBand(uidisp,fm_notice,nullptr,false);
     uidisp->endFrame();
 }
 
@@ -1523,17 +1647,8 @@ static void fmEnsureVisible(void) {
     if (fm_sel >= fm_count) {
         fm_sel = fm_count - 1U;
     }
-    if (fm_sel < fm_scroll) {
-        fm_scroll = fm_sel;
-    } else if (fm_sel >= fm_scroll + FM_VISIBLE_ROWS) {
-        fm_scroll = fm_sel - FM_VISIBLE_ROWS + 1U;
-    }
-    if (fm_count > FM_VISIBLE_ROWS) {
-        uint32_t max_sc = fm_count - FM_VISIBLE_ROWS;
-        if (fm_scroll > max_sc) fm_scroll = max_sc;
-    } else {
-        fm_scroll = 0U;
-    }
+    const unsigned rows=fmVisibleRows();
+    fm_scroll=fm_sel/rows*rows;
 }
 
 static void finderStart(bool scripts) {
@@ -1569,8 +1684,10 @@ static void finderKey(unsigned key,bool repeat) {
     uidisp->beginFrame();
     const bool moving = action == Search::Redraw && previous != search.rank();
     drawFinder(moving ? int(previous) : -1,first);
-    if(action==Search::Rebuild || key==KEY_F1 || key==KEY_NUM || key==KEY_ALPHA)
+    if(action==Search::Rebuild || key==KEY_F1 || key==KEY_NUM || key==KEY_ALPHA) {
+        drawTopBar();
         drawSoftkeyBar();
+    }
     uidisp->endFrame();
 }
 
@@ -1579,6 +1696,7 @@ static void fmSelect(uint32_t index) {
     fm_sel = index;
     fmEnsureVisible();
     if (scroll != fm_scroll || !fm_entries || !SystemFSIsMounted()) {
+        drawTopBar(); // keep the page marker with the newly painted list
         drawPageFiles();
         return;
     }
@@ -1649,7 +1767,8 @@ static bool fmAppendPath(const char *name, size_t path_len, bool directory) {
     size_t name_len = strlen(name);
     if (name_len + (directory ? 2U : 1U) > FM_PATH_MAX - path_len) {
         fm_notice = UI_FILES_PATH_LONG;
-        drawPageFiles();
+        fmEnsureVisible();
+        drawTopBar();drawPageFiles();
         return false;
     }
     memcpy(fm_path_buf + path_len, name, name_len);
@@ -1664,6 +1783,7 @@ static bool fmAppendPath(const char *name, size_t path_len, bool directory) {
 static int openPython(const char *path) {
     clearDesktopModifiers();
     drainKeyFifo();
+    datum_session::setActiveApp(datum_session::AppId::Python, 1U);
     int ret=RunPythonApp(uidisp,path);
     drainKeyFifo();
     refreshIndicator();
@@ -1671,12 +1791,23 @@ static int openPython(const char *path) {
 }
 
 static void finishPython(int ret) {
-    home_sel=0;
+    // A script opened in Files keeps its existing return destination.
+    // A direct/shifted Python launcher entry retains card 2 on Apps/Back.
+    if(curPage!=PAGE_APPS)home_sel=0;
     if (ret==PY_CALC) launchCalc();
-    else if (ret==PY_HOME) switchPage(PAGE_APPS);
+    else if (ret==PY_HOME) {
+        datum_session::setActiveApp(datum_session::AppId::Desktop, uint8_t(PAGE_APPS));
+        switchPage(PAGE_APPS);
+    }
     else if (ret==PY_SHUTDOWN) performShutdown();
-    else if (ret==PY_FILES) switchPage(PAGE_FILES);
-    else renderFullUI();
+    else if (ret==PY_FILES) {
+        datum_session::setActiveApp(datum_session::AppId::Desktop, uint8_t(PAGE_FILES));
+        switchPage(PAGE_FILES);
+    }
+    else {
+        datum_session::setActiveApp(datum_session::AppId::Desktop, uint8_t(curPage));
+        renderFullUI();
+    }
 }
 
 static void fmActivateSelected(void) {
@@ -1726,66 +1857,81 @@ static void fmActivateSelected(void) {
     renderFullUI();
 }
 
+// Datum R9 2x5 Standard Menu source for File Actions (6 items on 1 page + Row 6 desc).
+static const char *fileActionDesc(void *ctx,unsigned i,char *buf,size_t cap) {
+    const auto &m=*static_cast<const FileActions*>(ctx);
+    switch(i) {
+    case 0: return UI_TR("Rename focused file or folder","修改当前文件或文件夹名称");
+    case 1: return UI_TR("Mark focused file for copy","将当前文件加入文件剪贴板");
+    case 2: return UI_TR("Mark focused file for move (cut)","将当前文件标记为移动（剪切）");
+    case 3: {
+        const char *src=m.source?strrchr(m.source,'/'):nullptr;
+        if(!src)return UI_TR("Clipboard empty","剪贴板为空");
+        char escaped[48];
+        const char *name=displayFilePath(src+1,escaped,22);
+        snprintf(buf,cap,m.cut?UI_TR("Paste (move): %s","粘贴：%s（移动）")
+                              :UI_TR("Paste (copy): %s","粘贴：%s（复制）"),name);
+        return buf;
+    }
+    case 4: return UI_TR("Create new folder here","在当前目录下创建新文件夹");
+    case 5: return UI_TR("Create empty text or .py file","在当前目录下创建空白文本/脚本");
+    default: return nullptr;
+    }
+}
+
+static datum::MenuSource makeFileActionMenu(FileActions &m) {
+    static datum::MenuItem items[6];
+    items[0]={UI_TR("Rename","重命名"),nullptr,nullptr};
+    items[1]={UI_TR("Copy","复制"),nullptr,nullptr};
+    items[2]={UI_TR("Cut","剪切"),nullptr,nullptr};
+    items[3]={UI_TR("Paste","粘贴"),nullptr,nullptr};
+    items[4]={UI_TR("New folder","新建文件夹"),nullptr,nullptr};
+    items[5]={UI_TR("New file","新建文件"),nullptr,nullptr};
+    datum::MenuSource src{};
+    src.items=items;
+    src.count=6U;
+    src.layout=datum::MenuLayout::TwoCol;
+    src.numbered=true;
+    src.ctx=&m;
+    src.descFn=fileActionDesc;
+    return src;
+}
+
 // Negative previous repaints the entire card; otherwise it identifies the
 // previous menu row, or requests only the editable bands of a name form.
 static void drawFileActions(int previous) {
-    const auto &m=*fmActions();
+    auto &m=*fmActions();
     const bool full=previous<0;
     uidisp->beginFrame();
     if(full){
-        // The sheet owns the content; margins erase the former listing.
-        uidisp->fillBand(0,14,6,98,UI_COL_WHITE);
-        uidisp->fillBand(250,14,6,98,UI_COL_WHITE);
-        UI_WorkCard::frame(uidisp);
+        // Standalone utility screen: action identity is in the top bar.
+        drawTopBar();
+        uidisp->fillBand(0,UI_CONTENT_Y,256,UI_CONTENT_H,UI_COL_WHITE);
     }
     if(m.mode==FileActions::Menu){
-        if(full)UI_WorkCard::title(uidisp,UI_TR("File actions","文件操作"),"");
-        const char *const labels[]={
-            UI_TR("Rename","重命名"),UI_TR("Copy","复制"),
-            UI_TR("Cut","剪切"),UI_TR("Paste","粘贴"),
-            UI_TR("New folder","新建文件夹"),UI_TR("New file","新建文件")
-        };
-        for(unsigned i=0;i<6;++i){
-            if(!full && i!=m.row && i!=unsigned(previous))continue;
-            using Rows=UI_WorkCard::Rows6;
-            const int y=Rows::at(i), key_y=Rows::glyph(i,8);
-            UI_Chrome::rowFocus(uidisp,8,y,240,13,m.row==i);
-            uidisp->draw_char_ascii(14,key_y,'1'+i,8,UI_COL_MUTED,-1);
-            uidisp->draw_text_clipped(28,Rows::glyph(i,12),145,12,UI_COL_TEXT,-1,labels[i]);
-            if(i==1 || i==3)
-                uidisp->draw_text_raw(UI_WorkCard::right-2-7*6,key_y,8,UI_COL_MUTED,-1,
-                                      i==1 ? "SHIFT+(" : "SHIFT+)");
-        }
+        const datum::MenuSource src=makeFileActionMenu(m);
+        datum::StandardMenu::draw(uidisp,src,m.row,full?-1:previous);
     } else {
-        if(full){
-            const char *title=m.mode==FileActions::Rename ? UI_TR("Rename","重命名") :
-                              m.mode==FileActions::Folder ? UI_TR("New folder","新建文件夹") : UI_TR("New file","新建文件");
-            UI_WorkCard::title(uidisp,title,"");
-            // Static instruction and the actual F6 Cancel label live in
-            // different bands; neither is replaced by an input error.
-            uidisp->draw_hline(12,243,UI_WorkCard::footer-3,UI_COL_RULE);
-            uidisp->draw_text_clipped(12,UI_WorkCard::footer,232,12,UI_COL_MUTED,-1,
-                                      UI_TR("ENTER Save","ENTER 保存"));
-        }
-        const unsigned start=m.cursor>34 ? m.cursor-34 : 0;
-        constexpr unsigned visible=36;
+        const unsigned start=m.cursor>33 ? m.cursor-33 : 0;
+        constexpr unsigned visible=35;
         const unsigned len=strlen(m.name);
-        uidisp->draw_rect(11,44,234,19,UI_COL_INK,UI_COL_WHITE);
+        // Unified Datum R9 rounded input field (retiring legacy black-framed box).
+        UI_Chrome::inputField(uidisp,11,44,234,18,uint8_t(datum_chrome::InputStyle::Edit));
         // Hidden filename content is not part of the saved name. Keep both
         // indicators outside the text/caret columns, including on a redraw.
-        if(start)uidisp->draw_char_ascii(13,49,'<',8,UI_COL_MUTED,-1);
+        if(start)uidisp->draw_char_ascii(15,49,'<',8,UI_COL_MUTED,-1);
         if(len-start>visible){
             char part[visible+1];
             memcpy(part,m.name+start,visible);
             part[visible]='\0';
-            uidisp->draw_text_raw(19,49,8,UI_COL_TEXT,-1,part);
+            uidisp->draw_text_raw(21,49,8,UI_COL_TEXT,-1,part);
             uidisp->draw_char_ascii(237,49,'>',8,UI_COL_MUTED,-1);
-        } else uidisp->draw_text_raw(19,49,8,UI_COL_TEXT,-1,m.name+start);
-        uidisp->draw_vline(19+6*(m.cursor-start),48,58,UI_COL_INK);
-        uidisp->draw_rect(12,69,72,8,-1,UI_COL_WHITE);
-        uidisp->draw_text_raw(12,69,8,UI_COL_MUTED,-1,m.layer==0 ? "ALPHA: abc" : m.layer==1 ? "ALPHA: ABC" : "ALPHA: 123");
-        uidisp->draw_rect(12,81,232,12,-1,UI_COL_WHITE);
-        if(m.error)uidisp->draw_text_clipped(12,81,232,12,UI_COL_TEXT,-1,m.error);
+        } else uidisp->draw_text_raw(21,49,8,UI_COL_TEXT,-1,m.name+start);
+        uidisp->draw_vline(21+6*(m.cursor-start),48,58,UI_COL_INK);
+        uidisp->draw_rect(12,68,72,8,-1,UI_COL_WHITE);
+        uidisp->draw_text_raw(12,68,8,UI_COL_MUTED,-1,m.layer==0 ? "ALPHA: abc" : m.layer==1 ? "ALPHA: ABC" : "ALPHA: 123");
+        if(m.error) UI_Chrome::descriptionBand(uidisp,m.error,nullptr,true);
+        else UI_Chrome::descriptionBand(uidisp,UI_TR("ALPHA cycles abc/ABC/123; ENTER saves","ALPHA 切换大小写/数字，ENTER 保存"),nullptr,false);
     }
     if(full)drawSoftkeyBar();
     uidisp->endFrame();
@@ -1796,6 +1942,10 @@ static void drawSystemNotice(const char *title,const char *body,const char *hint
     if(uidisp==nullptr || !uidisp->hasBuffer())return;
     const char *const keys[UI_SOFTKEY_COUNT]={nullptr,nullptr,nullptr,nullptr,nullptr,cancel};
     uidisp->beginFrame();
+    // A file confirmation/working sheet owns the keys. Keep its list
+    // context and focus, but erase every underlying direct-key glyph
+    // before overlaying the fixed-height card (which clips rows 1 and 6).
+    drawFileRows(FM_MAX_ENTRIES,false);
     UI_Modal::drawCard(uidisp,title,body,hint);
     UI_SoftBar::paint(uidisp,keys);
     uidisp->endFrame();
@@ -1804,6 +1954,7 @@ static void drawSystemNotice(const char *title,const char *body,const char *hint
 static void fmActionEnd(const char *notice=nullptr){
     fmActions()->mode=FileActions::Closed;
     if(notice)fm_notice=notice;
+    fmEnsureVisible();
     renderFullUI();
 }
 
@@ -1921,16 +2072,18 @@ static void fmActionKey(unsigned key){
     if(key==KEY_VIEWS)return;
     if(m.mode==FileActions::Menu){
         if(key==KEY_BACKSPACE){fmActionEnd();return;}
-        const unsigned digits[]={KEY_1,KEY_2,KEY_3,KEY_4,KEY_5,KEY_6};
-        unsigned pick=6;
-        if(key==KEY_UP || key==KEY_DOWN){
+        const datum::MenuSource src=makeFileActionMenu(m);
+        const datum::MenuKeyResult res=datum::StandardMenu::handleKey(src,m.row,key);
+        if(res.action==datum::MenuAction::Cancelled){fmActionEnd();return;}
+        if(res.action==datum::MenuAction::Moved||res.action==datum::MenuAction::PageChanged){
             const unsigned previous=m.row;
-            m.row=(previous+(key==KEY_UP ? 5U : 1U))%6U;
-            drawFileActions(previous);
+            m.row=res.index;
+            drawFileActions(res.action==datum::MenuAction::PageChanged?-1:int(previous));
             return;
         }
-        if(key==KEY_ENTER)pick=m.row;
-        else for(unsigned i=0;i<6;++i)if(key==digits[i])pick=i;
+        if(res.action!=datum::MenuAction::Activated)return;
+        const unsigned pick=res.index;
+        m.row=pick;
         if(pick>=6)return;
         // A new Copy/Cut request replaces the previous clipboard even if
         // the newly selected item is a folder or cannot be staged.
@@ -1961,7 +2114,7 @@ static void fmActionKey(unsigned key){
         return;
     } else {
         unsigned len=strlen(m.name);
-        if(key==KEY_ENTER){fmActionCommit();return;}
+        if(key==KEY_ENTER||key==KEY_F5){fmActionCommit();return;}
         if(key==KEY_ALPHA)m.layer=(m.layer+1)%3;
         else if(key==KEY_LEFT){if(m.cursor)--m.cursor;}
         else if(key==KEY_RIGHT){if(m.cursor<len)++m.cursor;}
@@ -2113,7 +2266,7 @@ static void termExecCommand(SimpShell *sh, const char *cmdline) {
     } else if (strcmp(cmd, "clear") == 0) {
         sh->clear();
     } else if (strcmp(cmd, "ver") == 0) {
-        sh->printf("ExistOS %s\n%s\n", BUILD_STAMP, _TIMEZ_);
+        sh->printf("%s\nSource review: %s\n", BUILD_STAMP, DATUM_SOURCE_REVIEW_DATE);
     } else if (strcmp(cmd, "free") == 0) {
         uint32_t zfree_b = 0U, ztot_b = 0U;
         (void)ll_mem_phy_info(&zfree_b, &ztot_b);
@@ -2366,14 +2519,12 @@ static void drawPageSys(bool full) {
         drawMetricBlock(64, UI_SYS_DISK, vbuf, dpct, 6);
     }
 
-    /* 4. Bottom 2-row hardware strip (y = 88..109, h = 22) */
-    uidisp->draw_round_rect(6,88,LCD_PIX_W-12,22,UI_COL_BORDER,UI_COL_CARD);
-
+    /* Modern split: hardware status in body, battery/heap in the fixed ribbon. */
     char hw1[64];
     snprintf(hw1, sizeof(hw1), "CPU: %lu MHz | Temp: %ldC",
              (unsigned long)ll_get_cur_freq(),
              (long)(int32_t)ll_get_core_temp());
-    uidisp->draw_text_clipped(12, 91, LCD_PIX_W - 24, 8, UI_COL_TEXT, -1, hw1);
+    uidisp->draw_text_clipped(12, 85, LCD_PIX_W - 24, 8, UI_COL_TEXT, -1, hw1);
 
     uint32_t mv = ll_get_bat_voltage();
     uint32_t onchip_k = (uint32_t)(getOnChipHeapAllocated() / 1024U);
@@ -2386,7 +2537,7 @@ static void drawPageSys(bool full) {
         snprintf(hw2, sizeof(hw2), "Batt: %lu mV | Heap: %luK+%luK",
                  (unsigned long)mv, (unsigned long)onchip_k, (unsigned long)swap_k);
     }
-    uidisp->draw_text_clipped(12, 100, LCD_PIX_W - 24, 8, UI_COL_MUTED, -1, hw2);
+    UI_Chrome::descriptionBand(uidisp,hw2);
 
     uidisp->endFrame();
 }
@@ -2398,11 +2549,22 @@ static void drawPageSys(bool full) {
 static void setEnsureVisible(void) {
     if (set_sel < 0) set_sel = 0;
     if (set_sel >= SET_ITEM_COUNT) set_sel = SET_ITEM_COUNT - 1;
-    if (set_sel < set_scroll) set_scroll = set_sel;
-    if (set_sel >= set_scroll + SET_VISIBLE_ROWS) set_scroll = set_sel - SET_VISIBLE_ROWS + 1;
-    int max_sc = SET_ITEM_COUNT - SET_VISIBLE_ROWS;
-    if (set_scroll < 0) set_scroll = 0;
-    if (set_scroll > max_sc) set_scroll = max_sc;
+    // Page-aligned 1x5 view (Page 1: items 0..4, Page 2: items 5..7) matching R9 menu spec.
+    set_scroll = (set_sel / int(SET_VISIBLE_ROWS)) * int(SET_VISIBLE_ROWS);
+}
+
+static const char *settingDescription(int idx) {
+    switch (idx) {
+    case SET_POWER:      return UI_TR("Off/Save/Low adjusts CPU clock & battery","正常/省电/低频控制主频与功耗");
+    case SET_CONTRAST:   return UI_TR("Left/Right adjusts LCD contrast live","左右键实时调节 LCD 灰阶对比度");
+    case SET_AUTO_OFF:   return UI_TR("Auto-save & power off after idle","无操作自动保存现场并关机");
+    case SET_MEM_SWAP:   return UI_TR("Enable compressed ZRAM swap for heap","开启压缩换页以扩大可用内存");
+    case SET_AUTO_START: return UI_TR("Boot directly into Calc or Apps desktop","开机直接进入计算或应用桌面");
+    case SET_CLOCK:      return UI_TR("Press ENTER to edit system clock","按 ENTER 编辑当前系统时间");
+    case SET_USB_CHARGE: return UI_TR("Enable or disable USB battery charging","控制通过 USB 对电池充电开关");
+    case SET_LANGUAGE:   return UI_TR("Switch system UI language (ZH / EN)","切换系统语言：简体中文 / English");
+    default:             return nullptr;
+    }
 }
 
 // Paint just the clock value on RTC ticks. The three fixed fields use
@@ -2415,47 +2577,24 @@ static void drawSetClock(int y, bool selected, unsigned tick_mask=0,
     clock[2] = clock[5] = '\0';
     const bool editing = clock_edit_mode && selected;
     const uint8_t paper = selected && !editing ? UI_COL_FOCUS_BG : UI_COL_WHITE;
-    if (tick_mask & 8U) uidisp->draw_box(169,y+1,178,y+12,-1,paper);
+    if (tick_mask & 8U) uidisp->draw_box(161,y+1,170,y+13,-1,paper);
     if (((tick_mask & 8U) || !tick_mask) && (shown & UI_CLOCK_SESSION))
-        uidisp->draw_text_raw(169,y+1,12,UI_COL_MUTED,paper,"~");
+        uidisp->draw_text_raw(161,y+2,12,UI_COL_MUTED,paper,"~");
     for (int f=0; f<3; ++f) {
         if (tick_mask && !(tick_mask & (1U<<f))) continue;
-        const int x = 182+22*f;
+        const int x = 175+24*f;
         const bool current = editing && clock_edit_field == f;
-        if (current && !tick_mask)
-            uidisp->draw_rect(x,y,16,15,UI_COL_INK,UI_COL_WHITE);
-        uidisp->draw_text_raw(x+2,y+1,12,UI_COL_TEXT,paper,clock+3*f);
+        if (editing && !tick_mask) {
+            // Unified Datum R9 rounded input field (19px wide: x-3..x+15, leaving
+            // clean 5px gap x+16..x+20 centered around ':' at x+17..x+19).
+            UI_Chrome::inputField(uidisp,x-3,y+1,19,14,
+                                  uint8_t(current ? datum_chrome::InputStyle::Edit
+                                                  : datum_chrome::InputStyle::Idle));
+        }
+        const uint8_t fieldPaper = editing ? (current ? UI_COL_WHITE : UI_COL_ALT_ROW) : paper;
+        uidisp->draw_text_raw(x+2,y+2,12,UI_COL_TEXT,fieldPaper,clock+3*f);
         if (f<2 && !tick_mask)
-            uidisp->draw_text_raw(x+16,y+1,12,UI_COL_MUTED,-1,":");
-    }
-}
-
-enum class SetHint { Adjust, Clock, Language, Locked };
-
-static SetHint setHintFor(int selected) {
-    switch (selected) {
-    case SET_CLOCK: return SetHint::Clock;
-    case SET_LANGUAGE: return SetHint::Language;
-#if !CONFIG_ENABLE_USB_CHARGING
-    case SET_USB_CHARGE: return SetHint::Locked;
-#endif
-    default: return SetHint::Adjust;
-    }
-}
-
-static const char *setHintText() {
-    if (set_sel == SET_CLOCK && (UIClockSample() & UI_CLOCK_SESSION)) {
-        if (clock_edit_mode)
-            return UI_TR("~ Session only   L/R: field   Up/Dn: set","~ 仅本次开机  左右选项  上下调整");
-        return UI_TR("~ This session only   ENTER: edit","~ 仅本次开机  ENTER 编辑");
-    }
-    if (clock_edit_mode)
-        return UI_TR("L/R: field   Up/Dn: set   ENTER: done","左右选项  上下调整  ENTER 完成");
-    switch (setHintFor(set_sel)) {
-    case SetHint::Clock: return UI_TR("ENTER: edit clock   SH+Up/Dn: page","ENTER 编辑时钟  SH+上下翻页");
-    case SetHint::Language: return UI_TR("L/R: language   SH+0: English","左右切换  SH+0: English");
-    case SetHint::Locked: return UI_TR("Charging locked off","充电锁定关闭");
-    default: return UI_TR("L/R: adjust   SH+Up/Dn: page","左右调整  SH+上下翻页");
+            uidisp->draw_text_raw(x+17,y+2,12,UI_COL_MUTED,-1,":");
     }
 }
 
@@ -2468,7 +2607,7 @@ static void drawPageSet(uint32_t rows) {
         UI_SET_AUTOOFF,
         UI_SET_SWAP,
         UI_SET_AUTO_CAS,
-        UI_SET_CLOCK,
+        UIClockSample()&UI_CLOCK_SESSION ? UI_TR("Session clock","时钟(本次)") : UI_SET_CLOCK,
         UI_SET_CHARGE,
         UI_TR("Language","语言 / Language")
     };
@@ -2479,61 +2618,60 @@ static void drawPageSet(uint32_t rows) {
         uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
     }
 
-    const int row_w = 244;
-    const int rx_end = 4 + row_w - 6; /* right-align anchor = 242 */
+    const int row_w = 248;
+    const int rx_end = 4 + row_w - 6; /* right-align anchor = 246 */
 
-    for (int r = 0; r < SET_VISIBLE_ROWS; r++) {
+    for (int r = 0; r < int(SET_VISIBLE_ROWS); r++) {
         int idx = set_scroll + r;
         if (idx >= SET_ITEM_COUNT) break;
 
         if (!(rows & (1U << idx))) continue;
-        int ry = 16 + r * UI_Chrome::row;
+        int ry = datum::MenuMetrics::rowAt(r);
         bool focused = (idx == set_sel);
         const bool editing = idx == SET_CLOCK && focused && clock_edit_mode;
-        UI_Chrome::rowFocus(uidisp,4,ry,row_w,15,focused && !editing);
+        // Clear full 16px row then paint canonical Datum R9 rounded focus highlight + rail.
+        uidisp->fillBand(4, ry, row_w, 16, UI_COL_WHITE);
+        if (focused && !editing) {
+            uidisp->draw_round_rect(4, ry + 1, row_w, 15, -1, UI_COL_FOCUS_BG);
+            uidisp->draw_rect(5, ry + 3, 2, 11, -1, UI_COL_INK);
+        }
         const uint8_t fg = UI_COL_TEXT, muted = UI_COL_MUTED;
 
-        /* Left label (shared Files / Python 16px pitch) */
-        uidisp->setClip(8, ry, 140, ry + 14);
-        uidisp->draw_text_clipped(10, ry + 1, 128, 12, fg, -1, row_labels[idx]);
+        /* Left label (canonical 1x5 Datum R9 16px pitch, page-local 1..5 shortcut badge) */
+        if(!clock_edit_mode)UI_Chrome::indexStyled(uidisp,9,ry+3,char('1'+r),focused && !editing);
+        uidisp->setClip(24, ry, 128, ry + 15);
+        uidisp->draw_text_clipped(24, ry + 2, 104, 12, fg, -1, row_labels[idx]);
         uidisp->resetClip();
 
         /* Right control/value */
-        uidisp->setClip(126, ry, 4 + row_w - 2, ry + 14);
+        uidisp->setClip(129, ry, 4 + row_w - 2, ry + 15);
+        char valueBuffer[12];
+        const char *value=nullptr;
         switch (idx) {
         case SET_POWER: { /* Power Save */
             char ps = config_get_power_save();
-            const char *ps_val = (ps == 'S') ? UI_SET_PWR_SAVE :
+            value = (ps == 'S') ? UI_SET_PWR_SAVE :
                                  ((ps == 'L') ? UI_SET_PWR_LOW : UI_TR("Normal","正常"));
-            int vw = uidisp->measure_text_px(ps_val, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 1, 12, fg, -1, ps_val);
             break;
         }
         case SET_CONTRAST: { /* LCD Contrast */
-            char cbuf[12];
-            desktopDigits(cbuf, config_get_contrast());
-            int vw = uidisp->measure_text_px(cbuf, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 1, 12, fg, -1, cbuf);
+            desktopDigits(valueBuffer, config_get_contrast());
+            value=valueBuffer;
             break;
         }
         case SET_AUTO_OFF: { /* Auto Off */
             uint8_t mins = config_get_auto_off_min();
-            char abuf[12];
-            if (mins == 0U) {
-                const char *off = UI_TR(UI_SET_PWR_OFF,"关闭");
-                uidisp->draw_text_raw(rx_end-uidisp->measure_text_px(off,12),ry+1,12,fg,-1,off);
-                break;
-            } else {
-                char *p = desktopDigits(abuf, mins);
+            if (mins == 0U) value=UI_TR(UI_SET_PWR_OFF,"关闭");
+            else {
+                char *p = desktopDigits(valueBuffer, mins);
                 *p++ = 'm';
                 *p = '\0';
+                value=valueBuffer;
             }
-            int vw = uidisp->measure_text_px(abuf, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 1, 12, fg, -1, abuf);
             break;
         }
         case SET_MEM_SWAP: { /* Memory Swap */
-            uidisp->draw_toggle(rx_end - 22, ry + 2, MemorySwapEnable, false);
+            uidisp->draw_toggle(rx_end - 22, ry + 3, MemorySwapEnable, false);
             bool show_reboot = false;
             if (MemorySwapEnable && !config_get_enable_mem_swap()) {
                 show_reboot = true;
@@ -2543,51 +2681,49 @@ static void drawPageSet(uint32_t rows) {
             }
             if (show_reboot) {
                 int rw = uidisp->measure_text_px(UI_SET_SWAP_REBOOT, 12);
-                uidisp->draw_text_raw(rx_end - 26 - rw, ry + 1, 12, muted, -1, UI_SET_SWAP_REBOOT);
+                uidisp->draw_text_raw(rx_end - 26 - rw, ry + 2, 12, muted, -1, UI_SET_SWAP_REBOOT);
             }
             break;
         }
         case SET_AUTO_START: { /* Auto Start: Off / Calc */
             int am = config_get_auto_start();
-            const char *am_val = (am == AUTO_START_CALC) ? UI_TR("Calc","计算") : UI_TR(UI_SET_PWR_OFF,"关闭");
-            int vw = uidisp->measure_text_px(am_val, 12);
-            uidisp->draw_text_raw(rx_end - vw, ry + 1, 12, fg, -1, am_val);
+            value=(am == AUTO_START_CALC) ? UI_TR("Calc","计算") : UI_TR(UI_SET_PWR_OFF,"关闭");
             break;
         }
         case SET_CLOCK:
             drawSetClock(ry,focused);
             break;
         case SET_LANGUAGE: {
-            const char *lang = UI_TR("English","简体中文");
-            uidisp->draw_text_raw(rx_end-uidisp->measure_text_px(lang,12),ry+1,12,fg,-1,lang);
+            value=UI_TR("English","简体中文");
             break;
         }
         case SET_USB_CHARGE: /* USB Charge */
 #if CONFIG_ENABLE_USB_CHARGING
-            uidisp->draw_toggle(rx_end - 22, ry + 2, config_get_enable_charge(), false);
+            uidisp->draw_toggle(rx_end - 22, ry + 3, config_get_enable_charge(), false);
 #else
         {
             const int size=ui_language_zh ? 12 : 8;
             int lw = uidisp->measure_text_px(UI_SET_LOCKED_OFF,size);
             const int lock=rx_end-lw-10;
-            uidisp->draw_round_rect(lock+1,ry+3,5,7,UI_COL_SECONDARY,-1);
-            uidisp->draw_rect(lock,ry+7,7,5,UI_COL_SECONDARY,UI_COL_CARD);
-            uidisp->draw_text_raw(rx_end-lw,ry+(ui_language_zh ? 1 : 4),size,UI_COL_SECONDARY,-1,UI_SET_LOCKED_OFF);
+            uidisp->draw_round_rect(lock+1,ry+4,5,7,UI_COL_SECONDARY,-1);
+            uidisp->draw_rect(lock,ry+8,7,5,UI_COL_SECONDARY,UI_COL_CARD);
+            uidisp->draw_text_raw(rx_end-lw,ry+(ui_language_zh ? 2 : 4),size,UI_COL_SECONDARY,-1,UI_SET_LOCKED_OFF);
             break;
         }
 #endif
         default:
             break;
         }
+        if(value)
+            uidisp->draw_text_raw(rx_end-uidisp->measure_text_px(value,12),ry+2,12,fg,-1,value);
         uidisp->resetClip();
     }
 
-    if (full) uidisp->draw_scrollbar(251,16,80,SET_ITEM_COUNT,SET_VISIBLE_ROWS,(uint32_t)set_scroll);
-    // Mode changes draw the softkeys; minute/second ticks only draw
-    // their own row. The footer should not join every clock transfer.
-    if (full || (rows & SET_HINT_DIRTY)) {
-        UI_Chrome::ribbon(uidisp,setHintText());
-    }
+    // Row 6 (y=94..111): Dynamic 1-line description of focused setting.
+    const char *desc = clock_edit_mode
+        ? UI_TR("UP/DN: edit | L/R: field | ENTER: done","上下修改，左右切段，ENTER 完成")
+        : settingDescription(set_sel);
+    UI_Chrome::descriptionBand(uidisp, desc, nullptr, false);
     uidisp->endFrame();
 }
 
@@ -2595,15 +2731,19 @@ static void setMoveFocus(int next) {
     const int previous = set_sel, scroll = set_scroll;
     set_sel = next;
     setEnsureVisible();
-    if (scroll != set_scroll) drawPageSet();
-    else {
+    if (scroll != set_scroll) {
+        uidisp->beginFrame();
+        drawTopBar();
+        drawPageSet();
+        if(previous!=set_sel && (previous==SET_CLOCK || next==SET_CLOCK ||
+           (!CONFIG_ENABLE_USB_CHARGING&&(previous==SET_USB_CHARGE||next==SET_USB_CHARGE))))
+            drawSoftkeyBar();
+        uidisp->endFrame();
+    } else {
         drawPageSet((1U << previous) | (1U << set_sel));
-        if (setHintFor(previous)!=setHintFor(set_sel)) {
-            // Avoid joining a body-only update to a distant footer.
-            uidisp->beginFrame();
-            UI_Chrome::ribbon(uidisp,setHintText());
-            uidisp->endFrame();
-        }
+        if(previous!=set_sel && (previous==SET_CLOCK || next==SET_CLOCK ||
+           (!CONFIG_ENABLE_USB_CHARGING&&(previous==SET_USB_CHARGE||next==SET_USB_CHARGE))))
+            drawSoftkeyBar();
     }
 }
 
@@ -2611,55 +2751,34 @@ static void setMoveFocus(int next) {
  * Page 5: Info (About & Key Reference)
  * ============================================================================ */
 
-static void drawDeviceEmblem(int x, int y) {
-    /* Crisp 28x30 minimalist vector graphing-calculator mark */
-    uidisp->draw_round_rect(x, y, 28, 30, UI_COL_INK, UI_COL_INK);
-    uidisp->draw_round_rect(x + 3, y + 3, 22, 11, -1, UI_COL_WHITE);
-    /* Axes + clean stepped function curve inside inner LCD */
-    uidisp->draw_hline(x + 5, x + 22, y + 9, UI_COL_BORDER);
-    uidisp->draw_vline(x + 14, y + 4, y + 12, UI_COL_BORDER);
-    uidisp->draw_line((uint32_t)(x + 5), (uint32_t)(y + 11), (uint32_t)(x + 9), (uint32_t)(y + 6), UI_COL_INK);
-    uidisp->draw_line((uint32_t)(x + 9), (uint32_t)(y + 6), (uint32_t)(x + 14), (uint32_t)(y + 8), UI_COL_INK);
-    uidisp->draw_line((uint32_t)(x + 14), (uint32_t)(y + 8), (uint32_t)(x + 18), (uint32_t)(y + 10), UI_COL_INK);
-    uidisp->draw_line((uint32_t)(x + 18), (uint32_t)(y + 10), (uint32_t)(x + 22), (uint32_t)(y + 5), UI_COL_INK);
-    /* Crisp 3x3 key grid */
-    for (int kr = 0; kr < 3; kr++) {
-        for (int kc = 0; kc < 3; kc++) {
-            uint8_t kcol = (kr == 2 && kc == 2) ? UI_COL_WHITE : UI_COL_BORDER;
-            uidisp->draw_rect(x + 4 + kc * 7, y + 16 + kr * 4, 5, 2, -1, kcol);
-        }
-    }
-}
-
 static void drawPageInfo(void) {
     if (uidisp == NULL || !uidisp->hasBuffer()) return;
 
     uidisp->beginFrame();
     uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
 
-    /* Compact header: crisp vector calculator mark + version + build time */
-    drawDeviceEmblem(12, 18);
-    uidisp->draw_vline(48, 19, 47, UI_COL_BORDER);
-
-    uidisp->draw_text_raw(56, 14, 12, UI_COL_INK, -1, "ExistOS");
-    uidisp->draw_text_clipped(104, 17, 146, 8, UI_COL_MUTED, -1, BUILD_STAMP);
+    // Key facts have five complete rows below the build identity.
+    // The launcher row explicitly names APPS, since F keys elsewhere
+    // now act on the current tool and VIEWS has context-local meanings.
+    uidisp->draw_text_raw(7,15,12,UI_COL_INK,-1,"ExistOS");
+    uidisp->draw_text_clipped(58,17,192,8,UI_COL_MUTED,-1,BUILD_STAMP);
+    uidisp->draw_hline(5,249,29,UI_COL_RULE);
+    uidisp->draw_vline(126,32,95,UI_COL_RULE);
 #ifdef HP39_TIMING_CARD
     extern uint32_t hp39_last_calc_ms;
-    char timing[32] = "Last OK CAS: -- ms";
-    if (hp39_last_calc_ms!=UINT32_MAX)
-        snprintf(timing,sizeof(timing),"Last OK CAS: %lu ms",(unsigned long)hp39_last_calc_ms);
-    uidisp->draw_text_clipped(56,ui_language_zh ? 26 : 27,194,8,UI_COL_MUTED,-1,timing);
+    char timing[32]="Last OK CAS: -- ms";
+    if(hp39_last_calc_ms!=UINT32_MAX)snprintf(timing,sizeof(timing),"Last OK CAS: %lu ms",(unsigned long)hp39_last_calc_ms);
+    uidisp->draw_text_clipped(7,100,242,8,UI_COL_MUTED,-1,timing);
 #else
-    uidisp->draw_text_clipped(56,ui_language_zh ? 26 : 27,194,8,UI_COL_MUTED,-1,_TIMEZ_);
+    const bool session=(UIClockSample()&UI_CLOCK_SESSION)!=0U;
+    // SOURCE_DATE_EPOCH remains the reproducible-build epoch for both
+    // loader and system; label the R6 source review date as such, never
+    // present that epoch as the actual inspection/build time.
+    const char *review=session
+        ? UI_TR("~ Session | Source review: " DATUM_SOURCE_REVIEW_DATE,"~ 本次时钟 | 源码复核: " DATUM_SOURCE_REVIEW_DATE)
+        : UI_TR("Source review: " DATUM_SOURCE_REVIEW_DATE,"源码复核: " DATUM_SOURCE_REVIEW_DATE);
+    uidisp->draw_text_clipped(7,99,244,12,UI_COL_MUTED,-1,review);
 #endif
-    const bool session = (UIClockSample() & UI_CLOCK_SESSION) != 0U;
-    const char *clockInfo = session ? UI_TR("~ Session clock", "~ 仅本次开机") : UI_INFO_PROJECT;
-    uidisp->draw_text_clipped(56,36,194,ui_language_zh ? 12 : 8,UI_COL_TEXT,-1,clockInfo);
-
-    const int by=ui_language_zh ? 50 : 55, bh=ui_language_zh ? 62 : 53;
-    uidisp->draw_round_rect(6,by,LCD_PIX_W-12,bh,UI_COL_BORDER,UI_COL_CARD);
-    uidisp->draw_vline(125,by+2,by+bh-3,UI_COL_RULE);
-
     struct KeyHint {
         const char *k1;
         const char *d1;
@@ -2667,24 +2786,19 @@ static void drawPageInfo(void) {
         const char *d2;
     };
     static const KeyHint hints[] = {
-        { "HOME",    "Menu",     "APPS",    "Calc"     },
-        { "VIEWS",   "Recent tab","F1-F6",   "Tabs"     },
+        { "HOME",    "Calc",     "APPS",    "ExistOS"   },
+        { "APPS 1-9","Launch",   "F1/ENTER","Open app" },
         { "SH+ON",   "Off",      "ON++/-",  "Contrast" },
         { "ON+F5",   "Recovery", "ON+F6",   "Reboot"   },
         { "Boot F2", "USB",      "Boot F3", "EDB"      }
     };
 
     for (size_t i = 0; i < sizeof(hints) / sizeof(hints[0]); i++) {
-        int y=ui_language_zh ? by+1+int(i)*12 : 58+int(i)*10;
+        int y= 32+i*13;
         const char *d1=hints[i].d1, *d2=hints[i].d2;
-        if (i&1) {
-            const int pitch=ui_language_zh ? 12 : 10;
-            uidisp->draw_rect(7,y-(ui_language_zh ? 0 : 1),118,pitch,-1,UI_COL_WHITE);
-            uidisp->draw_rect(126,y-(ui_language_zh ? 0 : 1),123,pitch,-1,UI_COL_WHITE);
-        }
         if(ui_language_zh){
             static const char *const z[][2]={
-                {"桌面","计算"},{"上次页面","页签"},{"关机","对比度"},{"恢复","重启"},{"USB","EDB"}
+                {"计算","ExistOS"},{"直达","打开应用"},{"关机","对比度"},{"恢复","重启"},{"USB","EDB"}
             };
             d1=z[i][0];d2=z[i][1];
         }
@@ -2696,8 +2810,8 @@ static void drawPageInfo(void) {
             uidisp->draw_text_raw(12,ky,8,UI_COL_INK,-1,hints[i].k1);
             uidisp->draw_text_raw(130,ky,8,UI_COL_INK,-1,hints[i].k2);
         }
-        uidisp->draw_text_raw(60,y,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,d1);
-        uidisp->draw_text_raw(178,y,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,d2);
+        uidisp->draw_text_raw(66,y,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,d1);
+        uidisp->draw_text_raw(184,y,ui_language_zh ? 12 : 8,UI_COL_MUTED,-1,d2);
     }
 
     uidisp->endFrame();
@@ -2711,7 +2825,7 @@ static void renderContent(void) {
     if (uidisp == NULL || !uidisp->hasBuffer()) return;
     if (desktop_help_page>=0) {
         uidisp->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,UI_CONTENT_H,UI_COL_WHITE);
-        DrawCalcKeymapCard(uidisp,unsigned(desktop_help_page));
+        drawDesktopHelpCard();
         return;
     }
 
@@ -2761,14 +2875,13 @@ static void switchPage(int newPage, bool redraw) {
     if (newPage < 0 || newPage >= PAGE_COUNT) return;
 
     if (curPage == PAGE_FILES && newPage != PAGE_FILES) {
-        freeFileManager();
+        parkFileManager();
     }
     if (curPage == PAGE_SET && newPage != PAGE_SET) {
         clock_edit_mode = false;
         config_flush_if_dirty();
     }
     clearDesktopModifiers();
-    if (curPage != newPage) lastDesktopPage = curPage;
     curPage = newPage;
 
     if (curPage == PAGE_FILES) {
@@ -2806,13 +2919,64 @@ static void performShutdown(void) {
     const bool automatic = reason != AutoOffReason::None;
     const char *title = reason == AutoOffReason::LowBattery ? UI_TR("Low battery","电量低") :
                                                              UI_TR("Power off","关机");
+    // Drain legacy consent flag if Calc set one; Datum R9 never blocks power-off
+    // on dirty drafts — atomic dual-gen auto-save preserves all session state!
+    (void)CalcTakePowerConsent();
+    bool sessionSaved = false;
     for (;;) {
         /* Throttle CPU BEFORE any shutdown UI flush or flash write to reduce peak sag. */
         ll_cpu_slowdown_enable(2);
 
         if (uidisp != NULL && uidisp->hasBuffer()) {
             uidisp->resetClip();
-            UI_Modal::drawCard(uidisp,title,UI_SHUTDOWN_MSG,nullptr);
+            uidisp->beginFrame();
+            uidisp->fillBand(0,0,LCD_PIX_W,127,UI_COL_WHITE);
+            UI_Modal::drawCard(uidisp,title,UI_TR("Saving & powering off...","正在保存并关机"),nullptr);
+            uidisp->endFrame();
+        }
+
+        if (!sessionSaved) {
+            const bool saved = datum_session::saveBeforePowerOff(automatic);
+            if (!saved && !automatic) {
+                // Warn ONLY on real disk-full / hardware write failure during manual SHIFT+ON.
+                // Auto-Off (Idle or LowBattery) is NEVER blocked!
+                clearDesktopModifiers();
+                {
+                    // Draw write-error modal with clean 17px title header (3px top / 2px bottom
+                    // clearance, zero rule collision) and concise softkey labels (no truncation).
+                    const int mx=UI_CompactCard::x,my=UI_CompactCard::y,mw=UI_CompactCard::w;
+                    uidisp->beginFrame();
+                    uidisp->fillBand(0,0,LCD_PIX_W,127,UI_COL_WHITE);
+                    UI_CompactCard::frame(uidisp);
+                    uidisp->draw_rect(mx+1,my+1,mw-2,16,-1,UI_COL_SURFACE);
+                    uidisp->draw_text_clipped(mx+7,my+3,mw-14,12,UI_COL_INK,-1,
+                                              UI_TR("Cannot save session","无法保存工作现场"));
+                    uidisp->draw_hline(mx+1,mx+mw-2,my+17,UI_COL_GROUP);
+                    uidisp->draw_text_centered(mx+6,my+30,mw-12,12,UI_COL_TEXT,-1,
+                                               UI_TR("Disk full or write failed","磁盘已满或存储写入失败"));
+                    uidisp->draw_hline(mx+6,mx+mw-7,my+51,UI_COL_PILL_BG);
+                    const char *const errHint=UI_TR("F5: Power off   F6: Cancel","F5 强制关机   F6 取消");
+#ifdef EXISTOS_UI_ZH
+                    const bool wide=UIFontIsLabel(errHint);
+#else
+                    const bool wide=false;
+#endif
+                    uidisp->draw_text_centered(mx+4,my+(wide?54:56),mw-8,wide?12:8,UI_COL_SECONDARY,-1,errHint);
+                    const char *const errKeys[UI_SOFTKEY_COUNT] = {
+                        nullptr, nullptr, nullptr, nullptr,
+                        UI_TR("Force","强制"), UI_TR("Cancel","取消")
+                    };
+                    UI_SoftBar::paint(uidisp, errKeys);
+                    uidisp->endFrame();
+                }
+                const uint32_t k = waitModalKey();
+                if (k != KEY_F5) {
+                    restorePowerSaveMode();
+                    renderFullUI();
+                    return;
+                }
+            }
+            sessionSaved = true;
         }
 
         config_flush_if_dirty();
@@ -2945,7 +3109,8 @@ static void handleSettingsAdjust(int dir) {
         clock_edit_mode = true;
         clock_edit_field = 0;
         uidisp->beginFrame();
-        drawPageSet((1U << set_sel) | SET_HINT_DIRTY);
+        drawTopBar();
+        drawPageSet(); // all list badges vanish while the clock editor owns keys
         drawSoftkeyBar();
         uidisp->endFrame();
         break;
@@ -3112,14 +3277,23 @@ static void keyMsg(uint32_t key, int state) {
         else if (key==KEY_F6 || key==KEY_ON || key==KEY_ENTER ||
                  key==KEY_HOME || key==KEY_APPS || (key==KEY_VIEWS && was_shift))
             desktop_help_page=-1;
+        if (desktop_help_page<0 && key==KEY_HOME) {launchCalc();return;}
         if (desktop_help_page<0) renderFullUI();
         else if (old!=desktop_help_page) {
             uidisp->beginFrame();
             if (was_shift) drawDesktopShift();
-            DrawCalcKeymapCard(uidisp,unsigned(desktop_help_page));
+            drawDesktopHelpCard();
             uidisp->endFrame();
         } else if (was_shift) drawDesktopShift();
         return;
+    }
+
+    if(key==KEY_VIEWS){
+        if(is_trig && shift){
+            shift=0;refreshIndicator();
+            desktop_help_page=0;renderFullUI();
+        }
+        return; // No capsule on launcher or system utility page: no hidden recall or repaint.
     }
 
     // Outside the terminal, Shift is a one-shot modifier even on an
@@ -3137,9 +3311,8 @@ static void keyMsg(uint32_t key, int state) {
     if(app_shortcut){
         switch(key){
         case KEY_7: case KEY_4: launchCalc(key,true); return;
-        case KEY_1: finishPython(openPython(nullptr)); return;
+        case KEY_1: home_sel=1;finishPython(openPython(nullptr)); return;
         case KEY_0: switchPage(PAGE_FILES); return;
-        case KEY_VIEWS: desktop_help_page=0; renderFullUI(); return;
         default: break;
         }
     }
@@ -3172,25 +3345,14 @@ static void keyMsg(uint32_t key, int state) {
         return;
     }
 
-    if (is_trig && key == KEY_APPS) {
-        if(curPage==PAGE_FILES && fmActions())fmActions()->mode=FileActions::Closed;
-        launchCalc();
-        return;
-    }
-    if (is_trig && key == KEY_HOME) {
-        home_sel = 0;
-        switchPage(PAGE_APPS);
+    if (is_trig && (key == KEY_HOME || key == KEY_APPS)) {
+        // Explicit root shortcut returns to the first card, unlike the
+        // APPS/F6 completion handled inside a launched application.
+        home_sel=0;
+        if(key==KEY_HOME)launchCalc();else switchPage(PAGE_APPS);
         return;
     }
 
-    // Work at the tab level only. A reader, clock edit, and file
-    // operations keep their state rather than becoming an implicit Back.
-    if (is_trig && key==KEY_VIEWS) {
-        if (!(curPage==PAGE_FILES && (viewer_active || (fm_path_buf && fm_path_buf[1]) || (fmActions() && fmActions()->source))) &&
-            !(curPage==PAGE_SET && clock_edit_mode) && lastDesktopPage!=curPage)
-            switchPage(lastDesktopPage);
-        return;
-    }
     // Term keeps ON for clearing its current input.
     if (is_trig && key==KEY_ON && curPage!=PAGE_APPS && curPage!=PAGE_TERM) {
         clearDesktopModifiers();
@@ -3202,16 +3364,13 @@ static void keyMsg(uint32_t key, int state) {
         if (curPage == PAGE_SET && clock_edit_mode) {
             clock_edit_mode = false;
             uidisp->beginFrame();
-            drawPageSet((1U << SET_CLOCK) | SET_HINT_DIRTY);
+            drawTopBar();
+            drawPageSet(); // restore every numerical selector
             drawSoftkeyBar();
             uidisp->endFrame();
             return;
         }
-        if (curPage == PAGE_FILES && fmGoParent()) {
-            renderFullUI();
-            return;
-        }
-        switchPage(PAGE_APPS);
+        // Clear/cancel an active editor only. Empty utility screens stay put.
         return;
     }
 
@@ -3227,10 +3386,9 @@ static void keyMsg(uint32_t key, int state) {
     if (paged && curPage==PAGE_FILES)
         key=key==KEY_UP ? KEY_SUBTRACTION : KEY_PLUS;
     if (paged && curPage==PAGE_SET && !clock_edit_mode) {
-        int next=set_sel+(key==KEY_UP ? -SET_VISIBLE_ROWS : SET_VISIBLE_ROWS);
-        if (next<0) next=0;
-        if (next>=SET_ITEM_COUNT) next=SET_ITEM_COUNT-1;
-        if (set_sel!=next) setMoveFocus(next);
+        const unsigned next=datum::PageCursor::turn(unsigned(set_sel),SET_ITEM_COUNT,
+                                                    SET_VISIBLE_ROWS,key==KEY_UP?-1:1,1U);
+        if (set_sel!=int(next)) setMoveFocus(int(next));
         return;
     }
 
@@ -3344,7 +3502,8 @@ static void keyMsg(uint32_t key, int state) {
             if (is_trig) {
                 clock_edit_mode = false;
                 uidisp->beginFrame();
-                drawPageSet((1U << SET_CLOCK) | SET_HINT_DIRTY);
+                drawTopBar();
+                drawPageSet(); // restore every numerical selector
                 drawSoftkeyBar();
                 uidisp->endFrame();
             }
@@ -3355,24 +3514,55 @@ static void keyMsg(uint32_t key, int state) {
         return;
     }
 
+    // File reader, search and forms consumed their local actions above.
+    // The directory list also owns its visible commands. APPS is the
+    // unambiguous entry to desktop tabs, while the legacy keys still work.
+    if(is_trig && curPage==PAGE_FILES) {
+        switch(key) {
+        case KEY_F1: finderStart(false);return;
+        case KEY_F2:
+            if(fm_path_buf&&SystemFSIsMounted()){clearDesktopModifiers();fmReloadCurrent();}
+            else switchPage(PAGE_FILES);
+            return;
+        case KEY_F3: fmActionOpen();return;
+        case KEY_F4: fmDeleteSelected();return;
+        case KEY_F5: fmActivateSelected();return;
+        case KEY_F6:if(fmGoParent())renderFullUI();else switchPage(PAGE_APPS);return;
+        default:break;
+        }
+    }
+    if(is_trig && curPage==PAGE_SET) {
+        switch(key) {
+        case KEY_F1:
+        case KEY_F2: {
+            const unsigned next=datum::PageCursor::turn(unsigned(set_sel),SET_ITEM_COUNT,
+                                                        SET_VISIBLE_ROWS,key==KEY_F1?-1:1,1U);
+            if(int(next)!=set_sel)setMoveFocus(int(next));
+            return;
+        }
+        case KEY_F3: handleSettingsAdjust(-1);return;
+        case KEY_F4: case KEY_F5: handleSettingsAdjust(+1);return;
+        case KEY_F6: switchPage(PAGE_APPS);return;
+        default:break;
+        }
+    }
+    if(is_trig && (curPage==PAGE_SYS || curPage==PAGE_TERM || curPage==PAGE_INFO)) {
+        if(key==KEY_F6){switchPage(PAGE_APPS);return;}
+        if(curPage==PAGE_SYS && key==KEY_F1){sysRefreshDisk();drawPageSys();return;}
+        if(key==KEY_F1||key==KEY_F2||key==KEY_F3||key==KEY_F4||key==KEY_F5)return;
+    }
+    /* On the launcher F1 means exactly the same as the hardware ENTER. */
+    if(is_trig && curPage==PAGE_APPS && key==KEY_F1)key=KEY_ENTER;
     /* ---- Global Top-Level F1..F6 Direct Tab Switching ---- */
     if (is_trig) {
         switch (key) {
-        case KEY_F1: switchPage(PAGE_APPS);  return;
         case KEY_F2:
-            // The already-active Files tab is not a request to reopen
-            // the root or throw away a staged Copy/Cut.
-            if (curPage == PAGE_FILES && fm_path_buf && SystemFSIsMounted()) {
-                clearDesktopModifiers();
-                fmReloadCurrent();
-            } else {
-                switchPage(PAGE_FILES);
-            }
-            return;
+            switchPage(PAGE_FILES);return;
         case KEY_F3: switchPage(PAGE_TERM);  return;
         case KEY_F4: switchPage(PAGE_SYS);   return;
         case KEY_F5: switchPage(PAGE_SET);   return;
-        case KEY_F6: switchPage(PAGE_INFO);  return;
+        case KEY_F6:
+            switchPage(curPage==PAGE_APPS?PAGE_INFO:PAGE_APPS);return;
         default: break;
         }
     }
@@ -3382,48 +3572,43 @@ static void keyMsg(uint32_t key, int state) {
     case PAGE_APPS:
         if (!is_trig) break;
         switch (key) {
+        case KEY_PLOT: case KEY_SYMB: case KEY_NUM:
+            launchCalc(key);return;
         case KEY_RIGHT: case KEY_LEFT: case KEY_DOWN: case KEY_UP: {
             const int previous = home_sel;
             if (moveHomeFocus(key)) drawPageApps(previous);
             break;
         }
-        case KEY_1:
+        case KEY_1: case KEY_2: case KEY_3: case KEY_4: case KEY_5:
+        case KEY_6: case KEY_7: case KEY_8: case KEY_9: case KEY_ENTER: {
+            const unsigned selected=key==KEY_ENTER?unsigned(home_sel):appsdeck::indexOf(key);
+            if(selected>=appsdeck::count)break;
+            // Digit, ENTER and F1 all publish the same originating card.
+            // Every app returns here unless it explicitly requests another
+            // destination (HOME/Calc, Files or shutdown).
+            home_sel=selected;
             clearDesktopModifiers();
-            launchCalc();
+            if(selected==0)launchCalc();
+            else if(selected==1)finishPython(openPython(nullptr));
+            else if(selected==2){ launchSurface(); }
+            else{launchCalc(appsdeck::keys[selected]);}
             break;
-        case KEY_0:
-            clearDesktopModifiers();
-            launchCalc(KEY_0); // same as Lab > Keys
-            break;
-        case KEY_4: case KEY_5: case KEY_6:
-        case KEY_7: case KEY_8: case KEY_9:
-            clearDesktopModifiers();
-            launchCalc(appsdeck::route(key));
-            break;
-        case KEY_2:
-        case KEY_3:
-        case KEY_ENTER:
-            if (key == KEY_2 || (key == KEY_ENTER && home_sel == 4)) {
-                finishPython(openPython(nullptr));
-            } else if (key == KEY_3 || home_sel == 3) {
-                clearDesktopModifiers();
-                drainKeyFifo();
-                int ret = RunSurfaceApp(uidisp);
-                drainKeyFifo();
-                home_sel = 0;
-                refreshIndicator();
-                if (ret == SURFACE_CALC) launchCalc();
-                else if (ret == SURFACE_SHUTDOWN) performShutdown();
-                else renderFullUI();
-            } else if (home_sel == 0) launchCalc();
-            else switchPage(home_sel < 3 ? home_sel : home_sel - 1);
-            break;
+        }
+        case KEY_ON: break;
         default:
             break;
         }
         break;
 
     case PAGE_FILES:
+        if(is_trig){
+            const char digit=actionChar(key,2);
+            if(digit>='1'&&digit<'1'+int(fmVisibleRows())){
+                const unsigned idx=fm_scroll+unsigned(digit-'1');
+                if(idx<fm_count)fmSelect(idx); // select only; never execute a file on a number key
+                break;
+            }
+        }
         switch (key) {
         case KEY_MATH:
         case KEY_PLOT:
@@ -3435,36 +3620,16 @@ static void keyMsg(uint32_t key, int state) {
         case KEY_9:
             if (is_trig && fm_sel + 1U < fm_count) fmSelect(fm_count - 1U);
             break;
-        case KEY_UP:
-            if (fm_count > 0U && fm_sel > 0U) {
-                fmSelect(fm_sel - 1U);
-            }
+        case KEY_UP: case KEY_DOWN: case KEY_LEFT: case KEY_RIGHT:
+        case KEY_SUBTRACTION: case KEY_PLUS: {
+            const int dir=key==KEY_UP?-2:key==KEY_DOWN?2:
+                 (key==KEY_LEFT||key==KEY_SUBTRACTION)?-1:1;
+            const auto nav=datum::PageCursor::movePaged(fm_sel,fm_count,1,fmVisibleRows(),dir);
+            if(nav.moved)fmSelect(nav.index); // Never open or execute an item on an arrow.
             break;
-        case KEY_DOWN:
-            if (fm_count > 0U && fm_sel + 1U < fm_count) {
-                fmSelect(fm_sel + 1U);
-            }
-            break;
-        case KEY_SUBTRACTION:
-            if (fm_count > 0U && fm_sel > 0U) {
-                fmSelect(fm_sel > FM_VISIBLE_ROWS ? fm_sel - FM_VISIBLE_ROWS : 0U);
-            }
-            break;
-        case KEY_PLUS:
-            if (fm_count > 0U && fm_sel + 1U < fm_count) {
-                fmSelect(fm_sel + FM_VISIBLE_ROWS);
-            }
-            break;
-        case KEY_LEFT:
-            if (is_trig && fmGoParent()) {
-                renderFullUI();
-            }
-            break;
-        case KEY_RIGHT:
+        }
         case KEY_ENTER:
-            if (is_trig) {
-                fmActivateSelected();
-            }
+            if(is_trig)fmActivateSelected();
             break;
         case KEY_BACKSPACE:
             if (is_trig) {
@@ -3492,17 +3657,23 @@ static void keyMsg(uint32_t key, int state) {
         break;
 
     case PAGE_SET:
+        if(is_trig){
+            const char digit=actionChar(key,2);
+            if(digit>='1' && digit<'1'+int(SET_VISIBLE_ROWS)){
+                const int target=set_scroll+(digit-'1');
+                if(target<SET_ITEM_COUNT)setMoveFocus(target);
+                break;
+            }
+        }
         switch (key) {
         case KEY_UP:
-            if (set_sel > 0) {
-                setMoveFocus(set_sel - 1);
-            }
+        case KEY_DOWN: {
+            const datum::NavResult nav=datum::PageCursor::movePaged(
+                unsigned(set_sel),SET_ITEM_COUNT,1U,SET_VISIBLE_ROWS,
+                key==KEY_UP?-2:2,true,false);
+            if(nav.moved)setMoveFocus(int(nav.index));
             break;
-        case KEY_DOWN:
-            if (set_sel + 1 < SET_ITEM_COUNT) {
-                setMoveFocus(set_sel + 1);
-            }
-            break;
+        }
         case KEY_ENTER:
             if (is_trig) {
                 handleSettingsAdjust(+1);
@@ -3581,8 +3752,8 @@ static void checkFS(void) {
         if (uidisp != NULL && uidisp->hasBuffer()) {
             uidisp->beginFrame();
             uidisp->clear(UI_COL_WHITE);
-            uidisp->draw_box(0, 0, LCD_PIX_W - 1, UI_TOPBAR_H - 1, -1, UI_COL_INK);
-            uidisp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, "ExistOS Storage");
+            UI_Chrome::topBar(uidisp);
+            UI_Chrome::titleStatus(uidisp,UI_TR("Storage","存储"),can_format?UI_TR("No filesystem","无文件系统"):UI_TR("Mount failed","挂载失败"));
 
             uidisp->draw_round_rect(8, 22, LCD_PIX_W - 16, 94, UI_COL_BORDER, UI_COL_SURFACE);
             if (can_format) {
@@ -3609,8 +3780,8 @@ static void checkFS(void) {
     if (uidisp != NULL && uidisp->hasBuffer()) {
         uidisp->beginFrame();
         uidisp->clear(UI_COL_WHITE);
-        uidisp->draw_box(0, 0, LCD_PIX_W - 1, UI_TOPBAR_H - 1, -1, UI_COL_INK);
-        uidisp->draw_text_raw(5, 0, 12, UI_COL_WHITE, -1, "ExistOS Storage");
+        UI_Chrome::topBar(uidisp);
+        UI_Chrome::titleStatus(uidisp,UI_TR("Storage","存储"),UI_TR("Formatting","正在格式化"));
         uidisp->draw_round_rect(20, 34, LCD_PIX_W - 40, 56, UI_COL_BORDER, UI_COL_SURFACE);
         uidisp->draw_text_centered(24, 56, LCD_PIX_W - 48, 12, UI_COL_INK, -1, "Formatting...");
         uidisp->endFrame();
@@ -3687,12 +3858,69 @@ void UI_Task(void *arg) {
         enableMemSwap(true);
     }
 
-    /* Optional Auto-Start boot (hold HOME or VIEWS during boot to stay on desktop) */
+    /* Seamless Datum R9 Boot Restore with ON+F6 Safe-Boot Bypass.
+     * Hold ON+F6 during boot to skip session restore safely (never deletes files);
+     * hold HOME or VIEWS to bypass auto-start and land on Desktop. */
+    const bool safeBypass = ll_vm_is_key_down(KEY_ON) && ll_vm_is_key_down(KEY_F6);
+    const bool stayDesktop = safeBypass || ll_vm_is_key_down(KEY_HOME) || ll_vm_is_key_down(KEY_VIEWS);
+    datum_session::BootRoute route{};
+    const bool hasSession = datum_session::tryBootRestore(route, safeBypass);
+
     bool rendered = false;
-    int boot_app = config_get_auto_start();
-    if (boot_app == AUTO_START_CALC &&
-        !ll_vm_is_key_down(KEY_HOME) &&
-        !ll_vm_is_key_down(KEY_VIEWS)) {
+    if (hasSession && !stayDesktop && route.activeApp != datum_session::AppId::Desktop) {
+        using datum_session::AppId;
+        switch (route.activeApp) {
+        case AppId::Plot3D:
+            launchSurface();
+            rendered = true;
+            break;
+        case AppId::Python:
+            home_sel = 1;
+            finishPython(openPython(nullptr));
+            rendered = true;
+            break;
+        case AppId::Plot2D:
+            // R10 snapshot marks NUM/SYMB/PLOT explicitly; R9 used launcher focus.
+            launchCalc(route.activeSub==0x82?KEY_NUM:route.activeSub==0x83?KEY_SYMB:KEY_PLOT);
+            rendered = true;
+            break;
+        case AppId::Data:
+            home_sel = 3;
+            launchCalc(KEY_4);
+            rendered = true;
+            break;
+        case AppId::Solver:
+            home_sel = 4;
+            launchCalc(KEY_5);
+            rendered = true;
+            break;
+        case AppId::Matrix:
+            home_sel = 5;
+            launchCalc(KEY_6);
+            rendered = true;
+            break;
+        case AppId::Systems:
+            home_sel = 6;
+            launchCalc(KEY_7);
+            rendered = true;
+            break;
+        case AppId::Prob:
+            home_sel = 7;
+            launchCalc(KEY_8);
+            rendered = true;
+            break;
+        case AppId::Ref:
+            home_sel = 8;
+            launchCalc(KEY_9);
+            rendered = true;
+            break;
+        case AppId::Calc:
+        default:
+            launchCalc();
+            rendered = true;
+            break;
+        }
+    } else if (!stayDesktop && config_get_auto_start() == AUTO_START_CALC) {
         launchCalc();
         rendered = true;
     }
@@ -3701,6 +3929,11 @@ void UI_Task(void *arg) {
         /* Do not dispatch the boot bypass key as a desktop shortcut. */
         drainKeyFifo();
         renderFullUI();
+        if (safeBypass && uidisp && uidisp->hasBuffer()) {
+            uidisp->beginFrame();
+            UI_Chrome::descriptionBand(uidisp, UI_TR("Safe boot: restore skipped","已跳过上次现场恢复"), nullptr, false);
+            uidisp->endFrame();
+        }
     }
     UI_keyScanner(NULL);
 }
@@ -3811,18 +4044,18 @@ static void UI_keyScanner(void *arg) {
                 } else if (curPage == PAGE_INFO && mode_changed) {
                     drawPageInfo();
                 } else if (set_clock_vis || swap_expired) {
-                    if (set_clock_vis) {
+                    if (set_clock_vis && mode_changed) drawPageSet(1U<<SET_CLOCK);
+                    else if (set_clock_vis) {
                         // Normal 1 Hz RTC ticks only change seconds. At a minute
                         // boundary, clock write or stalled tick repaint all digits.
                         const uint32_t tod = cur_sec & ~UI_CLOCK_SESSION;
                         unsigned digits = !mode_changed && cur_sec == previous_sec+1U &&
                                           tod%60U != 0U ? 4U : 7U;
                         if (mode_changed) digits |= 8U;
-                        drawSetClock(16 + (SET_CLOCK-set_scroll)*UI_Chrome::row,
+                        drawSetClock(datum::MenuMetrics::rowAt(SET_CLOCK-set_scroll),
                                      set_sel == SET_CLOCK,digits,&cur_sec);
                     }
-                    if (swap_expired || (mode_changed && set_sel == SET_CLOCK))
-                        drawPageSet((swap_expired ? 1U << SET_MEM_SWAP : 0U) | SET_HINT_DIRTY);
+                    if(swap_expired)drawPageSet(1U<<SET_MEM_SWAP);
                 }
                 uidisp->endFrame();
             }

@@ -20,7 +20,9 @@
 using namespace std;
 #include <cmath>
 #if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 #include <string>
 #ifdef HP39
@@ -834,7 +836,7 @@ namespace giac {
 #ifndef NO_STDEXCEPT
     }
     catch (std::runtime_error & e){
-      cerr << e.what() << '\n';
+      CERR << e.what() << '\n';
       // eval_level(level,contextptr);
     }
 #endif
@@ -863,7 +865,7 @@ namespace giac {
 #ifndef NO_STDEXCEPT
     }
     catch (std::runtime_error & e){
-      cerr << e.what() << '\n';
+      CERR << e.what() << '\n';
       // eval_level(level,contextptr);
     }
 #endif
@@ -1017,7 +1019,7 @@ namespace giac {
     if (!ref_count && !contextptr)
       return orig;
     gen evaled;
-    // cerr << "idnt::eval " << *this << " " << level << '\n';
+    // CERR << "idnt::eval " << *this << " " << level << '\n';
     if (level<=0){
       if (level==0) 
 	return orig;
@@ -1171,7 +1173,7 @@ namespace giac {
 	evaled.subtype=_GLOBAL__EVAL;
       return true;
     }
-#if !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38
+#if !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38 && !defined HP39_NO_STDIOSTREAM
     // set current value
     ifstream inf((name()+string(cas_suffixe)).c_str());
     evaled=read1arg_from_stream(inf,contextptr);
@@ -1235,7 +1237,7 @@ namespace giac {
 #ifdef NSPIRE
   template<class T>
   nio::ios_base<T> & operator << (nio::ios_base<T> & os,const identificateur & s) { return os << s.print(context0);}
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   ostream & operator << (ostream & os,const identificateur & s) { return os << s.print(context0);}
 #endif
 

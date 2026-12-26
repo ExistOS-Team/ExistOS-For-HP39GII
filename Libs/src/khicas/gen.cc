@@ -36,7 +36,9 @@ size_t stackptr=0xffffffffffffffff;
 using namespace std;
 #if !defined NSPIRE && !defined FXCG && !defined KHICAS
 #include <cstdlib>
+#ifndef HP39_NO_STDIOSTREAM
 #include <iomanip>
+#endif
 #endif
 #define __USE_ISOC9X 1
 #include <stdexcept>
@@ -447,6 +449,21 @@ namespace giac {
     g=undeferr(string(gettext(ch))+gettext(" Error: Invalid dimension"));
   }
 
+#if defined(HP39) && defined(KHICAS)
+  __attribute__((noinline)) gen gentypeerr(const char *text) { return gentypeerr(std::string(text)); }
+  __attribute__((noinline)) gen gensizeerr(const char *text) { return gensizeerr(std::string(text)); }
+  __attribute__((noinline)) gen gendimerr(const char *text) { return gendimerr(std::string(text)); }
+  __attribute__((noinline)) gen gentoofewargs(const char *text, GIAC_CONTEXT) { return gentoofewargs(std::string(text), contextptr); }
+  __attribute__((noinline)) gen gentoomanyargs(const char *text, GIAC_CONTEXT) { return gentoomanyargs(std::string(text), contextptr); }
+  __attribute__((noinline)) void settypeerr(const char *text) { return settypeerr(std::string(text)); }
+  __attribute__((noinline)) void setsizeerr(const char *text) { return setsizeerr(std::string(text)); }
+  __attribute__((noinline)) void setdimerr(const char *text) { return setdimerr(std::string(text)); }
+  __attribute__((noinline)) void invalidserieserr(const char *text, GIAC_CONTEXT) { return invalidserieserr(std::string(text), contextptr); }
+  __attribute__((noinline)) void toofewargs(const char *text, GIAC_CONTEXT) { return toofewargs(std::string(text), contextptr); }
+  __attribute__((noinline)) void toomanyargs(const char *text, GIAC_CONTEXT) { return toomanyargs(std::string(text), contextptr); }
+  __attribute__((noinline)) gen geninvalidserieserr(const char *text, GIAC_CONTEXT) { return geninvalidserieserr(std::string(text), contextptr); }
+  __attribute__((noinline)) gen string2gen(const char *text, bool remove_quotes) { return string2gen(std::string(text), remove_quotes); }
+#endif
   gen gendivisionby0err(const gen & e,GIAC_CONTEXT){
     return undeferr(last_evaled_function(contextptr)+gettext("Error: Division of ") + e.print(contextptr)+ gettext(" by 0"));
   }
@@ -2123,7 +2140,11 @@ namespace giac {
 #endif
     if (ctrl_c || interrupted || !stack_check(contextptr)) { 
       interrupted = true; ctrl_c=false;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Stopped in in_eval" << '\n';
+#else
+      (void)0;
+#endif
       gensizeerr(gettext("Stopped by user interruption or stack overflow."),evaled);
       return true;
     }    
@@ -2167,7 +2188,11 @@ namespace giac {
 		gensizeerr(gettext("Too many recursion levels"),evaled); // two many recursion levels
 		return true;
 	      }
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Running non recursive evaluator") << '\n';
+#else
+	      (void)0;
+#endif
 	      evaled=nr_eval(*this,level,contextptr);
 	      return true;
 	    }
@@ -2182,11 +2207,19 @@ namespace giac {
 		}
 #ifdef KHICAS
 		if (warn_nr){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		  *logptr(contextptr) << gettext("Running non recursive evaluator") << '\n';
+#else
+		  (void)0;
+#endif
 		  warn_nr=false;
 		}
 #else
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		*logptr(contextptr) << gettext("Running non recursive evaluator") << '\n';
+#else
+		(void)0;
+#endif
 #endif
 		evaled=nr_eval(*this,level,contextptr);
 		return true;
@@ -4930,12 +4963,20 @@ namespace giac {
 	  return symbolic(at_program,gen(makevecteur(var1,0,operator_plus(res1,res2,contextptr)),_SEQ__VECT));
       }
       if (!is_constant_wrt(b,var1,contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Warning function+constant with constant dependent of mute variable" << '\n';
+#else
+	(void)0;
+#endif
       return symbolic(at_program,gen(makevecteur(var1,0,operator_plus(res1,b,contextptr)),_SEQ__VECT));
     }
     if (is_algebraic_program(b,var2,res2)){
       if (!is_constant_wrt(a,var2,contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Warning constant+function with constant dependent of mute variable" << '\n';
+#else
+	(void)0;
+#endif
       return symbolic(at_program,gen(makevecteur(var2,0,operator_plus(a,res2,contextptr)),_SEQ__VECT));
     }
     if (a.type==_VECT){
@@ -6671,7 +6712,11 @@ namespace giac {
 	return symbolic(at_program,gen(makevecteur(a,0,pow(base,b,contextptr)),_SEQ__VECT));
     }
     if (base.type==_VECT && base.subtype!=_POLY1__VECT && !is_squarematrix(base)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning, ^ is ambiguous on non square matrices. Use .^ to apply ^ element by element.") << '\n';
+#else
+      (void)0;
+#endif
       if (exponent.type==_VECT)
 	return apply(base,exponent,contextptr,giac_pow);
       if (base.subtype!=_LIST__VECT && (exponent.type==_INT_ && exponent.val %2==0) )
@@ -6902,7 +6947,11 @@ namespace giac {
 	if ((exponent.type==_REAL || exponent.type==_DOUBLE_ || exponent.type==_FLOAT_))
 	  return matpow(*base._VECTptr,exponent,contextptr);
 	if (exponent.type>=_IDNT)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Use matpow to force computation of a power of matrix via jordanisation") << '\n';
+#else
+	  (void)0;
+#endif
       }
       if (base.type==_REAL || base.type==_DOUBLE_ || 
 	  (base.type==_CPLX 
@@ -7081,12 +7130,20 @@ namespace giac {
 	  return symbolic(at_program,gen(makevecteur(var1,0,operator_times(res1,res2,contextptr)),_SEQ__VECT));
       }
       if (!is_constant_wrt(b,var1,contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Warning function*constant with constant dependent of mute variable" << '\n';
+#else
+	(void)0;
+#endif
       return symbolic(at_program,gen(makevecteur(var1,0,operator_times(res1,b,contextptr)),_SEQ__VECT));
     }
     if (is_algebraic_program(b,var2,res2)){
       if (!is_constant_wrt(a,var2,contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Warning constant*function with constant dependent of mute variable" << '\n';
+#else
+	(void)0;
+#endif
       return symbolic(at_program,gen(makevecteur(var2,0,operator_times(a,res2,contextptr)),_SEQ__VECT));
     }
     if (is_inf(a)){
@@ -7663,7 +7720,11 @@ namespace giac {
     if (base.type<=_ZINT && has_evalf(base,b,0,context0) && !is_inf(b) &&
 	is_greater(abs(exponent*log(abs(b,context0),context0),context0),powlog2float,context0)){
       return gensizeerr("Exponent overflow");
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(context0) << "Exponent overflow" << '\n';
+#else
+      (void)0;
+#endif
       if (is_strictly_greater(1,abs(b,context0),context0))
 	return 0;
       return (exponent%2==0 || is_greater(b,0,context0))?plus_inf:minus_inf; // overflow
@@ -7963,10 +8024,18 @@ namespace giac {
 	return fraction(a,b).normal();
       if (is_squarematrix(b)){
 	if (abs_calc_mode(contextptr)==38){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Warning: A/B with B a square matrix is a misleading notation interpreted as inv(B)*A") << '\n';
+#else
+	  (void)0;
+#endif
 	  return inv(b,contextptr)*a;
 	}
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Warning, pointwise division of a by b. For matrix division, please use inv(b)*a or a*inv(b)") << '\n';
+#else
+	(void)0;
+#endif
       }
       if (b._VECTptr->size()==1)
 	return rdiv(a,b._VECTptr->front(),contextptr);
@@ -8031,12 +8100,20 @@ namespace giac {
 	      return symbolic(at_program,gen(makevecteur(var1,0,rdiv(res1,res2,contextptr)),_SEQ__VECT));
 	  }
 	  if (!is_constant_wrt(b,var1,contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << "Warning function/constant with constant dependent of mute variable" << '\n';
+#else
+	    (void)0;
+#endif
 	  return symbolic(at_program,gen(makevecteur(var1,0,rdiv(res1,b,contextptr)),_SEQ__VECT));
 	}
 	if (is_algebraic_program(b,var2,res2)){
 	  if (!is_constant_wrt(a,var2,contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << "Warning constant/function with constant dependent of mute variable" << '\n';
+#else
+	    (void)0;
+#endif
 	  return symbolic(at_program,gen(makevecteur(var2,0,rdiv(a,res2,contextptr)),_SEQ__VECT));	
 	}
       }
@@ -8794,7 +8871,11 @@ namespace giac {
       return undef;
     double eps=epsilon(contextptr);
     if (eps>1e-6)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning, sign might return 0 incorrectly because the value of eps is too large ") << eps << '\n';
+#else
+      (void)0;
+#endif
     switch (a.type){
     case _INT_: case _ZINT: 
       if (is_positive(a,contextptr))
@@ -9329,7 +9410,11 @@ namespace giac {
 	  if (step<0 && is_zero(i1))
 	    i1=minus_one;
 	  if (0 && step<0 && is_zero(iback)){ // detected during translation
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Warning, using :0:-step, use :-1:-step for ::") << '\n';
+#else
+	    (void)0;
+#endif
 	  }
 	}
 	gen i2=_floor(iback,contextptr);
@@ -9409,7 +9494,11 @@ namespace giac {
 	    if (step<0 && is_zero(i1))
 	      i1=minus_one;
 	    if (step<0 && is_zero(iback)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Warning, using :0:-step, use :-1:-step for ::") << '\n';
+#else
+	      (void)0;
+#endif
 	    }
 	  }	  
 	  if (i1.type==_INT_ && iback.type==_INT_){
@@ -9545,7 +9634,11 @@ namespace giac {
 	  if (s.type!=_VECT || s._VECTptr->size()<1 || is_undef(s._VECTptr->front()))
 	    return gensizeerr("Unable to invert function");
 	  if (s._VECTptr->size()>1)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << "Choosing first solution in "<<s<<'\n';
+#else
+	    (void)0;
+#endif
 	  f=symb_program(y,0,s._VECTptr->front(),contextptr);
 	  n=-n;
 	  tmp=makesequence(f,n);
@@ -9592,7 +9685,11 @@ namespace giac {
       if (lid.size()==1 && !has_algebraic_program(*this)){
 	if (lid.front()==vx_var || lid.front()==t__IDNT_e || lid.front()==x__IDNT_e)
 	// suspect something like P:=x^3+1 then P(2)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Warning, evaluating univariate expression like if expression was a function.\nYou should write subst(" << *this << "," << lid.front() << "," << i << ")" << '\n';
+#else
+	  (void)0;
+#endif
 	else
 	  return gensizeerr("Expression used like a function "+this->print(contextptr)+"\nYou should write subst("+this->print(contextptr)+","+lid.front().print(contextptr)+","+i.print(contextptr)+")");
 	return subst(*this,lid.front(),i,false,contextptr);
@@ -9606,7 +9703,11 @@ namespace giac {
 	*it=(*it)(i,contextptr);
       }
       if (warn)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Warning, evaluating (") << *this << ")(" << i << ") as a function not as a product" << '\n';
+#else
+	(void)0;
+#endif
       return _SYMBptr->sommet(res,contextptr);
     }
     if (type==_FUNC){
@@ -12388,7 +12489,11 @@ namespace giac {
 	      if (args.type!=_VECT || args._VECTptr->empty())
 		continue;
 	      if (contains(args._VECTptr->front(),i__IDNT_e)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		*logptr(contextptr) << gettext("Warning, i is usually sqrt(-1), I'm using a symbolic variable instead but you should check your input") << '\n';
+#else
+		(void)0;
+#endif
 		i_sqrt_minus1(isqrt,contextptr);
 		return res;
 	      }
@@ -12400,7 +12505,11 @@ namespace giac {
 	      if (args.type!=_VECT || args._VECTptr->empty())
 		continue;
 	      if (contains(args._VECTptr->front(),i__IDNT_e)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		*logptr(contextptr) << gettext("Warning, i is usually sqrt(-1), I'm using a symbolic variable instead but you should check your input") << '\n';
+#else
+		(void)0;
+#endif
 		i_sqrt_minus1(isqrt,contextptr);
 		return res;
 	      }
@@ -12409,7 +12518,11 @@ namespace giac {
 	    vs=int(v.size());
 	    for (i=0;i<vs;i++){
 	      if (v[i]._SYMBptr->feuille[1]==i__IDNT_e){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		*logptr(contextptr) << gettext("Warning, i is usually sqrt(-1), I'm using a symbolic variable instead but you should check your input") << '\n';
+#else
+		(void)0;
+#endif
 		break;
 	      }
 	    }
@@ -12479,11 +12592,13 @@ namespace giac {
 
   gen aplatir_fois_plus(const gen & g){
     if (g.type==_VECT){
-      vecteur v(*g._VECTptr);
+      // Own the new vector before transforming it. No second copy on return.
+      gen result(*g._VECTptr,g.subtype);
+      vecteur & v=*result._VECTptr;
       iterateur it=v.begin(),itend=v.end();
       for (;it!=itend;++it)
 	*it=aplatir_fois_plus(*it);
-      return gen(v,g.subtype);
+      return result;
     }
     if (g.type!=_SYMB)
       return g;
@@ -12500,12 +12615,14 @@ namespace giac {
   static gen aplatir_plus_only(const gen & g){
     if (g.type==_VECT){
       const vecteur & v=*g._VECTptr;
-      vecteur w(v);
+      // Preserve a separate parsed tree but fill its final owned vector
+      // directly, avoiding an intermediate heap allocation and refcount churn.
+      gen result(v,g.subtype);
       const_iterateur it=v.begin(),itend=v.end();
-      iterateur jt=w.begin();
+      iterateur jt=result._VECTptr->begin();
       for (;it!=itend;++jt,++it)
 	*jt=aplatir_plus_only(*it);
-      return gen(w,g.subtype);
+      return result;
     }
     if (g.type!=_SYMB)
       return g;
@@ -12647,7 +12764,7 @@ namespace giac {
       *this=undef;
       return;
     }
-#ifdef HAVE_SSTREAM
+#if defined(HAVE_SSTREAM) && !defined(HP39_NO_STDIOSTREAM)
     ostringstream warnstream;
 #endif // HAVE_SSTREAM
 #ifndef NSPIRE
@@ -12683,7 +12800,7 @@ namespace giac {
 #ifndef NSPIRE
     logptr(oldptr,contextptr);
 #endif
-#if !defined HAVE_SSTREAM || defined NSPIRE
+#if !defined HAVE_SSTREAM || defined NSPIRE || defined HP39_NO_STDIOSTREAM
 #else
     if (!warnstream.str().empty())
       parser_error(warnstream.str(),contextptr);
@@ -13712,71 +13829,72 @@ void sprint_double(char * s,double d){
   }
 
   string printint32(int val,int subtype,GIAC_CONTEXT){
+    const char *hp_s = 0;
     if (subtype==_INT_TYPE)
       return print_the_type(val,contextptr);
     
     if (subtype==_INT_SOLVER){
       switch (val){
       case _UNFACTORED:
-	return "unfactored";
+	{ hp_s = "unfactored"; goto hp_ret; }
       case _BISECTION_SOLVER:
-	return "bisection_solver";
+	{ hp_s = "bisection_solver"; goto hp_ret; }
       case _FALSEPOS_SOLVER:
-	return "falsepos_solver";  
+	{ hp_s = "falsepos_solver"; goto hp_ret; }  
       case _BRENT_SOLVER:
-	return "brent_solver";
+	{ hp_s = "brent_solver"; goto hp_ret; }
       case _NEWTON_SOLVER:
-	return "newton_solver";
+	{ hp_s = "newton_solver"; goto hp_ret; }
       case _DNEWTON_SOLVER:
-	return "dnewton_solver";
+	{ hp_s = "dnewton_solver"; goto hp_ret; }
       case _NEWTONJ_SOLVER:
-	return "newtonj_solver";
+	{ hp_s = "newtonj_solver"; goto hp_ret; }
       case _SECANT_SOLVER:
-	return "secant_solver";
+	{ hp_s = "secant_solver"; goto hp_ret; }
       case _STEFFENSON_SOLVER:
-	return "steffenson_solver";
+	{ hp_s = "steffenson_solver"; goto hp_ret; }
       case _HYBRIDSJ_SOLVER:
-	return "hybridsj_solver";
+	{ hp_s = "hybridsj_solver"; goto hp_ret; }
       case _HYBRIDJ_SOLVER:
-	return "hybridj_solver";
+	{ hp_s = "hybridj_solver"; goto hp_ret; }
       case _HYBRIDS_SOLVER:
-	return "hybrids_solver";
+	{ hp_s = "hybrids_solver"; goto hp_ret; }
       case _HYBRID_SOLVER:
-	return "hybrid_solver";
+	{ hp_s = "hybrid_solver"; goto hp_ret; }
       case _GOLUB_REINSCH_DECOMP:
-	return "golub_reinsch_decomp";
+	{ hp_s = "golub_reinsch_decomp"; goto hp_ret; }
       case _GOLUB_REINSCH_MOD_DECOMP:
-	return "golub_reinsch_mode_decomp";
+	{ hp_s = "golub_reinsch_mode_decomp"; goto hp_ret; }
       case _JACOBI_DECOMP:
-	return "jacobi_decomp";
+	{ hp_s = "jacobi_decomp"; goto hp_ret; }
       case _MINOR_DET:
-	return "minor_det";
+	{ hp_s = "minor_det"; goto hp_ret; }
       case _HESSENBERG_PCAR:
-	return "hessenberg_pcar";
+	{ hp_s = "hessenberg_pcar"; goto hp_ret; }
       case _RATIONAL_DET:
-	return "rational_det";
+	{ hp_s = "rational_det"; goto hp_ret; }
       case _KEEP_PIVOT:
-	return "keep_pivot";
+	{ hp_s = "keep_pivot"; goto hp_ret; }
       case _FADEEV:
-	return "fadeev";
+	{ hp_s = "fadeev"; goto hp_ret; }
       case _BAREISS:
-	return "bareiss";
+	{ hp_s = "bareiss"; goto hp_ret; }
       case _RECTANGLE_GAUCHE:
-	return "left_rectangle";
+	{ hp_s = "left_rectangle"; goto hp_ret; }
       case _RECTANGLE_DROIT:
-	return "right_rectangle";
+	{ hp_s = "right_rectangle"; goto hp_ret; }
       case _POINT_MILIEU:
-	return "middle_point";
+	{ hp_s = "middle_point"; goto hp_ret; }
       case _TRAPEZE:
-	return "trapezoid";
+	{ hp_s = "trapezoid"; goto hp_ret; }
       case _SIMPSON:
-	return "simpson";
+	{ hp_s = "simpson"; goto hp_ret; }
       case _ROMBERGT:
-	return "rombergt";
+	{ hp_s = "rombergt"; goto hp_ret; }
       case _ROMBERGM:
-	return "rombergm";
+	{ hp_s = "rombergm"; goto hp_ret; }
       case _GAUSS15:
-	return "gauss15";
+	{ hp_s = "gauss15"; goto hp_ret; }
       default:
 	return print_INT_(val);
       }
@@ -13784,21 +13902,21 @@ void sprint_double(char * s,double d){
     if (subtype==_INT_BOOLEAN){
       if (python_compat(contextptr)>0){
 	if (val)
-	  return "True";
+	  { hp_s = "True"; goto hp_ret; }
 	else
-	  return "False";
+	  { hp_s = "False"; goto hp_ret; }
       }
       if (xcas_mode(contextptr)==2){
 	if (val)
-	  return "TRUE";
+	  { hp_s = "TRUE"; goto hp_ret; }
 	else
-	  return "FALSE";
+	  { hp_s = "FALSE"; goto hp_ret; }
       }
       else {
 	if (val)
-	  return "true";
+	  { hp_s = "true"; goto hp_ret; }
 	else
-	  return "false";
+	  { hp_s = "false"; goto hp_ret; }
       }
     }
     if (subtype==_INT_COLOR){
@@ -13806,264 +13924,264 @@ void sprint_double(char * s,double d){
       case 1:
 	switch (val){
 	case _BLACK:
-	  return "noir";
+	  { hp_s = "noir"; goto hp_ret; }
 	case _RED:
-	  return "rouge";
+	  { hp_s = "rouge"; goto hp_ret; }
 	case _GREEN:
-	  return "vert";
+	  { hp_s = "vert"; goto hp_ret; }
 	case _YELLOW:
-	  return "jaune";
+	  { hp_s = "jaune"; goto hp_ret; }
 	case _BLUE:
-	  return "bleu";
+	  { hp_s = "bleu"; goto hp_ret; }
 	case _MAGENTA:
-	  return "magenta";
+	  { hp_s = "magenta"; goto hp_ret; }
 	case _CYAN:
-	  return "cyan";
+	  { hp_s = "cyan"; goto hp_ret; }
 	case _WHITE:
-	  return "blanc";
+	  { hp_s = "blanc"; goto hp_ret; }
 	case _FILL_POLYGON:
-	  return "rempli";
+	  { hp_s = "rempli"; goto hp_ret; }
 	case _QUADRANT2:
-	  return "quadrant2";
+	  { hp_s = "quadrant2"; goto hp_ret; }
 	case _QUADRANT3:
-	  return "quadrant3";
+	  { hp_s = "quadrant3"; goto hp_ret; }
 	case _QUADRANT4:
-	  return "quadrant4";
+	  { hp_s = "quadrant4"; goto hp_ret; }
 	case _POINT_LOSANGE:
-	  return "point_losange";
+	  { hp_s = "point_losange"; goto hp_ret; }
 	case _POINT_CARRE:
-	  return "point_carre";
+	  { hp_s = "point_carre"; goto hp_ret; }
 	case _POINT_PLUS:
-	  return "point_plus";
+	  { hp_s = "point_plus"; goto hp_ret; }
 	case _POINT_TRIANGLE:
-	  return "point_triangle";
+	  { hp_s = "point_triangle"; goto hp_ret; }
 	case _POINT_ETOILE:
-	  return "point_etoile";
+	  { hp_s = "point_etoile"; goto hp_ret; }
 	case _POINT_POINT:
-	  return "point_point";
+	  { hp_s = "point_point"; goto hp_ret; }
 	case _POINT_INVISIBLE:
-	  return "point_invisible";
+	  { hp_s = "point_invisible"; goto hp_ret; }
 	case 49:
-	  return "gomme";
+	  { hp_s = "gomme"; goto hp_ret; }
 	case _LINE_WIDTH_2:
-	  return "epaisseur_ligne_2";
+	  { hp_s = "epaisseur_ligne_2"; goto hp_ret; }
 	case _LINE_WIDTH_3:
-	  return "epaisseur_ligne_3";
+	  { hp_s = "epaisseur_ligne_3"; goto hp_ret; }
 	case _LINE_WIDTH_4:
-	  return "epaisseur_ligne_4";
+	  { hp_s = "epaisseur_ligne_4"; goto hp_ret; }
 	case _LINE_WIDTH_5:
-	  return "epaisseur_ligne_5";
+	  { hp_s = "epaisseur_ligne_5"; goto hp_ret; }
 	case _LINE_WIDTH_6:
-	  return "epaisseur_ligne_6";
+	  { hp_s = "epaisseur_ligne_6"; goto hp_ret; }
 	case _LINE_WIDTH_7:
-	  return "epaisseur_ligne_7";
+	  { hp_s = "epaisseur_ligne_7"; goto hp_ret; }
 	case _LINE_WIDTH_8:
-	  return "epaisseur_ligne_8";
+	  { hp_s = "epaisseur_ligne_8"; goto hp_ret; }
 	case _POINT_WIDTH_2:
-	  return "epaisseur_point_2";
+	  { hp_s = "epaisseur_point_2"; goto hp_ret; }
 	case _POINT_WIDTH_3:
-	  return "epaisseur_point_3";
+	  { hp_s = "epaisseur_point_3"; goto hp_ret; }
 	case _POINT_WIDTH_4:
-	  return "epaisseur_point_4";
+	  { hp_s = "epaisseur_point_4"; goto hp_ret; }
 	case _POINT_WIDTH_5:
-	  return "epaisseur_point_5";
+	  { hp_s = "epaisseur_point_5"; goto hp_ret; }
 	case _POINT_WIDTH_6:
-	  return "epaisseur_point_6";
+	  { hp_s = "epaisseur_point_6"; goto hp_ret; }
 	case _POINT_WIDTH_7:
-	  return "epaisseur_point_7";
+	  { hp_s = "epaisseur_point_7"; goto hp_ret; }
 	case _POINT_WIDTH_8:
-	  return "epaisseur_point_8";
+	  { hp_s = "epaisseur_point_8"; goto hp_ret; }
 	case _HIDDEN_NAME:
-	  return "nom_cache";
+	  { hp_s = "nom_cache"; goto hp_ret; }
 	case _DASH_LINE:
-	  return "ligne_tiret";
+	  { hp_s = "ligne_tiret"; goto hp_ret; }
 	case _DOT_LINE:
-	  return "ligne_point";
+	  { hp_s = "ligne_point"; goto hp_ret; }
 	case _DASHDOT_LINE:
-	  return "ligne_tiret_point";
+	  { hp_s = "ligne_tiret_point"; goto hp_ret; }
 	case _DASHDOTDOT_LINE:
-	  return "ligne_tiret_pointpoint";
+	  { hp_s = "ligne_tiret_pointpoint"; goto hp_ret; }
 	case _CAP_FLAT_LINE:
-	  return "ligne_chapeau_plat";
+	  { hp_s = "ligne_chapeau_plat"; goto hp_ret; }
 	case _CAP_ROUND_LINE:
-	  return "ligne_chapeau_rond";
+	  { hp_s = "ligne_chapeau_rond"; goto hp_ret; }
 	case _CAP_SQUARE_LINE:
-	  return "ligne_chapeau_carre";
+	  { hp_s = "ligne_chapeau_carre"; goto hp_ret; }
 	}
 	break;
       case 4:
 	switch (val){
 	case _BLACK:
-	  return "black";
+	  { hp_s = "black"; goto hp_ret; }
 	case _RED:
-	  return "red";
+	  { hp_s = "red"; goto hp_ret; }
 	case _GREEN:
-	  return "green";
+	  { hp_s = "green"; goto hp_ret; }
 	case _YELLOW:
-	  return "yellow";
+	  { hp_s = "yellow"; goto hp_ret; }
 	case _BLUE:
-	  return "blue";
+	  { hp_s = "blue"; goto hp_ret; }
 	case _MAGENTA:
-	  return "magenta";
+	  { hp_s = "magenta"; goto hp_ret; }
 	case _CYAN:
-	  return "cyan";
+	  { hp_s = "cyan"; goto hp_ret; }
 	case _WHITE:
-	  return "white";
+	  { hp_s = "white"; goto hp_ret; }
 	case _FILL_POLYGON:
-	  return "filled";
+	  { hp_s = "filled"; goto hp_ret; }
 	case _QUADRANT2:
-	  return "quadrant2";
+	  { hp_s = "quadrant2"; goto hp_ret; }
 	case _QUADRANT3:
-	  return "quadrant3";
+	  { hp_s = "quadrant3"; goto hp_ret; }
 	case _QUADRANT4:
-	  return "quadrant4";
+	  { hp_s = "quadrant4"; goto hp_ret; }
 	case _POINT_LOSANGE:
-	  return "ρομβοειδές_σημείο";
+	  { hp_s = "ρομβοειδές_σημείο"; goto hp_ret; }
 	case _POINT_CARRE:
-	  return "τετραγωνικό_σημείο";
+	  { hp_s = "τετραγωνικό_σημείο"; goto hp_ret; }
 	case _POINT_PLUS:
-	  return "σταυροειδές_σημείο";
+	  { hp_s = "σταυροειδές_σημείο"; goto hp_ret; }
 	case _POINT_TRIANGLE:
-	  return "τριγωνικό_σημείο";
+	  { hp_s = "τριγωνικό_σημείο"; goto hp_ret; }
 	case _POINT_ETOILE:
-	  return "αστροειδές_σημείο";
+	  { hp_s = "αστροειδές_σημείο"; goto hp_ret; }
 	case _POINT_POINT:
-	  return "point_point";
+	  { hp_s = "point_point"; goto hp_ret; }
 	case _POINT_INVISIBLE:
-	  return "αόρατο_σημείο";
+	  { hp_s = "αόρατο_σημείο"; goto hp_ret; }
 	case 49:
-	  return "gomme";
+	  { hp_s = "gomme"; goto hp_ret; }
 	case _LINE_WIDTH_2:
-	  return "εύρος_γραμμής_2";
+	  { hp_s = "εύρος_γραμμής_2"; goto hp_ret; }
 	case _LINE_WIDTH_3:
-	  return "εύρος_γραμμής_3";
+	  { hp_s = "εύρος_γραμμής_3"; goto hp_ret; }
 	case _LINE_WIDTH_4:
-	  return "εύρος_γραμμής_4";
+	  { hp_s = "εύρος_γραμμής_4"; goto hp_ret; }
 	case _LINE_WIDTH_5:
-	  return "εύρος_γραμμής_5";
+	  { hp_s = "εύρος_γραμμής_5"; goto hp_ret; }
 	case _LINE_WIDTH_6:
-	  return "εύρος_γραμμής_6";
+	  { hp_s = "εύρος_γραμμής_6"; goto hp_ret; }
 	case _LINE_WIDTH_7:
-	  return "εύρος_γραμμής_7";
+	  { hp_s = "εύρος_γραμμής_7"; goto hp_ret; }
 	case _LINE_WIDTH_8:
-	  return "εύρος_γραμμής_8";
+	  { hp_s = "εύρος_γραμμής_8"; goto hp_ret; }
 	case _POINT_WIDTH_2:
-	  return "εύρος_σημείου_2";
+	  { hp_s = "εύρος_σημείου_2"; goto hp_ret; }
 	case _POINT_WIDTH_3:
-	  return "εύρος_σημείου_3";
+	  { hp_s = "εύρος_σημείου_3"; goto hp_ret; }
 	case _POINT_WIDTH_4:
-	  return "εύρος_σημείου_4";
+	  { hp_s = "εύρος_σημείου_4"; goto hp_ret; }
 	case _POINT_WIDTH_5:
-	  return "εύρος_σημείου_5";
+	  { hp_s = "εύρος_σημείου_5"; goto hp_ret; }
 	case _POINT_WIDTH_6:
-	  return "εύρος_σημείου_6";
+	  { hp_s = "εύρος_σημείου_6"; goto hp_ret; }
 	case _POINT_WIDTH_7:
-	  return "εύρος_σημείου_7";
+	  { hp_s = "εύρος_σημείου_7"; goto hp_ret; }
 	case _POINT_WIDTH_8:
-	  return "εύρος_σημείου_8";
+	  { hp_s = "εύρος_σημείου_8"; goto hp_ret; }
 	case _HIDDEN_NAME:
-	  return "hidden_name";
+	  { hp_s = "hidden_name"; goto hp_ret; }
 	case _DASH_LINE:
-	  return "γραμμή_διακεκομμένη";
+	  { hp_s = "γραμμή_διακεκομμένη"; goto hp_ret; }
 	case _DOT_LINE:
-	  return "παύλα_τελεία";
+	  { hp_s = "παύλα_τελεία"; goto hp_ret; }
 	case _DASHDOT_LINE:
-	  return "γραμμή_παύλα_τελεία";
+	  { hp_s = "γραμμή_παύλα_τελεία"; goto hp_ret; }
 	case _DASHDOTDOT_LINE:
-	  return "γραμμή_παύλα_τελείατελεία";
+	  { hp_s = "γραμμή_παύλα_τελείατελεία"; goto hp_ret; }
 	case _CAP_FLAT_LINE:
-	  return "γραμμή_επίπεδο_καβούκι";
+	  { hp_s = "γραμμή_επίπεδο_καβούκι"; goto hp_ret; }
 	case _CAP_ROUND_LINE:
-	  return "γραμμή_στρογγυλό_καβούκι";
+	  { hp_s = "γραμμή_στρογγυλό_καβούκι"; goto hp_ret; }
 	case _CAP_SQUARE_LINE:
-	  return "γραμμή_τετράγωνο_καβούκι";
+	  { hp_s = "γραμμή_τετράγωνο_καβούκι"; goto hp_ret; }
 	}
       default:
 	switch (val){
 	case _BLACK:
-	  return "black";
+	  { hp_s = "black"; goto hp_ret; }
 	case _RED:
-	  return "red";
+	  { hp_s = "red"; goto hp_ret; }
 	case _GREEN:
-	  return "green";
+	  { hp_s = "green"; goto hp_ret; }
 	case _YELLOW:
-	  return "yellow";
+	  { hp_s = "yellow"; goto hp_ret; }
 	case _BLUE:
-	  return "blue";
+	  { hp_s = "blue"; goto hp_ret; }
 	case _MAGENTA:
-	  return "magenta";
+	  { hp_s = "magenta"; goto hp_ret; }
 	case _CYAN:
-	  return "cyan";
+	  { hp_s = "cyan"; goto hp_ret; }
 	case _WHITE:
-	  return "white";
+	  { hp_s = "white"; goto hp_ret; }
 	case _FILL_POLYGON:
-	  return "filled";
+	  { hp_s = "filled"; goto hp_ret; }
 	case _QUADRANT2:
-	  return "quadrant2";
+	  { hp_s = "quadrant2"; goto hp_ret; }
 	case _QUADRANT3:
-	  return "quadrant3";
+	  { hp_s = "quadrant3"; goto hp_ret; }
 	case _QUADRANT4:
-	  return "quadrant4";
+	  { hp_s = "quadrant4"; goto hp_ret; }
 	case _POINT_LOSANGE:
-	  return "rhombus_point";
+	  { hp_s = "rhombus_point"; goto hp_ret; }
 	case _POINT_CARRE:
-	  return "square_point";
+	  { hp_s = "square_point"; goto hp_ret; }
 	case _POINT_PLUS:
-	  return "plus_point";
+	  { hp_s = "plus_point"; goto hp_ret; }
 	case _POINT_TRIANGLE:
-	  return "triangle_point";
+	  { hp_s = "triangle_point"; goto hp_ret; }
 	case _POINT_ETOILE:
-	  return "star_point";
+	  { hp_s = "star_point"; goto hp_ret; }
 	case _POINT_POINT:
-	  return "point_point";
+	  { hp_s = "point_point"; goto hp_ret; }
 	case _POINT_INVISIBLE:
-	  return "invisible_point";
+	  { hp_s = "invisible_point"; goto hp_ret; }
 	case 49:
-	  return "gomme";
+	  { hp_s = "gomme"; goto hp_ret; }
 	case _LINE_WIDTH_2:
-	  return "line_width_2";
+	  { hp_s = "line_width_2"; goto hp_ret; }
 	case _LINE_WIDTH_3:
-	  return "line_width_3";
+	  { hp_s = "line_width_3"; goto hp_ret; }
 	case _LINE_WIDTH_4:
-	  return "line_width_4";
+	  { hp_s = "line_width_4"; goto hp_ret; }
 	case _LINE_WIDTH_5:
-	  return "line_width_5";
+	  { hp_s = "line_width_5"; goto hp_ret; }
 	case _LINE_WIDTH_6:
-	  return "line_width_6";
+	  { hp_s = "line_width_6"; goto hp_ret; }
 	case _LINE_WIDTH_7:
-	  return "line_width_7";
+	  { hp_s = "line_width_7"; goto hp_ret; }
 	case _LINE_WIDTH_8:
-	  return "line_width_8";
+	  { hp_s = "line_width_8"; goto hp_ret; }
 	case _POINT_WIDTH_2:
-	  return "point_width_2";
+	  { hp_s = "point_width_2"; goto hp_ret; }
 	case _POINT_WIDTH_3:
-	  return "point_width_3";
+	  { hp_s = "point_width_3"; goto hp_ret; }
 	case _POINT_WIDTH_4:
-	  return "point_width_4";
+	  { hp_s = "point_width_4"; goto hp_ret; }
 	case _POINT_WIDTH_5:
-	  return "point_width_5";
+	  { hp_s = "point_width_5"; goto hp_ret; }
 	case _POINT_WIDTH_6:
-	  return "point_width_6";
+	  { hp_s = "point_width_6"; goto hp_ret; }
 	case _POINT_WIDTH_7:
-	  return "point_width_7";
+	  { hp_s = "point_width_7"; goto hp_ret; }
 	case _POINT_WIDTH_8:
-	  return "point_width_8";
+	  { hp_s = "point_width_8"; goto hp_ret; }
 	case _HIDDEN_NAME:
-	  return "hidden_name";
+	  { hp_s = "hidden_name"; goto hp_ret; }
 	case _DASH_LINE:
-	  return "dash_line";
+	  { hp_s = "dash_line"; goto hp_ret; }
 	case _DOT_LINE:
-	  return "dot_line";
+	  { hp_s = "dot_line"; goto hp_ret; }
 	case _DASHDOT_LINE:
-	  return "dashdot_line";
+	  { hp_s = "dashdot_line"; goto hp_ret; }
 	case _DASHDOTDOT_LINE:
-	  return "dashdotdot_line";
+	  { hp_s = "dashdotdot_line"; goto hp_ret; }
 	case _CAP_FLAT_LINE:
-	  return "cap_flat_line";
+	  { hp_s = "cap_flat_line"; goto hp_ret; }
 	case _CAP_ROUND_LINE:
-	  return "cap_round_line";
+	  { hp_s = "cap_round_line"; goto hp_ret; }
 	case _CAP_SQUARE_LINE:
-	  return "cap_square_line";
+	  { hp_s = "cap_square_line"; goto hp_ret; }
 	}
       }
       // switch (val){ }
@@ -14071,408 +14189,409 @@ void sprint_double(char * s,double d){
     if (subtype==_INT_PLOT){
       switch(val){
       case _ADAPTIVE:
-	return "adaptive";
+	{ hp_s = "adaptive"; goto hp_ret; }
       case _AXES:
-	return "axes";
+	{ hp_s = "axes"; goto hp_ret; }
       case _COLOR:
-	return "color";
+	{ hp_s = "color"; goto hp_ret; }
       case _FILLED:
-	return "filled";
+	{ hp_s = "filled"; goto hp_ret; }
       case _FONT:
-	return "font";
+	{ hp_s = "font"; goto hp_ret; }
       case _LABELS:
-	return "labels";
+	{ hp_s = "labels"; goto hp_ret; }
       case _LEGEND:
-	return "legend";
+	{ hp_s = "legend"; goto hp_ret; }
       case _LINESTYLE:
-	return "linestyle";
+	{ hp_s = "linestyle"; goto hp_ret; }
       case _RESOLUTION:
-	return "resolution";
+	{ hp_s = "resolution"; goto hp_ret; }
       case _SAMPLE:
-	return "sample";
+	{ hp_s = "sample"; goto hp_ret; }
       case _SCALING:
-	return "scaling";
+	{ hp_s = "scaling"; goto hp_ret; }
       case _STYLE:
-	return "style";
+	{ hp_s = "style"; goto hp_ret; }
       case _SYMBOL:
-	return "symbol";
+	{ hp_s = "symbol"; goto hp_ret; }
       case _SYMBOLSIZE:
-	return "symbolsize";
+	{ hp_s = "symbolsize"; goto hp_ret; }
       case _THICKNESS:
-	return "thickness";
+	{ hp_s = "thickness"; goto hp_ret; }
       case _TITLE:
-	return "title";
+	{ hp_s = "title"; goto hp_ret; }
       case _TITLEFONT:
-	return "titlefont";
+	{ hp_s = "titlefont"; goto hp_ret; }
       case _VIEW:
-	return "view";
+	{ hp_s = "view"; goto hp_ret; }
       case _AXESFONT:
-	return "axesfont";
+	{ hp_s = "axesfont"; goto hp_ret; }
       case _COORDS:
-	return "coords";
+	{ hp_s = "coords"; goto hp_ret; }
       case _LABELFONT:
-	return "labelfont";
+	{ hp_s = "labelfont"; goto hp_ret; }
       case _LABELDIRECTIONS:
-	return "labeldirections";
+	{ hp_s = "labeldirections"; goto hp_ret; }
       case _NUMPOINTS:
-	return "numpoints";
+	{ hp_s = "numpoints"; goto hp_ret; }
       case _TICKMARKS:
-	return "tickmarks";
+	{ hp_s = "tickmarks"; goto hp_ret; }
       case _XTICKMARKS:
-	return "xtickmarks";
+	{ hp_s = "xtickmarks"; goto hp_ret; }
       case _NSTEP:
-	return "nstep";
+	{ hp_s = "nstep"; goto hp_ret; }
       case _XSTEP:
-	return "xstep";
+	{ hp_s = "xstep"; goto hp_ret; }
       case _YSTEP:
-	return "ystep";
+	{ hp_s = "ystep"; goto hp_ret; }
       case _ZSTEP:
-	return "zstep";
+	{ hp_s = "zstep"; goto hp_ret; }
       case _TSTEP:
-	return "tstep";
+	{ hp_s = "tstep"; goto hp_ret; }
       case _USTEP:
-	return "ustep";
+	{ hp_s = "ustep"; goto hp_ret; }
       case _VSTEP:
-	return "vstep";
+	{ hp_s = "vstep"; goto hp_ret; }
       case _FRAMES:
-	return "frames";
+	{ hp_s = "frames"; goto hp_ret; }
       case _GL_TEXTURE:
-	return "gl_texture";
+	{ hp_s = "gl_texture"; goto hp_ret; }
       case _GL_LIGHT0:
-	return "gl_light0";
+	{ hp_s = "gl_light0"; goto hp_ret; }
       case _GL_LIGHT1:
-	return "gl_light1";
+	{ hp_s = "gl_light1"; goto hp_ret; }
       case _GL_LIGHT2:
-	return "gl_light2";
+	{ hp_s = "gl_light2"; goto hp_ret; }
       case _GL_LIGHT3:
-	return "gl_light3";
+	{ hp_s = "gl_light3"; goto hp_ret; }
       case _GL_LIGHT4:
-	return "gl_light4";
+	{ hp_s = "gl_light4"; goto hp_ret; }
       case _GL_LIGHT5:
-	return "gl_light5";
+	{ hp_s = "gl_light5"; goto hp_ret; }
       case _GL_LIGHT6:
-	return "gl_light6";
+	{ hp_s = "gl_light6"; goto hp_ret; }
       case _GL_LIGHT7:
-	return "gl_light7";
+	{ hp_s = "gl_light7"; goto hp_ret; }
       case _GL_AMBIENT:
-	return "gl_ambient";
+	{ hp_s = "gl_ambient"; goto hp_ret; }
       case _GL_SPECULAR:
-	return "gl_specular";
+	{ hp_s = "gl_specular"; goto hp_ret; }
       case _GL_DIFFUSE:
-	return "gl_diffuse";
+	{ hp_s = "gl_diffuse"; goto hp_ret; }
       case _GL_POSITION:
-	return "gl_position";
+	{ hp_s = "gl_position"; goto hp_ret; }
       case _GL_SPOT_DIRECTION:
-	return "gl_spot_direction";
+	{ hp_s = "gl_spot_direction"; goto hp_ret; }
       case _GL_SPOT_EXPONENT:
-	return "gl_spot_exponent";
+	{ hp_s = "gl_spot_exponent"; goto hp_ret; }
       case _GL_SPOT_CUTOFF:
-	return "gl_spot_cutoff";
+	{ hp_s = "gl_spot_cutoff"; goto hp_ret; }
       case _GL_CONSTANT_ATTENUATION:
-	return "gl_constant_attenuation";
+	{ hp_s = "gl_constant_attenuation"; goto hp_ret; }
       case _GL_LINEAR_ATTENUATION:
-	return "gl_linear_attenuation";
+	{ hp_s = "gl_linear_attenuation"; goto hp_ret; }
       case _GL_QUADRATIC_ATTENUATION:
-	return "gl_quadratic_attenuation";
+	{ hp_s = "gl_quadratic_attenuation"; goto hp_ret; }
       case _GL_OPTION:
-	return "gl_option";
+	{ hp_s = "gl_option"; goto hp_ret; }
       case _GL_SMOOTH:
-	return "gl_smooth";
+	{ hp_s = "gl_smooth"; goto hp_ret; }
       case _GL_FLAT:
-	return "gl_flat";
+	{ hp_s = "gl_flat"; goto hp_ret; }
       case _GL_SHININESS:
-	return "gl_shininess";
+	{ hp_s = "gl_shininess"; goto hp_ret; }
       case _GL_FRONT:
-	return "gl_front";
+	{ hp_s = "gl_front"; goto hp_ret; }
       case _GL_BACK:
-	return "gl_back";
+	{ hp_s = "gl_back"; goto hp_ret; }
       case _GL_FRONT_AND_BACK:
-	return "gl_front_and_back";
+	{ hp_s = "gl_front_and_back"; goto hp_ret; }
       case _GL_AMBIENT_AND_DIFFUSE:
-	return "gl_ambient_and_diffuse";
+	{ hp_s = "gl_ambient_and_diffuse"; goto hp_ret; }
       case _GL_EMISSION:
-	return "gl_emission";
+	{ hp_s = "gl_emission"; goto hp_ret; }
       case _GL_LIGHT_MODEL_AMBIENT:
-	return "gl_light_model_ambient";
+	{ hp_s = "gl_light_model_ambient"; goto hp_ret; }
       case _GL_LIGHT_MODEL_LOCAL_VIEWER: 
-	return "gl_light_model_local_viewer";
+	{ hp_s = "gl_light_model_local_viewer"; goto hp_ret; }
       case _GL_LIGHT_MODEL_TWO_SIDE:
-	return "gl_light_model_two_side";
+	{ hp_s = "gl_light_model_two_side"; goto hp_ret; }
       case _GL_LIGHT_MODEL_COLOR_CONTROL:
-	return "gl_light_model_color_control";
+	{ hp_s = "gl_light_model_color_control"; goto hp_ret; }
       case _GL_BLEND:
-	return "gl_blend";
+	{ hp_s = "gl_blend"; goto hp_ret; }
       case _GL_SRC_ALPHA:
-	return "gl_src_alpha";
+	{ hp_s = "gl_src_alpha"; goto hp_ret; }
       case _GL_ONE_MINUS_SRC_ALPHA:
-	return "gl_one_minus_src_alpha";
+	{ hp_s = "gl_one_minus_src_alpha"; goto hp_ret; }
       case _GL_SEPARATE_SPECULAR_COLOR:
-	return "gl_separate_specular_color";
+	{ hp_s = "gl_separate_specular_color"; goto hp_ret; }
       case _GL_SINGLE_COLOR:
-	return "gl_single_color";
+	{ hp_s = "gl_single_color"; goto hp_ret; }
       case _GL_MATERIAL:
-	return "gl_material";
+	{ hp_s = "gl_material"; goto hp_ret; }
       case _GL_COLOR_INDEXES:
-	return "gl_color_indexes";
+	{ hp_s = "gl_color_indexes"; goto hp_ret; }
       case _GL_LIGHT:
-	return "gl_light";
+	{ hp_s = "gl_light"; goto hp_ret; }
       case _GL_PERSPECTIVE:
-	return "gl_perspective";
+	{ hp_s = "gl_perspective"; goto hp_ret; }
       case _GL_ORTHO:
-	return "gl_ortho";
+	{ hp_s = "gl_ortho"; goto hp_ret; }
       case _GL_QUATERNION:
-	return "gl_quaternion";
+	{ hp_s = "gl_quaternion"; goto hp_ret; }
       case _GL_ROTATION_AXIS:
-	return "gl_rotation_axis";
+	{ hp_s = "gl_rotation_axis"; goto hp_ret; }
       case _GL_X:
-	return "gl_x";
+	{ hp_s = "gl_x"; goto hp_ret; }
       case _GL_Y:
-	return "gl_y";
+	{ hp_s = "gl_y"; goto hp_ret; }
       case _GL_Z:
-	return "gl_z";
+	{ hp_s = "gl_z"; goto hp_ret; }
       case _GL_XTICK:
-	return "gl_xtick";
+	{ hp_s = "gl_xtick"; goto hp_ret; }
       case _GL_YTICK:
-	return "gl_ytick";
+	{ hp_s = "gl_ytick"; goto hp_ret; }
       case _GL_ZTICK:
-	return "gl_ztick";
+	{ hp_s = "gl_ztick"; goto hp_ret; }
       case _GL_ANIMATE:
-	return "gl_animate";
+	{ hp_s = "gl_animate"; goto hp_ret; }
       case _GL_SHOWAXES:
-	return "gl_showaxes";
+	{ hp_s = "gl_showaxes"; goto hp_ret; }
       case _GL_SHOWNAMES:
-	return "gl_shownames";
+	{ hp_s = "gl_shownames"; goto hp_ret; }
       case _GL_X_AXIS_NAME:
-	return "gl_x_axis_name";
+	{ hp_s = "gl_x_axis_name"; goto hp_ret; }
       case _GL_Y_AXIS_NAME:
-	return "gl_y_axis_name";
+	{ hp_s = "gl_y_axis_name"; goto hp_ret; }
       case _GL_Z_AXIS_NAME:
-	return "gl_z_axis_name";
+	{ hp_s = "gl_z_axis_name"; goto hp_ret; }
       case _GL_X_AXIS_UNIT:
-	return "gl_x_axis_unit";
+	{ hp_s = "gl_x_axis_unit"; goto hp_ret; }
       case _GL_Y_AXIS_UNIT:
-	return "gl_y_axis_unit";
+	{ hp_s = "gl_y_axis_unit"; goto hp_ret; }
       case _GL_Z_AXIS_UNIT:
-	return "gl_z_axis_unit";
+	{ hp_s = "gl_z_axis_unit"; goto hp_ret; }
       case _GL_LOGX:
-	return "gl_logx";
+	{ hp_s = "gl_logx"; goto hp_ret; }
       case _GL_LOGY:
-	return "gl_logy";
+	{ hp_s = "gl_logy"; goto hp_ret; }
       case _GL_LOGZ:
-	return "gl_logz";
+	{ hp_s = "gl_logz"; goto hp_ret; }
       }
     }
     if (subtype==_INT_MAPLELIB){
       switch (val){
       case _LINALG:
-	return "linalg";
+	{ hp_s = "linalg"; goto hp_ret; }
       case _NUMTHEORY:
-	return "numtheory";
+	{ hp_s = "numtheory"; goto hp_ret; }
       case _GROEBNER:
-	return "groebner";
+	{ hp_s = "groebner"; goto hp_ret; }
       }
     }
     if (subtype==_INT_MAPLECONVERSION){
       switch (val){
       case _MAPLE_LIST:
-	return "list";
+	{ hp_s = "list"; goto hp_ret; }
       case _SET__VECT:
-	return "set";
+	{ hp_s = "set"; goto hp_ret; }
       case _MATRIX__VECT:
-	return "matrix";
+	{ hp_s = "matrix"; goto hp_ret; }
       case _POLY1__VECT:
-	return "polynom";
+	{ hp_s = "polynom"; goto hp_ret; }
       case _TRIG:
-	return "trig";
+	{ hp_s = "trig"; goto hp_ret; }
       case _EXPLN:
-	return "expln";
+	{ hp_s = "expln"; goto hp_ret; }
       case _PARFRAC:
-	return "parfrac";
+	{ hp_s = "parfrac"; goto hp_ret; }
       case _FULLPARFRAC:
-	return "fullparfrac";
+	{ hp_s = "fullparfrac"; goto hp_ret; }
       case _CONFRAC:
-	return "confrac";
+	{ hp_s = "confrac"; goto hp_ret; }
       case _BASE:
-	return "base";
+	{ hp_s = "base"; goto hp_ret; }
       case _POSINT:
-	return "posint";
+	{ hp_s = "posint"; goto hp_ret; }
       case _NEGINT:
-	return "negint";
+	{ hp_s = "negint"; goto hp_ret; }
       case _NONPOSINT:
-	return "nonposint";
+	{ hp_s = "nonposint"; goto hp_ret; }
       case _NONNEGINT:
-	return "nonnegint";
+	{ hp_s = "nonnegint"; goto hp_ret; }
       case _LP_BINARY:
-        return "lp_binary";
+        { hp_s = "lp_binary"; goto hp_ret; }
       case _LP_BINARYVARIABLES:
-        return "lp_binaryvariables";
+        { hp_s = "lp_binaryvariables"; goto hp_ret; }
       case _LP_DEPTHLIMIT:
-        return "lp_depthlimit";
+        { hp_s = "lp_depthlimit"; goto hp_ret; }
       case _LP_INTEGER:
-        return "lp_integer";
+        { hp_s = "lp_integer"; goto hp_ret; }
       case _LP_INTEGERVARIABLES:
-        return "lp_integervariables";
+        { hp_s = "lp_integervariables"; goto hp_ret; }
       case _LP_MAXIMIZE:
-        return "lp_maximize";
+        { hp_s = "lp_maximize"; goto hp_ret; }
       case _LP_NONNEGATIVE:
-        return "lp_nonnegative";
+        { hp_s = "lp_nonnegative"; goto hp_ret; }
       case _LP_NONNEGINT:
-        return "lp_nonnegint";
+        { hp_s = "lp_nonnegint"; goto hp_ret; }
       case _LP_ASSUME:
-        return "lp_assume";
+        { hp_s = "lp_assume"; goto hp_ret; }
       case _LP_NODE_LIMIT:
-        return "lp_nodelimit";
+        { hp_s = "lp_nodelimit"; goto hp_ret; }
       case _LP_METHOD:
-        return "lp_method";
+        { hp_s = "lp_method"; goto hp_ret; }
       case _LP_SIMPLEX:
-        return "lp_simplex";
+        { hp_s = "lp_simplex"; goto hp_ret; }
       case _LP_INTERIOR_POINT:
-        return "lp_interiorpoint";
+        { hp_s = "lp_interiorpoint"; goto hp_ret; }
       case _LP_MAX_CUTS:
-        return "lp_maxcuts";
+        { hp_s = "lp_maxcuts"; goto hp_ret; }
       case _LP_GAP_TOLERANCE:
-        return "lp_gaptolerance";
+        { hp_s = "lp_gaptolerance"; goto hp_ret; }
       case _LP_NODESELECT:
-        return "lp_nodeselect";
+        { hp_s = "lp_nodeselect"; goto hp_ret; }
       case _LP_VARSELECT:
-        return "lp_varselect";
+        { hp_s = "lp_varselect"; goto hp_ret; }
       case _LP_FIRSTFRACTIONAL:
-        return "lp_firstfractional";
+        { hp_s = "lp_firstfractional"; goto hp_ret; }
       case _LP_LASTFRACTIONAL:
-        return "lp_lastfractional";
+        { hp_s = "lp_lastfractional"; goto hp_ret; }
       case _LP_MOSTFRACTIONAL:
-        return "lp_mostfractional";
+        { hp_s = "lp_mostfractional"; goto hp_ret; }
       case _LP_PSEUDOCOST:
-        return "lp_pseudocost";
+        { hp_s = "lp_pseudocost"; goto hp_ret; }
       case _LP_DEPTHFIRST:
-        return "lp_depthfirst";
+        { hp_s = "lp_depthfirst"; goto hp_ret; }
       case _LP_BREADTHFIRST:
-        return "lp_breadthfirst";
+        { hp_s = "lp_breadthfirst"; goto hp_ret; }
       case _LP_BEST_LOCAL_BOUND:
-        return "lp_bestlocalbound";
+        { hp_s = "lp_bestlocalbound"; goto hp_ret; }
       case _LP_BEST_PROJECTION:
-        return "lp_bestprojection";
+        { hp_s = "lp_bestprojection"; goto hp_ret; }
       case _LP_HYBRID:
-        return "lp_hybrid";
+        { hp_s = "lp_hybrid"; goto hp_ret; }
       case _LP_ITERATION_LIMIT:
-        return "lp_iterationlimit";
+        { hp_s = "lp_iterationlimit"; goto hp_ret; }
       case _LP_TIME_LIMIT:
-        return "lp_timelimit";
+        { hp_s = "lp_timelimit"; goto hp_ret; }
       case _LP_VERBOSE:
-        return "lp_verbose";
+        { hp_s = "lp_verbose"; goto hp_ret; }
       case _LP_HEURISTIC:
-	return "lp_heuristic";
+	{ hp_s = "lp_heuristic"; goto hp_ret; }
       case _NLP_PRESOLVE:
-	return "nlp_presolve";
+	{ hp_s = "nlp_presolve"; goto hp_ret; }
       case _NLP_METHOD:
- 	return "nlp_method";      
+ 	{ hp_s = "nlp_method"; goto hp_ret; }      
       case _NLP_SAMPLES:
-	return "nlp_samples";
+	{ hp_s = "nlp_samples"; goto hp_ret; }
       case _NLP_INTEGER:
-	return "nlp_integer";
+	{ hp_s = "nlp_integer"; goto hp_ret; }
       case _NLP_INTEGERVARIABLES:
-	return "nlp_integervariables";
+	{ hp_s = "nlp_integervariables"; goto hp_ret; }
       case _NLP_BINARY:
-	return "nlp_binary";
+	{ hp_s = "nlp_binary"; goto hp_ret; }
       case _NLP_BINARYVARIABLES:
-	return "nlp_binaryvariables";
+	{ hp_s = "nlp_binaryvariables"; goto hp_ret; }
       case _NLP_NONNEGINT:
-	return "nlp_nonnegint";
+	{ hp_s = "nlp_nonnegint"; goto hp_ret; }
       case _NLP_TOLERANCE:
- 	return "nlp_tolerance";
+ 	{ hp_s = "nlp_tolerance"; goto hp_ret; }
       case _NLP_VERBOSE:
- 	return "nlp_verbose";
+ 	{ hp_s = "nlp_verbose"; goto hp_ret; }
       case _NLP_FEAS_TOL:
-	return "nlp_feasibilitytolerance";
+	{ hp_s = "nlp_feasibilitytolerance"; goto hp_ret; }
       case _NLP_INT_TOL:
-	return "nlp_integertolerance";
+	{ hp_s = "nlp_integertolerance"; goto hp_ret; }
       case _LP_PRESOLVE:
-        return "lp_presolve";
+        { hp_s = "lp_presolve"; goto hp_ret; }
       case _NLP_INITIALPOINT:
-        return "nlp_initialpoint";
+        { hp_s = "nlp_initialpoint"; goto hp_ret; }
       case _NLP_ITERATIONLIMIT:
-        return "nlp_iterationlimit";
+        { hp_s = "nlp_iterationlimit"; goto hp_ret; }
       case _NLP_NONNEGATIVE:
-        return "nlp_nonnegative";
+        { hp_s = "nlp_nonnegative"; goto hp_ret; }
       case _NLP_PRECISION:
-        return "nlp_precision";
+        { hp_s = "nlp_precision"; goto hp_ret; }
       case _NLP_MAXIMIZE:
-        return "nlp_maximize";
+        { hp_s = "nlp_maximize"; goto hp_ret; }
       case _GT_CONNECTED:
-        return "connected";
+        { hp_s = "connected"; goto hp_ret; }
       case _GT_SPRING:
-        return "spring";
+        { hp_s = "spring"; goto hp_ret; }
       case _GT_TREE:
-        return "tree";
+        { hp_s = "tree"; goto hp_ret; }
       case _GT_PLANAR:
-        return "planar";
+        { hp_s = "planar"; goto hp_ret; }
       case _GT_DIRECTED:
-        return "directed";
+        { hp_s = "directed"; goto hp_ret; }
       case _GT_WEIGHTED:
-        return "weighted";
+        { hp_s = "weighted"; goto hp_ret; }
       case _GT_WEIGHTS:
-        return "weights";
+        { hp_s = "weights"; goto hp_ret; }
       case _GT_BIPARTITE:
-        return "bipartite";
+        { hp_s = "bipartite"; goto hp_ret; }
       case _GT_ACYCLIC:
-        return "acyclic";
+        { hp_s = "acyclic"; goto hp_ret; }
       case _KDE_BANDWIDTH:
-        return "bandwidth";
+        { hp_s = "bandwidth"; goto hp_ret; }
       case _KDE_BINS:
-        return "bins";
+        { hp_s = "bins"; goto hp_ret; }
       case _ANN_LEARNING_RATE:
-        return "learning_rate";
+        { hp_s = "learning_rate"; goto hp_ret; }
       case _ANN_WEIGHT_DECAY:
-        return "weight_decay";
+        { hp_s = "weight_decay"; goto hp_ret; }
       case _ANN_RELU:
-        return "ReLU";
+        { hp_s = "ReLU"; goto hp_ret; }
       case _ANN_HALF_MSE:
-        return "MSE";
+        { hp_s = "MSE"; goto hp_ret; }
       case _ANN_CROSS_ENTROPY:
-        return "cross_entropy";
+        { hp_s = "cross_entropy"; goto hp_ret; }
       case _ANN_LOG_LOSS:
-        return "log_loss";
+        { hp_s = "log_loss"; goto hp_ret; }
       case _ANN_BLOCK_SIZE:
-        return "block_size";
+        { hp_s = "block_size"; goto hp_ret; }
       case _ANN_MOMENTUM:
-        return "momentum";
+        { hp_s = "momentum"; goto hp_ret; }
       case _ANN_TOPOLOGY:
-        return "topology";
+        { hp_s = "topology"; goto hp_ret; }
       }
     }
     if (subtype==_INT_MUPADOPERATOR){
       switch (val){
       case _DELETE_OPERATOR:
-	return "Delete";
+	{ hp_s = "Delete"; goto hp_ret; }
       case _PREFIX_OPERATOR:
-	return "Prefix";
+	{ hp_s = "Prefix"; goto hp_ret; }
       case _POSTFIX_OPERATOR:
-	return "Postfix";
+	{ hp_s = "Postfix"; goto hp_ret; }
       case _BINARY_OPERATOR:
-	return "Binary";
+	{ hp_s = "Binary"; goto hp_ret; }
       case _NARY_OPERATOR:
-	return "Nary";
+	{ hp_s = "Nary"; goto hp_ret; }
       }
     }
     if (subtype==_INT_GROEBNER){
       switch (val){
       case _REVLEX_ORDER:
-	return "revlex";
+	{ hp_s = "revlex"; goto hp_ret; }
       case _PLEX_ORDER:
-	return "plex";
+	{ hp_s = "plex"; goto hp_ret; }
       case _TDEG_ORDER:
-	return "tdeg";
+	{ hp_s = "tdeg"; goto hp_ret; }
       case _WITH_COCOA:
-	return "with_cocoa";
+	{ hp_s = "with_cocoa"; goto hp_ret; }
       case _WITH_F5:
-	return "with_f5";
+	{ hp_s = "with_f5"; goto hp_ret; }
       case _MODULAR_CHECK:
-	return "modular_check";
+	{ hp_s = "modular_check"; goto hp_ret; }
       case _RUR_REVLEX:
-	return "rur";
+	{ hp_s = "rur"; goto hp_ret; }
       }
     }
     return print_INT_(val);
+  hp_ret: return hp_s ? string(hp_s) : print_INT_(val);
   }
 
   static void print_float(const float & f,char * ch){
@@ -14682,7 +14801,7 @@ void sprint_double(char * s,double d){
 	else
 	  return "return ;";
       }
-      if (rpn_mode(contextptr) || _FUNCptr->ptr()->printsommet==&printastifunction || subtype==0) 
+      if (rpn_mode(contextptr) || _FUNCptr->ptr()->GIAC_FN_MEMBER(printsommet)==&printastifunction || subtype==0) 
 	return _FUNCptr->ptr()->print(contextptr);
       else
 	return string("'")+_FUNCptr->ptr()->print(contextptr)+"'";
@@ -14736,7 +14855,7 @@ void sprint_double(char * s,double d){
    return os << a.print(context0); 
  }
 #endif
-#ifndef NSPIRE
+#if !defined(NSPIRE) && !defined(HP39_NO_STDIOSTREAM)
   ostream & operator << (ostream & os,const gen & a) { return os << a.print(context0); }
 #endif
 
@@ -14756,7 +14875,7 @@ void sprint_double(char * s,double d){
     return sptr->c_str();
   }
 
-#ifndef NSPIRE
+#if !defined(NSPIRE) && !defined(HP39_NO_STDIOSTREAM)
   ostream & operator << (ostream & os,const monome & m){
     return os << m.print(context0) ;
   }
@@ -14830,7 +14949,7 @@ void sprint_double(char * s,double d){
     a = gen(s,context0);
     return is;
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   istream & operator >> (istream & is,gen & a){
     string s;
     is >> s;
@@ -16790,7 +16909,11 @@ void sprint_double(char * s,double d){
       // CERR << d << '\n';
       if (d<max_stack_size)
 	return true;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Stack overflow\n";
+#else
+      (void)0;
+#endif
       return false;
     }
     // should not occur, stack addr decreases
@@ -16834,7 +16957,11 @@ void sprint_double(char * s,double d){
 #ifdef NSPIRE_NEWLIB
       if (nspirelua==1){
 	nspirelua=2;
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << (lang?"menu menu: quitte le shell\n":"menu menu : leave the shell\n");
+#else
+	(void)0;
+#endif
 	while (1){
 	  xcas::Console_Disp(1,contextptr);
 	  const char * expr =xcas::Console_GetLine(contextptr);

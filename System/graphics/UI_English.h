@@ -68,7 +68,7 @@
 /* Shutdown & storage */
 #define UI_SHUTDOWN_MSG          UI_TR("Shutting down...","正在关机")
 #define UI_SYNC_FAIL_MSG         UI_TR("Flash sync failed","存储同步失败")
-#define UI_RETRY_CANCEL          UI_TR("[ENTER] Retry  [VIEWS] Cancel","ENTER 重试  VIEWS 取消")
+#define UI_RETRY_CANCEL          UI_TR("ENTER Retry  F6 Cancel","ENTER 重试  F6 取消")
 
 /* About */
 #define UI_INFO_PROJECT          UI_TR("Open Source Firmware","开源固件")

@@ -1,6 +1,57 @@
 # MATH catalog and probability checks (`v3.6 R3` baseline; `v4.0` extended to 339 entries)
 
+> Historical baseline / 历史版本记录: R4 supersedes the old Engineering numbering and removes the entire duplicate Formula page. See ENGINEER_R4.zh.md and the current USER_GUIDE.
+
 > **Version note**: This document preserves the `v3.6 R3` 312-entry probability and search audit. **`v4.0 Datum`** expands the catalog to **339 entries** (+27 vs `v3.7`: `nInt`, `piecewise`, `complex`, `sortd`, `choice`, `shuffle`, `left`, `right`, `find`, `select`, `zip`, `mRowAdd`, `rectangular_coordinates`, `realroot`, `linspace`, `range`, `prepend`, `rotate`, `shift`, `mRow`, `rowspace`, `pivot`, `classes`, `randNorm`, `randbinomial`, `evalb`, and `romberg`, plus `convert` set-dedup help, contiguous mid-name pinyin-initial matching, and unified `MATH`/`SHIFT + F6` parameter templates). See [USER_GUIDE_en.md](../USER_GUIDE_en.md#calc) and [RELEASE_NOTES.md](../RELEASE_NOTES.md).
+
+## System review candidate (2026-12-22, offline)
+
+R9 v4.3 is the normal-device baseline. This candidate has 415 MATH/Completion
+entries: 406 true calculator command templates (339 baseline + 67) and 9
+textbook formula lookup labels. Actual CAS calls and searchable formula
+labels are not the same thing. Both pickers share the same recipe, caret,
+parameter help and pinyin label inventory. The original 43 empty-query
+Completion examples and the separate 12 Study Lab Formulas remain available.
+
+The nine formulas can be found using their English lookup names or Chinese
+MATH initials (Completion accepts the English lookup prefix). Select a
+formula, fill the first field, then use VIEWS (or SHIFT+DOWN) to move to the
+next value. For example pythagorean inserts the real expression
+subst('sqrt(a^2+b^2)',['a'=,'b'=]). Enter 3, VIEWS, 4, ENTER to get 5.
+Quotes isolate formula arguments from unrelated existing saved symbols; they
+are not a command that changes those variables. Completion atomically
+replaces the typed lookup token; immediate BS restores that token. Do not
+type parentheses after the lookup label.
+
+| Formula lookup | Argument order and convention |
+| --- | --- |
+| pythagorean | perpendicular legs a,b (nonnegative, same unit) |
+| circle_area | radius r >= 0; output square units |
+| sphere_volume | radius r >= 0; output cubic units |
+| cylinder_volume | radius r,height h >= 0 (same unit); cubic units |
+| triangle_area | base b,perpendicular height h >= 0 (same unit); square units |
+| arithmetic_sum | positive integer count n, first term a, difference d |
+| geometric_sum | first term a, real ratio q, positive integer n; q=1 yields n*a, q=0 yields a; uses a removable limit |
+| quadratic_roots | real coefficients a != 0,b,c; roots are returned as a list |
+| compound_growth | initial value a, rate r as a decimal fraction per period, count n >= 0 |
+
+The actual linked R9 lexer contains 1,551 registered spellings, including
+aliases, syntax, objects and other backend functionality; that is not the
+number of usable standalone mathematical commands. The explicit ordinary
+science/school/engineering review universe and classification are generated
+by tests/arm/catalog_scope_review.py: 147 named review candidates, of which
+67 entered MATH, 11 have verified overlapping existing examples, 30 share
+a dispatch handler but are not assumed equivalent, 8 are not callable or
+implemented, 28 require further ordinary-input validation, and 3 baseline
+mismatches are corrected in the final firmware but not separately exposed.
+Examples typed directly into Calc: cdf([1,2,3,4],2.5) = 1/2;
+studentt([10.75,25],10,2,0) = 1; uniformd(0,4,5) = 0
+(the existing uniform(0,4,5) menu command is also fixed).
+Random examples validate finite/support/shape expectations only, not
+distribution quality. See tests/arm/catalog_expansion_review.py for
+the exact commands, formula values, saved-variable isolation and physical
+key entry regression. GCC10/GCC14 can print commutative factors in a different
+order; sin2costan and expln2trig have two known order variants, both additionally checked for exact symbolic equality.
 
 ## R4 offline: CDF support and numeric tails
 

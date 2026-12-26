@@ -42,7 +42,9 @@ using namespace std;
 //#undef clock
 //#undef clock_t
 #else
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 //#include <unistd.h> // For reading arguments from file
 #include "ifactor.h"
 #include "pari.h"
@@ -249,7 +251,7 @@ namespace giac {
       printbool(os,m[l]);
     }
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   static void printbool(ostream & os,const vector<unsigned> & v,int C=1){
     if (C)
       C=giacmin(C,int(v.size()));
@@ -2811,14 +2813,14 @@ namespace giac {
       if (c==1)
 	++count1;
       if (debug_infolevel>2){
-	cout << i << ", p=";
+	COUT << i << ", p=";
 	if (i==0) 
-	  cout << "-1";
+	  COUT << "-1";
 	else {
 	  if (i<=bs)
-	    cout << basis[i-1].p << " " << relations[i].count << '\n';
+	    COUT << basis[i-1].p << " " << relations[i].count << '\n';
 	  else
-	    cout << '\n';
+	    COUT << '\n';
 	}
       }
     }
@@ -2826,14 +2828,14 @@ namespace giac {
       *logptr(contextptr) << CLOCK() << " begin rref size " << relations.size() << "x" << l32 << " K " << 0.004*relations.size()*C32 << ", " << count0 << " null lines, " << count1 << " 1-line" << '\n';
 #if 0 // debug only
     for (int i=0;i<relations.size();++i){
-      cout << i << ", p=";
+      COUT << i << ", p=";
       if (i==0) 
-	cout << "-1";
+	COUT << "-1";
       else {
 	if (i<=bs)
-	  cout << basis[i-1].p << " " << relations[i].count << '\n';
+	  COUT << basis[i-1].p << " " << relations[i].count << '\n';
 	else
-	  cout << '\n';
+	  COUT << '\n';
       }
     }
 #endif
@@ -3655,8 +3657,8 @@ namespace giac {
   // Positive unsigned magnitude of an int32, up to |INT_MIN|.
   // Residual n is odd after the first line; a missing square factor
   // must either be the entire residual or require at least p^3.
-  __attribute__((target("arm")))
-  void hp39SplitWord(unsigned n,unsigned &simple,unsigned &whole){
+  static __attribute__((target("arm")))
+  void hp39SplitWord_arm(unsigned n,unsigned &simple,unsigned &whole){
     const unsigned twos=__builtin_ctz(n); // caller excludes zero
     n>>=twos;
     simple=1u<<(twos&1);
@@ -3684,6 +3686,10 @@ namespace giac {
     const unsigned root=hp39_sqrt_u32(n);
     if (root*root==n) whole*=root;
     else simple*=n;
+  }
+
+  void hp39SplitWord(unsigned n,unsigned &simple,unsigned &whole){
+    hp39SplitWord_arm(n,simple,whole);
   }
 #endif
 
@@ -4019,7 +4025,7 @@ namespace giac {
       if (k==3) k=5;
     }
     //f=pfacprem(n,false,contextptr);
-    //cout<<n<<" "<<f<<'\n';
+    //COUT <<n<<" "<<f<<'\n';
     while (n!=1) {
       g=facprem(n,contextptr);
       if (is_undef(g))

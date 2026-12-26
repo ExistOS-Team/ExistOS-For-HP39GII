@@ -28,8 +28,23 @@ struct Sum {
             (value-next)+a : (a-next)+value;
         value = next;
     }
+    bool addChecked(double a) {
+        const double next = value + a;
+        if (!std::isfinite(next)) return false;
+        extra += std::fabs(value) >= std::fabs(a) ?
+            (value-next)+a : (a-next)+value;
+        value = next;
+        return true;
+    }
     double get() const { return value + extra; }
 };
+
+inline double midpoint(double a, double b) {
+    // Preserve subnormals and equal, large observations without overflow.
+    if (a<=0 && b>=0) return (a+b)*0.5;
+    if (std::fabs(a)<=DBL_MAX*0.5 && std::fabs(b)<=DBL_MAX*0.5) return (a+b)*0.5;
+    return a+(b-a)*0.5;
+}
 
 struct Center {
     int power;
@@ -113,8 +128,8 @@ struct SmallFit {
     int64_t offset;
 };
 
-template<bool scaled=false>
-inline bool integerMoments(const CalcStats &s,SmallFit &out,double sx2=1,double sy2=1) {
+template<bool scaled>
+inline bool integerMomentsCore(const CalcStats &s,SmallFit &out,double sx2,double sy2) {
     const int n=s.n;
     const double x0=scaled ? s.x.low*sx2 : s.x.low, y0=scaled ? s.y.low*sy2 : s.y.low;
     const double x1=scaled ? s.x.high*sx2 : s.x.high, y1=scaled ? s.y.high*sy2 : s.y.high;
@@ -142,6 +157,20 @@ inline bool integerMoments(const CalcStats &s,SmallFit &out,double sx2=1,double 
     out={d,p,e,int64_t(sy)*xx-int64_t(sx)*xy};
     return true;
 }
+#ifdef HP39_SHARED_NUMERIC_KERNELS
+// Firmware uses one out-of-line, unscaled small-list fit. Keeping the
+// arithmetic body visible through extern-template alone allowed GCC to
+// clone it into each caller via constant propagation.
+bool integerSheetMoments(const CalcStats &,SmallFit &);
+#endif
+template<bool scaled=false>
+inline bool integerMoments(const CalcStats &s,SmallFit &out,double sx2=1,double sy2=1) {
+#ifdef HP39_SHARED_NUMERIC_KERNELS
+    if (!scaled) return integerSheetMoments(s,out);
+#endif
+    return integerMomentsCore<scaled>(s,out,sx2,sy2);
+}
+
 
 template<bool scaled=false>
 inline bool integerFit(CalcStats &s,int kx=0,int ky=0) {
@@ -302,8 +331,7 @@ inline bool box(const CalcStats &s, bool second, Box &out) {
     out.value[0]=a[(n-1)/4];
     out.value[2]=a[(3*n-1)/4];
     const double u=a[(n-1)/2], v=a[n/2];
-    const bool huge=std::fabs(u)>DBL_MAX/2 || std::fabs(v)>DBL_MAX/2;
-    out.value[1]=u==v ? u : huge ? u*0.5+v*0.5 : (u+v)*0.5;
+    out.value[1]=u==v ? u : midpoint(u,v);
     out.belowRange=!out.value[1] && u!=-v;
     if (a[0]==a[n-1]) {
         for (auto &m : out.mark) m=128;

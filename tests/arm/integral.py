@@ -90,7 +90,7 @@ def worker(path):
         nonlocal calls
         calls += 1
 
-    address = next(v & ~1 for k,v in c.sym.items() if k.startswith('_ZL14evalRpnProgram'))
+    address = next(v & ~1 for k,v in c.sym.items() if k.startswith(('_ZL14evalRpnProgram','_Z14evalRpnProgram')))
     c.u.hook_add(UC_HOOK_CODE, tick, begin=address, end=address)
     c.u.ctl_flush_tb()
 

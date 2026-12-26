@@ -1,27 +1,33 @@
-# ExistOS for HP 39gII `v4.3 Datum`（GPT + Gemini 重构版）
+# ExistOS for HP 39gII `v4.5 Datum`（GPT + Gemini 重构版）
 
-> **当前版本：`v4.3 Datum`（2026-12-21，System + OSLoader 成对维护里程碑 `existos-rtc-availability-r9`，GCC 10.3.1 已通过 HP 39gII 实机验证）** —— 在 `v4.2 Datum`（全双语 Datum 弹窗、异步 RTC/`~HH:MM` 会话时钟、低电/高内阻全链路防卡死关机）基础上合入两项专项修复：① **OSLoader RTC 关机加固与防误重启**（`OFFPOL` 纳入 `ALARM_WAKE` `0x30096`、清除置位 `WATCHDOGEN`、移除 `READ_LATE` 绕过、故障/忙 RTC 主域刷新与二次回读清位、`STALE` 兜底清理、`ON` 松键确认增至 ~25 ms）；② **自然书写模式退格与左右导航统一修复**（`protectedBackspace()` 精准仅保护 2D 投影隐藏语法，矩阵/列表/集合/普通函数/非投影重载恢复正常退格，并修复 `abs([1,2])` 等方向键误跳过 `(`；USB 充电仍默认关闭）。[v4.3 更新与对比](./RELEASE_NOTES.md) · [使用手册](./USER_GUIDE.md) · [自然输入与方程直解](./docs/NATURAL_INPUT.zh.md) · [发布校验台账](./docs/DEVICE_VALIDATION.md)
+> **当前版本：`v4.5 Datum`（2026-12-26，对应 `existos-datum-r11` 重大架构升级，先发布至个人仓库）** —— 完成 **Giac 分区 LTO 与死根裁剪 + 目录压缩 + 引擎拆解**（GCC 10.3.1 `ExistOS.sys` 降至 **`3,429,460 B`**，4 MiB 余量 **`764.8 KB`**，较 R10 净省 **530.8 KB** / **3.27×** 余量）、**256 行首次 `F2` 七模型拟合提速 8.56×–8.78×**（`43.5M → 5.08M` ARM 指令）、**日常算式与历史 VROM 页读大降 61%–87%**、**2D 图层独显/叠加革命**（消除出厂 `sin(x)` 污染，16 个混合对象 + 数据快照）、**FFT 幅度谱 / 控制波特与阶跃导出 / 动态参数极值追踪 / Python 科学计算桥**，并统一 **`MATH` `abc/123` 契约**、**真 12 px 希腊字形**及中文 UTF-8 渲染修复；继承 `53399be` 的异步 RTC 开机与 USB 电源复核加固（USB 充电默认关闭）。[v4.5 更新与对比](./RELEASE_NOTES.md) · [使用手册](./USER_GUIDE.md) · [自然输入与方程直解](./docs/NATURAL_INPUT.zh.md) · [发布校验台账](./docs/DEVICE_VALIDATION.md)
 
-[English README](./README_en.md) | [v4.3 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [自然输入](docs/NATURAL_INPUT.zh.md) | [界面设计规范](./docs/UI_DESIGN.md) | [弹窗布局](./docs/DATUM_DIALOGS.zh.md) | [本地化原则](./docs/DATUM_LOCALE.zh.md) | [重构与加固指南](./docs/HARDENING_GUIDE.md) | [发布校验台账](./docs/DEVICE_VALIDATION.md) | [开源协议 (GPL-3.0)](./LICENSE)
+[English README](./README_en.md) | [v4.5 更新说明](./RELEASE_NOTES.md) | [使用手册](USER_GUIDE.md) | [自然输入](docs/NATURAL_INPUT.zh.md) | [界面设计规范](./docs/UI_DESIGN.md) | [弹窗布局](./docs/DATUM_DIALOGS.zh.md) | [本地化原则](./docs/DATUM_LOCALE.zh.md) | [重构与加固指南](./docs/HARDENING_GUIDE.md) | [发布校验台账](./docs/DEVICE_VALIDATION.md) | [开源协议 (GPL-3.0)](./LICENSE)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 [![Build & Release](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
 
-![ExistOS v4.3 Datum Chinese & Natural Input Showcase](Image/showcase_v40.png)
+![ExistOS v4.5 Datum Desktop, 2D Layers, Parameter Slider & 3D Plot](Image/showcase_v45_1.png)
 
-> **实机验证状态**：`v4.3 Datum` 成对候选（`existos-rtc-availability-r9`，GCC 10.3.1 `OSLoader.sb` + `ExistOS.sys`）**已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照（41/41 ARM926 回归全通）。本版同时清理了 `Libs/src/{khicas,libtommath-0.39}` 中 92 个未编译遗留端口与旧构建脚本（再瘦身约 5.72 MiB，自 `v3.7` 累计清理约 22.5 MiB）。
+![ExistOS v4.5 Datum Study Lab, 256-Row 7-Model Fit, FFT Spectrum & Python Science Bridge](Image/showcase_v45_2.png)
+
+> **验证状态**：`v4.5 Datum`（`existos-datum-r11`）已完成**离线双工具链全门禁验证**（GCC 10.3.1 / 14.2.1 各 2 次洁净冷构建、35 项宿主回归、23 组强制 ARM 合同、106 题 CAS、71 项 GiacPlot、899 组高精度统计/拟合/残差、576 次独立 DFT、2,000+ 对逐像素比对），**尚未在 HP 39gII 物理真机上刷写验证**（先发布于个人仓库，待真机实测确认后同步上游）。
 
 项目基于 [ExistOS-Team/ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII)（`main` @ `af62335`），由 **GPT + Gemini** 协同重构与加固，采用 **GNU GPL v3.0** 协议独立开源；内置 MicroPython 1.28.0 采用 MIT 协议。
 
-### `v4.3 Datum` 相对 `v4.2` / `v4.1` / `v4.0` / `v3.7` 核心变化
+### `v4.5 Datum`（R11）相对 `v4.3` / `v4.0` / `v3.7.1` 核心跃迁
 
-| 维度 | `v3.7.1` | `v4.0` / `v4.1 Datum` | `v4.2 Datum`（R7） | **`v4.3 Datum`（当前里程碑，R9）** |
+| 维度 | `v3.7.1` | `v4.0 Datum` | `v4.3 Datum`（R9） | **`v4.5 Datum`（当前版本，R11）** |
 | :--- | :--- | :--- | :--- | :--- |
-| **弹窗与双语本地化** | 仅英文 | 中/英 + 参数/极坐标中文 | Datum 统一行密度（`SH+VARS` 30 项）、全应用双语 | 保持 `v4.2` 全双语与弹窗契约 |
-| **自然输入与编辑** | 线性 / 312 项 | 自然输入自动增高、`F2` 回贴、339 项拼音 | 同 `v4.1` | **`protectedBackspace()` 仅保护 2D 隐藏语法**（矩阵/列表/集合/普通函数/非投影重载可自由退格）；**修复 `abs([1,2])` 等方向键误跳过 `(`** |
-| **RTC 与防误重启** | 孤立秒 `QuickOff` | 沿用 `v3.7.1` | 异步 RTC、`~HH:MM` 会话时钟、故障不否决关机 | **+ 主域刷新与二次清位验证、`ALARM_WAKE` (`0x30096`)/`WATCHDOGEN` 清理、`STALE` 兜底、ON 松键 25 ms 防抖** |
-| **低电冷启与关机** | 固定策略 | `OSLoader R3` USB-A 图标 | 冷启 1375 mV、`ΔV≥64 mV`、先降频居中关机、弱电 LCDIF 降频、4 次断电重试 | 完整保留 `v4.2` 全链路防卡死保护（Loader 体积更紧凑） |
-| **参考体积（GCC 10.3.1）** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `3,915,392 B` / `101,552 B` | `3,932,592 B` / `101,616 B` | **`Sys`: `3,933,608 B`** / **`Ldr`: `101,552 B`**（SRAM 边界 `0x76000` 不变） |
+| **GCC 10.3.1 `ExistOS.sys`** | `3,795,396 B` | `3,909,008 B` | `3,933,608 B` | **`3,429,460 B`**（余 `764.8 KB`，较 R10 `−530.8 KB`） |
+| **GCC 14.2.1 `ExistOS.sys`** | `3,849,952 B` | `3,961,364 B` | `3,984,892 B` | **`3,447,800 B`**（余 `746.5 KB`，较 R10 `−536.9 KB`） |
+| **256 行首开 `F2` 七模型拟合** | — | — | `43.50M`（R10） | **`5.08M` ARM 指令（8.56×–8.78×）** |
+| **日常页读（128×1 KiB 模型）** | — | — | 算式 `64` / 历史 `103` | **算式 `17–25` / 历史 `26–30`（−61% 至 −87%）** |
+| **运行时堆高水位** | — | — | `31,188 B`（基础） | **`22,236 B`**（按需 8,960 B 历史环，短记录内联 448 B） |
+| **2D 绘图与对象管理** | 4 槽固定 | 4 槽 + 示例正弦 | 4 槽 + 示例正弦 | **空册 + 短 `PLOT` 独显 / `SH+PLOT` 叠加 + 16 混合对象 + 快照** |
+| **工程与科研闭环** | 基础绘图/统计 | 339 项拼音目录 | 矩阵/CSV/方程 | **+ FFT 幅度谱、波特/Nyquist/阶跃 CSV、参数极值追踪、Python 科学桥** |
+| **品牌、`MATH` 与字形** | 仅英文 | 中/英 + 假行号 | 中/英 + 假行号 | **`ExistOS` 品牌、统一灰底徽标、`MATH abc/123`、真 12 px 希腊字形** |
+| **验证状态** | 实机验证 | 实机验证 | 实机验证 | **离线双链全通，待真机刷写验证** |
 
 ---
 

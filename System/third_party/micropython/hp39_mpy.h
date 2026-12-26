@@ -6,6 +6,7 @@
 #define HP39_MPY_SOURCE_MAX 8192u
 #define HP39_MPY_INPUT_MAX 64u
 #define HP39_MPY_ROWS 24u
+#define HP39_MPY_COLUMN_ROWS 256u
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +33,28 @@ int hp39_mpy_run(const char *src, size_t len, void *heap, size_t bytes, void *ct
                  int (*read_line)(void *, char *, size_t),
                  int (*show_data)(void *, const double *, const double *, size_t),
                  unsigned *error_line);
+/* Extended entry point for the local worksheet bridge. Read(NULL) returns
+ * the immutable parked column length or -1; read(value) returns 1 or 0.
+ * stage() copies finite/NAN values into a transient native review record.
+ * No callback may persist records, overwrite a cell or invoke a VM.
+ */
+int hp39_mpy_run_columns(const char *src, size_t len, void *heap, size_t bytes, void *ctx,
+                 void (*out)(void *, const char *, size_t), int (*poll)(void *),
+                 int (*read_line)(void *, char *, size_t),
+                 int (*show_data)(void *, const double *, const double *, size_t),
+                 unsigned *error_line,
+                 int (*read_column)(void *,unsigned,unsigned,double *),
+                 int (*stage_column)(void *,unsigned,const double *,size_t));
+
+int hp39_mpy_run_transfer(const char *src, size_t len, void *heap, size_t bytes, void *ctx,
+                 void (*out)(void *, const char *, size_t), int (*poll)(void *),
+                 int (*read_line)(void *, char *, size_t),
+                 int (*show_data)(void *, const double *, const double *, size_t),
+                 unsigned *error_line,
+                 int (*read_column)(void *,unsigned,unsigned,double *),
+                 int (*stage_column)(void *,unsigned,const double *,size_t),
+                 int (*read_matrix)(void *,unsigned,double *,unsigned *,unsigned *),
+                 int (*stage_matrix)(void *,unsigned,const double *,unsigned,unsigned));
 
 #ifdef __cplusplus
 }

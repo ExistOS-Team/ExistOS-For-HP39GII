@@ -193,6 +193,39 @@ static inline void calcPlotImplSetBit(uint8_t *bits, int px, int py) {
     }
 }
 
+// Independent overflow sampling lease. Ticket is opaque to the worker;
+// the caller resolves stable IDs and view/context revisions before install.
+// Caller keeps the result storage alive through takePlotOverflow() or stop().
+enum class CalcOverflowKind : uint8_t { Explicit, Implicit, ExplicitAnalysis, ImplicitAnalysis };
+enum class CalcOverflowStatus : uint8_t { Ready, Unsupported, Invalid, Empty, Cancelled, Memory };
+struct CalcOverflowTicket {
+    uint32_t id,revision,view,context;
+    bool degrees;
+};
+struct CalcOverflowRequest {
+    CalcOverflowTicket ticket;
+    CalcOverflowKind kind;
+    double xmin,xmax,ymin,ymax;
+    uint16_t samples;
+    const char *expr;
+};
+struct CalcOverflowResult {
+    CalcOverflowTicket ticket;
+    CalcOverflowStatus status;
+    CalcOverflowKind kind;
+    uint16_t count;
+    bool partial;
+    union { float y[CALC_PLOT_MAX_SAMPLES]; uint8_t bits[CALC_PLOT_IMPL_BYTES]; };
+    // Explicit intervals: finite endpoints and independently evaluated
+    // midpoint consistent with a screen-space line within half a pixel.
+    // Not a continuity proof. A clear bit means draw actual points only.
+    uint64_t segmentValid;
+};
+#ifdef __arm__
+static_assert(sizeof(CalcOverflowTicket)==20&&sizeof(CalcOverflowRequest)==64&&
+              offsetof(CalcOverflowResult,bits)==28&&offsetof(CalcOverflowResult,segmentValid)==3168&&
+              sizeof(CalcOverflowResult)==3176,"overflow lease ABI");
+#endif
 enum CalcPlotAction : uint8_t {
     PLOT_ROOT, PLOT_MINIMUM, PLOT_MAXIMUM, PLOT_INTERSECTION, PLOT_SLOPE, PLOT_INTEGRAL
 };
@@ -211,12 +244,15 @@ struct CalcRootResult {
 };
 static_assert(sizeof(CalcRootResult) == 32, "Keep the plot reply mailbox unchanged");
 
+enum CalcVarKind : uint8_t { VAR_ALL, VAR_NUMBER, VAR_FUNCTION, VAR_EXPRESSION, VAR_LIST, VAR_MATRIX, VAR_KIND_COUNT };
+
 struct CalcVarItem {
     char name[24];
     char preview[48];
     uint8_t truncated_name : 1;
     uint8_t session_only : 1;
     uint8_t more : 1; // used on the first item only
+    uint8_t kind : 3; // Giac value type, not inferred from its printed preview
 };
 static_assert(sizeof(CalcVarItem) == 73, "bounded VARS mailbox");
 
@@ -254,6 +290,12 @@ public:
 
     bool start();
     void stop();
+    // End the worker task, not its live math session. Return the shared
+    // static stack/TCB to Python before the launcher is allowed to dispatch.
+    void park();
+    bool parked() const { return m_parked; }
+    bool needsStore() const {return m_vars_dirty;}
+
     bool isRunning() const { return m_running; }
     bool isReady() const { return m_ready; }
     bool isBusy() const { return m_busy; }
@@ -288,6 +330,25 @@ public:
                           int samples, int slot = 0, bool reuse_implicit = false);
     // Borrowed by the UI until it submits the next plot request.
     CalcPlotData *takePlotResult();
+    // Read-only mailbox flags, the same volatile publication state that the
+    // individual take methods use. A callback need not touch graph code to
+    // discover "no reply"; a result arriving just after this check is
+    // consumed next tick, exactly as after an empty take.
+    bool hasPlotReply() const { return m_plot_ready || m_root_ready || m_overflow_ready; }
+    bool hasUiReply() const {
+        return m_eval_ready || m_vars_ready || m_grid_ready || m_purge_ready ||
+               m_reset_ready || hasPlotReply();
+    }
+
+    // Syntax-only preflight. The borrowed plot mailbox's valid flag here is
+    // parser acceptance, never a claim of finite samples or an adopted plot.
+    bool beginPlotValidate(const char *expr,int slot,bool deg_mode);
+    bool fastPlotSyntax(const char *expr) const;
+    // Read-only check on the UI thread while idle (returns false if busy/unready).
+    bool hasUserVar(const char *name) const;
+    // One borrowed output lease. No native plot slot/mailbox is reused.
+    bool beginPlotOverflow(const CalcOverflowRequest &request,CalcOverflowResult &result);
+    bool takePlotOverflow();
     bool beginPlotRoot(bool intersection, bool deg_mode, double x_min, double x_max, double near_x);
     bool beginPlotRootForSlots(bool intersection, int slot1, int slot2, bool deg_mode,
                                double x_min, double x_max, double near_x);
@@ -320,8 +381,13 @@ public:
             m_rpn_is_implicit[slot] = false;
             m_rpn_len[slot] = 0;
             m_rpn_const_cnt[slot] = 0;
+            m_rpn_local_a[slot]=false;
         }
     }
+    // Local parameter compile is a pure checked RPN transaction on the idle UI.
+    // The reserved constant at index zero cannot alias other literals.
+    bool compileLocalPlot(int slot,const char *expr,double a);
+    bool updateLocalPlot(int slot,double a);
     bool evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
                       CalcPlotData *out, int slot = 0, uint32_t *sort_scratch = NULL) const;
     bool evalPlotPointFast(double x, bool deg_mode, double *y_out, int slot = 0) const;
@@ -331,7 +397,9 @@ public:
     /* Async VARS inspection & purge */
     bool beginGrid(const CalcGrid &grid, bool deg_mode);
     bool takeGrid(CalcGrid *out);
+    // Read a numeric List once via the ordinary worker/GRID_STATS conversion.
     bool beginListVars();
+    bool beginListVars(CalcVarKind kind);
     bool takeVarsList(CalcVarList *out);
     bool beginPurgeVar(const char *name);
     bool takePurgeDone();
@@ -345,6 +413,7 @@ public:
 
 private:
     bool canSubmit() const;
+    bool submitGrid(bool deg_mode);
     bool submitEval(const char *expr, bool approx_mode, bool deg_mode,
                     const char *solve_first, const char *solve_second);
     bool evalImplicitPlotFast(double x_min, double x_max, double y_min, double y_max,
@@ -358,7 +427,9 @@ private:
         CMD_RESET,
         CMD_LIST_VARS,
         CMD_GRID,
-        CMD_PURGE_VAR
+        CMD_PURGE_VAR,
+        CMD_PLOT_OVERFLOW_SAMPLE,
+        CMD_PLOT_VALIDATE
     };
 
     static const int RPN_MAX_OPS = 128;
@@ -368,6 +439,9 @@ private:
     void workerLoop();
     void runEvalJob();
     void runPlotJob(giac::gen &expression);
+    void runPlotValidateJob();
+    static bool parsePlotSyntax(const char *work,bool implicit,int budget);
+    void runPlotOverflowJob();
     bool startPlotAction(CalcPlotAction action, int slot1, int slot2, bool deg_mode,
                          double x_min, double x_max, double near_x);
     void runPlotRootJob(const giac::gen *expressions);
@@ -387,12 +461,19 @@ private:
 
     volatile bool m_running;
     volatile bool m_stop_requested;
+    volatile bool m_park_requested=false;
+    bool m_parked=false;
+    // Four placement-constructed Giac handles, only live while the worker is parked.
+    alignas(8) unsigned char m_park_expr[32]{};
+
     volatile bool m_ready;
     volatile bool m_has_answer;
     volatile bool m_busy;
     volatile bool m_aborted;
     volatile bool m_eval_ready;
     volatile bool m_plot_ready;
+    volatile bool m_overflow_ready=false;
+    CalcOverflowResult *m_overflow_out=nullptr;
     volatile bool m_root_ready;
     volatile bool m_reset_ready;
     volatile bool m_grid_ready;
@@ -435,6 +516,7 @@ private:
     volatile bool m_rpn_is_implicit[CALC_PLOT_SLOTS];
     volatile int m_rpn_len[CALC_PLOT_SLOTS];
     uint8_t m_rpn_const_cnt[CALC_PLOT_SLOTS];
+    bool m_rpn_local_a[CALC_PLOT_SLOTS]{};
     uint8_t m_rpn_op[CALC_PLOT_SLOTS][RPN_MAX_OPS];
     uint8_t m_rpn_arg[CALC_PLOT_SLOTS][RPN_MAX_OPS];
     double m_rpn_consts[CALC_PLOT_SLOTS][RPN_MAX_CONSTS];

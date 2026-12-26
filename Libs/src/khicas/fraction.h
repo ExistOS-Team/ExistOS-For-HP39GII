@@ -25,7 +25,11 @@
 #ifndef _GIAC_FRACTION_H_
 #define _GIAC_FRACTION_H_
 #include "first.h"
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 
 #ifndef NO_NAMESPACE_GIAC
 namespace giac {
@@ -199,7 +203,7 @@ template <class T> Tfraction<T> pow (const Tfraction<T> & p,int n){
     os << f.num << "/" << f.den << " " ;
     return os;
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   template <class T> 
   std::ostream & operator << (std::ostream & os, const Tfraction<T> & f ){
     os << f.num << "/" << f.den << " " ;
@@ -233,7 +237,7 @@ void Tfraction<T>::dbgprint() {
     template<class I> friend nio::ios_base<I> & operator << (nio::ios_base<I> & os, const facteur<T> & m ){
       return os << ":facteur:!" << m.fact << "!" << "^" << m.mult  ;
     }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
     friend std::ostream & operator << (std::ostream & os, const facteur<T> & m ){
       return os << ":facteur:!" << m.fact << "!" << "^" << m.mult  ;
     }

@@ -29,7 +29,7 @@ def profile(elf):
             for q in queries:
                 c.u.mem_write(TEXT,q.encode()+b'\0')
                 steps=0
-                count=c.call(c.sym['_Z17calcCatalogFilterhPKcP18CalcCatalogMatchesi'],cat,TEXT,ENGINE,352)
+                count=c.call(c.sym['_Z17calcCatalogFilterhPKcP18CalcCatalogMatchesi'],cat,TEXT,ENGINE,1024)
                 result.append(dict(group=group,cat=cat,query=q,steps=steps,count=count))
     return result
 

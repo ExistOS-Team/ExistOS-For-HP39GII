@@ -1,8 +1,16 @@
-# ExistOS for HP 39gII `v4.3 Datum` 使用手册
+# ExistOS for HP 39gII `v4.5 Datum` 使用手册
 
 [English](USER_GUIDE_en.md) · [更新说明](RELEASE_NOTES.md) · [自然输入与方程直解](docs/NATURAL_INPUT.zh.md) · [安装与编译](README.md) · [校验台账](docs/DEVICE_VALIDATION.md)
 
-> **版本与验证**：本手册对应 **`v4.3 Datum`**（System + OSLoader 成对里程碑 `existos-rtc-availability-r9`，GCC 10.3.1 **已通过 HP 39gII 实机验证**；默认关闭 USB 充电；GCC 14.2.1 完成离线双工具链对照）。界面支持**英文 / 简体中文**零重启切换（默认英文；OSLoader 与 USB 维护界面固定英文）。
+> **版本与验证**：本手册对应 **`v4.5 Datum`**（对应 **`existos-datum-r11`** 重大架构升级，**离线双工具链全门禁通过，待 HP 39gII 实机刷写验收**；默认关闭 USB 充电）。界面支持**英文 / 简体中文**零重启切换（默认英文；OSLoader 与 USB 维护界面固定英文）。
+
+### `v4.5 Datum`（R11）新增/变更操作速查
+- **2D 绘图独显与叠加**：出厂空工程不再自带 `sin(x)`；在 `Calc` 中短按 **`PLOT`** = **独显（Solo）**（隐藏其他层但不删除，并重置/适配视窗）；**`SHIFT + PLOT`** = **叠加（Overlay）**；`SYMB` 中 **`SHIFT + F2`** 独显所选，**`SHIFT + F4`** 冻结最多 24 对有效数据的独立快照（共最多 16 个混合对象）。
+- **FFT 实序列幅度谱**：桌面 **`4`（数据）→ `F3` → `5`**，支持 8–256 点等间隔实采样；`F1` 回交流主峰、`F2` 切 DC、`F3` 送频率、`F5` 送幅值、`F4` 非覆盖导出 CSV。
+- **控制响应导出**：桌面 **`7`（系统电路）→ `1` → `F5`** 进入波特/Nyquist/阶跃图后，**`SHIFT + F1`** 送入空数据表，**`SHIFT + F2`** 非覆盖导出 `/BODE*.CSV`、`/NYQ*.CSV`、`/STEP*.CSV`（61 行含单位与系数）。
+- **`MATH` 目录 `abc` / `123` 模式**：默认 `abc` 态直接输拼音/英文（无假数字徽标），**`SHIFT + 1..5`** 跳行定位；按 **`ALPHA`** 切至 `123` 数字选行态后才显示真实灰底 `1–5`，按 `ENTER` 插入。
+- **动态参数滑块与 Python 科学计算桥**：参数滑块支持 `0.1x / 1x / 10x` 步长与极值/零点追踪；Python 支持原生 `fit`、`fft`、`roots`、`croot` 与 `send_calc` / `matrix_get` / `matrix_set`。
+- **桌面品牌与 `SHIFT + VARS` 希腊字形**：顶栏统一为 **`ExistOS`**，15 个希腊字母升级为真 `6×12` 原生字形，中文界面角度标签统一为 `弧度 / 角度`。
 
 **阅读约定**：`→` 表示依次按键；`SHIFT + 键` 表示先按 `SHIFT` 再按目标键；底栏 **`F1`–`F6`** 始终以当前屏幕标签为准（短下划线表示当前模式/标签，深色顶线表示 `SHIFT` 层）。
 

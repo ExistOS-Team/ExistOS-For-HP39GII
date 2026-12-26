@@ -19,7 +19,11 @@
 #define _GIAC_IDENTIFICATEUR_H
 #include "first.h"
 #include <string>
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #include "global.h"
 #include "gen.h"
 

@@ -4,10 +4,15 @@
 #include "task.h"
 #include "SystemUI.h"
 #include "UICore.h"
+#include "graphics/DatumChrome.h"
+#include "graphics/DatumMenu.h"
+#include "graphics/DatumNavigation.h"
 #include "SystemFs.h"
 #include "filesystem/fatfs/ff.h"
 #include "PythonScratch.h"
-#include "../calc/CalcStatsView.h"
+#include "../calc/CalcDataPreview.h"
+#include "../calc/CalcApp.h"
+#include "../calc/CalcSession.h"
 #include "sys_llapi.h"
 #include "hp39_mpy.h"
 #include <new>
@@ -26,7 +31,7 @@ bool IsPythonFile(const char *name) {
 
 namespace pyapp {
 enum { SourceMax=HP39_MPY_SOURCE_MAX, Arena=24*1024, Names=24, NameBytes=64,
-       Cols=40, Rows=10, Lines=64, MenuRows=5, DeadlineMs=30000 };
+       Cols=40, Rows=10, Lines=64, MenuRows=6, DeadlineMs=30000 };
 static const char demo[] =
     "from math import pi, sin, sqrt\n"
     "print('Hello, HP 39gII!')\n"
@@ -94,19 +99,26 @@ struct Dataset {
     StatsPage page;
     uint8_t point;
 
-    void prepare() {
-        double x[HP39_MPY_ROWS],y[HP39_MPY_ROWS];
+    __attribute__((noinline)) void prepare() {
+        double *xy=static_cast<double*>(malloc(sizeof(double)*HP39_MPY_ROWS*2));
+        if (!xy) return;
+        double *x=xy, *y=xy+HP39_MPY_ROWS;
         for (int i=0; i<report.n; ++i) {
             x[i]=report.pair[i][0];
             if (report.ySlot) y[i]=report.pair[i][1];
         }
         calc_stats::summarize(x,y,report.n,report.ySlot,report);
+        free(xy);
         page=report.ySlot ? STAT_GRAPH : STAT_X;
     }
 };
 static_assert(HP39_MPY_ROWS==sizeof(CalcStats::pair)/sizeof(double[2]),"Data row limit");
 static_assert(sizeof(Dataset)<=584,"Keep a single bounded data result");
 
+struct ColumnDraft {
+    double values[HP39_MPY_COLUMN_ROWS];
+    uint16_t rows,missing;uint8_t col;
+};
 struct Job {
     Output out;
     const char *src;
@@ -124,16 +136,55 @@ struct Job {
     uint32_t waitSince;
     int replySize;
     char reply[HP39_MPY_INPUT_MAX];
-    Dataset *data;
+    // Keep the original single optional native-result pointer in Job. Two
+    // result types may coexist; the extra descriptor lives only when a
+    // script actually publishes data and costs two pointer words.
+    struct Extras { Dataset *data; ColumnDraft *column; CalcPyMatrix *matrix; CalcPyMatrix *matrixIn; uint8_t pickerShapes[9]; };
+    Extras *extras;
+    Dataset *data()const{return extras?extras->data:nullptr;}
+    ColumnDraft *column()const{return extras?extras->column:nullptr;}
+    CalcPyMatrix *matrix()const{return extras?extras->matrix:nullptr;}
+    CalcPyMatrix *matrixInput()const{return extras?extras->matrixIn:nullptr;}
+    void retireExtras(){if(extras&&!extras->data&&!extras->column&&!extras->matrix&&!extras->matrixIn){free(extras);extras=nullptr;}}
+    void clearMatrixInput(){if(extras){free(extras->matrixIn);extras->matrixIn=nullptr;retireExtras();}}
+    void clearMatrix(){if(extras){free(extras->matrix);extras->matrix=nullptr;retireExtras();}}
+    static const char *matrixMessage(int status){
+        switch(status){
+          case PYMAT_EMPTY:return UI_TR("Empty slot","此槽为空");
+          case PYMAT_OCCUPIED:return UI_TR("Target occupied","目标已有数值");
+          case PYMAT_TYPE:return UI_TR("Need real numeric matrix","需实数矩阵");
+          case PYMAT_PRECISION:return UI_TR("Cannot preserve precision","不能保留精度");
+          case PYMAT_MEMORY:return UI_TR("Out of memory","内存不足");
+          case PYMAT_STORAGE:return UI_TR("Storage failed; no write","保存失败，未写入");
+          default:return UI_TR("Open Matrix; finish edits","打开矩阵并完成编辑");
+        }
+    }
+    static int readMatrix(void *arg,unsigned slot,double *v,unsigned *rows,unsigned *cols){
+        const auto *m=static_cast<Job*>(arg)->matrixInput();
+        if(!m||m->slot!=slot)return 0;
+        *rows=m->rows;*cols=m->cols;
+        memcpy(v,m->values,sizeof(double)*m->rows*m->cols);return 1;
+    }
+    static int stageMatrix(void *arg,unsigned slot,const double *v,unsigned rows,unsigned cols){
+        auto *j=static_cast<Job*>(arg);
+        if(slot>=9||!rows||rows>5||!cols||cols>5||!j->ensureExtras())return 0;
+        if(!j->matrix())j->extras->matrix=static_cast<CalcPyMatrix*>(malloc(sizeof(CalcPyMatrix)));
+        auto *m=j->matrix();if(!m)return 0;
+        m->rows=rows;m->cols=cols;m->slot=slot;m->rounded=0;
+        memcpy(m->values,v,sizeof(double)*rows*cols);return 1;
+    }
+    bool ensureExtras(){if(!extras){void *mem=malloc(sizeof(Extras));if(mem)extras=new(mem) Extras{};}return extras!=nullptr;}
+
 
     static int snapshot(void *arg,const double *x,const double *y,size_t rows) {
         auto *job=static_cast<Job *>(arg);
-        if (!job->data) {
+        if (!job->ensureExtras())return 0;
+        if (!job->data()) {
             void *mem=malloc(sizeof(Dataset));
             if (!mem) return 0;
-            job->data=new (mem) Dataset();
+            job->extras->data=new (mem) Dataset();
         }
-        auto &r=job->data->report;
+        auto &r=job->data()->report;
         r.n=rows;
         r.ySlot=y ? 1 : 0; // presence flag; never passed to a Calc slot
         for (size_t i=0; i<rows; ++i) {
@@ -142,8 +193,30 @@ struct Job {
         }
         return 1;
     }
+    static int readColumn(void *,unsigned col,unsigned row,double *v){
+        return CalcReadDataColumn(col,row,v);
+    }
+    static int stageColumn(void *arg,unsigned col,const double *v,size_t rows){
+        auto *job=static_cast<Job*>(arg);
+        if(col>=4||!rows||rows>HP39_MPY_COLUMN_ROWS)return 0;
+        if(!job->ensureExtras())return 0;
+        if(!job->column()){
+            job->extras->column=static_cast<ColumnDraft*>(malloc(sizeof(ColumnDraft)));
+            if(!job->column())return 0;
+        }
+        auto &c=*job->column();c.rows=uint16_t(rows);c.col=uint8_t(col);c.missing=0;
+        for(size_t i=0;i<rows;++i){c.values[i]=v[i];if(std::isnan(v[i]))++c.missing;}
+        return 1;
+    }
+    void clearColumn(){
+        if(!extras)return;
+        free(extras->column);extras->column=nullptr;
+        retireExtras();
+    }
     void clearData() {
-        if (data) { data->~Dataset(); free(data); data=nullptr; }
+        if(!extras)return;
+        if(extras->data){extras->data->~Dataset();free(extras->data);extras->data=nullptr;}
+        clearColumn();clearMatrix();
     }
 
     static int readLine(void *arg,char *dest,size_t capacity) {
@@ -204,9 +277,9 @@ struct Job {
     }
     static void worker(void *arg) {
         Job *job=static_cast<Job *>(arg);
-        const int code=hp39_mpy_run(job->src,job->len,job->arena,Arena,job,print,poll,readLine,
-                                    snapshot,&job->errorLine);
-        if (!code && !job->stop && job->data) job->data->prepare();
+        const int code=hp39_mpy_run_transfer(job->src,job->len,job->arena,Arena,job,print,poll,readLine,
+                                    snapshot,&job->errorLine,readColumn,stageColumn,readMatrix,stageMatrix);
+        if (!code && !job->stop && job->data()) job->data()->prepare();
         const uint32_t elapsed=ll_get_time_ms()-job->start;
         taskENTER_CRITICAL();
         job->status=code;
@@ -219,18 +292,27 @@ struct Job {
     }
     const char *begin(const char *source, size_t bytes) {
         clearData();
+        const unsigned selection=CalcPyMatrixSelection();
+        if(selection){
+            if(!ensureExtras())return matrixMessage(PYMAT_MEMORY);
+            extras->matrixIn=static_cast<CalcPyMatrix*>(malloc(sizeof(CalcPyMatrix)));
+            if(!matrixInput()){retireExtras();return matrixMessage(PYMAT_MEMORY);}
+            matrixInput()->slot=selection-1;
+            const int ready=CalcPyReadMatrix(matrixInput());
+            if(ready!=PYMAT_OK){clearMatrixInput();return matrixMessage(ready);}
+        }
         StackType_t *stack=nullptr;
         StaticTask_t *tcb=nullptr;
         uint32_t words=0;
-        if (!SystemAcquireCasStack(&stack,&words,&tcb)) return UI_TR("Calculator busy","计算正忙");
+        if (!SystemAcquireCasStack(&stack,&words,&tcb)){clearMatrixInput();return UI_TR("Calculator busy","计算正忙");}
         arena=malloc(Arena);
-        if (!arena) { SystemReleaseCasStack(); return UI_TR("Need 24 KiB for Python","Python 需要 24 KiB 内存"); }
+        if (!arena) { SystemReleaseCasStack();clearMatrixInput(); return UI_TR("Need 24 KiB for Python","Python 需要 24 KiB 内存"); }
         src=source; len=bytes; done=false; stop=false; timedOut=false; waiting=false;
         out.clear();
         start=ll_get_time_ms();
         task=xTaskCreateStatic(worker,"Python",words,this,configMAX_PRIORITIES-3,stack,tcb);
         if (task) return nullptr;
-        free(arena); arena=nullptr;
+        free(arena); arena=nullptr;clearMatrixInput();
         SystemReleaseCasStack();
         return UI_TR("Could not start Python","无法启动 Python");
     }
@@ -248,6 +330,7 @@ struct Job {
         task=nullptr;
         if (stop && !status) status=2;
         if (status) clearData();
+        clearMatrixInput();
         free(arena); arena=nullptr;
         SystemReleaseCasStack();
         return true;
@@ -390,7 +473,7 @@ struct InputLine {
     }
 };
 
-enum Page { Library, Source, Running, Result, Help, Data, Editor };
+enum Page { Library, Source, Running, Result, Help, Data, Editor, ColumnReview, MatrixPick, MatrixReview };
 struct App {
     Job job;
     SourceIndex index;
@@ -400,14 +483,17 @@ struct App {
     const char *nameAt(int i) const { return names[order[i]]; }
     char title[NameBytes];
     char wanted[NameBytes]; // survives a transient directory error and F3 retry
-    int count, selected, first, top, lineCount, sourceTop, oldTop, errorRow;
+    int count, selected, top, lineCount, sourceTop, oldTop, errorRow;
     char *owned;
     const char *src;
     int bytes;
     Page page, previous;
     int leave;
-    bool direct:1, shift:1, redraw:1, hasResult:1;
+    bool direct:1, shift:1, redraw:1, hasResult:1, parkRequested:1,columnArmed:1, budgetFrame:1, resultDelta:1;
     uint8_t resultTop; // Output retains at most 64 rows.
+    uint8_t helpPage; // Transfer help is paged; editor uses its palette choice.
+    // Picker/review are mutually exclusive with Help and partial scroll.
+    // helpPage holds picker slot/column; previous is return page; oldTop is target status.
     enum { RowsDirty=1, NavDirty=2, FocusDirty=4, WindowDirty=8, PaletteDirty=16 };
     uint8_t navDamage;
     bool asking, shown, inputOnly, traceOnly, timerOnly;
@@ -433,9 +519,8 @@ struct App {
     void scanDisk() {
         // The root catalog is intentionally bounded; Files also handles
         // subfolders and longer names, with no on-disk renaming.
-        const int oldRow=selected-first;
         if (selected) strcpy(wanted,nameAt(selected-1));
-        count=selected=first=0;
+        count=selected=0;
         notice=nullptr;
         if (!SystemFSIsMounted()) { notice=UI_TR("Disk offline. Demo still works.","磁盘离线，仍可运行内置示例"); return; }
         DIR dir{};
@@ -481,9 +566,6 @@ struct App {
         for (int i=0; i<count; ++i) {
             if (strcmp(nameAt(i),wanted)) continue;
             selected=i+1;
-            first=selected-oldRow;
-            if (first>count+1-MenuRows) first=count+1-MenuRows;
-            if (first<0) first=0;
             break;
         }
         if (!selected) notice=UI_TR("Not listed. Demo selected; F2: Files","未找到脚本，已选示例；F2 文件");
@@ -538,7 +620,16 @@ struct App {
     }
 
     void openDraft(bool blank) {
-        if (draft || (!blank && !src)) return;
+        if (draft) {
+            if (draft->library == blank || blank) {
+                page=Editor;
+                hasResult=false;
+                draft->warn=nullptr;
+                notice=nullptr;
+            }
+            return;
+        }
+        if (!blank && !src) return;
         if (!blank && bytes>Scratch::Capacity) { notice=UI_TR("Edit limit: 1024 bytes","最多编辑 1024 字节"); return; }
         void *raw=malloc(sizeof(Scratch));
         if (!raw) { notice=UI_TR("No memory for RAM copy","内存不足，无法创建草稿"); return; }
@@ -578,7 +669,8 @@ struct App {
     }
     void afterPaint() {
         const bool opening=draft && draft->pending!=Scratch::None && !draft->armed;
-        if (!opening && promptKeys!=Returning) return;
+        const bool reviewing=(page==ColumnReview||page==MatrixReview)&&!columnArmed;
+        if (!opening && !reviewing && promptKeys!=Returning) return;
         // The full question (or page we returned to) has passed endFrame.
         // Discard its in-flight FIFO tail. Only keys held across this
         // boundary require their own release; no timed lockout.
@@ -588,6 +680,7 @@ struct App {
         if (ll_vm_is_key_down(KEY_F6)) promptKeys|=HeldF6;
         if (ll_vm_is_key_down(KEY_ON)) promptKeys|=HeldOn;
         if (opening) draft->armed=true;
+        if (reviewing) columnArmed=true;
     }
     void confirm(int k) {
         if (!draft->armed) return;
@@ -604,8 +697,17 @@ struct App {
     void editKey(int k,bool sh,bool single) {
         const auto action=draft->edit(k,sh,InputLine::number(k));
         if (action==Scratch::Back) {
-            if (draft->dirty) draft->ask(Scratch::Drop);
-            else closeDraft();
+            // Datum R9 F6 hot-preserve contract: never discard or prompt on F6.
+            // Keep dirty draft alive on App so SYMB / reopen restores it pixel-identically.
+            if (draft->dirty) {
+                hasResult=false;
+                page=draft->library ? Library : Source;
+                top=draft->returnTop;
+                errorRow=draft->returnError; job.errorLine=draft->returnLine;
+                notice=UI_TR("Draft kept (SYMB)","草稿已保留 (SYMB)");
+            } else {
+                closeDraft();
+            }
         } else if (action==Scratch::Execute) run();
         else if (single) draftPaint=action;
     }
@@ -634,7 +736,7 @@ struct App {
     }
     void refresh() {
         redraw=true;
-        draftPaint=Scratch::Repaint;
+        draftPaint=Scratch::Repaint;budgetFrame=resultDelta=false;
         traceOnly=inputOnly=timerOnly=false;
         navDamage=0;
     }
@@ -652,38 +754,118 @@ struct App {
         top=next;
         redraw=true;
     }
+    bool haveViews() const {
+        return hasResult && !job.task && !asking && (!draft || draft->pending==Scratch::None) &&
+               (page==Result || page==Source || (page==Editor && draft && !draft->palette));
+    }
+    void viewTitle(UI_Display *d,const char *detail) const {
+        if(!haveViews()){UI_Chrome::titleStatus(d,"Python",detail,228);return;}
+        const char *const tabs[]={UI_TR("Code","代码"),UI_TR("Output","输出")};
+        const int x=UI_Chrome::segmentedHeader(d,"Python",tabs,2,page==Result,false,228);
+        if(x<228){
+            const int face=UIFontIsLabel(detail)?12:8;
+            d->draw_text_clipped(x,face==12?0:3,228-x,face,UI_COL_SECONDARY,-1,detail);
+        }
+    }
     void key(int k) {
         bool sh=shift; shift=false;
+        if(k==KEY_HOME||k==KEY_APPS){
+            columnArmed=false;
+            if(draft){draft->pending=Scratch::None;draft->armed=false;}
+            parkRequested=true;quit(k==KEY_HOME?PY_CALC:PY_HOME);return;
+        }
+        if(k==KEY_VIEWS&&!sh){
+            if(!haveViews())return; // ignore from a palette, bridge review, library or VM input
+            if(page==Result){resultTop=top;page=draft?Editor:Source;top=sourceTop;}
+            else {if(page==Source)sourceTop=top;page=Result;top=resultTop;}
+            refresh();return;
+        }
         if (draft && draft->pending!=Scratch::None) { confirm(k); return; }
-        if (draft && draft->dirty && (k==KEY_HOME || k==KEY_APPS || (k==KEY_ON && sh))) {
-            draft->ask(k==KEY_HOME ? PY_HOME : k==KEY_APPS ? PY_CALC : PY_SHUTDOWN);
-            // Keep the job (including a parked input prompt) alive until
-            // Drop is accepted. quit() stops it; retirement owns the draft.
-            shown=false;
-            refresh();
+        if(page==MatrixPick){
+            if(k==KEY_ON||k==KEY_F6){job.retireExtras();page=previous;refresh();return;}
+            if(k==KEY_F1){helpPage=0;refresh();return;}
+            const char digit=InputLine::number(k);
+            if(digit>='1'&&digit<='9')helpPage=uint8_t(digit-'0');
+            const int dir=k==KEY_UP?-2:k==KEY_DOWN?2:k==KEY_LEFT?-1:k==KEY_RIGHT?1:0;
+            if(dir){
+                const unsigned cur=helpPage?unsigned(helpPage-1):0u;
+                const auto nav=datum::PageCursor::movePaged(cur,9,2,10,dir,false,false);
+                helpPage=uint8_t(nav.index+1);
+            }
+            if(k==KEY_ENTER||k==KEY_F5){CalcPySelectMatrix(helpPage);job.retireExtras();page=previous;notice=nullptr;}
+            refresh();return;
+        }
+        if(page==MatrixReview||page==ColumnReview){
+            if(k==KEY_ON&&sh){parkRequested=true;quit(PY_SHUTDOWN);return;}
+            if(!columnArmed)return;
+            if(k==KEY_ON||k==KEY_F6){
+                if(page==MatrixReview)job.clearMatrix();else job.clearColumn();
+                notice=nullptr;page=Result;promptKeys=Returning;refresh();return;
+            }
+        }
+        if(page==MatrixReview){
+            auto *m=job.matrix();if(!m){page=Result;refresh();return;}
+            if(k==KEY_LEFT&&helpPage) --helpPage;
+            if(k==KEY_RIGHT&&helpPage+1<m->cols) ++helpPage;
+            if(k==KEY_F5&&oldTop==PYMAT_EMPTY){
+                const int status=CalcPyApplyMatrix(m);
+                if(status==PYMAT_OK){
+                    job.clearMatrix();page=Result;promptKeys=Returning;notice=UI_TR("Matrix saved. APPS 6","矩阵已保存，应用6");
+                }else {oldTop=uint8_t(status);notice=Job::matrixMessage(status);}
+            }
+            refresh();return;
+        }
+        if(page==ColumnReview){
+            if(k==KEY_F5&&job.column()){
+                const auto &c=*job.column();
+                const int status=CalcApplyDataColumn(c.col,c.values,c.rows);
+                if(!status){
+                    job.clearColumn();page=Result;promptKeys=Returning;
+                    notice=UI_TR("Column written; save in Data","已写入列，请在数据表保存");
+                }else notice=status==1?UI_TR("Target column is occupied","目标列已有数值"):status<0?
+                    UI_TR("Open Data and finish cell edit","请先打开数据表并完成编辑"):
+                    UI_TR("No change (RAM or invalid data)","未改数据（内存或无效数据）");
+                refresh();
+            }
             return;
         }
-        if (k==KEY_VIEWS) {
-            if (page==Running) return;
-            if (sh) {
-                if (page==Editor && draft) {
-                    draft->palette=3; // scratch keymap, not PC-transfer help
-                    draft->choice=0;
-                } else if (page==Help) page=previous;
-                else { previous=page; page=Help; }
-            } else if (page==Result) {
-                resultTop=top;
-                page=draft ? Editor : Source;
-                top=sourceTop;
-            } else if (hasResult && (page==Source || page==Editor)) {
-                if (page==Source) sourceTop=top;
-                page=Result;
-                top=resultTop;
-            } else if (page==Data) {
-                page=Result;  // Data belongs to this completed result.
-            } else return;
-            refresh();
+        if(page==Result&&k==KEY_F3&&!sh&&job.column()){
+            notice=nullptr;columnArmed=false;page=ColumnReview;refresh();return;
+        }
+        if(page==Result&&!sh&&job.matrix()&&
+           (k==KEY_F3&&!job.column()||k==KEY_F2&&job.column())){
+            helpPage=0;oldTop=uint8_t(CalcPyPrepareMatrix(job.matrix()));
+            columnArmed=false;notice=nullptr;page=MatrixReview;refresh();return;
+        }
+        if((!sh&&page==Source&&k==KEY_F4)||(page==Library&&sh&&k==KEY_F4)){
+            if(job.ensureExtras())CalcPyMatrixIndex(job.extras->pickerShapes);previous=page;helpPage=uint8_t(CalcPyMatrixSelection());page=MatrixPick;refresh();return;
+        }
+        const bool editorHelp=page==Editor && draft && draft->palette==3;
+        if((page==Help||editorHelp)&&k!=KEY_HOME&&k!=KEY_APPS&&!(k==KEY_ON&&sh)) {
+            // Help is modal and read-only; page keys never edit or run code.
+            if(k==KEY_SHIFT){shift=!sh;refresh();return;}
+            const unsigned old=editorHelp?unsigned(draft->choice):helpPage;
+            unsigned next=old;
+            const unsigned last=editorHelp?1:3;
+            if(k==KEY_1||k==KEY_F1)next=0;
+            else if(k==KEY_2||k==KEY_F2)next=1;
+            else if(!editorHelp&&(k==KEY_3||k==KEY_F3))next=2;
+            else if(!editorHelp&&(k==KEY_4||k==KEY_F4))next=3;
+            else if(k==KEY_LEFT||k==KEY_UP)next=old?old-1:0;
+            else if(k==KEY_RIGHT||k==KEY_DOWN)next=old<last?old+1:last;
+            else if(k==KEY_F6||k==KEY_ON||k==KEY_MATH||(k==KEY_VIEWS&&sh)) {
+                if(editorHelp)draft->palette=0;else page=previous;
+                refresh();return;
+            }
+            if(editorHelp)draft->choice=next;else helpPage=uint8_t(next);
+            if(next!=old||sh)refresh();
             return;
+        }
+        if(k==KEY_VIEWS){ // Only SHIFT+VIEWS gets here; Help is read-only.
+            if(page==Running || asking || (page==Editor && (!draft || draft->palette)))return;
+            if(page==Editor){draft->palette=3;draft->choice=0;}
+            else {previous=page;page=Help;helpPage=0;}
+            refresh();return;
         }
         if (asking && k!=KEY_HOME && k!=KEY_APPS && k!=KEY_ON && k!=KEY_F6) {
             if (k==KEY_ENTER || k==KEY_F5 || (k==KEY_F4 && !input.len)) {
@@ -699,9 +881,9 @@ struct App {
             }
             return;
         }
-        if (page==Data && stats_view::move(k,job.data->report,job.data->page,
-                                           job.data->point,job.data->trace)) {
-            if (!redraw) { traceOnly=job.data->trace.valid; redraw=true; }
+        if (page==Data && stats_view::move(k,job.data()->report,job.data()->page,
+                                           job.data()->point,job.data()->trace)) {
+            if (!redraw) { traceOnly=job.data()->trace.valid; redraw=true; }
             return;
         }
         // A Shift edge may arrive together with a page movement. Even at
@@ -718,22 +900,28 @@ struct App {
             scroll(k,diff);
             return;
         }
-        if (page==Library && diff) {
+        int directRow=-1;
+        if(page==Library&&!sh) {
+            const unsigned keys[]={KEY_1,KEY_2,KEY_3,KEY_4,KEY_5,KEY_6};
+            static_assert(MenuRows==sizeof(keys)/sizeof(keys[0]),"one shortcut per visible row");
+            for(int i=0;i<MenuRows;++i)if(k==keys[i])directRow=i;
+        }
+        if (page==Library && (diff||directRow>=0)) {
+            const int visible=libraryRows();
+            const int start=selected/visible*visible;
+            if(directRow>=visible || (directRow>=0 && start+directRow>count))return;
             wanted[0]=0;
-            int next=selected+diff;
-            if (next<0) next=0;
-            if (next>count) next=count;
+            const int dir=k==KEY_LEFT || (sh&&k==KEY_UP)?-1:k==KEY_RIGHT || (sh&&k==KEY_DOWN)?1:k==KEY_UP?-2:2;
+            const int next=directRow>=0?start+directRow:int(datum::PageCursor::movePaged(selected,count+1,1,visible,dir).index);
             if (next==selected) return;
             // Keep the first painted selection over an entire FIFO drain.
             // The library never needs Source/Result's oldTop at the same time.
             if (!redraw || navDamage) {
                 if (!(navDamage&FocusDirty)) oldTop=selected;
                 navDamage|=FocusDirty;
-                if (next<first || next>=first+MenuRows) navDamage|=WindowDirty;
+                if(next/visible!=selected/visible)navDamage|=WindowDirty;
             }
             selected=next;
-            if (selected<first) first=selected;
-            if (selected>=first+MenuRows) first=selected-MenuRows+1;
             redraw=true;
             return;
         }
@@ -748,11 +936,6 @@ struct App {
             redraw=true;
             return;
         }
-        // Help is a read-only sheet. Stray keys must not dismiss it and
-        // leave the rest of the same key sequence acting on the library.
-        if (page==Help && k!=KEY_SHIFT && k!=KEY_HOME && k!=KEY_APPS &&
-            k!=KEY_ON && k!=KEY_F6 && k!=KEY_F4 && k!=KEY_MATH)
-            return;
         const bool single=!redraw;
         refresh();
         if (k==KEY_SHIFT) {
@@ -760,9 +943,10 @@ struct App {
             if (single && page==Editor) draftPaint=Scratch::Row;
             return;
         }
-        if (k==KEY_HOME) { quit(PY_HOME); return; }
-        if (k==KEY_APPS) { quit(PY_CALC); return; }
-        if (k==KEY_ON && sh) { quit(PY_SHUTDOWN); return; }
+        if (k==KEY_ON && sh) {
+            if(draft){draft->pending=Scratch::None;draft->armed=false;}
+            parkRequested=true;quit(PY_SHUTDOWN);return;
+        }
         if (page==Editor) { editKey(k,sh,single); return; }
         if ((page==Library || page==Source) &&
             (k==KEY_SYMB || (page==Source && k==KEY_ENTER) ||
@@ -778,7 +962,7 @@ struct App {
             if (k==KEY_F6 || k==KEY_ON) page=Result;
             else if (k==KEY_F5) run();
             else {
-                auto &v=*job.data;
+                auto &v=*job.data();
                 v.page=stats_view::select(k,v.page,v.report.ySlot);
             }
             return;
@@ -793,13 +977,14 @@ struct App {
             }
             return;
         }
-        if (page==Result && k==KEY_F4 && job.data) { page=Data; return; }
+        if (page==Result && k==KEY_F4 && job.data()) { page=Data; return; }
         if (page==Help) { page=previous; return; }
         if (k==KEY_F4 || k==KEY_MATH) {
-            previous=page; page=Help; return;
+            previous=page; page=Help;helpPage=0; return;
         }
         if (page==Library) {
-            if (k==KEY_ON || k==KEY_F6) quit(PY_HOME);
+            if (k==KEY_F6) { parkRequested=true; quit(PY_HOME); }
+            else if(k==KEY_ON) {notice=libraryNotice;return;}
             else if (k==KEY_F2) quit(PY_FILES);
             else if (k==KEY_F3) scan();
             else if (k==KEY_F1 || k==KEY_ENTER || k==KEY_F5) {
@@ -819,7 +1004,8 @@ struct App {
             notice=nullptr;
         } else if (k==KEY_F6 || k==KEY_ON) {
             if (page==Result) { job.clearData(); page=Source; top=sourceTop; notice=nullptr; }
-            else if (direct) quit(PY_BACK);
+            else if (direct && k==KEY_F6) quit(PY_BACK);
+            else if(direct) {notice=nullptr;return;}
             else { page=Library; free(owned); owned=nullptr; src=nullptr; notice=libraryNotice; }
         } else if (k==KEY_F5) run();
         else if (page==Result && (k==KEY_F1 || k==KEY_ENTER)) {
@@ -862,12 +1048,14 @@ struct App {
     void tick() {
         if (page!=Running) return;
         if (job.collect()) {
+            const bool fromBudget=budgetFrame&&!redraw&&!asking&&!UIForceRefresh;
             if (job.status<0) job.out.append("VM startup failed",17);
             page=Result; hasResult=true;
             if (!draft && job.status==1) errorRow=index.findError(src,bytes,job.errorLine);
             top=resultTop=job.out.used()>Rows ? job.out.used()-Rows : 0;
-            notice=nullptr;
-            refresh();
+            notice=job.column()?UI_TR("F3: review staged column","F3 查看待写入列"):
+                job.matrix()?UI_TR("F3: review matrix","F3 查看矩阵"):nullptr;
+            refresh();resultDelta=fromBudget;
         } else if (job.waiting) {
             if (!asking) {
                 asking=true;
@@ -895,51 +1083,66 @@ struct App {
     // even Shift+F1 locates the error first; only Source can edit it.
     void navKeys(UI_Display *d) const {
         if (page==Library) {
-            keys(d,shift ? UI_TR("New","新建") : UI_TR("View","预览"),UI_TR("Files","文件"),UI_TR("Reload","重载"),UI_TR("Help","帮助"),UI_TR("Run","运行"),UI_TR("Back","返回"),-1,shift);
+            keys(d,shift ? UI_TR("New","新建") : UI_TR("View","预览"),UI_TR("Files","文件"),UI_TR("Reload","重载"),shift?UI_TR("Matrix","矩阵"):UI_TR("Help","帮助"),UI_TR("Run","运行"),UI_TR("Back","返回"),-1,shift);
         } else {
             const bool more=(page==Result ? job.out.used() : lineCount)>Rows;
-            const bool data=page==Result && job.data;
+            const bool data=page==Result && job.data();
             const char *f1=errorRow>=0 ? (page==Source && shift ? UI_TR("Edit","编辑") : UI_TR("Locate","定位")) :
                            draft && job.status==1 && job.errorLine ? UI_TR("Fix","修正") :
                            page==Result && !draft ? UI_TR("Source","源码") : (src || draft) ? UI_TR("Edit","编辑") : "";
-            keys(d,f1,more ? UI_TR("Top","页首") : "",more ? UI_TR("End","末尾") : "",data ? UI_TR("Data","数据") : UI_TR("Help","帮助"),
+            keys(d,f1,
+                 page==Result&&job.column()&&job.matrix()&&!shift?UI_TR("To M","存矩阵"):more ? UI_TR("Top","页首") : "",
+                 page==Result&&!shift&&job.column()?UI_TR("Write","写列"):page==Result&&!shift&&job.matrix()?UI_TR("To M","存矩阵"):more?UI_TR("End","末尾"):"",
+                 data?UI_TR("Data","数据"):page==Source?UI_TR("Matrix","矩阵"):UI_TR("Help","帮助"),
                  (src || draft) ? (page==Result ? UI_TR("Again","重跑") : UI_TR("Run","运行")) : "", UI_TR("Back","返回"),
                  -1,shift && page==Source && errorRow>=0);
         }
     }
     void navShift(UI_Display *d) const {
-        UI_Chrome::modifier(d,75,shift);
+        UI_Chrome::modifier(d,235,shift);
     }
 
+    int libraryRows() const {return notice?int(UI_Chrome::MenuRows::count):int(MenuRows);}
+    int libraryPageStatus(UI_Display *d) const {
+        const int visible=libraryRows();
+        // count is the number of disk scripts. Item zero is the built-in demo.
+        return UI_Chrome::pagePill(d,1U+unsigned(selected/visible),1U+unsigned(count/visible),228);
+    }
     void library(UI_Display *d,bool partial) const {
+        // The normal library always fits six standard rows. Distinct long
+        // names display both prefix and suffix in the actual row; a status
+        // strip is reserved for real disk/list diagnostics only.
+        using Open=UI_Chrome::FullRows;
+        using Noted=UI_Chrome::MenuRows;
+        const bool compact=notice!=nullptr;
         const bool window=!partial || (navDamage&WindowDirty);
         if (!window && oldTop==selected) return;
-        for (int i=0; i<MenuRows && first+i<=count; ++i) {
-            const int id=first+i, y=16+UI_Chrome::row*i;
-            const bool on=id==selected;
-            if (!window && !on && id!=oldTop) continue;
-            if (partial || on) UI_Chrome::rowFocus(d,4,y,244,15,on);
-            const bool wide=!id && ui_language_zh;
-            d->draw_text_clipped(10,y+(wide?1:3),232,wide?12:8,UI_COL_TEXT,-1,
-                                 id ? nameAt(id-1) : UI_TR("Math demo  /  built in","内置数学示例"));
-            if (!window) { d->endFrame(); d->beginFrame(); }
+        const int top=compact?Noted::top:Open::top,pitch=compact?Noted::pitch:Open::pitch;
+        const int visible=libraryRows();
+        const int start=selected/visible*visible;
+        if(partial&&window){libraryPageStatus(d);d->fillBand(0,top,256,pitch*visible,UI_COL_WHITE);}
+        for(int i=0;i<visible && start+i<=count;++i){
+            const int id=start+i;
+            if (!window && id!=selected && id!=oldTop) continue;
+            const char *label=id?nameAt(id-1):UI_TR("Math demo  /  built in","内置数学示例");
+            char shortName[37];
+            if(id && strlen(label)>36) {
+                const size_t n=strlen(label);
+                memcpy(shortName,label,12);
+                memcpy(shortName+12,"...",3);
+                memcpy(shortName+15,label+n-21,22);
+                label=shortName;
+            }
+            UI_Chrome::listRow(d,4,top+i*pitch,244,pitch,id==selected,char('1'+i),label,12);
+            if (!window) {d->endFrame();d->beginFrame();}
         }
-        if (window && count+1>MenuRows) {
-            if (partial) d->draw_rect(250,16,3,80,-1,UI_COL_WHITE);
-            d->draw_scrollbar(250,16,80,count+1,MenuRows,first);
+        if(window && count+1>visible){
+            const int height=pitch*visible;
+            if (partial)d->draw_rect(250,top,3,height,-1,UI_COL_WHITE);
+            d->draw_scrollbar(250,top,height,count+1,visible,start);
         }
-        // Common selections share the same ribbon. Never transfer it when
-        // neither the former nor current name could have supplied a tail.
-        const auto hasTail=[&](int i) { return i>0 && strlen(nameAt(i-1))>38; };
-        if (partial && (notice || (!hasTail(oldTop) && !hasTail(selected)))) return;
-        if (partial) { d->endFrame(); d->beginFrame(); }
-        const char *hint=notice ? notice : UI_TR("SYMB: new   ENTER: preview   F5: run","SYMB 新建  ENTER 预览  F5 运行");
-        char tail[Cols+1];
-        if (!notice && hasTail(selected)) {
-            snprintf(tail,sizeof(tail),"...%.28s",nameAt(selected-1)+35);
-            hint=tail;
-        }
-        UI_Chrome::ribbon(d,hint,notice!=nullptr);
+        if(!compact || partial)return;
+        UI_Chrome::descriptionBand(d,notice,nullptr,true);
     }
 
     // Reuse only rows of the same immutable source/output. Help, VM state,
@@ -999,7 +1202,7 @@ struct App {
             int first=start;
             if (!partial) {
                 d->draw_rect(0,78,256,34,-1,UI_COL_WHITE);
-                d->draw_round_rect(6,78,244,16,UI_COL_INK,UI_COL_WHITE);
+                UI_Chrome::inputField(d,6,78,244,16,1);
                 if (start) d->draw_text_raw(0,82,8,UI_COL_INK,-1,"<");
                 if (a.len>stop) d->draw_text_raw(250,82,8,UI_COL_INK,-1,">");
             } else {
@@ -1034,35 +1237,44 @@ struct App {
             d->draw_text_raw(x,99,8,UI_COL_MUTED,-1,c.text);
             return;
         }
-        if (partial) d->draw_rect(5,99,246,(ui_language_zh && (a.notice || a.oldNotice)) ? 12 : 8,-1,UI_COL_WHITE);
-        if (a.notice) {
-            const bool wide=UIFontIsLabel(a.notice);
-            d->draw_text_clipped(5,99,246,wide ? 12 : 8,UI_COL_MUTED,-1,a.notice);
-            return;
-        }
+        if (a.notice) {UI_Chrome::descriptionBand(d,a.notice,nullptr,true);return;}
+        if(partial && a.oldNotice)d->fillBand(0,UI_Chrome::descriptionRule,256,
+                                              UI_Chrome::bottom-UI_Chrome::descriptionRule,UI_COL_WHITE);
+        else if(partial)d->draw_rect(5,99,246,8,-1,UI_COL_WHITE);
         if (shift) c.add("S ");
         c.add(a.alpha==1 ? "ABC" : a.alpha ? "abc" : "123");
         c.add("  "); c.count(a.len);
-        c.add(ui_language_zh ? "/64" : "/64  Arrows: edit  SH+BS: clear");
+        c.add("/64"); // actual input length; static shortcuts belong to help
         d->draw_text_raw(5,99,8,UI_COL_MUTED,-1,c.text);
-        if (ui_language_zh) d->draw_text_clipped(80,99,171,12,UI_COL_MUTED,-1,"方向键编辑，SH+BS 清除");
     }
 
     static void numberCell(UI_Display *d,int y,int line,bool active) {
         Caption value;value.count(unsigned(line));
         const int fg=active ? UI_COL_TEXT : UI_COL_MUTED;
-        d->draw_rect(0,y,28,8,-1,active ? UI_COL_FOCUS_BG : UI_COL_ALT_ROW);
+        d->draw_rect(0,y,28,8,-1,UI_COL_WHITE);
+        if (active) d->draw_vline(2,y+1,y+6,UI_COL_FOCUS_FG);
         d->draw_text_raw(26-6*value.len,y,8,fg,-1,value.text);
     }
     static void draftCard(UI_Display *d,const char *title,const char *aside="") {
-        UI_WorkCard::frame(d);
-        UI_WorkCard::title(d,title,aside);
+        d->fillBand(0,14,256,98,UI_COL_WHITE);
+        UI_Chrome::topBar(d);
+        if(!strncmp(title,"Python ",7))title+=7;
+        char ctx[48];snprintf(ctx,sizeof(ctx),"%s%s%s",title,*aside?"  ":"",*aside?aside:"");
+        UI_Chrome::titleStatus(d,"Python",ctx);
     }
-    using PickerBands=UI_RowBands<28,98,5,14>;
-    using LineBands=UI_RowBands<28,98,7,10>;
-    using HelpBands=UI_RowBands<UI_CONTENT_Y,UI_SOFTKEY_Y,8,12>;
-    // y110 stays white between the 12px hint and the y111 frame rule.
-    static constexpr int pickerHint12=UI_WorkCard::footer-1;
+    using LineBands=UI_RowBands<UI_CONTENT_Y,UI_Chrome::descriptionRule,8,10>;
+    static void helpRows(UI_Display *d,const char *const *rows,unsigned count,unsigned page) {
+        constexpr unsigned per=UI_Chrome::FullRows::count;
+        const unsigned pages=(count+per-1)/per;
+        if(page>=pages)page=pages-1;
+        const unsigned first=page*per;
+        for(unsigned i=first;i<count&&i<first+per;++i) {
+            const int y=UI_Chrome::FullRows::at(i-first),face=UIFontIsLabel(rows[i])?12:8;
+            d->draw_text_clipped(7,UI_Chrome::baseline(y,16,face),242,face,UI_COL_TEXT,-1,rows[i]);
+        }
+        if(pages>1)UI_Chrome::pagePill(d,page+1,pages,251);
+        keys(d,"1","2",pages>2?"3":"",pages>3?"4":"", "",UI_TR("Back","返回"),int(page));
+    }
     void drawLineMap(UI_Display *d) const {
         const Scratch &a=*draft;
         const int n=a.lineCount(),want=a.target();
@@ -1071,11 +1283,11 @@ struct App {
         mode.add(" / ");mode.count(unsigned(n));
         draftCard(d,UI_TR("Go to line","跳到行号"),mode.text);
         int top=want-3;
-        if (top>n-6) top=n-6;
+        if (top>n-LineBands::count+1) top=n-LineBands::count+1;
         if (top<1) top=1;
         int p=0;
         for (int i=1;i<top;++i) p=a.end(p)+1;
-        for (int k=0;k<7 && p<=a.len;++k) {
+        for (int k=0;k<LineBands::count && p<=a.len;++k) {
             const int stop=a.end(p),y=LineBands::at(k);
             const bool selected=top+k==want;
             const bool more=stop-p>36;
@@ -1083,7 +1295,7 @@ struct App {
             char row[37];memcpy(row,a.text+p,count);row[count]=0;
             Caption value;value.count(unsigned(top+k));
             if (selected) UI_Chrome::rowFocus(d,7,y,242,10,true);
-            else d->draw_rect(7,y,23,10,-1,UI_COL_ALT_ROW);
+            // Unselected source line numbers are paper text, not digit shortcuts.
             // The ordinary gutter rule must not intersect a four-digit line.
             if (value.len<4) d->draw_vline(30,y,y+9,UI_COL_GROUP);
             const int numX=value.len==4 ? 9 : 28-6*value.len;
@@ -1095,23 +1307,17 @@ struct App {
         const char *hint=a.warn ? draftNotice(a.warn) :
             want<1 || want>n ? UI_TR("Outside draft. BS to edit.","超出草稿范围，BS 编辑") :
                              UI_TR("Digits: line   Left/right: 10 rows","输入行号，左右移动 10 行");
-        const bool wide=UIFontIsLabel(hint);
-        d->draw_text_clipped(12,wide?pickerHint12:101,232,wide?12:8,UI_COL_TEXT,-1,hint);
+        UI_Chrome::descriptionBand(d,hint,nullptr,a.warn || want<1 || want>n);
         keys(d,UI_TR("Top","页首"),UI_TR("End","末尾"),"","",UI_TR("Go","跳转"),UI_TR("Back","返回"));
     }
     static void starterRow(UI_Display *d,int i,bool selected) {
-        const int y=PickerBands::glyph(i,12);
-        char digit[2]={char('1'+i),0};
-        UI_Chrome::rowFocus(d,8,y,240,12,selected);
-        d->draw_text_raw(12,y+2,8,UI_COL_MUTED,-1,digit);
         const char *label=lens::sampleTitle(i,ui_language_zh);
-        const bool wide=UIFontIsLabel(label);
-        d->draw_text_clipped(30,y+(wide?0:2),210,wide?12:8,UI_COL_INK,-1,label);
+        datum::StandardMenu::drawRow(d,4,UI_Chrome::MenuRows::at(i),248,selected,char('1'+i),label);
     }
     void drawStarters(UI_Display *d,int previous=-1) const {
         const Scratch &a=*draft;
         if (previous<0) {
-            draftCard(d,UI_TR("Python starters","Python 示例"),UI_TR("Review, then F5","查看后按 F5"));
+            draftCard(d,UI_TR("Starters","示例"));
             for (int i=0;i<lens::Examples;++i) starterRow(d,i,i==a.choice);
             keys(d,"","","","",a.len?"":UI_TR("Insert","插入"),UI_TR("Back","返回"));
         } else if (previous!=a.choice) {
@@ -1121,10 +1327,8 @@ struct App {
         // A queued wrap can end on the same row after clearing a warning.
         const char *hint=a.warn?draftNotice(a.warn):a.len ?
             UI_TR("Requires an empty RAM draft","请先清空草稿") : lens::sampleAim(a.choice,ui_language_zh);
-        const bool wide=UIFontIsLabel(hint);
         d->beginFrame();
-        if (previous>=0) d->draw_rect(12,pickerHint12,232,12,-1,UI_COL_WHITE);
-        d->draw_text_clipped(12,wide?pickerHint12:101,232,wide?12:8,UI_COL_TEXT,-1,hint);
+        UI_Chrome::descriptionBand(d,hint,nullptr,a.warn || a.len);
         d->endFrame();
     }
     // Coordinates refer to the last completed paint. Reconstruct both
@@ -1133,8 +1337,9 @@ struct App {
         if (!code) return;
         const int x=lens::Origin+6*lens::column(code),y=17+8*lens::row(code);
         const char token[]={lens::glyph(code),0};
-        d->draw_rect(x,y,6,8,-1,show?UI_COL_INK:UI_COL_WHITE);
-        d->draw_text_raw(x,y,8,show?UI_COL_WHITE:UI_COL_INK,-1,token);
+        d->draw_rect(x,y,6,8,-1,show?UI_COL_FOCUS_BG:UI_COL_WHITE);
+        d->draw_text_raw(x,y,8,UI_COL_INK,-1,token);
+        if (show) d->draw_hline(x,x+5,y+7,UI_COL_INK);
     }
     static uint16_t mark(const Scratch &a,int index,int begin,int end,int active) {
         int row=active;
@@ -1188,43 +1393,43 @@ struct App {
         }
     }
 
-    static void paletteCell(UI_Display *d,const Scratch &a,int i) {
-        const int cols=a.palette==1 ? 6 : 3, w=240/cols;
-        const int x=9+(i%cols)*w,y=PickerBands::glyph(i/cols,12);
-        UI_Chrome::browseFocus(d,x,y,w-3,12,i==a.choice,UI_COL_CARD);
-        const char c[]={a.palette==1 ? Scratch::symbol(i) : char(0),0};
-        const char *label=a.palette!=1 ? Scratch::snippet(i).label :
-                          c[0]==' ' ? UI_TR("space","空格") : c;
+    static void symbolCell(UI_Display *d,int i,int selected) {
+        constexpr int cols=5,w=240/cols;
+        const int x=9+(i%cols)*w,y=UI_Chrome::FullRows::glyph(i/cols,12);
+        UI_Chrome::browseFocus(d,x,y,w-3,12,i==selected,UI_COL_CARD);
+        const char c[]={Scratch::symbol(i),0};
+        const char *label=c[0]==' '?UI_TR("space","空格"):c;
         const bool wide=UIFontIsLabel(label);
         d->draw_text_centered(x,y+(wide?0:2),w-3,wide?12:8,UI_COL_INK,-1,label);
     }
-
-    static void drawPalette(UI_Display *d,const Scratch &a,int previous=-1) {
-        const int cols=a.palette==1 ? 6 : 3, w=240/cols;
-        if (previous>=0) {
-            if (previous==a.choice) return;
-            // Cell rectangles never touch the shared bed or column rules.
-            d->beginFrame(); paletteCell(d,a,previous); d->endFrame();
-            d->beginFrame(); paletteCell(d,a,a.choice); d->endFrame();
-            if (a.palette==1) return;  // Same hint, same soft bar.
-        } else {
-            draftCard(d,a.palette==1 ? UI_TR("Python symbols","Python 符号") :
-                                      UI_TR("Python snippets","Python 代码"));
-            for (int r=0;r<5;++r) {
-                const int y=PickerBands::glyph(r,12);
-                d->draw_rect(8,y,240,12,-1,UI_COL_CARD);
-                for (int c=1;c<cols;++c)
-                    d->draw_vline(7+c*w,y+2,y+9,UI_COL_GROUP);
-            }
-            for (int i=0;i<cols*5;++i) paletteCell(d,a,i);
-            keys(d,"","",UI_TR("Sym","符号"),UI_TR("Code","代码"),UI_TR("Insert","插入"),UI_TR("Back","返回"),a.palette==1 ? 2 : 3);
+    static void drawPalette(UI_Display *d,const Scratch &a,int before=-1) {
+        const bool symbols=a.palette==1;
+        if (before==a.choice) return;
+        const bool full=before<0 || (!symbols && before/10!=a.choice/10);
+        datum::MenuSource src{};
+        if(!symbols){
+            src.count=15;src.layout=datum::MenuLayout::TwoCol;
+            src.labelFn=[](void*,unsigned i,char*,size_t){return Scratch::snippet(int(i)).label;};
+            src.descFn=[](void*,unsigned i,char*,size_t){return Scratch::snippet(int(i)).code;};
         }
         d->beginFrame();
-        if (previous>=0) d->draw_rect(12,100,232,8,-1,UI_COL_WHITE);
-        const bool symbols=a.palette==1;
-        const char *hint=symbols ? UI_TR("ENTER: insert symbol","ENTER 插入符号") : Scratch::snippet(a.choice).code;
-        const bool wide=UIFontIsLabel(hint);
-        d->draw_text_clipped(12,wide ? pickerHint12 : 100,232,wide ? 12 : 8,UI_COL_SECONDARY,-1,hint);
+        if(full) {
+            draftCard(d,symbols?UI_TR("Symbols","符号"):UI_TR("Snippets","代码"));
+            if(!symbols)datum::StandardMenu::drawPagePill(d,src,unsigned(a.choice),228);
+            keys(d,"","",UI_TR("Sym","符号"),UI_TR("Code","代码"),UI_TR("Insert","插入"),UI_TR("Back","返回"),symbols?2:3);
+        }
+        if(!symbols){
+            datum::StandardMenu::draw(d,src,unsigned(a.choice),full?-1:before);
+        }else if(full){
+            for(int r=0;r<UI_Chrome::FullRows::count;++r){
+                const int y=UI_Chrome::FullRows::glyph(r,12);
+                d->draw_rect(8,y,240,12,-1,UI_COL_CARD);
+                for(int c=1;c<5;++c)d->draw_vline(7+c*48,y+2,y+9,UI_COL_GROUP);
+            }
+            for(int i=0;i<30;++i)symbolCell(d,i,a.choice);
+        }else{
+            symbolCell(d,before,a.choice);d->endFrame();d->beginFrame();symbolCell(d,a.choice,a.choice);
+        }
         d->endFrame();
     }
 
@@ -1235,18 +1440,18 @@ struct App {
         const int delta=(draftPaint==Scratch::Later)-(draftPaint==Scratch::Earlier);
         draftPaint=Scratch::Repaint;
         if (!partial) {
-            d->clear();
-            UI_Chrome::topBar(d);
-            d->draw_text_raw(5,0,12,UI_COL_INK,-1,a.numbered?"Py":"Python");
-            const int mode=a.numbered ? 22 : 46;
-            UI_Chrome::identitySplit(d,mode-3);
-            const char *ram=UI_TR("RAM only","仅内存");
-            d->draw_text_clipped(mode,ui_language_zh?1:3,64,ui_language_zh?12:8,UI_COL_SECONDARY,-1,ram);
-            if (ui_language_zh)
-                d->draw_text_clipped(108,1,143,12,UI_COL_INK,-1,a.numbered ?
-                                     "\x1f" "SH+NUM 跳行 PLOT 配对" : "\x1f" "SH+VIEWS 帮助");
-            else if (a.numbered) d->draw_text_raw(113,3,8,UI_COL_INK,-1,"SH NUM: go   PLOT: pair");
-            else d->draw_text_raw(160,3,8,UI_COL_INK,-1,"SH+VIEWS: help");
+            d->clear();d->draw_hline(0,255,UI_TOPBAR_H-1,UI_COL_TOP_RULE);
+            const char *mode=a.palette==3?UI_TR("Help","帮助"):UI_TR("RAM draft","内存草稿");
+            char context[56];
+            const char *shown=mode;
+            if(!a.palette&&!a.library&&title[0]&&!haveViews()){
+                const size_t n=strlen(title);const char *source=title;
+                if(n>20)source=title+n-17;
+                snprintf(context,sizeof(context),"%s %s%s",mode,n>20?"...":"",source);
+                shown=context;
+            }
+            viewTitle(d,shown);
+            navShift(d);
         }
         if (confirm) {
             const bool wipe=a.pending==Scratch::Clear;
@@ -1254,25 +1459,25 @@ struct App {
                                wipe ? UI_TR("The draft will become empty.","草稿中的代码将被清空。") :
                                       UI_TR("Unsaved edits will be lost.","未保存的草稿修改将丢失。"),
                                UI_TR("Files on disk will not change.","磁盘文件不受影响。"));
-            keys(d,"","","","",wipe ? UI_TR("Clear","清空") : UI_TR("Drop","丢弃"),UI_TR("Keep","保留"));
+            keys(d,"","","","",wipe ? UI_TR("Clear","清空") : UI_TR("Drop","丢弃"),
+                 UI_TR("Keep","保留"));
             return;
         }
-        if (a.palette==4) {drawLineMap(d);return;}
-        if (a.palette==5) {drawStarters(d);return;}
+        if (a.palette==4) {drawLineMap(d);navShift(d);return;}
+        if (a.palette==5) {drawStarters(d);navShift(d);return;}
         if (a.palette==3) {
-            if (ui_language_zh) {
-                static const char *const zh[]={
-                    "\x1f" "F1/ALPHA 切换 abc、ABC、数字",
-                    "\x1f" "F2 空格，SHIFT+F2 四个空格",
-                    "\x1f" "F3 符号，F4 代码，SHIFT+F4 示例",
-                    "\x1f" "VARS =，X x，x^y **，SHIFT+x^y ^",
-                    "\x1f" "ENTER 换行，冒号后缩进",
-                    "\x1f" "SHIFT+方向键到行/文首尾",
-                    "\x1f" "NUM 行号，SHIFT+NUM 跳行",
-                    "\x1f" "PLOT 跳括号，断电丢草稿"};
-                for (int i=0;i<8;++i) d->draw_text_clipped(7,HelpBands::glyph(i,12),242,12,UI_COL_TEXT,-1,zh[i]);
-            } else {
-            const char *help[]={"F1 / ALPHA: abc, ABC, numbers",
+            static const char *const zh[]={
+                "\x1f" "F1/ALPHA 切换 abc、ABC、数字",
+                "\x1f" "F2 空格，SHIFT+F2 四个空格",
+                "\x1f" "F3 符号，F4 代码，SHIFT+F4 示例",
+                "\x1f" "VARS =，X x，x^y **，SHIFT+x^y ^",
+                "\x1f" "ENTER 换行，冒号后缩进",
+                "\x1f" "SHIFT+方向键到行/文首尾",
+                "\x1f" "NUM 行号，SHIFT+NUM 跳行",
+                "\x1f" "PLOT 跳至配对括号",
+                "\x1f" "SHIFT+BS 清空，F5 运行，F6 返回",
+                "\x1f" "草稿不存盘，断电丢失"};
+            static const char *const en[]={"F1 / ALPHA: abc, ABC, numbers",
                 "F2: space   SH+F2: four spaces",
                 "F3: symbols  F4: code  SH+F4: starters",
                 "VARS: =   X: x   x^y: **   SH+x^y: ^",
@@ -1282,12 +1487,10 @@ struct App {
                 "PLOT: jump to matching bracket",
                 "SH+BS: clear   F5: run   F6: back",
                 "No saving. Power-off drops the draft."};
-            for (int i=0;i<10;++i) d->draw_text_raw(7,18+9*i,8,UI_COL_TEXT,-1,help[i]);
-            }
-            keys(d,"","","","","",UI_TR("Back","返回"));
+            helpRows(d,ui_language_zh?zh:en,10,unsigned(a.choice));
             return;
         }
-        if (a.palette) { drawPalette(d,a); return; }
+        if (a.palette) { drawPalette(d,a); navShift(d);return; }
         // Only a single event after a clean paint takes this path. Merged
         // FIFO edits, prompts, help, newlines and force-refresh repaint.
         const bool erased=partial && (a.firstTint || a.lastTint);
@@ -1370,6 +1573,7 @@ struct App {
         }
         memcpy(a.oldStatus,pos.text,pos.len+1);
         if (!partial || a.oldShift!=shift) {
+            navShift(d);
             if (partial) { d->endFrame(); d->beginFrame(); }
             keys(d,UI_TR("Alpha","字母"),shift ? UI_TR("Tab","缩进") : UI_TR("Space","空格"),UI_TR("Sym","符号"),shift ? UI_TR("Start","示例") : UI_TR("Code","代码"),UI_TR("Run","运行"),UI_TR("Back","返回"),-1,shift);
         }
@@ -1400,7 +1604,7 @@ struct App {
         }
         if (traceOnly) {
             traceOnly=false;
-            auto &v=*job.data;
+            auto &v=*job.data();
             stats_view::repaint(d,v.report,v.page,v.point,v.trace,input.text);
             d->endFrame();
             return;
@@ -1431,44 +1635,114 @@ struct App {
             d->endFrame();
             return;
         }
-        d->clear();
-        UI_Chrome::topBar(d);
-        d->draw_text_raw(5,0,12,UI_COL_INK,-1,"MicroPython");
+        const bool resultStrip=resultDelta&&page==Result;
+        resultDelta=false;
+        if(resultStrip){
+            // A fully presented plain Running frame has only one line of ink
+            // in the output rows: the budget at y=48. Title, subtitle and
+            // softkeys get their ordinary painters; nothing borrowed stays.
+            d->fillBand(0,46,256,16,UI_COL_WHITE);
+            d->setClip(41,0,255,13); // unchanged Python identity (x=5..40)
+            UI_Chrome::topBar(d);
+        }else{
+            d->clear();d->draw_hline(0,255,UI_TOPBAR_H-1,UI_COL_TOP_RULE);
+        }
         char buf[Cols+1];
         if (page==Library) {
             if (ui_language_zh) snprintf(buf,sizeof(buf),"\x1f" "v1.28 / %d 个文件",count);
             else snprintf(buf,sizeof(buf),"v1.28  /  %d file%s",count,count==1?"":"s");
         }
-        else if (page==Data) strcpy(buf,"Script data");
-        else if (page==Help) strcpy(buf,"Transfer from PC");
+        else if (page==Data) {
+            const auto &v=*job.data();
+            stats_view::caption(buf,sizeof(buf),v.report,v.page,0);
+        }
+        else if (page==Help) strcpy(buf,UI_TR("Help","帮助"));
+        else if(page==MatrixPick) strcpy(buf,UI_TR("Matrix","矩阵"));
+        else if(page==MatrixReview)snprintf(buf,sizeof(buf),"M%u  %ux%u",unsigned(job.matrix()->slot)+1,unsigned(job.matrix()->rows),unsigned(job.matrix()->cols));
+        else if (page==ColumnReview) snprintf(buf,sizeof(buf),UI_TR("Write col %c","写列 %c"),'A'+job.column()->col);
         else if (page==Running) strcpy(buf,asking ? "input()  /  ENTER" : job.stop ? "Stopping..." : "Running");
         else if (page==Source && errorRow>=0)
-            snprintf(buf,sizeof(buf),UI_TR("Line %u   SYMB: edit","第 %u 行  SYMB 编辑"),job.errorLine);
-        else if (page==Source) snprintf(buf,sizeof(buf),UI_TR("Source  %d B","源码  %d B"),bytes);
-        else if (ui_language_zh) {
-            const char *status=job.timedOut ? "超时" : !job.status ? "完成" :
-                               job.stop ? "已停止" : "错误";
-            snprintf(buf,sizeof(buf),"\x1f" "%s   %lums",status,(unsigned long)job.elapsed);
-        } else {
-            const char *status=job.timedOut ? "Timeout" : !job.status ? "Done" :
-                               job.stop ? "Stopped" : "Error";
-            snprintf(buf,sizeof(buf),"%s   %lums",status,(unsigned long)job.elapsed);
+            snprintf(buf,sizeof(buf),haveViews()?UI_TR("Line %u","第 %u 行"):
+                     UI_TR("Line %u   SYMB: edit","第 %u 行  SYMB 编辑"),job.errorLine);
+        else if (page==Source) snprintf(buf,sizeof(buf),haveViews()?"%d B":UI_TR("Source  %d B","源码  %d B"),bytes);
+        else {
+            // The capsule leaves room for the actual outcome, not a generic
+            // "Last: ...". Elapsed time belongs to the output header's second line.
+            const char *status=job.timedOut?UI_TR("Timeout","超时"):!job.status?UI_TR("Done","完成"):
+                               job.stop?UI_TR("Stopped","已停止"):UI_TR("Error","错误");
+            strcpy(buf,status);
         }
         // Display-only replacements for fixed states; never pass localized labels into the fixed ASCII status buffer.
         const char *shown=buf;
         if (ui_language_zh) {
-            if (page==Data) shown="脚本数据";
-            else if (page==Help) shown="从电脑传入";
-            else if (page==Running) shown=asking ? "\x1f" "input()  ENTER 发送" :
+            if (page==Running) shown=asking ? "\x1f" "input()  ENTER 发送" :
                                                job.stop ? "正在停止" : "正在运行";
         }
-        if (UIFontIsLabel(shown)) {
-            const int width=d->measure_text_px(shown,12);
-            d->draw_text_clipped(UI_Chrome::right-width,1,width,12,UI_COL_SECONDARY,-1,shown);
-        } else d->draw_text_raw(UI_Chrome::right-d->measure_text_px(shown,8),3,8,UI_COL_SECONDARY,-1,shown);
+        if(page==Library)UI_Chrome::titleStatus(d,"Python",shown,libraryPageStatus(d));
+        else viewTitle(d,shown);
+        if(resultStrip)d->resetClip();
         if (page==Library || page==Source || page==Result) navShift(d);
-        if (page==Data) {
-            auto &v=*job.data;
+        if(page==MatrixPick){
+            // Draw all 9 rounded badges (1-9) + x=127 divider even when hp==0 ("None"),
+            // using non-inverted crisp active badge (255 fill + 1px INK border + INK digit).
+            const uint8_t hp=helpPage;
+            d->draw_vline(datum::MenuMetrics::col2DivX,datum::MenuMetrics::top+2,
+                          datum::MenuMetrics::top+5*datum::MenuMetrics::rowH-3,UI_COL_GROUP);
+            for(unsigned i=0;i<9;++i){
+                const int col=int(i&1),row=int(i>>1);
+                const int x=col?datum::MenuMetrics::col2RightX:datum::MenuMetrics::col2LeftX;
+                const int y=datum::MenuMetrics::rowAt(row);
+                const int w=datum::MenuMetrics::col2W;
+                const bool sel=(hp==i+1);
+                char name[4]={'M',char('1'+i),0};
+                const unsigned dim=job.extras?job.extras->pickerShapes[i]:254;char shape[16];
+                const char *hint=dim==0?UI_TR("Empty","空"):dim==253?UI_TR("Draft","编辑中"):dim==254?"?":dim==255?UI_TR("Other","其他"):shape;
+                if(hint==shape)snprintf(shape,sizeof(shape),"%ux%u",dim/8,dim%8);
+                datum::StandardMenu::drawRow(d,x,y,w,sel,char('1'+i),name,hint);
+                if(sel){
+                    d->draw_round_rect(x+5,y+3,11,11,UI_COL_INK,UI_COL_WHITE);
+                    d->draw_char_ascii(x+8,y+5,char('1'+i),8,UI_COL_INK,-1);
+                }
+            }
+            char desc[48];
+            if(!hp) strcpy(desc,UI_TR("No source selected (press 1-9)","未选择矩阵来源（按 1-9 选择）"));
+            else snprintf(desc,sizeof(desc),UI_TR("matrix_get() source: M%u","matrix_get() 读取来源：M%u"),unsigned(hp));
+            UI_Chrome::descriptionBand(d,desc);
+            keys(d,UI_TR("None","无"),"","","",UI_TR("OK","确定"),UI_TR("Cancel","取消"));
+        }else if(page==MatrixReview){
+            const auto &m=*job.matrix();
+            using R=UI_Chrome::FullRows;
+            for(unsigned row=0;row<m.rows;++row){
+                char pos[14],text[32];
+                snprintf(pos,sizeof(pos),"[%u,%u]",row+1,unsigned(helpPage)+1);
+                calc_decimal::format(text,m.values[row*m.cols+helpPage],17);
+                d->draw_text_raw(8,R::at(row)+4,8,UI_COL_MUTED,-1,pos);
+                d->draw_text_clipped(72,R::at(row)+4,172,8,UI_COL_INK,-1,text);
+            }
+            UI_Chrome::descriptionBand(d,notice?notice:oldTop==PYMAT_EMPTY?(m.rounded?UI_TR("~ Native precision","~ 按计算精度保存"):UI_TR("Empty slot","空槽")):Job::matrixMessage(oldTop),nullptr,notice||oldTop!=PYMAT_EMPTY);
+            keys(d,"","","","",oldTop==PYMAT_EMPTY?UI_TR("Save","保存"):"",UI_TR("Cancel","取消"));
+        }else if(page==ColumnReview){
+            const auto &c=*job.column();const int target=CalcDataColumnStatus(c.col);
+            char text[48];snprintf(text,sizeof(text),UI_TR("Rows=%u  Missing=%u","行数=%u  缺失=%u"),unsigned(c.rows),unsigned(c.missing));
+            d->draw_text_raw(7,UI_Chrome::FullRows::at(0)+2,12,UI_COL_INK,-1,text);
+            char number[32];unsigned end=c.rows,first=0;
+            while(first<end&&!std::isfinite(c.values[first]))++first;
+            while(end>first&&!std::isfinite(c.values[end-1]))--end;
+            if(first<end){
+                calc_decimal::format(number,c.values[first],14);snprintf(text,sizeof(text),"[%u] %s",first+1,number);
+                d->draw_text_clipped(7,UI_Chrome::FullRows::at(1)+4,242,8,UI_COL_INK,-1,text);
+                calc_decimal::format(number,c.values[end-1],14);snprintf(text,sizeof(text),"[%u] %s",end,number);
+                d->draw_text_clipped(7,UI_Chrome::FullRows::at(2)+4,242,8,UI_COL_INK,-1,text);
+            }
+            const char *state=target==0?UI_TR("Empty target; RAM only","目标空列；只写内存"):target>0?
+                UI_TR("Target occupied; cannot apply","目标列已有数值，禁止写入"):
+                UI_TR("Open Data and finish cell edit","先打开数据表并完成编辑");
+            d->draw_text_clipped(7,UI_Chrome::FullRows::at(3)+2,242,12,UI_COL_INK,-1,state);
+            const char *foot=notice?notice:UI_TR("F5 applies; save later in Data","F5 应用；在数据表保存");
+            if(target==0||notice)UI_Chrome::descriptionBand(d,foot,nullptr,notice!=nullptr);
+            keys(d,"","","","",target==0?UI_TR("Apply","应用"):"",UI_TR("Cancel","取消"));
+        } else if (page==Data) {
+            auto &v=*job.data();
             const bool paired=v.report.ySlot;
             stats_view::draw(d,v.report,v.page,v.point,0,v.trace,input.text);
             keys(d,stats_view::axisKey(0,v.page,paired),stats_view::axisKey(1,v.page,paired),
@@ -1496,10 +1770,20 @@ struct App {
                 UI_TR("   F2 Files also opens nested .py files.","F2 文件也可打开子目录脚本"),
                 UI_TR("input(): 64 chars. No script disk I/O.","input() 至多 64 字节，脚本不写盘"),
                 UI_TR("ON: stop. Arrows: scroll. Use print().","ON 停止，上下翻阅，用 print() 输出"),
-                UI_TR("Only run scripts you trust.","仅运行可信脚本")};
-            for (int i=0; i<8; ++i)
-                d->draw_text_clipped(7,HelpBands::glyph(i,ui_language_zh?12:8),242,ui_language_zh?12:8,UI_COL_TEXT,-1,help[i]);
-            keys(d,"","","","","",UI_TR("Back","返回"));
+                UI_TR("Only run scripts you trust.","仅运行可信脚本"),
+                UI_TR("Data bridge: APPS 4, finish editing.","数据桥：打开应用4并完成编辑"),
+                UI_TR("Read parked worksheet (no disk load).","仅读取保留的表，不从磁盘加载"),
+                UI_TR("data_col('A') -> list; None is blank.","data_col('A') 读取，None 为空"),
+                UI_TR("write_col('C',[1,None,2]) stages.","write_col('C',[1,None,2]) 待写"),
+                UI_TR("1..256 rows. Last staged call wins.","1 至 256 行；保留最后一次待写"),
+                UI_TR("F3 review, F5 apply to EMPTY column.","F3 查看，F5 应用至空列"),
+                UI_TR("Data F5 saves. No automatic disk write.","在数据表按F5保存，不自动写盘"),
+                UI_TR("Matrix: open APPS 6 first.","矩阵：先打开应用6"),
+                "matrix_get('M1')",
+                UI_TR("Source F4: choose saved M1..M9.","源码 F4 选择矩阵来源"),
+                "matrix_set('M2',[[1,2],[3,4]])",
+                UI_TR("F3 review; empty slot only. F5 saves.","查看待写矩阵，仅空槽，F5 保存")};
+            helpRows(d,help,sizeof(help)/sizeof(*help),helpPage);
         } else {
             d->draw_rect(0,14,256,12,-1,UI_COL_CARD);
             d->draw_hline(0,255,26,UI_COL_RULE);
@@ -1507,14 +1791,22 @@ struct App {
                 UI_TR("Earlier output omitted (last 64 rows)","仅显示最后 64 行") :
                 draft ? UI_TR("Scratch / RAM only","草稿仅存内存") :
                 src==demo ? UI_TR("Demo: math.py","内置示例：math.py") : title);
+            int edge=249;
+            if(page==Result){
+                char elapsed[28];
+                snprintf(elapsed,sizeof(elapsed),UI_TR("Last %lums","上次 %lums"),(unsigned long)job.elapsed);
+                const int face=UIFontIsLabel(elapsed)?12:8;
+                edge-=d->measure_text_px(elapsed,face);
+                d->draw_text_raw(edge,face==12?14:16,face,UI_COL_SECONDARY,-1,elapsed);
+                edge-=5;
+            }
             const bool wide=UIFontIsLabel(subtitle);
-            d->draw_text_clipped(5,wide?14:16,244,wide?12:8,UI_COL_SECONDARY,-1,subtitle);
+            d->draw_text_clipped(5,wide?14:16,edge-5,wide?12:8,UI_COL_SECONDARY,-1,subtitle);
             if (page==Running) {
-                drawBudget(d);
-                d->draw_text_centered(0,ui_language_zh?72:74,256,ui_language_zh?12:8,UI_COL_MUTED,-1,UI_TR("ON / F6: stop","ON / F6 停止"));
+                budgetFrame=true;drawBudget(d);
                 keys(d,"","","","","",UI_TR("Stop","停止"));
             } else {
-                const bool data=page==Result && job.data;
+                const bool data=page==Result && job.data();
                 if (data && job.out.used()==1 && !job.out.col)
                     d->draw_text_centered(0,60,256,12,UI_COL_TEXT,-1,UI_TR("F4: view script data","F4 查看脚本数据"));
                 else if (page==Result && job.status<0 && ui_language_zh)
@@ -1529,19 +1821,88 @@ struct App {
 static_assert(sizeof(App)<=5120,"Keep the Python browser below 5 KiB");
 } // namespace pyapp
 
+static pyapp::App *parkedPython=nullptr;
+bool PythonHotHasUnsaved(){return false;}
+
+static bool captureParkedPython(datum_session::Writer &w) {
+    if (!parkedPython) return false;
+    const auto *a = parkedPython;
+    const bool hasDraft = a->draft != nullptr && a->draft->len > 0;
+    if (!hasDraft && a->selected == 0) return false;
+    uint8_t flags = 0;
+    if (hasDraft) {
+        flags |= 1u;
+        if (a->draft->dirty) flags |= 2u;
+        if (a->draft->library) flags |= 4u;
+        if (a->draft->numbered) flags |= 8u;
+    }
+    size_t lenOff = 0;
+    if (!w.beginTag(datum_session::Tag::PythonState, lenOff)) return false;
+    if (!w.putU8(flags) ||
+        !w.putU16(hasDraft ? uint16_t(a->draft->pos) : 0u) ||
+        !w.putU16(hasDraft ? uint16_t(a->draft->top) : 0u) ||
+        !w.putU8(uint8_t(a->selected))) return false;
+    if (hasDraft && !w.putStr16(a->draft->text, pyapp::Scratch::Capacity)) return false;
+    return w.endTag(lenOff);
+}
+
+static bool applyRestoredPython(datum_session::Reader &r, void *ctx) {
+    auto *a = static_cast<pyapp::App *>(ctx);
+    uint8_t flags = 0, sel = 0;
+    uint16_t pos = 0, top = 0;
+    if (!r.getU8(flags) || !r.getU16(pos) || !r.getU16(top) || !r.getU8(sel)) return false;
+    a->selected = sel;
+    if (!(flags & 1u)) return true;
+    void *mem = malloc(sizeof(pyapp::Scratch));
+    if (!mem) return false;
+    auto *d = new (mem) pyapp::Scratch();
+    if (!r.getStr16(d->text, pyapp::Scratch::Capacity + 1)) {
+        d->~Scratch(); free(mem); return false;
+    }
+    d->len = int(strlen(d->text));
+    d->pos = pos <= d->len ? int(pos) : d->len;
+    d->top = int(top);
+    d->dirty = (flags & 2u) != 0;
+    d->library = (flags & 4u) != 0;
+    d->numbered = (flags & 8u) != 0;
+    a->draft = d;
+    if (d->dirty) {
+        a->page = pyapp::Editor;
+        a->hasResult = false;
+        a->notice = nullptr;
+    }
+    return true;
+}
+
 int RunPythonApp(UI_Display *display,const char *path) {
     if (!display || !display->hasBuffer()) return PY_BACK;
-    void *raw=malloc(sizeof(pyapp::App));
+    datum_session::registerCapture(datum_session::kSlotPython, captureParkedPython);
+    const bool resume=parkedPython && (!path || (parkedPython->draft&&parkedPython->draft->dirty));
+    if(parkedPython&&!resume){
+        parkedPython->job.clearData();parkedPython->closeDraft();free(parkedPython->owned);
+        parkedPython->~App();free(parkedPython);parkedPython=nullptr;
+    }
+    void *raw=resume?static_cast<void*>(parkedPython):malloc(sizeof(pyapp::App));
     if (!raw) {
         UI_Modal::drawCard(display,"MicroPython",UI_TR("Out of memory","内存不足"),
                            UI_TR("Returning...","正在返回"));
         vTaskDelay(pdMS_TO_TICKS(900));
         return PY_BACK;
     }
-    auto *a=new (raw) pyapp::App();
-    a->leave=-1;
-    a->direct=path!=nullptr;
-    if (path) a->preview(path); else a->scan();
+    auto *a=resume?parkedPython:new (raw) pyapp::App();
+    parkedPython=nullptr;a->leave=-1;a->parkRequested=false;
+    if(!resume){
+        a->direct=path!=nullptr;
+        if(path)a->preview(path);
+        else {
+            a->scan();
+            if (datum_session::takePendingTag(datum_session::Tag::PythonState, applyRestoredPython, a)) {
+                if (a->draft && datum_session::takeRestoredNotice())
+                    a->draft->warn = UI_TR("Session restored","已恢复上次工作现场");
+            }
+        }
+    }
+    else if(path&&a->draft)a->draft->warn=UI_TR("Finish current draft first","请先完成当前草稿");
     a->refresh();
     uint32_t held=~0U, next=0;
     while (a->leave<0 || a->job.task) {
@@ -1568,10 +1929,18 @@ int RunPythonApp(UI_Display *display,const char *path) {
                 a->armInput(held,next);
             if (display->hasBuffer()) a->afterPaint();
         }
-        if (SystemCheckAutoPowerOff()) a->quit(PY_SHUTDOWN);
+        if (SystemCheckAutoPowerOff()) {
+            if(a->draft){a->draft->pending=pyapp::Scratch::None;a->draft->armed=false;}
+            a->parkRequested=true;a->quit(PY_SHUTDOWN);
+        }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     int exit=a->leave;
+    if(a->parkRequested){
+        // Worker has been cancelled/joined (including input()); no shared
+        // task stack is retained. Source, cursor and completed output remain.
+        a->tick();parkedPython=a;return exit;
+    }
     a->job.clearData();
     a->closeDraft();
     free(a->owned);

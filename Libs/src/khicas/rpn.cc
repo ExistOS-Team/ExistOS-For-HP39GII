@@ -388,6 +388,10 @@ namespace giac {
   define_unary_function_ptr5( at_IFTE ,alias_at_IFTE ,&__IFTE,0,T_RPN_OP);
 
   static string printasRPN_LOCAL(const gen & feuille,const char * sommetstr,GIAC_CONTEXT){
+#ifdef HP39
+    (void)feuille; (void)contextptr;
+    return string(sommetstr);
+#else
     string s("-> ");
     s += printinner_VECT(*feuille._VECTptr->front()._VECTptr,_RPN_FUNC__VECT,contextptr);
     gen e= feuille._VECTptr->back();
@@ -399,6 +403,7 @@ namespace giac {
       else
 	return s + " '"+e.print(contextptr)+"'";
     }
+#endif
   }
   gen symb_RPN_LOCAL(const gen & a,const gen & b){
     return symbolic(at_RPN_LOCAL,makesequence(a,b));
@@ -442,6 +447,10 @@ namespace giac {
   define_unary_function_ptr5( at_RPN_LOCAL ,alias_at_RPN_LOCAL ,&__RPN_LOCAL,0,T_RPN_OP);
 
   static string printasRPN_FOR(const gen & feuille,const char * sommetstr,GIAC_CONTEXT){
+#ifdef HP39
+    (void)feuille; (void)contextptr;
+    return string(sommetstr);
+#else
     if ( (feuille.type!=_VECT) && (feuille._VECTptr->size()!=2))
       return "Invalid_RPN_FOR";
     string s;
@@ -458,6 +467,7 @@ namespace giac {
     else
       s+= " "+controle[1].print(contextptr)+" STEP";
     return s;
+#endif
   }
   gen symb_RPN_FOR(const gen & a,const gen & b){
     return symbolic(at_RPN_FOR,makesequence(a,b));
@@ -498,9 +508,14 @@ namespace giac {
   define_unary_function_ptr5( at_RPN_FOR ,alias_at_RPN_FOR ,&__RPN_FOR,0,T_RPN_OP);
 
   static string printasRPN_WHILE(const gen & feuille,const char * sommetstr,GIAC_CONTEXT){
+#ifdef HP39
+    (void)feuille; (void)contextptr;
+    return string(sommetstr);
+#else
     if ( (feuille.type!=_VECT) && (feuille._VECTptr->size()!=2))
       return "Invalid_RPN_WHILE";
     return "WHILE "+ printinner_VECT(*feuille._VECTptr->front()._VECTptr,_RPN_FUNC__VECT,contextptr) + " REPEAT "+printinner_VECT(*feuille._VECTptr->back()._VECTptr,_RPN_FUNC__VECT,contextptr)+ " END ";
+#endif
   }
   gen symb_RPN_WHILE(const gen & a,const gen & b){
     return symbolic(at_RPN_WHILE,makesequence(a,b));
@@ -536,6 +551,10 @@ namespace giac {
   define_unary_function_ptr5( at_RPN_WHILE ,alias_at_RPN_WHILE ,&__RPN_WHILE,0,T_RPN_OP);
 
   static string printasRPN_CASE(const gen & feuille,const char * sommetstr,GIAC_CONTEXT){
+#ifdef HP39
+    (void)feuille; (void)contextptr;
+    return string(sommetstr);
+#else
     if (feuille.type!=_VECT)
       return "Invalid_RPN_CASE";
     vecteur v=*feuille._VECTptr;
@@ -552,6 +571,7 @@ namespace giac {
       ++it;
     }
     return res+" END ";
+#endif
   }
   gen symb_RPN_CASE(const gen & a){
     return symbolic(at_RPN_CASE,vecteur(1,a));
@@ -590,9 +610,14 @@ namespace giac {
   define_unary_function_ptr5( at_RPN_CASE ,alias_at_RPN_CASE ,&__RPN_CASE,0,T_RPN_OP);
 
   static string printasRPN_UNTIL(const gen & feuille,const char * sommetstr,GIAC_CONTEXT){
+#ifdef HP39
+    (void)feuille; (void)contextptr;
+    return string(sommetstr);
+#else
     if ( (feuille.type!=_VECT) && (feuille._VECTptr->size()!=2))
       return "Invalid_RPN_UNTIL";
     return "DO "+ printinner_VECT(*feuille._VECTptr->front()._VECTptr,_RPN_FUNC__VECT,contextptr) + " UNTIL "+printinner_VECT(*feuille._VECTptr->back()._VECTptr,_RPN_FUNC__VECT,contextptr)+ " END ";
+#endif
   }
   gen symb_RPN_UNTIL(const gen & a,const gen & b){
     return symbolic(at_RPN_UNTIL,makesequence(a,b));

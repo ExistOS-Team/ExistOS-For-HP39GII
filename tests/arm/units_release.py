@@ -25,7 +25,7 @@ def check(path):
         assert math.isclose(float(value),expected,rel_tol=6e-9),(tag,out,expected)
         return out
     count=0
-    for name,rows in re.findall(r'static constexpr Measure (\w+)\[\]\s*=\s*\{(.*?)\};',source,re.S):
+    for name,rows in re.findall(r'(?:static constexpr|HP39_UNIT_TABLE) Measure (\w+)\[\]\s*=\s*\{(.*?)\};',source,re.S):
         for label,expr,tag in re.findall(r'\{"([^"]+)",([^,]+),"([^"]+)"\}',rows):
             scale=factor(expr)
             if name=='volume':scale*=1e-3
@@ -45,8 +45,8 @@ def check(path):
         print(tag,probe(tag,pounds*0.45359237,'kg'))
     print('PASS',count,'unit labels,',len(pairs),'constants, two ton mappings')
     for keys,prefix in [('SH F5 1 5 SH F2 ENTER . .',b'E\t(5_m)\t5_m'),
-                        ('SH F5 2 F3 F5 ENTER . .',b'E\t299792458\t299792458'),
-                        ('SH F5 2 F4 ENTER . .',b'E\t(299792458_(m/s))\t299792458_(m/s)')]:
+                        ('SH F5 0 F3 F5 ENTER . .',b'E\t299792458\t299792458'),
+                        ('SH F5 0 F4 ENTER . .',b'E\t(299792458_(m/s))\t299792458_(m/s)')]:
         _,hist=replay(path,keys,True)
         assert prefix in hist,(keys,hist)
     print('PASS ARM Units and Constants, transfer with and without unit')

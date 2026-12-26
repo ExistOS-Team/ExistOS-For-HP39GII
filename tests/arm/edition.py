@@ -59,8 +59,8 @@ def capture(elf):
         ('graph',[('SYMB X X2 ENTER . . '+k) for k in ['.','PLOT . .','PLOT . . ENTER','PLOT . . 8','PLOT . . F1','PLOT . . F2','PLOT . . F3','PLOT . . F4','NUM .','NUM . NUM','NUM . SH','SH NUM']]),
         ('pickers',['SH VARS','SH VIEWS RIGHT','F1 F3','1 F5 DOWN DOWN','PLOT . . MATH','PLOT . . 7',
                     'PLOT . . SH PLOT','SYMB ENTER .','SH 7 . NUM . F2','SH 7 . NUM . F5 .','SH 4 . MATH','SH 7 . MATH']),
-        ('tools',['SH F5 '+k for k in ['4','1 SH','2 RIGHT','3 F3','6 RIGHT','7 F1','7 F1 F1','7 F1 F1 F1','8 F4','8 F5 F3','9 F5','9 F3']]),
-        ('lab',['SH F5 '+k for k in ['.','1','2','3','4 .','5 .','6','7','8','9','8 F5','7 1 ENTER 2']])
+        ('tools',['SH F5 '+k for k in ['5','1 SH','0 RIGHT','9 F3','6 RIGHT','3 F1','3 F1 F1','3 F1 F1 F1','7 F4','7 F5 F3','8 F5','8 F3']]),
+        ('lab',['SH F5 '+k for k in ['.','1','0','9','5 .','4 .','6','3','7','8','7 F5','3 1 ENTER 2']])
     ]: yield name,[calc(k) for k in seq]
     v=Surface(elf)
     v.settle()

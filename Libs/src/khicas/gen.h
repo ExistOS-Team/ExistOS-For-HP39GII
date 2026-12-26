@@ -61,7 +61,11 @@ extern size_t stackptr;
 #ifdef HAVE_LIBMPFI
 #include <mpfi.h>
 #endif
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #include <string>
 #include "vector.h"
 #include <map>
@@ -108,6 +112,22 @@ namespace giac {
   void my_mpz_gcd(mpz_t &z,const mpz_t & A,const mpz_t & B);
 
   class gen ; 
+#if defined(HP39) && defined(KHICAS)
+  // One string materialisation per API instead of at each literal call site.
+  gen gentypeerr(const char *text);
+  gen gensizeerr(const char *text);
+  gen gendimerr(const char *text);
+  gen gentoofewargs(const char *text, GIAC_CONTEXT0);
+  gen gentoomanyargs(const char *text, GIAC_CONTEXT0);
+  void settypeerr(const char *text);
+  void setsizeerr(const char *text);
+  void setdimerr(const char *text);
+  void invalidserieserr(const char *text, GIAC_CONTEXT0);
+  void toofewargs(const char *text, GIAC_CONTEXT0);
+  void toomanyargs(const char *text, GIAC_CONTEXT0);
+  gen geninvalidserieserr(const char *text, GIAC_CONTEXT0);
+  gen string2gen(const char *text, bool remove_quotes=true);
+#endif
   // errors
   void settypeerr(GIAC_CONTEXT0);
   void setsizeerr(GIAC_CONTEXT0);
@@ -236,8 +256,10 @@ namespace giac {
 
   struct monome;
   // sparse polynomials: uncomment one of the 2 next lines
-#ifdef DEBUG_SUPPORT
-  typedef dbgprint_vector<monome> sparse_poly1; // debugging support
+#if defined(DEBUG_SUPPORT) || defined(HP39)
+  // On the calculator this vector is also the ABI of the console formatter
+  // for a sign error in a series. Keep the type even in a release build.
+  typedef dbgprint_vector<monome> sparse_poly1;
 #else
   typedef std::vector<monome> sparse_poly1; // no debug. support
 #endif

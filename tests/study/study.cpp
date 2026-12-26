@@ -78,6 +78,27 @@ static void bits() {
     printf("Pass: %zu binary operations, %zu full register text round trips\n",arithmetic,words);
 }
 
+// Independent reference converts by the displayed unit IDs via SI watts
+// using long double. A dimensionless ratio is never an absolute dBm level.
+static bool logPair(const Family &f,const Measure &a,const Measure &b){
+    return !strcmp(f.name,"Power ratio")||!strcmp(f.name,"Voltage ratio")||
+           (!strcmp(f.name,"Power")&&(a.id[0]=='d'||b.id[0]=='d'));
+}
+static Error levelReference(const Family &f,const Measure &a,const Measure &b,double in,long double &out){
+    const bool ratio=strcmp(f.name,"Power")!=0;
+    const bool fromLog=a.id[0]=='d',toLog=b.id[0]=='d';
+    const long double scale=!strcmp(f.name,"Voltage ratio")?20.L:10.L;
+    const long double refA=!strcmp(a.id,"dBm")?.001L:1.L,refB=!strcmp(b.id,"dBm")?.001L:1.L;
+    if(!strcmp(a.id,b.id))out=in;
+    else if(fromLog&&toLog){out=(long double)in+scale*log10l(refA/refB);}
+    else if(fromLog){out=refA*powl(10.L,(long double)in/scale)/(ratio?1.L:(long double)b.factor);
+        if(out==0)return Error::Range;}
+    else if(toLog){if(!(in>0))return Error::Undefined;
+        out=scale*log10l((long double)in*(ratio?1.L:(long double)a.factor)/refB);}
+    else out=(long double)in*a.factor/b.factor;
+    if(!isfinite(out)||fabsl(out)>DBL_MAX||(out!=0&&fabsl(out)<DBL_MIN))return Error::Range;
+    return Error::None;
+}
 static void quantities() {
     size_t count=0,units=0;
     const double v[]={0,1,-1,1e-90,1e90,-20.5,1000,12345678.90123};
@@ -95,6 +116,17 @@ static void quantities() {
             assert(f.units[i].factor>0 && strlen(f.units[j].id)<=11);
             for (double x:v) {
                 double y=99,z=41;
+                if(logPair(f,f.units[i],f.units[j])){
+                    long double expected=0;const Error target=levelReference(f,f.units[i],f.units[j],x,expected);
+                    assert(convert(k,i,j,x,y)==target);
+                    if(target!=Error::None){assert(y==99);continue;}
+                    if(i==j)assert(x==y);
+                    else if(f.units[j].id[0]=='d')assert(fabsl(y-expected)<=2e-12L*(1+fabsl(expected)));
+                    else assert(fabsl(y-expected)<=5e-13L*fabsl(expected));
+                    assert(convert(k,j,i,y,z)==Error::None);
+                    assert(fabs(z-x)<=1e-12*(1+fabs(x)));
+                    ++count;continue;
+                }
                 if (k==1 && i==2 && x<0) {
                     assert(convert(k,i,j,x,y)==Error::Absolute && y==99);
                     continue;
@@ -120,7 +152,27 @@ static void quantities() {
     assert(convert(1,0,1,-273.151,y)==Error::Absolute && y==32.);
     assert(convert(0,0,9,DBL_MAX,y)==Error::Range && y==32.);
     assert(convert(0,10,11,DBL_MIN,y)==Error::Range && y==32.);
-    assert(convert(16,0,0,1,y)==Error::Input);
+    assert(convert(countOf(families),0,0,1,y)==Error::Input&&y==32.);
+    assert(convert(0,families[0].n,0,1,y)==Error::Input&&y==32.);
+    assert(convert(0,0,families[0].n,1,y)==Error::Input&&y==32.);
+    assert(convert(9,6,7,0,y)==Error::None&&y==-30); // 0 dBm = -30 dBW
+    assert(convert(9,6,3,0,y)==Error::None&&y==1);   // ... = 1 mW
+    assert(convert(9,0,6,0,y)==Error::Undefined&&y==1);
+    assert(convert(9,0,7,-1,y)==Error::Undefined&&y==1);
+    assert(convert(9,7,2,3100,y)==Error::None&&fabs(y/1e304-1)<2e-13);
+    double db=0;assert(convert(9,2,7,y,db)==Error::None&&fabs(db-3100)<1e-11);
+    assert(convert(9,7,0,-3090,y)==Error::Range); // subnormal is not reusable by the input grammar
+    assert(convert(9,7,3,-3090,y)==Error::None&&fabs(y/1e-306-1)<2e-13);
+    assert(convert(9,3,7,y,db)==Error::None&&fabs(db+3090)<1e-11);
+    for(unsigned g:{18u,19u}){
+        const double scale=g==18?10.:20.;
+        assert(convert(g,0,1,100,y)==Error::None&&y==scale*2);
+        assert(convert(g,1,0,y,db)==Error::None&&db==100.);
+        assert(convert(g,0,1,-1,y)==Error::Undefined&&y==scale*2);
+        assert(convert(g,0,1,0,y)==Error::Undefined&&y==scale*2);
+        assert(convert(g,1,0,-scale*312,y)==Error::Range&&y==scale*2);
+        assert(convert(g,1,0,scale*310,y)==Error::Range&&y==scale*2);
+    }
     for (auto &c:constants) {
         assert(parseDecimal(c.display,y) && y>0);
         char decPlain[64], decUnit[64], exPlain[64], exUnit[64];

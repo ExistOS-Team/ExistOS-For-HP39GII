@@ -24,7 +24,11 @@
 #include <stdexcept>
 #include <cmath>
 #include <cstdlib>
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #include "gen.h"
 #include "plot3d.h"
 #include <stdio.h>

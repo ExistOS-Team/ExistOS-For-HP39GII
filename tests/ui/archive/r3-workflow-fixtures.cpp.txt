@@ -1,0 +1,514 @@
+// Historical pre-Datum navigation/fixtures, for reproduction and manual comparison only.
+static void studyEntry(UI_Display &d) {
+    CalcState c;
+    keys(c,{KEY_2,KEY_PLUS,KEY_SHIFT,KEY_F5});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Home && !c.shift);
+    keys(c,{KEY_1,KEY_F2,KEY_0,KEY_ENTER});
+    assert(!strcmp(c.editor.buf,"2+32") && !c.popup);
+    keys(c,{KEY_F5,KEY_0,KEY_2,KEY_DOWN,KEY_F5});
+    assert(!strcmp(c.editor.buf,"2+32*((980665/100000)_(m/s^2))") && !c.popup);
+    // Verify F3 toggles Giac unit mode off/on, Shift+F4 copies plain, Shift+F5 copies with unit, Shift+F3 resets to First.
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_2,KEY_DOWN});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Constants && c.desk.constant==1 && c.desk.const_units);
+    keys(c,{KEY_SHIFT,KEY_F5});
+    assert(!strcmp(c.clipboard,"(9.80665_(m/s^2))"));
+    keys(c,{KEY_SHIFT,KEY_F4});
+    assert(!strcmp(c.clipboard,"9.80665"));
+    keys(c,{KEY_F3,KEY_F4});
+    assert(!c.popup && !strcmp(c.editor.buf,"9.80665"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_2,KEY_DOWN,KEY_SHIFT,KEY_F3});
+    assert(c.popup==POPUP_DESK && c.desk.constant==0);
+    keys(c,{KEY_F6,KEY_F6});
+    // Verify Study Lab Units SH+F1 (Tag) and SH+F2 (Val+U) + SHIFT+VARS Page 2 (Giac Units).
+    keys(c,{KEY_ON,KEY_5,KEY_SHIFT,KEY_F5,KEY_1,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_SHIFT,KEY_F1});
+    assert(!c.popup && !strcmp(c.editor.buf,"5_km"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_1,KEY_5,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_RIGHT,KEY_SHIFT,KEY_F2});
+    assert(!c.popup && !strcmp(c.editor.buf,"(5_km)"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_1,KEY_F2,KEY_F2,KEY_F2,KEY_1,KEY_0,KEY_DOWN,KEY_SHIFT,KEY_F2});
+    assert(!c.popup && !strcmp(c.editor.buf,"(36_(km/h))"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_1,KEY_F2,KEY_SHIFT,KEY_F1});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Units && !c.editor.len);
+    keys(c,{KEY_F6,KEY_F6,KEY_ON,KEY_1,KEY_2,KEY_SHIFT,KEY_VARS,KEY_F2,KEY_DOWN,KEY_DOWN,KEY_DOWN,KEY_ENTER});
+    assert(!c.popup && !strcmp(c.editor.buf,"12_V"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_VARS,KEY_F2,KEY_F3,KEY_1});
+    assert(!c.popup && !strcmp(c.editor.buf,"mksa(1)"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_VARS,KEY_F2,KEY_F4,KEY_1});
+    assert(!c.popup && !strcmp(c.editor.buf,"convert(1,_)"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_3,KEY_F4,KEY_F6,KEY_F4,KEY_F6,KEY_F3,KEY_F3,
+            KEY_1,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.reg.value==254 && c.desk.reg.pending==study::Op::None);
+    keys(c,{KEY_F5});
+    assert(!strcmp(c.editor.buf,"254") && !c.popup);
+    keys(c,{KEY_LEFT,KEY_SHIFT,KEY_F5,KEY_2,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.error==study::Error::Cursor);
+    assert(!strcmp(c.editor.buf,"254"));
+    keys(c,{KEY_F6,KEY_F6,KEY_ON,KEY_SHIFT,KEY_F5,KEY_1,KEY_F2,KEY_NEGATIVE,KEY_2,KEY_7,KEY_4,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.error==study::Error::Absolute && !c.editor.len);
+    keys(c,{KEY_APPS});
+    assert(!c.popup && !c.editor.len && c.alpha==0 && !c.shift);
+    c.vars_pending=true;
+    keys(c,{KEY_SHIFT,KEY_F5});
+    assert(!c.popup);
+    c.vars_pending=false;
+    char full[CALC_EXPR_MAX]; memset(full,'1',sizeof(full)-1);full[sizeof(full)-1]=0;
+    assert(editorInsert(&c.editor,full,0,CALC_ED_VIS_CHARS));
+    keys(c,{KEY_SHIFT,KEY_F5,KEY_1,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.error==study::Error::Full && !strcmp(c.editor.buf,full));
+    keys(c,{KEY_APPS,KEY_ON,KEY_SHIFT,KEY_F5});
+    assert(c.popup==POPUP_DESK);
+    static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_RIGHT,KEY_LEFT,KEY_F1,KEY_F2,KEY_F3,
+        KEY_F4,KEY_NEGATIVE,KEY_ALPHA,KEY_PLUS,KEY_DIVISION,KEY_SUBTRACTION,KEY_1,KEY_0,
+        KEY_BACKSPACE,KEY_DOT,KEY_9,KEY_XY,KEY_SIN,KEY_5,KEY_COS};
+    uint32_t r=3329;
+    unsigned n=0;
+    for (unsigned app=1;app<=3;++app) {
+        c.desk.page=study::Page(app);
+        for (int i=0;i<1024;++i) {
+            r=1664525u*r+1013904223u;
+            const auto k=actions[r%study::countOf(actions)];
+            const unsigned item=c.desk.constant;
+            const bool wantUnit=c.desk.const_units;
+            dispatchKey(&c,k,false);
+            if (app==2 && k==KEY_F4) {
+                char raw[64], expected[68];
+                assert(study::formatConstant(study::constants[item],false,wantUnit,raw,sizeof(raw)));
+                if (strchr(raw,'_')) snprintf(expected,sizeof(expected),"(%s)",raw);
+                else strcpy(expected,raw);
+                assert(!c.popup && !strcmp(c.editor.buf,expected));
+                keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_2});
+                c.desk.constant=item;
+                c.desk.const_units=wantUnit;
+            }
+            assert(c.popup==POPUP_DESK && !c.editor.len && !c.shift && c.alpha==0);
+            assert(c.desk.q.group<study::countOf(study::families));
+            assert(c.desk.reg.value<=c.desk.reg.mask() && c.desk.reg.row<4);
+            c.dirty_mask=CALC_DIRTY_FULL;
+            renderScreen(&d,&c);
+            uint8_t prior[sizeof(framebuffer)];
+            memcpy(prior,framebuffer,sizeof(prior));
+            memset(framebuffer,0xa5,sizeof(framebuffer));
+            c.dirty_mask=CALC_DIRTY_FULL;
+            renderScreen(&d,&c);
+            assert(!memcmp(prior,framebuffer,sizeof(prior)));
+            ++n;
+        }
+    }
+    keys(c,{KEY_SHIFT,KEY_ON});
+    assert(!c.running && c.exit_code==CALC_EXIT_SHUTDOWN);
+    printf("Study desk: %u full-frame replays, decimal, constants, logic, guard, insert and shutdown\n",n);
+}
+static void studyEquationEntry(UI_Display &d) {
+    using namespace study;
+    static_assert(sizeof(Desk)<=sizeof(CalcVarList),"modal RAM");
+    CalcState c;
+    keys(c,{KEY_SHIFT,KEY_F5,KEY_F3});
+    assert(c.popup==POPUP_DESK && c.desk.page==Data);
+    keys(c,{KEY_F6,KEY_7});
+    assert(c.popup==POPUP_DESK && c.desk.page==Solver);
+    Sheet &e=c.desk.sheet;
+    keys(c,{KEY_F5});
+    assert(e.display && e.out.n==2 && e.out.x[0]==-3 && e.out.x[1]==3);
+    keys(c,{KEY_F4});
+    assert(!strcmp(c.clipboard,"-3") && !c.editor.len && e.display);
+    keys(c,{KEY_ON,KEY_F4});
+    assert(!strcmp(c.clipboard,"solve((1)*x^2+(-9),x)") && !e.display);
+    keys(c,{KEY_F1,KEY_F2,KEY_F2,KEY_RIGHT,KEY_DOWN});
+    assert(e.mode==Mode::Lines && e.dim==4 && e.field==6);
+    keys(c,{KEY_F5});
+    assert(e.display && e.out.n==4 && e.out.x[0]==2 && e.out.x[1]==1);
+    keys(c,{KEY_F6,KEY_F1,KEY_XTPHIN,KEY_X2,KEY_COMMA,KEY_9,KEY_LEFT,KEY_LEFT,KEY_RIGHT});
+    assert(e.mode==Mode::Single && !strcmp(e.raw[0],"x^2=9") && e.cursor==4);
+    keys(c,{KEY_F2});
+    assert(e.why==Issue::NoDraft && !strcmp(e.raw[0],"x^2=9"));
+    keys(c,{KEY_F5});
+    assert(e.out.n==2 && e.out.x[0]==-3 && e.out.x[1]==3);
+    keys(c,{KEY_F1,KEY_F1,KEY_F5});
+    assert(e.mode==Mode::Pair && e.out.n==2 && e.out.x[0]==2 && e.out.x[1]==1);
+    keys(c,{KEY_F6,KEY_F1,KEY_F5});
+    assert(e.display && e.out.x[0]==-3 && e.out.x[1]==3);
+    keys(c,{KEY_F1,KEY_SHIFT,KEY_F1,KEY_ALPHA,KEY_1,KEY_PLUS,KEY_ALPHA,KEY_2,KEY_COMMA,KEY_3});
+    assert(e.mode==Mode::Pair && !strcmp(e.raw[1],"x+y=3"));
+    auto never=[](){ return false; };
+    auto cancel=[](){ return true; };
+    e.solve(never);
+    assert(!e.display && !e.out.n && e.why==Issue::Rank);
+    strcpy(e.raw[1],"x^2+y^2=5");
+    e.solve(cancel);assert(!e.display && !e.out.n && e.why==Issue::Stopped);
+    e.solve(never);assert(e.display && e.out.n==2 && e.out.x[0]==2 && e.out.x[1]==1);
+    e.edit();
+    e.mode=Mode::Single;e.move(0);
+    for (const auto *lhs:{"1","1/2","y+3","x:=4","fn(x)","x+","x=","=x","x==2","x=0=3",
+                          "sqrt()","sign(x)","ceil(x)","floor(x)","1.2.3*x","2e-1000*x",
+                          "((((((((((((((((((x))))))))))))))))))"}) {
+        char keep[64];strcpy(keep,e.raw[0]);
+        e.fromDraft(lhs);assert(e.why==Issue::Parse && !strcmp(e.raw[0],keep));
+        strcpy(e.raw[0],lhs);
+        e.solve(never);assert(!e.display && !e.out.n && e.why==Issue::Parse);
+    }
+    for (const auto *lhs:{"x*x+1","1/x","x-x","1/(x-1.23)","exp(x)-exp(x)","x^2+1e-20",
+                          "exp(-1000)*x","x^2= -1","1e-180*x*1e-180-1"}) {
+        strcpy(e.raw[0],lhs);e.solve(never);
+        assert(!e.display && !e.out.n);
+    }
+    e.degrees=true;
+    strcpy(e.parm[0],"-100");strcpy(e.parm[1],"100");
+    strcpy(e.raw[0],"sin(x)=0.5");e.solve(never);
+    assert(e.display && e.out.n==1 && fabs(e.out.x[0]-30)<1e-8);
+    strcpy(e.raw[0],"tan(x)");e.solve(never);
+    assert(e.display && e.out.n==1 && e.out.x[0]==0);
+    e.edit();e.mode=Mode::Lines;e.dim=4;e.move(0);
+    for (int i=0;i<4;++i)
+        for (int j=0;j<5;++j) strcpy(e.system[i][j],"-1234567.123456");
+    strcpy(c.clipboard,"hold");keys(c,{KEY_F4});
+    assert(e.why==Issue::TooLong && !strcmp(c.clipboard,"hold") && !c.editor.len);
+    e.mode=Mode::Single;e.move(0);e.fromDraft("2x+9");
+    for (int i=0;i<70;++i) dispatchKey(&c,KEY_XTPHIN,false);
+    assert(strlen(e.raw[0])==63 && e.cursor==63 && c.desk.error==Error::Full);
+    for (int i=0;i<70;++i) dispatchKey(&c,KEY_LEFT,false);
+    assert(!e.cursor);
+    keys(c,{KEY_BACKSPACE,KEY_F3,KEY_SIN,KEY_XTPHIN,KEY_RIGHTBRACKET,KEY_RIGHT,KEY_LEFT});
+    assert(e.cursor==5 && !strcmp(e.raw[0],"sin(x)"));
+    static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_LEFT,KEY_RIGHT,KEY_F1,KEY_F2,KEY_F3,
+        KEY_NEGATIVE,KEY_ALPHA,KEY_PLUS,KEY_DIVISION,KEY_SUBTRACTION,KEY_1,KEY_0,KEY_ENTER,
+        KEY_BACKSPACE,KEY_DOT,KEY_9,KEY_XY,KEY_SIN,KEY_XTPHIN,KEY_COS,KEY_VARS,KEY_COMMA};
+    uint32_t r=8727;int total=0;
+    for (int rep=0;rep<2048;++rep) {
+        if (e.display) e.edit();
+        r=1664525u*r+1013904223u;
+        dispatchKey(&c,actions[(r>>8)%countOf(actions)],false);
+        assert(e.dim>=2 && e.dim<=4 && e.degree>=2 && e.degree<=6 && e.field<e.count());
+        if (e.editingExpr()) assert(e.cursor<=strlen(e.expression()));
+        if (e.display) assert(e.out.n && e.pick<e.out.n && e.out.n<=6);
+        assert(c.popup==POPUP_DESK && !c.editor.len);
+        c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);
+        uint8_t prior[sizeof(framebuffer)];
+        memcpy(prior,framebuffer,sizeof(prior));
+        memset(framebuffer,0x5a,sizeof(framebuffer));
+        c.dirty_mask=CALC_DIRTY_FULL;renderScreen(&d,&c);
+        assert(!memcmp(prior,framebuffer,sizeof(prior))); ++total;
+    }
+    printf("Solver: %d render pairs; identity, gap, underflow, DEG, drafts, copy, bounds, ON; desk %zu/%zu, Calc %zu\n",
+           total,sizeof(Desk),sizeof(CalcVarList),sizeof(CalcState));
+}
+static void studyChanceEntry(UI_Display &d) {
+    using namespace study;
+    using namespace chance;
+    CalcState c;
+    keys(c,{KEY_SHIFT,KEY_F5,KEY_8,KEY_0,KEY_ENTER});
+    auto &f=c.desk.stats;
+    assert(c.popup==POPUP_DESK && c.desk.page==Probability && f.result);
+    assert(c.desk.sheet.chart.value==.5);
+    keys(c,{KEY_F2,KEY_F3,KEY_F4});
+    assert(f.query==Query::Right && f.result && f.details && !strcmp(c.clipboard,"0.5"));
+    keys(c,{KEY_F1,KEY_UP,KEY_0,KEY_F5});
+    assert(!f.result && f.why==Status::Spread && !c.editor.len);
+    keys(c,{KEY_1,KEY_ENTER,KEY_LEFT,KEY_F1,KEY_F1,KEY_F1,KEY_F1,KEY_5,KEY_F5});
+    assert(f.result && f.law==Law::Binomial && f.query==Query::Left);
+    assert(fabs(c.desk.sheet.chart.value-638./1024.)<1e-12);
+    keys(c,{KEY_F2});
+    assert(f.result && f.query==Query::Right && fabs(c.desk.sheet.chart.value-638./1024.)<1e-12);
+    keys(c,{KEY_F6,KEY_F4,KEY_ON});
+    assert(!f.result && !f.help);
+    keys(c,{KEY_F2,KEY_F5});
+    assert(!f.result && f.why==Status::Order && f.focus==3);
+    keys(c,{KEY_6,KEY_F5});
+    assert(f.result && fabs(c.desk.sheet.chart.value-462./1024.)<1e-12);
+    keys(c,{KEY_F1,KEY_F2,KEY_F5});
+    assert(f.result && f.query==Query::Inverse && c.desk.sheet.chart.value==8);
+    keys(c,{KEY_F5});
+    assert(!c.popup && !strcmp(c.editor.buf,"8"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_7,KEY_DOWN,KEY_2,KEY_F6,KEY_8,KEY_F1,KEY_F5,
+             KEY_F6,KEY_F6,KEY_7});
+    assert(c.desk.page==Solver && !strcmp(c.desk.sheet.poly[1],"2"));
+    keys(c,{KEY_DOWN,KEY_5,KEY_F5});
+    assert(c.desk.sheet.display && c.desk.sheet.out.x[0]==-1 && c.desk.sheet.out.im[0]==2);
+    keys(c,{KEY_F1,KEY_F6,KEY_8,KEY_F5});
+    assert(c.desk.stats.result && c.desk.stats.law==Law::Student);
+    keys(c,{KEY_F1});
+    c.desk.stats.calculate(c.desk.sheet.chart,[](){return true;});
+    assert(c.desk.stats.why==Status::Interrupted && !c.desk.stats.result);
+    static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_RIGHT,KEY_LEFT,KEY_F1,KEY_F2,
+        KEY_F3,KEY_NEGATIVE,KEY_PLUS,KEY_7,KEY_1,KEY_0,KEY_ENTER,KEY_BACKSPACE,KEY_DOT,
+        KEY_9,KEY_XY,KEY_5,KEY_F5,KEY_F4,KEY_2,KEY_4,KEY_3,KEY_8,KEY_6,KEY_F5};
+    uint32_t r=91443;int runs=0;
+    for (int i=0;i<2400;++i) {
+        r=1664525u*r+1013904223u;
+        auto k=actions[(r>>6)%countOf(actions)];
+        if (c.desk.stats.result && (k==KEY_ENTER || k==KEY_F5)) k=KEY_F1;
+        dispatchKey(&c,k,false);
+        const Fields &now=c.desk.stats;
+        assert(c.popup==POPUP_DESK && !c.editor.len && now.focus<now.fields());
+        if (now.result) {
+            ++runs;
+            assert(now.why==Status::OK && std::isfinite(c.desk.sheet.chart.value));
+        }
+        c.dirty_mask=CALC_DIRTY_FULL;renderScreen(&d,&c);
+        uint8_t prev[sizeof(framebuffer)];
+        memcpy(prev,framebuffer,sizeof(prev));
+        memset(framebuffer,0x5a,sizeof(framebuffer));c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);assert(!memcmp(prev,framebuffer,sizeof(prev)));
+    }
+    assert(runs>5);
+    printf("Probability: 2400 render pairs (%d chart views), modal %zu of %zu B\n",
+           runs,sizeof(Desk),sizeof(CalcVarList));
+}
+
+static void studyAlgebraEntry(UI_Display &d) {
+    const int saves=grid_writes;
+    CalcGrid before[2][9];memcpy(before,saved_grids,sizeof(before));
+    memset(saved_grids,0,sizeof(saved_grids));
+    CalcState c;c.deg_mode=true;
+    keys(c,{KEY_2,KEY_PLUS,KEY_SHIFT,KEY_F5,KEY_LEFT,KEY_ENTER});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Algebra);
+    keys(c,{KEY_F3,KEY_F3,KEY_MULTIPLICATION,KEY_F5});
+    assert(c.desk.sheet.cpx.visible && c.desk.sheet.cpx.z.x==11 && c.desk.sheet.cpx.z.y==-2);
+    keys(c,{KEY_F4});
+    assert(!strcmp(c.clipboard,"11-2*i"));
+    keys(c,{KEY_F5});
+    assert(!c.popup && !strcmp(c.editor.buf,"2+(11-2*i)"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_9,KEY_F3,KEY_2,KEY_DOWN,KEY_9,KEY_0,KEY_F5});
+    assert(c.desk.sheet.cpx.visible && c.desk.sheet.cpx.z.x==0 && c.desk.sheet.cpx.z.y==2);
+    keys(c,{KEY_F2,KEY_F5});
+    assert(!c.popup && !strcmp(c.editor.buf,"90"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_9,KEY_0,KEY_DOWN,KEY_0,KEY_ENTER,KEY_F2,KEY_F5});
+    assert(c.popup==POPUP_DESK && !c.editor.len && c.desk.sheet.cpx.why==plane::Why::NoArg);
+    keys(c,{KEY_F1,KEY_DIVISION,KEY_DOWN,KEY_0,KEY_DOWN,KEY_0,KEY_F5});
+    assert(!c.desk.sheet.cpx.visible && c.desk.sheet.cpx.why==plane::Why::Zero &&
+           c.desk.sheet.cpx.focus==2);
+    keys(c,{KEY_1,KEY_F5,KEY_F1});
+    assert(c.popup==POPUP_DESK && c.desk.page==study::Algebra && !c.desk.sheet.cpx.visible);
+    keys(c,{KEY_ON,KEY_ON,KEY_SHIFT,KEY_4});pollEngineResults(&c);
+    keys(c,{KEY_MATH});
+    assert(c.popup==POPUP_MATRIX && c.grid.ops.active);
+    keys(c,{KEY_F5,KEY_F4});
+    assert(c.grid.ops.active && !c.grid.editing && !c.eval_pending && !c.editor.len);
+    // Dirty draft, visible discard, then a stale queued key, then a fresh
+    // input after the operations panel has replaced the question.
+    keys(c,{KEY_F3,KEY_9,KEY_F6});
+    assert(c.grid.confirm==GRID_PROMPT_DELETE && c.grid.dirty);
+    renderScreen(&d,&c);assert(c.grid.decisionGate & GRID_ARMED);
+    keys(c,{KEY_F5,KEY_8});
+    assert(c.grid.decisionGate==GRID_RETURNING && c.grid.data.slot==0);
+    renderScreen(&d,&c);
+    assert(!c.grid.decisionGate && c.grid.ops.active && grid_writes==saves);
+    keys(c,{KEY_8});assert(c.grid.data.slot==7);
+    keys(c,{KEY_1});
+    keys(c,{KEY_F3,KEY_1,KEY_ENTER,KEY_2,KEY_ENTER,KEY_3,KEY_ENTER,KEY_4,KEY_F5});
+    assert(c.grid.pending);pollEngineResults(&c);
+    assert(c.grid.ops.active && !c.grid.editing && grid_writes==saves+1);
+    keys(c,{KEY_UP,KEY_UP,KEY_UP,KEY_F1,KEY_F4});
+    assert(c.popup==POPUP_MATRIX && c.grid.ops.second && !c.editor.len);
+    keys(c,{KEY_1,KEY_F4});
+    assert(!c.popup && !strcmp(c.editor.buf,"(M1*M1)"));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_4});pollEngineResults(&c);
+    keys(c,{KEY_MATH,KEY_F3});pollEngineResults(&c);
+    assert(c.grid.editing && !strcmp(c.grid.data.cells[0],"1"));
+    keys(c,{KEY_F6,KEY_F6});
+    assert(c.popup==POPUP_MATRIX && !c.grid.ops.active);
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_7});pollEngineResults(&c);
+    keys(c,{KEY_MATH});
+    assert(c.popup==POPUP_LIST && c.grid.ops.active);
+    keys(c,{KEY_F1,KEY_7,KEY_F3,KEY_8,KEY_F5});pollEngineResults(&c);
+    assert(c.grid.ops.active && c.grid.ops.second && c.grid.data.slot==6);
+    keys(c,{KEY_F1,KEY_7,KEY_F4});
+    assert(!c.popup && !strcmp(c.editor.buf,"dot(L7,L7)") && grid_writes==saves+2);
+    grid_writes=saves;memcpy(saved_grids,before,sizeof(before));
+    keys(c,{KEY_ON,KEY_SHIFT,KEY_F5,KEY_9});
+    static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_RIGHT,KEY_LEFT,KEY_F1,KEY_F2,KEY_F3,KEY_F4,
+        KEY_0,KEY_NEGATIVE,KEY_PLUS,KEY_7,KEY_1,KEY_0,KEY_ENTER,KEY_BACKSPACE,KEY_DOT,
+        KEY_9,KEY_XY,KEY_5,KEY_F5,KEY_DIVISION,KEY_2,KEY_4,KEY_MULTIPLICATION,KEY_SUBTRACTION};
+    uint32_t random=34565;int results=0;
+    for (int i=0;i<1800;++i) {
+        random=1664525u*random+1013904223u;
+        auto k=actions[(random>>6)%study::countOf(actions)];
+        auto &f=c.desk.sheet.cpx;
+        if (f.visible && (k==KEY_ENTER || k==KEY_F5 || k==KEY_F4)) k=KEY_F1;
+        dispatchKey(&c,k,false);
+        assert(c.popup==POPUP_DESK && c.desk.page==study::Algebra && !c.editor.len);
+        assert(f.focus<f.fields() && f.output<5);
+        if (f.visible) {++results;assert(isfinite(f.z.x) && isfinite(f.z.y));}
+        c.dirty_mask=CALC_DIRTY_FULL;renderScreen(&d,&c);
+        uint8_t prev[sizeof(framebuffer)];memcpy(prev,framebuffer,sizeof(prev));
+        memset(framebuffer,0x5a,sizeof(framebuffer));c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);assert(!memcmp(prev,framebuffer,sizeof(prev)));
+    }
+    assert(results>10);
+    printf("Algebra: 1800 render pairs (%d results), modal %zu, grid %zu, CalcState %zu\n",
+         results,sizeof(study::Desk),sizeof(GridEditor),sizeof(CalcState));
+}
+
+static void studyPathEntry(UI_Display &d) {
+    using track::Page;
+    const double pi=plane::pi;
+    CalcState c;
+    keys(c,{KEY_2,KEY_PLUS,KEY_SYMB,KEY_SYMB});
+    assert(c.popup==POPUP_PATHS && !c.paths.from_plot);
+    auto &s=c.paths;
+    auto &w=s.nav.plot;
+    auto draw=[&]() {
+        c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);
+        uint8_t prev[sizeof(framebuffer)];memcpy(prev,framebuffer,sizeof(prev));
+        memset(framebuffer,0x5a,sizeof(framebuffer));c.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&c);assert(!memcmp(prev,framebuffer,sizeof(prev)));
+    };
+    assert(!s.polar && !s.degrees && !s.show);
+    keys(c,{KEY_F5,KEY_F2});
+    assert(s.show && w.page==Page::Trace && w.hasPoint && w.path.complete);
+    assert(fabs(w.point.x+1)<1.e-12 && fabs(w.point.y)<1.e-12);
+    auto calls=w.stats.calls;
+    for (int i=0;i<128;++i) {
+        keys(c,{KEY_LEFT});draw();
+        assert(w.index==127-i && w.hasPoint && w.stats.calls==calls);
+    }
+    keys(c,{KEY_F4,KEY_F5});
+    assert(w.drawTangent && w.tangent.vertical() && !strcmp(c.clipboard,"[1,0]"));
+    keys(c,{KEY_F6,KEY_F4});
+    assert(w.page==Page::Info && w.totals.closed && fabs(w.totals.length-2*pi)<2.e-6);
+    assert(fabs(w.totals.area-pi)<2.e-6);
+    keys(c,{KEY_F4,KEY_ENTER});assert(fabs(strtod(c.clipboard,nullptr)-pi)<2.e-6);
+    keys(c,{KEY_F6,KEY_F3,KEY_RIGHT,KEY_ENTER,KEY_SHIFT,KEY_DOWN});draw();
+    assert(w.page==Page::Last && w.x0==70 && w.cy==74);
+    const double unit=w.view.unit;
+    keys(c,{KEY_ENTER});assert(w.page==Page::Chart && w.view.unit<unit);
+    keys(c,{KEY_F5});assert(w.view.unit==unit);
+    keys(c,{KEY_F1,KEY_F1,KEY_2,KEY_F2});
+    assert(s.polar && s.replace && !strcmp(s.raw[2],"2"));
+    keys(c,{KEY_F6,KEY_F5,KEY_F4});draw();
+    assert(w.totals.closed && fabs(w.totals.area-4*pi)<2.e-5);
+    keys(c,{KEY_F1,KEY_F2,KEY_F5,KEY_F5});
+    assert(!s.replace && s.id[1]==1 && s.show);
+    keys(c,{KEY_F1,KEY_F3,KEY_F5});
+    assert(!s.show && s.notice==study::PathPanel::Notice::Formula && !s.field);
+    keys(c,{KEY_XTPHIN,KEY_F5});
+    assert(s.show && !strcmp(s.raw[2],"t"));
+    keys(c,{KEY_F1,KEY_SHIFT,KEY_F1,KEY_SHIFT,KEY_F3});
+    assert(!s.show && !s.polar && !strcmp(s.raw[0],"2+"));
+    keys(c,{KEY_F5});assert(s.notice==study::PathPanel::Notice::Formula && s.field==0);
+    keys(c,{KEY_RIGHT,KEY_XTPHIN,KEY_F5});
+    assert(!strcmp(s.raw[0],"2+t") && s.show);
+    keys(c,{KEY_APPS});assert(!c.popup && !strcmp(c.editor.buf,"2+"));
+    // Verify 2D PLOT direct 3-mode ring: Func -> Param Chart -> Polar Chart -> Func Plot
+    c.deg_mode=true;
+    keys(c,{KEY_SYMB,KEY_SYMB});
+    assert(c.popup==POPUP_PATHS);
+    auto &u=c.paths;
+    assert(!u.polar && u.degrees && !u.from_plot);
+    keys(c,{KEY_F1,KEY_1,KEY_F5,KEY_F2,KEY_UP,KEY_UP,KEY_F5});
+    assert(!strcmp(c.clipboard,"[0,1]") && u.nav.plot.parameter()==90.);
+    keys(c,{KEY_F1,KEY_UP,KEY_9,KEY_9,KEY_9,KEY_9,KEY_9,KEY_9,KEY_F5});
+    assert(!u.show && u.field==2 && u.notice==study::PathPanel::Notice::TurnLimit);
+    keys(c,{KEY_3,KEY_6,KEY_0});
+    study::PathPanel::Source cancelled{u,nullptr,[](){return true;}};
+    u.plot(cancelled);
+    assert(!u.show && u.nav.status==track::Status::Stopped);
+    unsigned tangent=0,boxes=0;
+    uint32_t random=27183;
+    for (int mode=0;mode<2;++mode) for (int preset=0;preset<4;++preset) {
+        u.polar=mode;u.id[mode]=uint8_t(preset);u.load();
+        keys(c,{KEY_F5});
+        assert(u.show && u.nav.plot.stats.segments);
+        if (!mode && preset==3) {
+            keys(c,{KEY_F4});
+            assert(u.nav.plot.page==Page::Info && fabs(u.nav.plot.totals.length-6)<1.e-6);
+            keys(c,{KEY_F6});
+        }
+        static constexpr Keys_t actions[]={KEY_UP,KEY_DOWN,KEY_LEFT,KEY_RIGHT,KEY_F2,KEY_F3,
+            KEY_F4,KEY_F5,KEY_PLUS,KEY_SUBTRACTION,KEY_ENTER,KEY_F6,KEY_SHIFT};
+        for (int i=0;i<72;++i) {
+            random=1664525u*random+1013904223u;
+            auto k=actions[(random>>6)%study::countOf(actions)];
+            dispatchKey(&c,k,false);
+            if (!u.show) keys(c,{KEY_F5});
+            draw();
+            assert(c.popup==POPUP_PATHS && u.show && u.nav.plot.ready && !strcmp(c.editor.buf,"2+"));
+            tangent+=u.nav.plot.drawTangent;boxes+=u.nav.plot.picking();
+        }
+        keys(c,{KEY_F1});assert(!u.show);
+    }
+    assert(tangent && boxes);
+    keys(c,{KEY_F6});assert(!c.popup && c.mode==MODE_SYMB);
+    // Also verify F1 ring from Polar -> Func SYMB and PLOT direct ring Func -> Param -> Polar -> Func
+    keys(c,{KEY_SYMB});assert(c.popup==POPUP_PATHS && !c.paths.polar);
+    keys(c,{KEY_F1});assert(c.popup==POPUP_PATHS && c.paths.polar);
+    keys(c,{KEY_F1});assert(!c.popup && c.mode==MODE_SYMB);
+    c.mode=MODE_PLOT;c.popup=POPUP_NONE;
+    keys(c,{KEY_PLOT});assert(c.popup==POPUP_PATHS && !c.paths.polar && c.paths.show && c.paths.from_plot);
+    keys(c,{KEY_PLOT});assert(c.popup==POPUP_PATHS && c.paths.polar && c.paths.show);
+    keys(c,{KEY_PLOT});assert(!c.popup && c.mode==MODE_PLOT);
+    printf("Curves: 704 render pairs, %u tangent, %u box, %zu modal bytes of %zu\n",
+           tangent,boxes,sizeof(study::PathPanel),sizeof(CalcVarList));
+}
+
+
+
+static void phase3Navigation(UI_Display &d) {
+    CalcState s;
+    keys(s,{KEY_SHIFT,KEY_HOME,KEY_SHIFT,KEY_DOWN});
+    assert(s.popup==POPUP_MODES && s.popup_sel==MODE_PRETTY && !s.shift);
+    for (const auto &group : {std::pair{KEY_F1,0},std::pair{KEY_F2,1},std::pair{KEY_F3,2}}) {
+        keys(s,{group.first,KEY_SHIFT,KEY_UP});
+        assert(s.popup_sel==kModeGroupStart[group.second] && !s.shift);
+        keys(s,{KEY_SHIFT,KEY_DOWN});
+        assert(s.popup_sel==kModeGroupStart[group.second+1]-1 && !s.shift);
+    }
+    keys(s,{KEY_F1});
+    assert(s.popup_sel==MODE_ANGLE && !s.shift);
+    keys(s,{KEY_F6,KEY_F1,KEY_RIGHT,KEY_SHIFT,KEY_DOWN});
+    assert(s.popup==POPUP_CAS && s.popup_sel==CAS_TEMPLATE_COUNT-1 && !s.shift);
+    keys(s,{KEY_SHIFT,KEY_UP});
+    assert(s.popup_sel==1 && !s.shift);
+    keys(s,{KEY_F6,KEY_F5,KEY_SHIFT,KEY_DOWN});
+    assert(s.popup==POPUP_MENU && s.popup_sel==MENU_ITEM_COUNT-1);
+    keys(s,{KEY_F5});
+    assert(s.popup==POPUP_CONFIRM && !s.reset_pending && !s.var_gate);
+    renderScreen(&d,&s);
+    assert(s.var_gate==GRID_ARMED);
+    keys(s,{KEY_F6});
+    renderScreen(&d,&s);
+    keys(s,{KEY_F1,KEY_SHIFT,KEY_F5});
+    assert(s.popup==POPUP_MENU);
+    keys(s,{KEY_F5});
+    assert(s.popup==POPUP_CATALOG);
+    keys(s,{KEY_F6});
+    s.popup=POPUP_VARS;s.vars_list.count=7;s.popup_sel=s.vars_scroll=0;
+    strcpy(s.vars_list.items[5].name,"alpha");
+    keys(s,{KEY_RIGHT});
+    assert(s.popup_sel==5 && s.vars_scroll==1);
+    keys(s,{KEY_LEFT});
+    assert(!s.popup_sel && !s.vars_scroll);
+    keys(s,{KEY_SHIFT,KEY_DOWN});
+    assert(s.popup_sel==5 && s.vars_scroll==1 && !s.shift);
+    keys(s,{KEY_F4,KEY_ENTER,KEY_F5});
+    assert(s.popup==POPUP_PURGE && !s.purge_pending && !s.var_gate);
+    renderScreen(&d,&s);
+    assert(s.var_gate==GRID_ARMED);
+    keys(s,{KEY_ON,KEY_ENTER});
+    assert(s.popup==POPUP_VARS && s.popup_sel==5 && !s.purge_pending);
+    renderScreen(&d,&s);
+    keys(s,{KEY_F5});
+    assert(!s.popup && !strcmp(s.editor.buf,"alpha"));
+    s.popup=POPUP_VARS;s.popup_sel=5;s.vars_list.items[5].truncated_name=1;
+    keys(s,{KEY_F5});
+    assert(!s.popup && !strcmp(s.editor.buf,"alpha") && s.toast_until_ms);
+    keys(s,{KEY_SHIFT,KEY_F5});
+    renderScreen(&d,&s);
+    int visits=0;
+    for (int j=0;j<9;++j) for (auto k:{KEY_RIGHT,KEY_LEFT,KEY_UP,KEY_DOWN,KEY_F2}) {
+        const int from=s.desk.sel;
+        keys(s,{KEY_DOWN,KEY_UP,k});
+        area=frames=0;
+        renderScreen(&d,&s);
+        // Datum cells start on a controller column boundary, with no horizontal padding.
+        assert(s.desk.sel!=from && frames==3 && area==2*76*24+256*13);
+        uint8_t expected[sizeof(framebuffer)];
+        memcpy(expected,framebuffer,sizeof(expected));
+        s.dirty_mask=CALC_DIRTY_FULL;
+        renderScreen(&d,&s);
+        assert(!memcmp(framebuffer,expected,sizeof(expected)));
+        ++visits;
+    }
+    printf("Phase 3: %d Lab FIFO batches; 6976 pixels each, exactly match full repaint\n",visits);
+}
+

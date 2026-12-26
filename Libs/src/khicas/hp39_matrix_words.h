@@ -17,7 +17,7 @@ namespace hp39_matrix_words {
   template<class Reader>
   static __attribute__((noinline)) bool row_determinant(
       unsigned n,const Reader &source,Entry &out) {
-    constexpr unsigned cap=4;
+    constexpr unsigned cap=order_limit;
     if (n<2 || n>cap) return false;
     Entry staged[cap];
     int a[cap][cap],rowScale[cap];

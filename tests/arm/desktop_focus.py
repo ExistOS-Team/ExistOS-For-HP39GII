@@ -181,7 +181,8 @@ def design(elf):
     assert pair(moved,8,19) == 0xee and pair(moved,136,19) == 0x11
     assert pair(moved,134,17) == pair(apps,134,17) == 0xbb
     shifted = d.verify('SH')
-    assert pair(shifted,0,112) == 0x11
+    assert pair(shifted,0,112) == 0xaa
+    assert shifted[112*128:] == moved[112*128:]
     unshifted = d.verify('LEFT')
     assert pair(unshifted,0,112) == 0xaa
 

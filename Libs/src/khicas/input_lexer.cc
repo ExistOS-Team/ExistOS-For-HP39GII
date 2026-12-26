@@ -367,6 +367,12 @@ struct yy_trans_info
 	flex_int32_t yy_verify;
 	flex_int32_t yy_nxt;
 	};
+
+#ifdef HP39
+#include "hp39_transition.inc"
+struct hp39_yy_chk_view { inline int operator[](unsigned i)const { return hp39_transition[i].check; } }; static constexpr hp39_yy_chk_view yy_chk{};
+struct hp39_yy_nxt_view { inline int operator[](unsigned i)const { return hp39_transition[i].next; } }; static constexpr hp39_yy_nxt_view yy_nxt{};
+#endif
 static yyconst flex_int16_t yy_accept[1389] =
     {   0,
         0,    0,   23,   23,    0,    0,    0,    0,    0,    0,
@@ -523,7 +529,7 @@ static yyconst flex_int16_t yy_accept[1389] =
       287,  436,  233,  278,  281,  436,  204,    0
     } ;
 
-static yyconst flex_int32_t yy_ec[256] =
+static yyconst unsigned char yy_ec[256] =
     {   0,
         1,    1,    1,    1,    1,    1,    1,    1,    2,    3,
         1,    1,    2,    1,    1,    1,    1,    1,    1,    1,
@@ -555,7 +561,7 @@ static yyconst flex_int32_t yy_ec[256] =
        41,   41,   41,   41,    1
     } ;
 
-static yyconst flex_int32_t yy_meta[136] =
+static yyconst unsigned char yy_meta[136] =
     {   0,
         1,    1,    2,    1,    1,    3,    1,    4,    4,    1,
         1,    1,    1,    5,    1,    1,    1,    1,    4,    6,
@@ -733,6 +739,7 @@ static yyconst flex_int16_t yy_base[1406] =
      1544, 1551, 1559, 1567, 1575
     } ;
 
+#if 0 /* canonical generator input; see compact_flex_defaults.py */
 static yyconst flex_int16_t yy_def[1406] =
     {   0,
      1388,    1, 1389, 1389, 1390, 1390, 1391, 1391, 1392, 1392,
@@ -891,7 +898,11 @@ static yyconst flex_int16_t yy_def[1406] =
 
      1388, 1388, 1388, 1388, 1388
     } ;
+#endif
+#include "hp39_lex_def.inc"
 
+
+#if !defined(HP39)
 static yyconst flex_int16_t yy_nxt[2185] =
     {   0,
        12,   13,   14,   13,   15,   16,   17,   18,   19,   20,
@@ -1135,7 +1146,10 @@ static yyconst flex_int16_t yy_nxt[2185] =
      1388, 1388, 1388, 1388, 1388, 1388, 1388, 1388, 1388, 1388,
      1388, 1388, 1388, 1388
     } ;
+#endif
 
+
+#if !defined(HP39)
 static yyconst flex_int16_t yy_chk[2185] =
     {   0,
         1,    1,    1,    1,    1,    1,    1,    1,    1,    1,
@@ -1379,6 +1393,8 @@ static yyconst flex_int16_t yy_chk[2185] =
      1388, 1388, 1388, 1388, 1388, 1388, 1388, 1388, 1388, 1388,
      1388, 1388, 1388, 1388
     } ;
+#endif
+
 
 /* The intent behind this definition is that it'll catch
  * any uses of REJECT which flex missed.
@@ -1438,10 +1454,16 @@ static yyconst flex_int16_t yy_chk[2185] =
 #ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #include <stdexcept>
 #if !defined RTOS_THREADX && !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 
 #include "gen.h"
@@ -1897,6 +1919,349 @@ static int hp39_lex_cold(int yy_act,yyscan_t yyscanner,bool &emitted)
   // Whole Flex action groups, including all fall-through labels. A return
   // propagates the original token unchanged; YY_BREAK resumes scanning.
   emitted=true;
+/* HP39_COMPACT_LEX_TABLES */
+  struct Hp39LexAt { uint16_t act; uint16_t tok; const unary_function_ptr * const *at; int8_t sub; int8_t idx; };
+  static const Hp39LexAt kAt[] = {
+    {90, T_TEST_EQUAL, &at_inferieur_strict, 2, 0},
+    {91, T_TEST_EQUAL, &at_superieur_strict, 2, 0},
+    {92, T_TEST_EQUAL, &at_inferieur_strict, 2, 0},
+    {93, T_TEST_EQUAL, &at_inferieur_egal, 2, 0},
+    {94, T_TEST_EQUAL, &at_superieur_strict, 2, 0},
+    {95, T_TEST_EQUAL, &at_superieur_egal, 2, 0},
+    {130, T_INTERVAL, &at_couleur, 2, 0},
+    {131, T_TEST_EQUAL, &at_same, 2, 0},
+    {132, T_EQUAL, &at_equal, 2, 0},
+    {133, T_DEUXPOINTS, &at_deuxpoints, 2, 0},
+    {134, T_QUOTED_BINARY, &at_same, 2, 0},
+    {135, T_QUOTED_BINARY, &at_same, 2, 0},
+    {136, T_TEST_EQUAL, &at_different, 2, 0},
+    {137, T_QUOTED_BINARY, &at_different, 2, 0},
+    {138, T_TEST_EQUAL, &at_different, 2, 0},
+    {139, T_QUOTED_BINARY, &at_different, 2, 0},
+    {140, T_QUOTED_BINARY, &at_different, 2, 0},
+    {141, T_QUOTED_BINARY, &at_inferieur_egal, 2, 0},
+    {142, T_QUOTED_BINARY, &at_inferieur_egal, 2, 0},
+    {143, T_TEST_EQUAL, &at_inferieur_egal, 2, 0},
+    {144, T_QUOTED_BINARY, &at_inferieur_strict, 2, 0},
+    {145, T_QUOTED_BINARY, &at_inferieur_strict, 2, 0},
+    {146, T_QUOTED_BINARY, &at_superieur_strict, 2, 0},
+    {147, T_TEST_EQUAL, &at_superieur_egal, 2, 0},
+    {148, T_QUOTED_BINARY, &at_superieur_egal, 2, 0},
+    {151, T_QUOTED_BINARY, &at_equal, 2, 0},
+    {153, T_DOLLAR_MAPLE, &at_dollar, 2, 0},
+    {154, T_QUOTED_BINARY, &at_dollar, 2, 0},
+    {155, T_QUOTED_BINARY, &at_dollar, 2, 0},
+    {156, T_AFFECT, &at_sto, 2, 0},
+    {157, T_QUOTED_BINARY, &at_sto, 2, 0},
+    {158, T_QUOTED_BINARY, &at_sto, 2, 0},
+    {159, TI_STO, &at_sto, 2, 0},
+    {160, TI_STO, &at_sto, 2, 0},
+    {163, TI_STO, &at_sto, 2, 0},
+    {164, T_AFFECT, &at_array_sto, 2, 0},
+    {165, T_AFFECT, &at_array_sto, 2, 0},
+    {168, T_POW, &at_composepow, 2, 0},
+    {169, T_QUOTED_BINARY, &at_composepow, 2, 0},
+    {170, T_QUOTED_BINARY, &at_composepow, 2, 0},
+    {171, T_QUOTED_BINARY, &at_compose, 2, 0},
+    {172, T_QUOTED_BINARY, &at_compose, 2, 0},
+    {173, T_AND_OP, &at_and, 2, 0},
+    {174, T_AND_OP, &at_and, 2, 0},
+    {175, T_AND_OP, &at_and, 2, 0},
+    {176, T_QUOTED_BINARY, &at_and, 2, 0},
+    {177, T_QUOTED_BINARY, &at_and, 2, 0},
+    {178, T_QUOTED_BINARY, &at_and, 2, 0},
+    {179, T_PIPE, &at_tilocal, 2, 0},
+    {180, T_AND_OP, &at_ou, 2, 0},
+    {181, T_QUOTED_BINARY, &at_ou, 2, 0},
+    {182, T_QUOTED_BINARY, &at_ou, 2, 0},
+    {183, T_QUOTED_BINARY, &at_ou, 2, 0},
+    {184, T_AND_OP, &at_ou, 2, 0},
+    {185, T_AND_OP, &at_bitxor, 2, 0},
+    {186, T_AND_OP, &at_xor, 2, 0},
+    {187, T_QUOTED_BINARY, &at_xor, 2, 0},
+    {188, T_QUOTED_BINARY, &at_xor, 2, 0},
+    {189, T_AND_OP, &at_xor, 2, 0},
+    {190, T_INTERVAL, &at_interval, 2, 0},
+    {191, T_UNARY_OP, &at_interval, 2, 0},
+    {192, T_UNARY_OP, &at_limit, 1, 0},
+    {193, T_UNARY_OP, &at_sort, 1, 0},
+    {194, T_INTERVAL, &at_interval, 2, 0},
+    {195, T_QUOTED_BINARY, &at_interval, 2, 0},
+    {196, T_QUOTED_BINARY, &at_interval, 2, 0},
+    {200, T_FACTORIAL, &at_increment, 1, 0},
+    {201, T_UNION, &at_increment, 1, 0},
+    {202, T_UNION, &at_increment, 1, 0},
+    {203, T_UNION, &at_powsto, 1, 0},
+    {204, T_UNION, &at_powsto, 1, 0},
+    {205, T_FACTORIAL, &at_decrement, 1, 0},
+    {206, T_UNION, &at_decrement, 1, 0},
+    {207, T_UNION, &at_decrement, 1, 0},
+    {208, T_PLUS, &at_pointplus, 2, 0},
+    {210, T_NOT, &at_bitnot, 1, 0},
+    {211, T_NOT, &at_sqrt, 2, 0},
+    {212, T_MOD, &at_polar_complex, 2, 0},
+    {223, T_QUOTED_BINARY, &at_plus, 2, 0},
+    {224, T_QUOTED_BINARY, &at_plus, 2, 0},
+    {227, T_PLUS, &at_pointminus, 2, 0},
+    {228, T_QUOTED_BINARY, &at_binary_minus, 2, 0},
+    {229, T_QUOTED_BINARY, &at_binary_minus, 2, 0},
+    {231, T_FOIS, &at_cross, 2, 0},
+    {232, T_UNION, &at_multcrement, 1, 0},
+    {233, T_UNION, &at_multcrement, 1, 0},
+    {235, T_FOIS, &at_ampersand_times, 2, 0},
+    {236, T_POW, &at_quote_pow, 2, 0},
+    {237, T_FOIS, &at_pointprod, 2, 0},
+    {238, T_QUOTED_BINARY, &at_prod, 2, 0},
+    {239, T_QUOTED_BINARY, &at_prod, 2, 0},
+    {241, T_DIV, &at_iquo, 2, 0},
+    {242, T_DIV, &at_irem, 2, 0},
+    {243, T_UNION, &at_iquosto, 2, 0},
+    {244, T_UNION, &at_iremsto, 2, 0},
+    {245, T_UNION, &at_andsto, 2, 0},
+    {246, T_UNION, &at_orsto, 2, 0},
+    {247, T_UNION, &at_xorsto, 2, 0},
+    {248, T_UNION, &at_shiftsto, 2, 0},
+    {249, T_UNION, &at_rotatesto, 2, 0},
+    {250, T_DIV, &at_divcrement, 1, 0},
+    {251, T_UNION, &at_divcrement, 1, 0},
+    {252, T_DIV, &at_pointdivision, 2, 0},
+    {253, T_QUOTED_BINARY, &at_division, 2, 0},
+    {254, T_QUOTED_BINARY, &at_division, 2, 0},
+    {258, T_QUOTED_BINARY, &at_irem, 2, 0},
+    {259, T_QUOTED_BINARY, &at_equal2, 2, 0},
+    {261, T_QUOTED_BINARY, &at_irem, 2, 0},
+    {262, T_QUOTED_BINARY, &at_irem, 2, 0},
+    {264, T_FACTORIAL, &at_trn, 1, 0},
+    {265, T_UNARY_OP, &at_pow, 2, 0},
+    {266, T_POW, &at_pow, 2, 0},
+    {267, T_POW, &at_pointpow, 2, 0},
+    {268, T_QUOTED_BINARY, &at_pow, 2, 0},
+    {269, T_QUOTED_BINARY, &at_pow, 2, 0},
+    {270, T_DIGITS, &at_Digits, 0, 0},
+    {271, T_DIGITS, &at_HDigits, 0, 0},
+    {272, T_DIGITS, &at_HAngle, 0, 0},
+    {273, T_DIGITS, &at_HFormat, 0, 0},
+    {274, T_DIGITS, &at_HComplex, 0, 0},
+    {275, T_DIGITS, &at_HLanguage, 0, 0},
+    {276, T_DIGITS, &at_Digits, 0, 0},
+    {277, T_DIGITS, &at_threads, 0, 0},
+    {278, T_DIGITS, &at_scientific_format, 0, 0},
+    {279, T_DIGITS, &at_angle_radian, 0, 0},
+    {280, T_DIGITS, &at_approx_mode, 0, 0},
+    {281, T_DIGITS, &at_all_trig_solutions, 1, 0},
+    {282, T_DIGITS, &at_increasing_power, 1, 0},
+    {283, T_DIGITS, &at_ntl_on, 1, 0},
+    {284, T_DIGITS, &at_complex_mode, 1, 0},
+    {285, T_DIGITS, &at_step_infolevel, 1, 0},
+    {286, T_DIGITS, &at_keep_algext, 1, 0},
+    {287, T_DIGITS, &at_complex_variables, 0, 0},
+    {288, T_DIGITS, &at_epsilon, 0, 0},
+    {289, T_DIGITS, &at_proba_epsilon, 0, 0},
+    {290, T_UNARY_OP, &at_acos, 1, 0},
+    {291, T_UNARY_OP, &at_randNorm, 1, 0},
+    {292, T_UNARY_OP, &at_acosh, 1, 0},
+    {293, T_QUOTED_BINARY, &at_args, 0, 0},
+    {294, T_UNARY_OP, &at_asin, 1, 0},
+    {295, T_UNARY_OP, &at_asinh, 1, 0},
+    {296, T_UNARY_OP, &at_at, 2, 0},
+    {297, T_UNARY_OP, &at_atan, 1, 0},
+    {298, T_UNARY_OP, &at_atanh, 1, 0},
+    {299, T_UNARY_OP, &at_backquote, 1, 0},
+    {300, T_UNARY_OP, &at_bloc, 1, 0},
+    {301, T_BREAK, &at_break, 0, 0},
+    {303, T_UNARY_OP, &at_cont, 1, 0},
+    {304, T_UNARY_OP, &at_debug, 1, 0},
+    {305, T_UNARY_OP, &at_derive, 2, 0},
+    {310, T_UNARY_OP, &at_equal, 2, 0},
+    {311, T_RETURN, &at_throw, 1, 0},
+    {312, T_UNARY_OP, &at_erase, 0, 0},
+    {313, T_RETURN, &at_throw, 1, 0},
+    {315, T_RETURN, &at_insmod, 1, 0},
+    {316, T_UNARY_OP, &at_expand, 1, 0},
+    {317, T_FOR, &at_for, 4, 0},
+    {318, T_FOR, &at_for, 4, 0},
+    {319, T_UNARY_OP, &at_halt, 1, 0},
+    {323, T_IF, &at_ifte, 3, 0},
+    {325, T_IFTE, &at_ifte, 3, 0},
+    {326, T_IFTE, &at_when, 3, 0},
+    {327, T_QUOTED_BINARY, &at_ifte, 3, 0},
+    {328, T_QUOTED_BINARY, &at_ifte, 3, 0},
+    {329, T_QUOTED_BINARY, &at_ifte, 3, 0},
+    {331, T_QUOTED_BINARY, &at_intersect, 2, 0},
+    {332, T_QUOTED_BINARY, &at_intersect, 2, 0},
+    {333, T_UNARY_OP, &at_kill, 1, 0},
+    {335, T_UNARY_OP, &at_asin, 1, 1},
+    {336, T_UNARY_OP, &at_acos, 1, 1},
+    {337, T_UNARY_OP, &at_atan, 1, 1},
+    {338, T_QUOTED_BINARY, &at_minus, 2, 0},
+    {339, T_QUOTED_BINARY, &at_minus, 2, 0},
+    {341, T_NOT, &at_not, 1, -1},
+    {342, T_IN, &at_not, 1, -1},
+    {343, T_UNARY_OP, &at_neg, 1, 0},
+    {344, T_QUOTED_BINARY, &at_not, 1, 0},
+    {345, T_QUOTED_BINARY, &at_not, 1, 0},
+    {346, T_UNARY_OP, &at_greduce, 1, 0},
+    {347, T_QUOTED_BINARY, &at_of, 2, 0},
+    {349, T_UNARY_OP, &at_feuille, 1, 0},
+    {351, T_UNARY_OP, &at_pcoeff, 1, 0},
+    {352, T_UNARY_OP, &at_funcplot, 2, 0},
+    {353, T_UNARY_OP, &at_user_operator, 6, 0},
+    {357, T_RETURN, &at_srand, 1, 0},
+    {358, T_REPEAT, &at_for, 1, 0},
+    {359, T_REPEAT, &at_for, 1, 0},
+    {360, T_REPEAT, &at_for, 1, 0},
+    {361, T_RETURN, &at_return, 1, 0},
+    {362, T_RETURN, &at_return, 1, 0},
+    {363, T_RETURN, &at_return, 1, 0},
+    {364, T_QUOTED_BINARY, &at_return, 1, 0},
+    {365, T_UNARY_OP, &at_maple_root, 1, 1},
+    {366, T_UNARY_OP, &at_same, 1, 0},
+    {367, T_UNARY_OP, &at_sst, 1, 0},
+    {368, T_UNARY_OP, &at_sst_in, 1, 0},
+    {371, T_QUOTED_BINARY, &at_union, 2, 0},
+    {372, T_QUOTED_BINARY, &at_union, 2, 0},
+    {373, T_UNARY_OP, &at_virgule, 2, 0},
+    {374, T_UNARY_OP, &at_VARS, 0, 0},
+    {379, T_RETURN, &at_Text, 1, 0},
+    {380, T_RETURN, &at_DropDown, 1, 0},
+    {381, T_RETURN, &at_Popup, 1, 0},
+    {382, T_RETURN, &at_Request, 1, 0},
+    {383, T_RETURN, &at_Title, 1, 0},
+    {387, T_IF, &at_ifte, 3, 0},
+    {388, T_RETURN, &at_return, 1, 0},
+    {389, T_BREAK, &at_breakpoint, 0, 0},
+    {390, TI_LOOP, &at_for, 0, 0},
+    {391, TI_FOR, &at_for, 0, 0},
+    {392, TI_WHILE, &at_for, 0, 0},
+    {393, T_CONTINUE, &at_for, 0, 0},
+    {394, T_RETURN, &at_print, 1, 0},
+    {395, T_RETURN, &at_Pause, 1, 0},
+    {396, T_RETURN, &at_label, 1, 0},
+    {397, T_RETURN, &at_goto, 1, 0},
+    {398, TI_DIALOG, &at_Dialog, 1, 0},
+    {399, T_DIGITS, &at_Row, 0, 0},
+    {400, T_DIGITS, &at_Col, 0, 0},
+    {401, T_UNARY_OP_38, &at_DELTALIST, 0, 0},
+    {402, T_UNARY_OP_38, &at_PILIST, 0, 0},
+    {403, T_UNARY_OP_38, &at_HPSUM, 0, 0},
+    {404, T_UNARY_OP_38, &at_SIGMALIST, 0, 0},
+    {405, T_UNARY_OP_38, &at_HPDIFF, 0, 0},
+    {406, T_UNARY_OP_38, &at_HPINT, 0, 0},
+    {407, T_TEST_EQUAL, &at_inferieur_egal, 2, 0},
+    {408, T_TEST_EQUAL, &at_different, 2, 0},
+    {409, T_TEST_EQUAL, &at_superieur_egal, 2, 0},
+    {410, T_UNARY_OP, &at_product, 0, 0},
+  };
+  {
+    unsigned lo = 0, hi = sizeof(kAt)/sizeof(kAt[0]);
+    while (lo < hi) {
+      unsigned mid = (lo + hi) >> 1;
+      if (kAt[mid].act < (unsigned)yy_act) lo = mid + 1; else hi = mid;
+    }
+    if (lo < sizeof(kAt)/sizeof(kAt[0]) && kAt[lo].act == (unsigned)yy_act) {
+      if (kAt[lo].idx >= 0) index_status(yyextra) = kAt[lo].idx;
+      (*yylval) = gen(*kAt[lo].at, kAt[lo].sub);
+      return kAt[lo].tok;
+    }
+  }
+  struct Hp39LexInt { uint16_t act; uint16_t tok; int16_t val; int16_t sub; int8_t idx; };
+  static const Hp39LexInt kInt[] = {
+    {35, T_SEMI, (int16_t)(1), (int16_t)(0), 0},
+    {65, T_VECT_DISPATCH, (int16_t)(_SEQ__VECT), (int16_t)(0), -1},
+    {66, T_VECT_DISPATCH, (int16_t)(_SET__VECT), (int16_t)(0), -1},
+    {67, T_VECT_DISPATCH, (int16_t)(_INTERVAL__VECT), (int16_t)(0), -1},
+    {68, T_VECT_DISPATCH, (int16_t)(_LIST__VECT), (int16_t)(0), 0},
+    {69, T_VECT_DISPATCH, (int16_t)(_RPN_FUNC__VECT), (int16_t)(0), -1},
+    {70, T_VECT_DISPATCH, (int16_t)(_GROUP__VECT), (int16_t)(0), -1},
+    {71, T_VECT_DISPATCH, (int16_t)(_LINE__VECT), (int16_t)(0), -1},
+    {72, T_VECT_DISPATCH, (int16_t)(_VECTOR__VECT), (int16_t)(0), -1},
+    {73, T_VECT_DISPATCH, (int16_t)(_MATRIX__VECT), (int16_t)(0), -1},
+    {74, T_VECT_DISPATCH, (int16_t)(_PNT__VECT), (int16_t)(0), -1},
+    {75, T_VECT_DISPATCH, (int16_t)(_GGB__VECT), (int16_t)(0), -1},
+    {76, T_VECT_DISPATCH, (int16_t)(_GGBVECT), (int16_t)(0), -1},
+    {77, T_VECT_DISPATCH, (int16_t)(_POINT__VECT), (int16_t)(0), -1},
+    {78, T_VECT_DISPATCH, (int16_t)(_TUPLE__VECT), (int16_t)(0), -1},
+    {79, T_VECT_DISPATCH, (int16_t)(_CURVE__VECT), (int16_t)(0), -1},
+    {80, T_VECT_DISPATCH, (int16_t)(_HALFLINE__VECT), (int16_t)(0), -1},
+    {81, T_VECT_DISPATCH, (int16_t)(_POLY1__VECT), (int16_t)(0), -1},
+    {82, T_VECT_DISPATCH, (int16_t)(_ASSUME__VECT), (int16_t)(0), -1},
+    {83, T_VECT_DISPATCH, (int16_t)(_LOGO__VECT), (int16_t)(0), -1},
+    {84, T_VECT_DISPATCH, (int16_t)(_SPREAD__VECT), (int16_t)(0), -1},
+    {85, T_VECT_DISPATCH, (int16_t)(_FOLDER__VECT), (int16_t)(0), -1},
+    {86, T_VECT_DISPATCH, (int16_t)(_POLYEDRE__VECT), (int16_t)(0), -1},
+    {87, T_VECT_DISPATCH, (int16_t)(_RGBA__VECT), (int16_t)(0), -1},
+    {88, T_VECT_DISPATCH, (int16_t)(_LIST__VECT), (int16_t)(0), 0},
+    {103, T_VECT_DISPATCH, (int16_t)(_POLY1__VECT), (int16_t)(0), 0},
+    {105, T_VECT_DISPATCH, (int16_t)(_MATRIX__VECT), (int16_t)(0), 0},
+    {107, T_VECT_DISPATCH, (int16_t)(_ASSUME__VECT), (int16_t)(0), 0},
+    {109, T_VECT_DISPATCH, (int16_t)(_GROUP__VECT), (int16_t)(0), 0},
+    {111, T_VECT_DISPATCH, (int16_t)(_LINE__VECT), (int16_t)(0), 0},
+    {113, T_VECT_DISPATCH, (int16_t)(_VECTOR__VECT), (int16_t)(0), 0},
+    {115, T_VECT_DISPATCH, (int16_t)(_CURVE__VECT), (int16_t)(0), 0},
+    {117, T_VECT_DISPATCH, (int16_t)(_TABLE__VECT), (int16_t)(0), 0},
+    {121, T_VECT_DISPATCH, (int16_t)(_SET__VECT), (int16_t)(0), 0},
+    {213, T_SQ, (int16_t)(2), (int16_t)(0), 1},
+    {214, T_SQ, (int16_t)(3), (int16_t)(0), 1},
+    {215, T_SQ, (int16_t)(4), (int16_t)(0), 1},
+    {216, T_SQ, (int16_t)(5), (int16_t)(0), 1},
+    {217, T_SQ, (int16_t)(6), (int16_t)(0), 1},
+    {218, T_SQ, (int16_t)(7), (int16_t)(0), 1},
+    {219, T_SQ, (int16_t)(8), (int16_t)(0), 1},
+    {220, T_SQ, (int16_t)(9), (int16_t)(0), 1},
+    {221, T_SQ, (int16_t)(-1), (int16_t)(0), 1},
+    {222, T_SQ, (int16_t)(-1), (int16_t)(0), 1},
+    {320, T_BLOC_END, (int16_t)(4), (int16_t)(0), 0},
+    {321, T_BLOC_END, (int16_t)(9), (int16_t)(0), 0},
+    {322, T_BLOC_END, (int16_t)(3), (int16_t)(0), 0},
+    {350, T_LOCAL, (int16_t)(2), (int16_t)(0), 0},
+    {384, TI_PRGM, (int16_t)(0), (int16_t)(0), 0},
+    {385, TI_PRGM, (int16_t)(0), (int16_t)(0), 0},
+    {386, TI_PRGM, (int16_t)(0), (int16_t)(0), 0},
+  };
+  {
+    unsigned lo = 0, hi = sizeof(kInt)/sizeof(kInt[0]);
+    while (lo < hi) {
+      unsigned mid = (lo + hi) >> 1;
+      if (kInt[mid].act < (unsigned)yy_act) lo = mid + 1; else hi = mid;
+    }
+    if (lo < sizeof(kInt)/sizeof(kInt[0]) && kInt[lo].act == (unsigned)yy_act) {
+      if (kInt[lo].idx >= 0) index_status(yyextra) = kInt[lo].idx;
+      (*yylval) = (int)kInt[lo].val;
+      if (kInt[lo].sub) (*yylval).subtype = kInt[lo].sub;
+      return kInt[lo].tok;
+    }
+  }
+  struct Hp39LexTok { uint16_t act; uint16_t tok; int8_t idx; };
+  static const Hp39LexTok kTok[] = {
+    {36, T_DOUBLE_DEUX_POINTS, 0},
+    {89, T_VECT_END, 1},
+    {102, T_VECT_END, 1},
+    {104, T_VECT_END, 1},
+    {106, T_VECT_END, 1},
+    {108, T_VECT_END, 1},
+    {110, T_VECT_END, 1},
+    {112, T_VECT_END, 1},
+    {114, T_VECT_END, 1},
+    {116, T_VECT_END, 1},
+    {118, T_VECT_END, 1},
+    {122, T_VECT_END, 1},
+    {123, T_ROOTOF_BEGIN, 0},
+    {124, T_ROOTOF_END, 1},
+    {125, T_SPOLY1_BEGIN, 0},
+    {126, T_SPOLY1_END, 1},
+    {129, T_MAPSTO, 0},
+  };
+  {
+    unsigned lo = 0, hi = sizeof(kTok)/sizeof(kTok[0]);
+    while (lo < hi) {
+      unsigned mid = (lo + hi) >> 1;
+      if (kTok[mid].act < (unsigned)yy_act) lo = mid + 1; else hi = mid;
+    }
+    if (lo < sizeof(kTok)/sizeof(kTok[0]) && kTok[lo].act == (unsigned)yy_act) {
+      if (kTok[lo].idx >= 0) index_status(yyextra) = kTok[lo].idx;
+      return kTok[lo].tok;
+    }
+  }
   switch (yy_act)
     {
 case 3:
@@ -2075,17 +2440,6 @@ YY_RULE_SETUP
 #line 336 "input_lexer.ll"
 if (spread_formula(yyextra)) return T_DEUXPOINTS; if ( xcas_mode(yyextra)==3 ) { index_status(yyextra)=0; return TI_DEUXPOINTS; }  index_status(yyextra)=0; if (xcas_mode(yyextra)>0) { (*yylval)=1; return T_SEMI; } else return T_DEUXPOINTS;
 	YY_BREAK
-case 35:
-YY_RULE_SETUP
-#line 337 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=1; return T_SEMI;
-	YY_BREAK
-case 36:
-YY_RULE_SETUP
-#line 338 "input_lexer.ll"
-index_status(yyextra)=0;return T_DOUBLE_DEUX_POINTS;
-	YY_BREAK
-/* special values */
 case 37:
 YY_RULE_SETUP
 #line 342 "input_lexer.ll"
@@ -2213,249 +2567,6 @@ YY_RULE_SETUP
 if (python_compat(yyextra)){ *yylval=at_python_list; return T_UNARY_OP; } if (xcas_mode(yyextra)==3) { index_status(yyextra)=1; return find_or_make_symbol(yytext,(*yylval),yyscanner,true,yyextra); } index_status(yyextra)=0; (*yylval) = _MAPLE_LIST ; (*yylval).subtype=_INT_MAPLECONVERSION ;return T_TYPE_ID;
 	YY_BREAK
 /* vector/polynom/matrice delimiters */
-case 65:
-YY_RULE_SETUP
-#line 376 "input_lexer.ll"
-(*yylval) = _SEQ__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 66:
-YY_RULE_SETUP
-#line 377 "input_lexer.ll"
-(*yylval) = _SET__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 67:
-YY_RULE_SETUP
-#line 378 "input_lexer.ll"
-(*yylval) = _INTERVAL__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 68:
-YY_RULE_SETUP
-#line 379 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval) = _LIST__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-/* "list(" index_status(yyextra)=0; (*yylval) = _LIST__VECT; return T_BEGIN_PAR; */
-case 69:
-YY_RULE_SETUP
-#line 381 "input_lexer.ll"
-(*yylval) = _RPN_FUNC__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 70:
-YY_RULE_SETUP
-#line 382 "input_lexer.ll"
-(*yylval) = _GROUP__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 71:
-YY_RULE_SETUP
-#line 383 "input_lexer.ll"
-(*yylval) = _LINE__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 72:
-YY_RULE_SETUP
-#line 384 "input_lexer.ll"
-(*yylval) = _VECTOR__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 73:
-YY_RULE_SETUP
-#line 385 "input_lexer.ll"
-(*yylval) = _MATRIX__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 74:
-YY_RULE_SETUP
-#line 386 "input_lexer.ll"
-(*yylval) = _PNT__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 75:
-YY_RULE_SETUP
-#line 387 "input_lexer.ll"
-(*yylval) = _GGB__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 76:
-YY_RULE_SETUP
-#line 388 "input_lexer.ll"
-(*yylval) = _GGBVECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 77:
-YY_RULE_SETUP
-#line 389 "input_lexer.ll"
-(*yylval) = _POINT__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 78:
-YY_RULE_SETUP
-#line 390 "input_lexer.ll"
-(*yylval) = _TUPLE__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 79:
-YY_RULE_SETUP
-#line 391 "input_lexer.ll"
-(*yylval) = _CURVE__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 80:
-YY_RULE_SETUP
-#line 392 "input_lexer.ll"
-(*yylval) = _HALFLINE__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 81:
-YY_RULE_SETUP
-#line 393 "input_lexer.ll"
-(*yylval) = _POLY1__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 82:
-YY_RULE_SETUP
-#line 394 "input_lexer.ll"
-(*yylval) = _ASSUME__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 83:
-YY_RULE_SETUP
-#line 395 "input_lexer.ll"
-(*yylval) = _LOGO__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 84:
-YY_RULE_SETUP
-#line 396 "input_lexer.ll"
-(*yylval) = _SPREAD__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 85:
-YY_RULE_SETUP
-#line 397 "input_lexer.ll"
-(*yylval) = _FOLDER__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 86:
-YY_RULE_SETUP
-#line 398 "input_lexer.ll"
-(*yylval) = _POLYEDRE__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 87:
-YY_RULE_SETUP
-#line 399 "input_lexer.ll"
-(*yylval) = _RGBA__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 88:
-YY_RULE_SETUP
-#line 400 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval) = _LIST__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 89:
-YY_RULE_SETUP
-#line 401 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-case 90:
-YY_RULE_SETUP
-#line 402 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_inferieur_strict,2);  return T_TEST_EQUAL;
-	YY_BREAK
-case 91:
-YY_RULE_SETUP
-#line 403 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_superieur_strict,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 92:
-YY_RULE_SETUP
-#line 404 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_inferieur_strict,2);  return T_TEST_EQUAL;
-	YY_BREAK
-case 93:
-YY_RULE_SETUP
-#line 405 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_inferieur_egal,2);  return T_TEST_EQUAL;
-	YY_BREAK
-case 94:
-YY_RULE_SETUP
-#line 406 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_superieur_strict,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 95:
-YY_RULE_SETUP
-#line 407 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_superieur_egal,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 102:
-YY_RULE_SETUP
-#line 414 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-case 103:
-YY_RULE_SETUP
-#line 415 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval) = _POLY1__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 104:
-YY_RULE_SETUP
-#line 416 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-case 105:
-YY_RULE_SETUP
-#line 417 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval) = _MATRIX__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 106:
-YY_RULE_SETUP
-#line 418 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-case 107:
-YY_RULE_SETUP
-#line 419 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval) = _ASSUME__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 108:
-YY_RULE_SETUP
-#line 420 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-/* geometric delimiters */
-case 109:
-YY_RULE_SETUP
-#line 422 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval) = _GROUP__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 110:
-YY_RULE_SETUP
-#line 423 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-case 111:
-YY_RULE_SETUP
-#line 424 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval) = _LINE__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 112:
-YY_RULE_SETUP
-#line 425 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-case 113:
-YY_RULE_SETUP
-#line 426 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval) = _VECTOR__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 114:
-YY_RULE_SETUP
-#line 427 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-case 115:
-YY_RULE_SETUP
-#line 428 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval) = _CURVE__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 116:
-YY_RULE_SETUP
-#line 429 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-/* gen delimiters */
-case 117:
-YY_RULE_SETUP
-#line 431 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=_TABLE__VECT;return T_VECT_DISPATCH;
-	YY_BREAK
-case 118:
-YY_RULE_SETUP
-#line 432 "input_lexer.ll"
-index_status(yyextra)=1;  return T_VECT_END;
-	YY_BREAK
 case 119:
 YY_RULE_SETUP
 #line 433 "input_lexer.ll"
@@ -2465,36 +2576,6 @@ case 120:
 YY_RULE_SETUP
 #line 434 "input_lexer.ll"
 index_status(yyextra)=1; if (rpn_mode(yyextra) || calc_mode(yyextra)==1 || python_compat(yyextra)) return T_VECT_END; if (xcas_mode(yyextra)==3 || abs_calc_mode(yyextra)==38) return T_VECT_END; if (xcas_mode(yyextra) > 0) return T_VECT_END; else return T_BLOC_END;
-	YY_BREAK
-case 121:
-YY_RULE_SETUP
-#line 435 "input_lexer.ll"
-index_status(yyextra)=0;  (*yylval)=_SET__VECT; return T_VECT_DISPATCH;
-	YY_BREAK
-case 122:
-YY_RULE_SETUP
-#line 436 "input_lexer.ll"
-index_status(yyextra)=1; return T_VECT_END;
-	YY_BREAK
-case 123:
-YY_RULE_SETUP
-#line 437 "input_lexer.ll"
-index_status(yyextra)=0; return T_ROOTOF_BEGIN;
-	YY_BREAK
-case 124:
-YY_RULE_SETUP
-#line 438 "input_lexer.ll"
-index_status(yyextra)=1; return T_ROOTOF_END;
-	YY_BREAK
-case 125:
-YY_RULE_SETUP
-#line 439 "input_lexer.ll"
-index_status(yyextra)=0; return T_SPOLY1_BEGIN;
-	YY_BREAK
-case 126:
-YY_RULE_SETUP
-#line 440 "input_lexer.ll"
-index_status(yyextra)=1; return T_SPOLY1_END;
 	YY_BREAK
 case 127:
 YY_RULE_SETUP
@@ -2507,160 +2588,15 @@ YY_RULE_SETUP
 index_status(yyextra)=0; if (abs_calc_mode(yyextra)!=38){ (*yylval)=gen(at_shift,2); return T_UNION; } --in_rpn(yyextra); return T_RPN_END;
 	YY_BREAK
 /* binary operators */
-case 129:
-YY_RULE_SETUP
-#line 445 "input_lexer.ll"
-index_status(yyextra)=0; return T_MAPSTO;
-	YY_BREAK
-case 130:
-YY_RULE_SETUP
-#line 446 "input_lexer.ll"
-(*yylval) = gen(at_couleur,2); index_status(yyextra)=0; return T_INTERVAL;
-	YY_BREAK
-case 131:
-YY_RULE_SETUP
-#line 447 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_same,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 132:
-YY_RULE_SETUP
-#line 448 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_equal,2); return T_EQUAL;
-	YY_BREAK
-case 133:
-YY_RULE_SETUP
-#line 449 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_deuxpoints,2); return T_DEUXPOINTS;
-	YY_BREAK
-case 134:
-YY_RULE_SETUP
-#line 450 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_same,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 135:
-YY_RULE_SETUP
-#line 451 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_same,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 136:
-YY_RULE_SETUP
-#line 452 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_different,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 137:
-YY_RULE_SETUP
-#line 453 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_different,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 138:
-YY_RULE_SETUP
-#line 454 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_different,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 139:
-YY_RULE_SETUP
-#line 455 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_different,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 140:
-YY_RULE_SETUP
-#line 456 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_different,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 141:
-YY_RULE_SETUP
-#line 457 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_inferieur_egal,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 142:
-YY_RULE_SETUP
-#line 458 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_inferieur_egal,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 143:
-YY_RULE_SETUP
-#line 459 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_inferieur_egal,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 144:
-YY_RULE_SETUP
-#line 460 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_inferieur_strict,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 145:
-YY_RULE_SETUP
-#line 461 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_inferieur_strict,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 146:
-YY_RULE_SETUP
-#line 462 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_superieur_strict,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 147:
-YY_RULE_SETUP
-#line 463 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_superieur_egal,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 148:
-YY_RULE_SETUP
-#line 464 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_superieur_egal,2); return T_QUOTED_BINARY;
-	YY_BREAK
 case 150:
 YY_RULE_SETUP
 #line 466 "input_lexer.ll"
 spread_formula(yyextra)=!index_status(yyextra); index_status(yyextra)=0; (*yylval)=gen(at_equal2,2); return T_EQUAL;
 	YY_BREAK
-case 151:
-YY_RULE_SETUP
-#line 467 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_equal,2); return T_QUOTED_BINARY;
-	YY_BREAK
 case 152:
 YY_RULE_SETUP
 #line 468 "input_lexer.ll"
 index_status(yyextra)=0; (*yylval)=gen(at_dollar,2); if (xcas_mode(yyextra)>0) return T_DOLLAR_MAPLE; else return T_DOLLAR;
-	YY_BREAK
-case 153:
-YY_RULE_SETUP
-#line 469 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_dollar,2); return T_DOLLAR_MAPLE;
-	YY_BREAK
-case 154:
-YY_RULE_SETUP
-#line 470 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_dollar,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 155:
-YY_RULE_SETUP
-#line 471 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_dollar,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 156:
-YY_RULE_SETUP
-#line 472 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_sto,2); return T_AFFECT;
-	YY_BREAK
-case 157:
-YY_RULE_SETUP
-#line 473 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_sto,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 158:
-YY_RULE_SETUP
-#line 474 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_sto,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 159:
-YY_RULE_SETUP
-#line 475 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_sto,2); return TI_STO;
-	YY_BREAK
-case 160:
-YY_RULE_SETUP
-#line 476 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_sto,2); return TI_STO;
 	YY_BREAK
 case 161:
 YY_RULE_SETUP
@@ -2672,21 +2608,6 @@ YY_RULE_SETUP
 #line 478 "input_lexer.ll"
 index_status(yyextra)=0; (*yylval)=gen(at_sto,2); if (python_compat(yyextra)<0) return T_MAPSTO; return TI_STO;
 	YY_BREAK
-case 163:
-YY_RULE_SETUP
-#line 479 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_sto,2); return TI_STO;
-	YY_BREAK
-case 164:
-YY_RULE_SETUP
-#line 480 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_array_sto,2); return T_AFFECT;
-	YY_BREAK
-case 165:
-YY_RULE_SETUP
-#line 481 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_array_sto,2); return T_AFFECT;
-	YY_BREAK
 case 166:
 YY_RULE_SETUP
 #line 482 "input_lexer.ll"
@@ -2696,151 +2617,6 @@ case 167:
 YY_RULE_SETUP
 #line 483 "input_lexer.ll"
 if (xcas_mode(yyextra)!=3) {index_status(yyextra)=0; (*yylval)=gen(at_compose,2); return T_COMPOSE; } BEGIN(comment_hash);
-	YY_BREAK
-case 168:
-YY_RULE_SETUP
-#line 484 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_composepow,2); return T_POW;
-	YY_BREAK
-case 169:
-YY_RULE_SETUP
-#line 485 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_composepow,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 170:
-YY_RULE_SETUP
-#line 486 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_composepow,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 171:
-YY_RULE_SETUP
-#line 487 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_compose,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 172:
-YY_RULE_SETUP
-#line 488 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_compose,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 173:
-YY_RULE_SETUP
-#line 489 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_and,2); return T_AND_OP;
-	YY_BREAK
-case 174:
-YY_RULE_SETUP
-#line 490 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_and,2); return T_AND_OP;
-	YY_BREAK
-case 175:
-YY_RULE_SETUP
-#line 491 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_and,2); return T_AND_OP;
-	YY_BREAK
-case 176:
-YY_RULE_SETUP
-#line 492 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_and,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 177:
-YY_RULE_SETUP
-#line 493 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_and,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 178:
-YY_RULE_SETUP
-#line 494 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_and,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 179:
-YY_RULE_SETUP
-#line 495 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_tilocal,2); return T_PIPE;
-	YY_BREAK
-case 180:
-YY_RULE_SETUP
-#line 496 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ou,2); return T_AND_OP;
-	YY_BREAK
-case 181:
-YY_RULE_SETUP
-#line 497 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ou,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 182:
-YY_RULE_SETUP
-#line 498 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ou,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 183:
-YY_RULE_SETUP
-#line 499 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ou,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 184:
-YY_RULE_SETUP
-#line 500 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ou,2); return T_AND_OP;
-	YY_BREAK
-case 185:
-YY_RULE_SETUP
-#line 501 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_bitxor,2); return T_AND_OP;
-	YY_BREAK
-case 186:
-YY_RULE_SETUP
-#line 502 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_xor,2); return T_AND_OP;
-	YY_BREAK
-case 187:
-YY_RULE_SETUP
-#line 503 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_xor,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 188:
-YY_RULE_SETUP
-#line 504 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_xor,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 189:
-YY_RULE_SETUP
-#line 505 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_xor,2); return T_AND_OP;
-	YY_BREAK
-case 190:
-YY_RULE_SETUP
-#line 506 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_interval,2); return T_INTERVAL;
-	YY_BREAK
-case 191:
-YY_RULE_SETUP
-#line 507 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_interval,2); return T_UNARY_OP;
-	YY_BREAK
-case 192:
-YY_RULE_SETUP
-#line 508 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_limit,1); return T_UNARY_OP;
-	YY_BREAK
-case 193:
-YY_RULE_SETUP
-#line 509 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_sort,1); return T_UNARY_OP;
-	YY_BREAK
-case 194:
-YY_RULE_SETUP
-#line 510 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_interval,2); return T_INTERVAL;
-	YY_BREAK
-case 195:
-YY_RULE_SETUP
-#line 511 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_interval,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 196:
-YY_RULE_SETUP
-#line 512 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_interval,2); return T_QUOTED_BINARY;
 	YY_BREAK
 case 197:
 YY_RULE_SETUP
@@ -2853,268 +2629,20 @@ YY_RULE_SETUP
 #line 516 "input_lexer.ll"
 index_status(yyextra)=1; (*yylval)=symbolic(at_Ans,0); return T_LITERAL;
 	YY_BREAK
-case 200:
-YY_RULE_SETUP
-#line 518 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_increment,1); return T_FACTORIAL;
-	YY_BREAK
-case 201:
-YY_RULE_SETUP
-#line 519 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_increment,1); return T_UNION;
-	YY_BREAK
-case 202:
-YY_RULE_SETUP
-#line 520 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_increment,1); return T_UNION;
-	YY_BREAK
-case 203:
-YY_RULE_SETUP
-#line 521 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_powsto,1); return T_UNION;
-	YY_BREAK
-case 204:
-YY_RULE_SETUP
-#line 522 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_powsto,1); return T_UNION;
-	YY_BREAK
-case 205:
-YY_RULE_SETUP
-#line 523 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_decrement,1); return T_FACTORIAL;
-	YY_BREAK
-case 206:
-YY_RULE_SETUP
-#line 524 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_decrement,1); return T_UNION;
-	YY_BREAK
-case 207:
-YY_RULE_SETUP
-#line 525 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_decrement,1); return T_UNION;
-	YY_BREAK
-case 208:
-YY_RULE_SETUP
-#line 526 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_pointplus,2); return T_PLUS;
-	YY_BREAK
 case 209:
 YY_RULE_SETUP
 #line 527 "input_lexer.ll"
 index_status(yyextra)=0; if (python_compat(yyextra)) { (*yylval)=gen(at_bitand,2); return T_AND_OP; } else { *yylval=gen(at_plus,2); return T_PLUS; }
-	YY_BREAK
-case 210:
-YY_RULE_SETUP
-#line 528 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_bitnot,1); return T_NOT;
-	YY_BREAK
-case 211:
-YY_RULE_SETUP
-#line 529 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_sqrt,2); return T_NOT;
-	YY_BREAK
-case 212:
-YY_RULE_SETUP
-#line 530 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_polar_complex,2); return T_MOD;
-	YY_BREAK
-case 213:
-YY_RULE_SETUP
-#line 531 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=2; return T_SQ;
-	YY_BREAK
-case 214:
-YY_RULE_SETUP
-#line 532 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=3; return T_SQ;
-	YY_BREAK
-case 215:
-YY_RULE_SETUP
-#line 533 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=4; return T_SQ;
-	YY_BREAK
-case 216:
-YY_RULE_SETUP
-#line 534 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=5; return T_SQ;
-	YY_BREAK
-case 217:
-YY_RULE_SETUP
-#line 535 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=6; return T_SQ;
-	YY_BREAK
-case 218:
-YY_RULE_SETUP
-#line 536 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=7; return T_SQ;
-	YY_BREAK
-case 219:
-YY_RULE_SETUP
-#line 537 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=8; return T_SQ;
-	YY_BREAK
-case 220:
-YY_RULE_SETUP
-#line 538 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=9; return T_SQ;
-	YY_BREAK
-case 221:
-YY_RULE_SETUP
-#line 539 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=-1; return T_SQ;
-	YY_BREAK
-case 222:
-YY_RULE_SETUP
-#line 540 "input_lexer.ll"
-index_status(yyextra)=1; (*yylval)=-1; return T_SQ;
-	YY_BREAK
-/* "','"                   index_status(yyextra)=0; (*yylval)=gen(at_makevector,2); return T_QUOTED_BINARY; commented because of f('a','b') */
-case 223:
-YY_RULE_SETUP
-#line 542 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_plus,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 224:
-YY_RULE_SETUP
-#line 543 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_plus,2); return T_QUOTED_BINARY;
 	YY_BREAK
 case 226:
 YY_RULE_SETUP
 #line 545 "input_lexer.ll"
 index_status(yyextra)=0; if (calc_mode(yyextra)==38){ (*yylval)=gen(at_neg,2); return T_NEG38; } else { CERR << 1 << '\n'; (*yylval)=gen(at_binary_minus,2); return T_MOINS;}
 	YY_BREAK
-case 227:
-YY_RULE_SETUP
-#line 546 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_pointminus,2); return T_PLUS;
-	YY_BREAK
-case 228:
-YY_RULE_SETUP
-#line 547 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_binary_minus,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 229:
-YY_RULE_SETUP
-#line 548 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_binary_minus,2); return T_QUOTED_BINARY;
-	YY_BREAK
-/* "×"                     index_status(yyextra)=0; (*yylval)=gen(at_prod,2); return T_FOIS;   */
-/* "·"                     index_status(yyextra)=0; (*yylval)=gen(at_prod,2); return T_FOIS;   */
-case 231:
-YY_RULE_SETUP
-#line 552 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_cross,2); return T_FOIS;
-	YY_BREAK
-case 232:
-YY_RULE_SETUP
-#line 553 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_multcrement,1); return T_UNION;
-	YY_BREAK
-case 233:
-YY_RULE_SETUP
-#line 554 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_multcrement,1); return T_UNION;
-	YY_BREAK
 case 234:
 YY_RULE_SETUP
 #line 555 "input_lexer.ll"
 index_status(yyextra)=0; if (abs_calc_mode(yyextra)==38){return T_DOUBLE_DEUX_POINTS; } else {(*yylval)=gen(at_struct_dot,2); return T_COMPOSE;}
-	YY_BREAK
-case 235:
-YY_RULE_SETUP
-#line 556 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ampersand_times,2); return T_FOIS;
-	YY_BREAK
-case 236:
-YY_RULE_SETUP
-#line 557 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_quote_pow,2); return T_POW;
-	YY_BREAK
-case 237:
-YY_RULE_SETUP
-#line 558 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_pointprod,2); return T_FOIS;
-	YY_BREAK
-case 238:
-YY_RULE_SETUP
-#line 559 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_prod,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 239:
-YY_RULE_SETUP
-#line 560 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_prod,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 241:
-YY_RULE_SETUP
-#line 563 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_iquo,2); return T_DIV;
-	YY_BREAK
-case 242:
-YY_RULE_SETUP
-#line 564 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_irem,2); return T_DIV;
-	YY_BREAK
-case 243:
-YY_RULE_SETUP
-#line 565 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_iquosto,2); return T_UNION;
-	YY_BREAK
-case 244:
-YY_RULE_SETUP
-#line 566 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_iremsto,2); return T_UNION;
-	YY_BREAK
-case 245:
-YY_RULE_SETUP
-#line 567 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_andsto,2); return T_UNION;
-	YY_BREAK
-case 246:
-YY_RULE_SETUP
-#line 568 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_orsto,2); return T_UNION;
-	YY_BREAK
-case 247:
-YY_RULE_SETUP
-#line 569 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_xorsto,2); return T_UNION;
-	YY_BREAK
-case 248:
-YY_RULE_SETUP
-#line 570 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_shiftsto,2); return T_UNION;
-	YY_BREAK
-case 249:
-YY_RULE_SETUP
-#line 571 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_rotatesto,2); return T_UNION;
-	YY_BREAK
-case 250:
-YY_RULE_SETUP
-#line 572 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_divcrement,1); return T_DIV;
-	YY_BREAK
-case 251:
-YY_RULE_SETUP
-#line 573 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_divcrement,1); return T_UNION;
-	YY_BREAK
-case 252:
-YY_RULE_SETUP
-#line 574 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_pointdivision,2); return T_DIV;
-	YY_BREAK
-case 253:
-YY_RULE_SETUP
-#line 575 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_division,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 254:
-YY_RULE_SETUP
-#line 576 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_division,2); return T_QUOTED_BINARY;
 	YY_BREAK
 case 255:
 YY_RULE_SETUP
@@ -3132,241 +2660,15 @@ YY_RULE_SETUP
 #line 580 "input_lexer.ll"
 if (xcas_mode(yyextra)==0){ (*yylval)=gen(at_quorem,2); return T_MOD;} index_status(yyextra)=0; (*yylval)=symbolic(at_ans,-3); return T_NUMBER;
 	YY_BREAK
-case 258:
-YY_RULE_SETUP
-#line 581 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_irem,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 259:
-YY_RULE_SETUP
-#line 582 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_equal2,2); return T_QUOTED_BINARY;
-	YY_BREAK
 case 260:
 YY_RULE_SETUP
 #line 583 "input_lexer.ll"
 index_status(yyextra)=0; if (xcas_mode(yyextra)==3) { (*yylval)=gen(at_irem,2); return T_UNARY_OP; } else { if (xcas_mode(yyextra)) (*yylval)=gen(at_irem,2); else (*yylval)=0; return T_MOD; }
 	YY_BREAK
-case 261:
-YY_RULE_SETUP
-#line 584 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_irem,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 262:
-YY_RULE_SETUP
-#line 585 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_irem,2); return T_QUOTED_BINARY;
-	YY_BREAK
-/* "MOD"                   index_status(yyextra)=0; return T_MOD; */
-case 264:
-YY_RULE_SETUP
-#line 588 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_trn,1); return T_FACTORIAL;
-	YY_BREAK
-case 265:
-YY_RULE_SETUP
-#line 589 "input_lexer.ll"
-(*yylval) = gen(at_pow,2); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 266:
-YY_RULE_SETUP
-#line 590 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_pow,2); return T_POW;
-	YY_BREAK
-case 267:
-YY_RULE_SETUP
-#line 591 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_pointpow,2); return T_POW;
-	YY_BREAK
-case 268:
-YY_RULE_SETUP
-#line 592 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_pow,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 269:
-YY_RULE_SETUP
-#line 593 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_pow,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 270:
-YY_RULE_SETUP
-#line 594 "input_lexer.ll"
-(*yylval) = gen(at_Digits,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 271:
-YY_RULE_SETUP
-#line 595 "input_lexer.ll"
-(*yylval) = gen(at_HDigits,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 272:
-YY_RULE_SETUP
-#line 596 "input_lexer.ll"
-(*yylval) = gen(at_HAngle,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 273:
-YY_RULE_SETUP
-#line 597 "input_lexer.ll"
-(*yylval) = gen(at_HFormat,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 274:
-YY_RULE_SETUP
-#line 598 "input_lexer.ll"
-(*yylval) = gen(at_HComplex,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 275:
-YY_RULE_SETUP
-#line 599 "input_lexer.ll"
-(*yylval) = gen(at_HLanguage,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 276:
-YY_RULE_SETUP
-#line 600 "input_lexer.ll"
-(*yylval) = gen(at_Digits,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 277:
-YY_RULE_SETUP
-#line 601 "input_lexer.ll"
-(*yylval) = gen(at_threads,0) ; index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 278:
-YY_RULE_SETUP
-#line 602 "input_lexer.ll"
-(*yylval) = gen(at_scientific_format,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 279:
-YY_RULE_SETUP
-#line 603 "input_lexer.ll"
-(*yylval) = gen(at_angle_radian,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 280:
-YY_RULE_SETUP
-#line 604 "input_lexer.ll"
-(*yylval) = gen(at_approx_mode,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 281:
-YY_RULE_SETUP
-#line 605 "input_lexer.ll"
-(*yylval) = gen(at_all_trig_solutions,1); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 282:
-YY_RULE_SETUP
-#line 606 "input_lexer.ll"
-(*yylval) = gen(at_increasing_power,1); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 283:
-YY_RULE_SETUP
-#line 607 "input_lexer.ll"
-(*yylval) = gen(at_ntl_on,1); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 284:
-YY_RULE_SETUP
-#line 608 "input_lexer.ll"
-(*yylval) = gen(at_complex_mode,1); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 285:
-YY_RULE_SETUP
-#line 609 "input_lexer.ll"
-(*yylval) = gen(at_step_infolevel,1); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 286:
-YY_RULE_SETUP
-#line 610 "input_lexer.ll"
-(*yylval) = gen(at_keep_algext,1); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 287:
-YY_RULE_SETUP
-#line 611 "input_lexer.ll"
-(*yylval) = gen(at_complex_variables,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 288:
-YY_RULE_SETUP
-#line 612 "input_lexer.ll"
-(*yylval) = gen(at_epsilon,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 289:
-YY_RULE_SETUP
-#line 613 "input_lexer.ll"
-(*yylval) = gen(at_proba_epsilon,0); index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 290:
-YY_RULE_SETUP
-#line 615 "input_lexer.ll"
-(*yylval) = gen(at_acos,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 291:
-YY_RULE_SETUP
-#line 616 "input_lexer.ll"
-(*yylval) = gen(at_randNorm,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 292:
-YY_RULE_SETUP
-#line 617 "input_lexer.ll"
-(*yylval) = gen(at_acosh,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 293:
-YY_RULE_SETUP
-#line 618 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_args,0); return T_QUOTED_BINARY;
-	YY_BREAK
-case 294:
-YY_RULE_SETUP
-#line 619 "input_lexer.ll"
-(*yylval) = gen(at_asin,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 295:
-YY_RULE_SETUP
-#line 620 "input_lexer.ll"
-(*yylval) = gen(at_asinh,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 296:
-YY_RULE_SETUP
-#line 621 "input_lexer.ll"
-(*yylval) = gen(at_at,2); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 297:
-YY_RULE_SETUP
-#line 622 "input_lexer.ll"
-(*yylval) = gen(at_atan,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 298:
-YY_RULE_SETUP
-#line 623 "input_lexer.ll"
-(*yylval) = gen(at_atanh,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 299:
-YY_RULE_SETUP
-#line 624 "input_lexer.ll"
-(*yylval) = gen(at_backquote,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 300:
-YY_RULE_SETUP
-#line 625 "input_lexer.ll"
-(*yylval) = gen(at_bloc,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 301:
-YY_RULE_SETUP
-#line 626 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_break,0); return T_BREAK;
-	YY_BREAK
 case 302:
 YY_RULE_SETUP
 #line 627 "input_lexer.ll"
 index_status(yyextra)=0; if (abs_calc_mode(yyextra)==38) return T_CASE38; else return T_CASE;
-	YY_BREAK
-case 303:
-YY_RULE_SETUP
-#line 628 "input_lexer.ll"
-(*yylval) = gen(at_cont,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 304:
-YY_RULE_SETUP
-#line 629 "input_lexer.ll"
-(*yylval) = gen(at_debug,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 305:
-YY_RULE_SETUP
-#line 630 "input_lexer.ll"
-(*yylval) = gen(at_derive,2); index_status(yyextra)=0; return T_UNARY_OP;
 	YY_BREAK
 case 306:
 YY_RULE_SETUP
@@ -3388,225 +2690,35 @@ YY_RULE_SETUP
 #line 634 "input_lexer.ll"
 (*yylval)=symbolic(at_exp,1); index_status(yyextra)=1; return T_NUMBER;
 	YY_BREAK
-case 310:
-YY_RULE_SETUP
-#line 635 "input_lexer.ll"
-(*yylval) = gen(at_equal,2); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 311:
-YY_RULE_SETUP
-#line 636 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_throw,1); return T_RETURN;
-	YY_BREAK
-case 312:
-YY_RULE_SETUP
-#line 637 "input_lexer.ll"
-(*yylval) = gen(at_erase,0); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 313:
-YY_RULE_SETUP
-#line 638 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_throw,1); return T_RETURN;
-	YY_BREAK
 case 314:
 YY_RULE_SETUP
 #line 639 "input_lexer.ll"
 if (xcas_mode(yyextra)==3) (*yylval)=gen(at_partfrac); else (*yylval) = gen(at_expand,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 315:
-YY_RULE_SETUP
-#line 640 "input_lexer.ll"
-(*yylval) = gen(at_insmod,1); index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 316:
-YY_RULE_SETUP
-#line 641 "input_lexer.ll"
-(*yylval) = gen(at_expand,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 317:
-YY_RULE_SETUP
-#line 642 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_for,4); return T_FOR;
-	YY_BREAK
-case 318:
-YY_RULE_SETUP
-#line 643 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_for,4); return T_FOR;
-	YY_BREAK
-case 319:
-YY_RULE_SETUP
-#line 644 "input_lexer.ll"
-(*yylval) = gen(at_halt,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 320:
-YY_RULE_SETUP
-#line 645 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=4; return T_BLOC_END;
-	YY_BREAK
-case 321:
-YY_RULE_SETUP
-#line 646 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=9; return T_BLOC_END;
-	YY_BREAK
-case 322:
-YY_RULE_SETUP
-#line 647 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=3; return T_BLOC_END;
-	YY_BREAK
-case 323:
-YY_RULE_SETUP
-#line 648 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ifte,3); return T_IF;
 	YY_BREAK
 case 324:
 YY_RULE_SETUP
 #line 649 "input_lexer.ll"
 index_status(yyextra)=0; (*yylval)=gen(at_ifte,3); if (rpn_mode(yyextra)) return T_RPN_IF; return T_IF;
 	YY_BREAK
-case 325:
-YY_RULE_SETUP
-#line 650 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ifte,3); return T_IFTE;
-	YY_BREAK
-case 326:
-YY_RULE_SETUP
-#line 651 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_when,3); return T_IFTE;
-	YY_BREAK
-case 327:
-YY_RULE_SETUP
-#line 652 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ifte,3); return T_QUOTED_BINARY;
-	YY_BREAK
-case 328:
-YY_RULE_SETUP
-#line 653 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ifte,3); return T_QUOTED_BINARY;
-	YY_BREAK
-case 329:
-YY_RULE_SETUP
-#line 654 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ifte,3); return T_QUOTED_BINARY;
-	YY_BREAK
 case 330:
 YY_RULE_SETUP
 #line 655 "input_lexer.ll"
 if (xcas_mode(yyextra)==1) (*yylval) = gen(at_maple_ifactors); else (*yylval) = gen(at_ifactors,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 331:
-YY_RULE_SETUP
-#line 656 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_intersect,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 332:
-YY_RULE_SETUP
-#line 657 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_intersect,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 333:
-YY_RULE_SETUP
-#line 658 "input_lexer.ll"
-(*yylval) = gen(at_kill,1); index_status(yyextra)=0; return T_UNARY_OP;
 	YY_BREAK
 case 334:
 YY_RULE_SETUP
 #line 659 "input_lexer.ll"
 (*yylval) = gen(at_log,1); index_status(yyextra)=1; return T_UNARY_OP; /* index_status(yyextra)=1 to accept log[] for a basis log */
 	YY_BREAK
-case 335:
-YY_RULE_SETUP
-#line 660 "input_lexer.ll"
-(*yylval) = gen(at_asin,1); index_status(yyextra)=1; return T_UNARY_OP;
-	YY_BREAK
-case 336:
-YY_RULE_SETUP
-#line 661 "input_lexer.ll"
-(*yylval) = gen(at_acos,1); index_status(yyextra)=1; return T_UNARY_OP;
-	YY_BREAK
-case 337:
-YY_RULE_SETUP
-#line 662 "input_lexer.ll"
-(*yylval) = gen(at_atan,1); index_status(yyextra)=1; return T_UNARY_OP;
-	YY_BREAK
-case 338:
-YY_RULE_SETUP
-#line 663 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_minus,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 339:
-YY_RULE_SETUP
-#line 664 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_minus,2); return T_QUOTED_BINARY;
-	YY_BREAK
 case 340:
 YY_RULE_SETUP
 #line 665 "input_lexer.ll"
 (*yylval) = gen(at_not,1); if (xcas_mode(yyextra) || python_compat(yyextra)) return T_NOT;  index_status(yyextra)=0; return T_UNARY_OP;
 	YY_BREAK
-case 341:
-YY_RULE_SETUP
-#line 666 "input_lexer.ll"
-(*yylval) = gen(at_not,1); return T_NOT;
-	YY_BREAK
-case 342:
-YY_RULE_SETUP
-#line 667 "input_lexer.ll"
-(*yylval) = gen(at_not,1); return T_IN;
-	YY_BREAK
-case 343:
-YY_RULE_SETUP
-#line 668 "input_lexer.ll"
-(*yylval) = gen(at_neg,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 344:
-YY_RULE_SETUP
-#line 669 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_not,1); return T_QUOTED_BINARY;
-	YY_BREAK
-case 345:
-YY_RULE_SETUP
-#line 670 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_not,1); return T_QUOTED_BINARY;
-	YY_BREAK
-case 346:
-YY_RULE_SETUP
-#line 671 "input_lexer.ll"
-(*yylval) = gen(at_greduce,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 347:
-YY_RULE_SETUP
-#line 672 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_of,2); return T_QUOTED_BINARY;
-	YY_BREAK
 case 348:
 YY_RULE_SETUP
 #line 673 "input_lexer.ll"
 if (xcas_mode(yyextra)==1) (*yylval) = gen(at_maple_op,1); else (*yylval) = gen(at_feuille,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 349:
-YY_RULE_SETUP
-#line 674 "input_lexer.ll"
-(*yylval) = gen(at_feuille,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 350:
-YY_RULE_SETUP
-#line 675 "input_lexer.ll"
-(*yylval)=2; index_status(yyextra)=0; return T_LOCAL;
-	YY_BREAK
-case 351:
-YY_RULE_SETUP
-#line 676 "input_lexer.ll"
-(*yylval) = gen(at_pcoeff,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 352:
-YY_RULE_SETUP
-#line 677 "input_lexer.ll"
-(*yylval) = gen(at_funcplot,2); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 353:
-YY_RULE_SETUP
-#line 678 "input_lexer.ll"
-(*yylval) = gen(at_user_operator,6); index_status(yyextra)=0; return T_UNARY_OP;
 	YY_BREAK
 case 354:
 YY_RULE_SETUP
@@ -3623,66 +2735,6 @@ YY_RULE_SETUP
 #line 681 "input_lexer.ll"
 if (rpn_mode(yyextra)) {(*yylval)=gen(at_purge,0); index_status(yyextra)=0; return T_RPN_OP;} else {(*yylval) = gen(at_purge,1); index_status(yyextra)=0; return T_UNARY_OP;};
 	YY_BREAK
-case 357:
-YY_RULE_SETUP
-#line 682 "input_lexer.ll"
-(*yylval) = gen(at_srand,1); index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 358:
-YY_RULE_SETUP
-#line 683 "input_lexer.ll"
-(*yylval) = gen(at_for,1) ; index_status(yyextra)=0; return T_REPEAT;
-	YY_BREAK
-case 359:
-YY_RULE_SETUP
-#line 684 "input_lexer.ll"
-(*yylval) = gen(at_for,1) ; index_status(yyextra)=0; return T_REPEAT;
-	YY_BREAK
-case 360:
-YY_RULE_SETUP
-#line 685 "input_lexer.ll"
-(*yylval) = gen(at_for,1) ;index_status(yyextra)=0; return T_REPEAT;
-	YY_BREAK
-case 361:
-YY_RULE_SETUP
-#line 686 "input_lexer.ll"
-(*yylval) = gen(at_return,1) ; index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 362:
-YY_RULE_SETUP
-#line 687 "input_lexer.ll"
-(*yylval) = gen(at_return,1) ; index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 363:
-YY_RULE_SETUP
-#line 688 "input_lexer.ll"
-(*yylval) = gen(at_return,1) ; index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 364:
-YY_RULE_SETUP
-#line 689 "input_lexer.ll"
-(*yylval) = gen(at_return,1) ; index_status(yyextra)=0; return T_QUOTED_BINARY;
-	YY_BREAK
-case 365:
-YY_RULE_SETUP
-#line 690 "input_lexer.ll"
-(*yylval) = gen(at_maple_root,1); index_status(yyextra)=1; return T_UNARY_OP;
-	YY_BREAK
-case 366:
-YY_RULE_SETUP
-#line 691 "input_lexer.ll"
-(*yylval) = gen(at_same,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 367:
-YY_RULE_SETUP
-#line 692 "input_lexer.ll"
-(*yylval) = gen(at_sst,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 368:
-YY_RULE_SETUP
-#line 693 "input_lexer.ll"
-(*yylval) = gen(at_sst_in,1); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
 case 369:
 YY_RULE_SETUP
 #line 694 "input_lexer.ll"
@@ -3692,26 +2744,6 @@ case 370:
 YY_RULE_SETUP
 #line 695 "input_lexer.ll"
 if (xcas_mode(yyextra)==1) (*yylval) = gen(at_maple_subsop,2); else (*yylval) = gen(at_subsop,2); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 371:
-YY_RULE_SETUP
-#line 696 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_union,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 372:
-YY_RULE_SETUP
-#line 697 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_union,2); return T_QUOTED_BINARY;
-	YY_BREAK
-case 373:
-YY_RULE_SETUP
-#line 698 "input_lexer.ll"
-(*yylval) = gen(at_virgule,2); index_status(yyextra)=0; return T_UNARY_OP;
-	YY_BREAK
-case 374:
-YY_RULE_SETUP
-#line 699 "input_lexer.ll"
-(*yylval) = gen(at_VARS,0); index_status(yyextra)=0; return T_UNARY_OP;
 	YY_BREAK
 case 375:
 YY_RULE_SETUP
@@ -3733,212 +2765,6 @@ YY_RULE_SETUP
 #line 703 "input_lexer.ll"
 index_status(yyextra)=0; (*yylval)=gen(at_for,4); return T_DO; /* must be here for DO ... END loop */
 	YY_BREAK
-case 379:
-YY_RULE_SETUP
-#line 704 "input_lexer.ll"
-(*yylval) = gen(at_Text,1); index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 380:
-YY_RULE_SETUP
-#line 705 "input_lexer.ll"
-(*yylval) = gen(at_DropDown,1); index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 381:
-YY_RULE_SETUP
-#line 706 "input_lexer.ll"
-(*yylval) = gen(at_Popup,1); index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 382:
-YY_RULE_SETUP
-#line 707 "input_lexer.ll"
-(*yylval) = gen(at_Request,1); index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 383:
-YY_RULE_SETUP
-#line 708 "input_lexer.ll"
-(*yylval) = gen(at_Title,1); index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 384:
-YY_RULE_SETUP
-#line 709 "input_lexer.ll"
-(*yylval)=0; index_status(yyextra)=0; return TI_PRGM;
-	YY_BREAK
-case 385:
-YY_RULE_SETUP
-#line 710 "input_lexer.ll"
-(*yylval)=0; index_status(yyextra)=0; return TI_PRGM;
-	YY_BREAK
-case 386:
-YY_RULE_SETUP
-#line 711 "input_lexer.ll"
-(*yylval)=0; index_status(yyextra)=0; return TI_PRGM;
-	YY_BREAK
-case 387:
-YY_RULE_SETUP
-#line 712 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_ifte,3); return T_IF;
-	YY_BREAK
-case 388:
-YY_RULE_SETUP
-#line 713 "input_lexer.ll"
-(*yylval) = gen(at_return,1) ; index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 389:
-YY_RULE_SETUP
-#line 714 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_breakpoint,0); return T_BREAK;
-	YY_BREAK
-case 390:
-YY_RULE_SETUP
-#line 715 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_for,0); return TI_LOOP;
-	YY_BREAK
-case 391:
-YY_RULE_SETUP
-#line 716 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_for,0); return TI_FOR;
-	YY_BREAK
-case 392:
-YY_RULE_SETUP
-#line 717 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_for,0); return TI_WHILE;
-	YY_BREAK
-case 393:
-YY_RULE_SETUP
-#line 718 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_for,0); return T_CONTINUE;
-	YY_BREAK
-case 394:
-YY_RULE_SETUP
-#line 719 "input_lexer.ll"
-(*yylval) = gen(at_print,1) ; index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 395:
-YY_RULE_SETUP
-#line 720 "input_lexer.ll"
-(*yylval) = gen(at_Pause,1) ; index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 396:
-YY_RULE_SETUP
-#line 721 "input_lexer.ll"
-(*yylval) = gen(at_label,1) ; index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 397:
-YY_RULE_SETUP
-#line 722 "input_lexer.ll"
-(*yylval) = gen(at_goto,1) ; index_status(yyextra)=0; return T_RETURN;
-	YY_BREAK
-case 398:
-YY_RULE_SETUP
-#line 723 "input_lexer.ll"
-(*yylval) = gen(at_Dialog,1) ; index_status(yyextra)=0; return TI_DIALOG;
-	YY_BREAK
-case 399:
-YY_RULE_SETUP
-#line 724 "input_lexer.ll"
-(*yylval) = gen(at_Row,0) ; index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 400:
-YY_RULE_SETUP
-#line 725 "input_lexer.ll"
-(*yylval) = gen(at_Col,0) ; index_status(yyextra)=0; return T_DIGITS;
-	YY_BREAK
-case 401:
-YY_RULE_SETUP
-#line 727 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_DELTALIST); return T_UNARY_OP_38;
-	YY_BREAK
-case 402:
-YY_RULE_SETUP
-#line 728 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_PILIST); return T_UNARY_OP_38;
-	YY_BREAK
-case 403:
-YY_RULE_SETUP
-#line 729 "input_lexer.ll"
-index_status(yyextra)=0;(*yylval)=gen(at_HPSUM); return T_UNARY_OP_38;
-	YY_BREAK
-case 404:
-YY_RULE_SETUP
-#line 730 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_SIGMALIST); return T_UNARY_OP_38;
-	YY_BREAK
-case 405:
-YY_RULE_SETUP
-#line 731 "input_lexer.ll"
-index_status(yyextra)=0;(*yylval)=gen(at_HPDIFF); return T_UNARY_OP_38;
-	YY_BREAK
-case 406:
-YY_RULE_SETUP
-#line 732 "input_lexer.ll"
-index_status(yyextra)=0;(*yylval)=gen(at_HPINT); return T_UNARY_OP_38;
-	YY_BREAK
-case 407:
-YY_RULE_SETUP
-#line 733 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_inferieur_egal,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 408:
-YY_RULE_SETUP
-#line 734 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_different,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 409:
-YY_RULE_SETUP
-#line 735 "input_lexer.ll"
-index_status(yyextra)=0; (*yylval)=gen(at_superieur_egal,2); return T_TEST_EQUAL;
-	YY_BREAK
-case 410:
-YY_RULE_SETUP
-#line 736 "input_lexer.ll"
-index_status(yyextra)=0;(*yylval)=gen(at_product); return T_UNARY_OP;
-	YY_BREAK
-/* old format for physical constants
-"_hbar_"        (*yylval) = symbolic(at_unit,makevecteur(1.05457266e-34,_J_unit*_s_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_c_"        (*yylval) = symbolic(at_unit,makevecteur(299792458,_m_unit/_s_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_g_"        (*yylval) = symbolic(at_unit,makevecteur(9.80665,_m_unit*unitpow(_s_unit,-2))); index_status(yyextra)=0; return T_SYMBOL;
-"_IO_" (*yylval) = symbolic(at_unit,makevecteur(1e-12,_W_unit*unitpow(_m_unit,-2))); index_status(yyextra)=0; return T_SYMBOL;
-"_epsilonox_" (*yylval) = 3.9; index_status(yyextra)=0; return T_SYMBOL;
-"_epsilonsi_" (*yylval) = 11.9; index_status(yyextra)=0; return T_SYMBOL;
-"_qepsilon0_" (*yylval) = symbolic(at_unit,makevecteur(1.4185979e-30,_F_unit*_C_unit/_m_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_epsilon0q_" (*yylval) = symbolic(at_unit,makevecteur(55263469.6,_F_unit/(_m_unit*_C_unit))); index_status(yyextra)=0; return T_SYMBOL;
-"_kq_" (*yylval) = symbolic(at_unit,makevecteur(8.617386e-5,_J_unit/(_K_unit*_C_unit))); index_status(yyextra)=0; return T_SYMBOL;
-"_c3_" (*yylval) = symbolic(at_unit,makevecteur(.002897756,_m_unit*_K_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_lambdac_" (*yylval) = symbolic(at_unit,makevecteur( 0.00242631058e-9,_m_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_f0_" (*yylval) = symbolic(at_unit,makevecteur(2.4179883e14,_Hz_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_lambda0_" (*yylval) = symbolic(at_unit,makevecteur(1239.8425e-9,_m_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_muN_" (*yylval) = symbolic(at_unit,makevecteur(5.0507866e-27,_J_unit/_T_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_muB_" (*yylval) = symbolic(at_unit,makevecteur( 9.2740154e-24,_J_unit/_T_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_a0_" (*yylval) = symbolic(at_unit,makevecteur(.0529177249e-9,_m_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_Rinfinity_" (*yylval) = symbolic(at_unit,makevecteur(10973731.534,unitpow(_m_unit,-1))); index_status(yyextra)=0; return T_SYMBOL;
-"_Faraday_" (*yylval) = symbolic(at_unit,makevecteur(96485.309,_C_unit/_mol_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_phi_" (*yylval) = symbolic(at_unit,makevecteur(2.06783461e-15,_Wb_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_alpha_" (*yylval) = 7.29735308e-3; index_status(yyextra)=0; return T_SYMBOL;
-"_mpme_" (*yylval) = 1836.152701; index_status(yyextra)=0; return T_SYMBOL;
-"_mp_" (*yylval) = symbolic(at_unit,makevecteur(1.6726231e-27,_kg_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_qme_" (*yylval) = symbolic(at_unit,makevecteur(1.75881962e11,_C_unit/_kg_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_me_" (*yylval) = symbolic(at_unit,makevecteur(9.1093897e-31,_kg_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_qe_" (*yylval) = symbolic(at_unit,makevecteur(1.60217733e-19,_C_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_h_" (*yylval) = symbolic(at_unit,makevecteur(6.6260755e-34,_J_unit*_s_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_G_" (*yylval) = symbolic(at_unit,makevecteur(6.67408e-11,unitpow(_m_unit,3)*unitpow(_s_unit,-2)*unitpow(_kg_unit,-1))); index_status(yyextra)=0; return T_SYMBOL;
-"_mu0_" (*yylval) = symbolic(at_unit,makevecteur(1.25663706144e-6,_H_unit/_m_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_epsilon0_" (*yylval) = symbolic(at_unit,makevecteur(8.85418781761e-12,_F_unit/_m_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_sigma_" (*yylval) = symbolic(at_unit,makevecteur( 5.67051e-8,_W_unit*unitpow(_m_unit,-2)*unitpow(_K_unit,-4))); index_status(yyextra)=0; return T_SYMBOL;
-"_StdP_" (*yylval) = symbolic(at_unit,makevecteur(101325.0,_Pa_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_StdT_" (*yylval) = symbolic(at_unit,makevecteur(273.15,_K_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_R_" (*yylval) = symbolic(at_unit,makevecteur(8.31451,_J_unit/_molK_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_Vm_" (*yylval) = symbolic(at_unit,makevecteur(22.4141,_l_unit/_mol_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_k_" (*yylval) = symbolic(at_unit,makevecteur(1.380658e-23,_J_unit/_K_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_NA_" (*yylval) = symbolic(at_unit,makevecteur(6.0221367e23,unitpow(_mol_unit,-1))); index_status(yyextra)=0; return T_SYMBOL;
-"_mSun_" (*yylval) = symbolic(at_unit,makevecteur(1.989e30,_kg_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_RSun_" (*yylval) = symbolic(at_unit,makevecteur(6.955e8,_m_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_PSun_" (*yylval) = symbolic(at_unit,makevecteur(3.846e26,_W_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_mEarth_" (*yylval) = symbolic(at_unit,makevecteur(5.9736e24,_kg_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_REarth_" (*yylval) = symbolic(at_unit,makevecteur(6.371e6,_m_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_sd_" (*yylval) = symbolic(at_unit,makevecteur(8.61640905e4,_s_unit)); index_status(yyextra)=0; return T_SYMBOL;
-"_syr_" (*yylval) = symbolic(at_unit,makevecteur(3.15581498e7,_s_unit)); index_status(yyextra)=0; return T_SYMBOL;
-                        */
-/* numbers, also accept DMS e.g 1°15′27″13 */
 case 438:
 YY_RULE_SETUP
 #line 907 "input_lexer.ll"
@@ -4035,7 +2861,7 @@ yy_match:
 				}
 			while ( yy_chk[yy_base[yy_current_state] + yy_c] != yy_current_state )
 				{
-				yy_current_state = (int) yy_def[yy_current_state];
+				yy_current_state = (int) hp_yy_def(yy_current_state);
 				if ( yy_current_state >= 1389 )
 					yy_c = yy_meta[(unsigned int) yy_c];
 				}
@@ -4625,7 +3451,7 @@ static int yy_get_next_buffer (yyscan_t yyscanner)
 			}
 		while ( yy_chk[yy_base[yy_current_state] + yy_c] != yy_current_state )
 			{
-			yy_current_state = (int) yy_def[yy_current_state];
+			yy_current_state = (int) hp_yy_def(yy_current_state);
 			if ( yy_current_state >= 1389 )
 				yy_c = yy_meta[(unsigned int) yy_c];
 			}
@@ -4654,7 +3480,7 @@ static int yy_get_next_buffer (yyscan_t yyscanner)
 		}
 	while ( yy_chk[yy_base[yy_current_state] + yy_c] != yy_current_state )
 		{
-		yy_current_state = (int) yy_def[yy_current_state];
+		yy_current_state = (int) hp_yy_def(yy_current_state);
 		if ( yy_current_state >= 1389 )
 			yy_c = yy_meta[(unsigned int) yy_c];
 		}
@@ -5523,34 +4349,43 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
       of << s_orig<< '\n';
 #endif
 #endif
-#if !defined RTOS_THREADX && !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38 && !defined NSPIRE_NEWLIB // && !defined NUMWORKS
+#if !defined RTOS_THREADX && !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38 && !defined NSPIRE_NEWLIB && !defined HP39_NO_STDIOSTREAM // && !defined NUMWORKS
       if (!builtin_lexer_functions_sorted){
 #ifndef STATIC_BUILTIN_LEXER_FUNCTIONS
 	sort(builtin_lexer_functions_begin(),builtin_lexer_functions_end(),tri);
 #endif
 	builtin_lexer_functions_sorted=true;
 	int nfunc=builtin_lexer_functions_number;
+#ifdef HP39_COMPACT_LEXICON
+#define HP39_EXPORT_NAME(i) hpBuiltinName(i)
+#define HP39_EXPORT_TOKEN(i) hpBuiltinToken(i)
+#define HP39_EXPORT_QUOTED(i) hpBuiltinQuote(i)
+#else
+#define HP39_EXPORT_NAME(i) builtin_lexer_functions_begin()[i].first
+#define HP39_EXPORT_TOKEN(i) builtin_lexer_functions_begin()[i].second.subtype
+#define HP39_EXPORT_QUOTED(i) builtin_lexer_functions_begin()[i].second._FUNCptr->quoted()
+#endif
 	if (debug_infolevel==-2 || debug_infolevel==-4 || debug_infolevel==-5){
 	  CERR << "Writing " << nfunc << " in static_lexer.h and static_extern.h "<< '\n';
 	  CERR << "Check at_FP->at_FRAC, at_IP->at_INT, at_lgamma->at_lower_incomplete_gamma, at_is_inside->at_est_dans, at_regroup->at_regrouper, at_ugamma->at_upper_incomplete_gamma, at_∡ -> at_polar_complex, at_LINEAR? -> at_IS_LINEAR" << '\n';
 	  /*
 	  ofstream static_add_ll("static_add.ll");
 	  for (int i=0;i<nfunc;i++){
-	    static_add_ll << "\"" << builtin_lexer_functions_begin()[i].first << "\" " ;
-	    static_add_ll << "*yylval=gen(at_" << translate_at(builtin_lexer_functions_begin()[i].first) << ",0); index_status(yyextra)=0; ";
-	    static_add_ll << "return " << signed(builtin_lexer_functions_begin()[i].second.subtype)+256 << ";" ;
+	    static_add_ll << "\"" << HP39_EXPORT_NAME(i) << "\" " ;
+	    static_add_ll << "*yylval=gen(at_" << translate_at(HP39_EXPORT_NAME(i)) << ",0); index_status(yyextra)=0; ";
+	    static_add_ll << "return " << signed(HP39_EXPORT_TOKEN(i))+256 << ";" ;
             static_add_ll << '\n';
 	  }
 	  static_add_ll.close();
 	  */
 	  ofstream static_lexer("static_lexer.h");
 	  for (int i=0;i<nfunc;i++){
-	    static_lexer << "{\"" << builtin_lexer_functions_begin()[i].first << "\",13," << signed(builtin_lexer_functions_begin()[i].second.subtype) ;
+	    static_lexer << "{\"" << HP39_EXPORT_NAME(i) << "\",13," << signed(HP39_EXPORT_TOKEN(i)) ;
 	    if (debug_infolevel==-2)
-	      static_lexer << ",0,*((ulonglong *) at_" << translate_at(builtin_lexer_functions_begin()[i].first) << ")";
+	      static_lexer << ",0,*((ulonglong *) at_" << translate_at(HP39_EXPORT_NAME(i)) << ")";
 	    else
 	      static_lexer << ",0,0"; 
-	    if (builtin_lexer_functions_begin()[i].second._FUNCptr->quoted())
+	    if (HP39_EXPORT_QUOTED(i))
 	      static_lexer << "| 1";
 	    static_lexer << "}" ;
 	    if (i!=nfunc-1)
@@ -5561,7 +4396,7 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	  if (debug_infolevel==-4){
 	    ofstream static_lexer_("static_lexer_.h");
 	    for (int i=0;i<nfunc;i++){
-	      static_lexer_ << "*((size_t *) at_" << translate_at(builtin_lexer_functions_begin()[i].first) << ")";
+	      static_lexer_ << "*((size_t *) at_" << translate_at(HP39_EXPORT_NAME(i)) << ")";
 	      if (i!=nfunc-1)
 		static_lexer_ << ",";
 	      static_lexer_ << '\n';
@@ -5571,7 +4406,7 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	  if (debug_infolevel==-5){
 	    ofstream static_lexer_("static_lexer_at.h");
 	    for (int i=0;i<nfunc;i++){
-	      static_lexer_ << "res->push_back(*(size_t *)at_" << translate_at(builtin_lexer_functions_begin()[i].first) <<")";
+	      static_lexer_ << "res->push_back(*(size_t *)at_" << translate_at(HP39_EXPORT_NAME(i)) <<")";
 	      if (i!=nfunc-1)
 		static_lexer_ << ",";
 	      static_lexer_ << '\n';
@@ -5584,13 +4419,16 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	  static_extern << "namespace giac{" << '\n';
 	  static_extern << "struct unary_function_ptr;" << '\n';
 	  for (int i=0;i<nfunc;i++){
-	    static_extern << "extern const unary_function_ptr * const  at_" << translate_at(builtin_lexer_functions_begin()[i].first) << ";" << '\n';
+	    static_extern << "extern const unary_function_ptr * const  at_" << translate_at(HP39_EXPORT_NAME(i)) << ";" << '\n';
 	  }
 	  static_extern << "}" << '\n';
 	  static_extern << "#endif // STATIC_EXTERN" << '\n';
 	  static_extern.close();
 	}
       }
+#undef HP39_EXPORT_NAME
+#undef HP39_EXPORT_TOKEN
+#undef HP39_EXPORT_QUOTED
 #endif // RTOS_THREADX
 #ifdef NUMWORKS
       char lexer_string[4096];
@@ -5740,6 +4578,23 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	/* if (l && ( (s[l-1]==';') || (s[l-1]==':')))
 	   l--; */
 	string ss;
+#if defined(HP39) && defined(__GNUC__) && __GNUC__ == 10
+        // Native ASCII expressions with no special rewrite can keep the
+        // already normalized string rather than copy it through the loop.
+        bool plain=(xcas_mode(contextptr)==0 || xcas_mode(contextptr)==3);
+        if (plain) {
+          for (int j=0;j<l;++j) {
+            const unsigned char ch=s[j];
+            if (ch>=128 || (ch=='\\' && j+1<l && s[j+1]=='\n') ||
+                (ch=='.' && j>0 && j+1<l && s[j-1]!=' ' && s[j+1]=='.')) {
+              plain=false; break;
+            }
+          }
+        }
+        if (plain) ss.swap(s);
+        else
+#endif
+        {
 	ss.reserve(s.size()+sizeof(" \n ÿ")-1);
 	for (int i=0;i<l;++i){
 #if 0
@@ -5864,6 +4719,7 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	      ss+=s[i];
 	  }
 	}
+        }
 	// ofstream of("log"); of << s << '\n' << ss << '\n'; of.close();
 	if (debug_infolevel>2)
 	  CERR << "lexer " << ss << '\n';
@@ -5898,30 +4754,39 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
       return 1;
     }
 #ifdef STATIC_BUILTIN_LEXER_FUNCTIONS
+#ifdef HP39_COMPACT_LEXICON
+#define HP39_LEX_NAME(i) hpBuiltinName(i)
+#define HP39_LEX_QUOTED(i) hpBuiltinQuote(i)
+#else
+#define HP39_LEX_NAME(i) builtin_lexer_functions[i].s
+#define HP39_LEX_QUOTED(i) builtin_lexer_functions[i]._FUNC_
+#endif
     bool CasIsBuildInFunction(char const *s, gen &g){ 
       // binary search in builtin_lexer_functions
       int i=0, j=builtin_lexer_functions_number-1;
       int cmp;
-      cmp= strcmp(s,builtin_lexer_functions[i].s);
+      cmp= strcmp(s,HP39_LEX_NAME(i));
       if (cmp==0) goto found; if (cmp<0) return false;
-      cmp= strcmp(s,builtin_lexer_functions[j].s);
+      cmp= strcmp(s,HP39_LEX_NAME(j));
       if (cmp==0) { i=j; goto found; } if (cmp>0) return false;
       while (1){
         if (i+1>=j) return false;
         int mid= (i+j)/2;
-        cmp= strcmp(s,builtin_lexer_functions[mid].s);
+        cmp= strcmp(s,HP39_LEX_NAME(mid));
         if (cmp==0) { i=mid; goto found; } 
         if (cmp>0) i= mid; else j=mid;
       }
     found:
 #if defined NSPIRE 
-      g= gen(int((*builtin_lexer_functions_())[i]+builtin_lexer_functions[i]._FUNC_));
+      g= gen(int((*builtin_lexer_functions_())[i]+HP39_LEX_QUOTED(i)));
 #else
-      g= gen(int(builtin_lexer_functions_[i]+builtin_lexer_functions[i]._FUNC_));
+      g= gen(int(builtin_lexer_functions_[i]+HP39_LEX_QUOTED(i)));
 #endif
       g= gen(*g._FUNCptr);
       return true;
     }
+#undef HP39_LEX_NAME
+#undef HP39_LEX_QUOTED
 #endif
 
 #ifndef NO_NAMESPACE_GIAC

@@ -43,15 +43,15 @@ namespace giac {
 
   const char * unary_function_ptr::dbgprint() const {
 #ifndef NSPIRE
-    CERR << ptr()->s << endl; 
+    CERR << ptr()->s << '\n'; 
 #endif
     return ptr()->s;
   }
 
 #if 0 // def x86_64
-  bool unary_function_ptr::quoted() const { return (ptr()->index_quoted_function & 0x1) || ( ((longlong) _ptr) & 0x1); }
+  bool unary_function_ptr::quoted() const { return (ptr()->GIAC_FN_MEMBER(index_quoted_function) & 0x1) || ( ((longlong) _ptr) & 0x1); }
 #else
-  bool unary_function_ptr::quoted() const { return (ptr()->index_quoted_function & 0x1) || ( ((size_t) _ptr) & 0x1); }
+  bool unary_function_ptr::quoted() const { return (ptr()->GIAC_FN_MEMBER(index_quoted_function) & 0x1) || ( ((size_t) _ptr) & 0x1); }
 #endif
 
   /*
@@ -466,7 +466,7 @@ namespace giac {
 #ifdef NO_UNARY_FUNCTION_COMPOSE
 #ifdef NSPIRE
   template<class T> nio::ios_base<T> & operator << (nio::ios_base<T> & os,const unary_function_eval & o) { return os << o.s ; }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   ostream & operator << (ostream & os,const unary_function_eval & o) { return os << o.s ; }
 #endif
 #else
@@ -490,9 +490,11 @@ namespace giac {
   }
 
   // I/O
+#ifndef HP39_NO_STDIOSTREAM
   ostream & operator << (ostream & os,const unary_function_abstract & o){ return os << o.s; }
   ostream & operator << (ostream & os,const unary_function_unary & o) { return os << o.s ; }
   ostream & operator << (ostream & os,const unary_function_eval & o) { return os << o.s ; }
+#endif
 
   unary_function_compose * unary_function_compose::recopie() const{
     unary_function_compose * ptr=new unary_function_compose(index_quoted_function,op_v);

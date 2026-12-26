@@ -155,11 +155,16 @@ mpz_class smod(const mpz_class & a,int reduce){
   define_unary_function_ptr5( at_debug_infolevel ,alias_at_debug_infolevel,&__debug_infolevel,0,T_DIGITS);
 
   gen _step_infolevel(const gen & g0,GIAC_CONTEXT){
+#ifdef HP39
+    (void)g0; (void)contextptr;
+    return 0;
+#else
     if ( g0.type==_STRNG && g0.subtype==-1) return  g0;
     gen g=evalf_double(g0,1,contextptr);
     if (g.type!=_DOUBLE_)
       return step_infolevel(contextptr);
     return step_infolevel(contextptr)=int(g._DOUBLE_val);
+#endif
   }
   static const char _step_infolevel_s []="step_infolevel";
   static define_unary_function_eval (__step_infolevel,&_step_infolevel,_step_infolevel_s);

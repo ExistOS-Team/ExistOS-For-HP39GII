@@ -76,6 +76,7 @@ static void packedCases() {
         Record row{a,b,f.alt?c:"",++n};
         assert(size(row)==f.size());
         while(model.size()==count || used+size(row)>bytes) erase(0);
+        assert(history.prepare(model.size(),f));
         assert(history.fits(model.size(),f));
         auto &e=history.append(model.size(),a.c_str(),b.c_str(),c.c_str(),f);
         e.id=n;

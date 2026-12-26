@@ -95,8 +95,8 @@ public:
     }
 };
 
-// A logical ring of Bytes text bytes. A short mirror area lets a single
-// record cross the ring end while its three strings remain contiguous.
+// A logical ring of Bytes text bytes. Its small buffer also makes the one
+// live crossing record contiguous after the larger arena has been allocated.
 // Within a live interval of <=Bytes there are no aliased positions. Middle
 // deletion shifts only later live text (in order) and repairs the pointers.
 struct CalcPackedText {
@@ -116,7 +116,22 @@ class CalcPackedHistory {
     static constexpr unsigned Max=CALC_EXPR_MAX+CALC_OUT_MAX;
     static_assert(Bytes>=Max && Bytes<65536, "bounded text ring");
     CalcHistory<Entry,Capacity> cards;
-    char text[Bytes+Max-1];
+    // A short history lives here without allocating the full ring. Once promoted,
+    // the same bytes hold the single live record straddling Bytes -> 0. There
+    // cannot be two such records in an interval containing <= Bytes live bytes.
+    // Large mode thus needs Bytes (not Bytes+Max) additional heap bytes.
+    char small[Max];
+    char *arena=nullptr;
+    char *at(unsigned pos,unsigned n) {
+        return !arena ? small+pos : pos+n>Bytes ? small : arena+pos;
+    }
+    static void relocate(Entry &e,char *p,unsigned dest) {
+        const unsigned r=unsigned(e.result-e.expr);
+        const unsigned a=*e.alt ? unsigned(e.alt-e.expr) : 0;
+        memmove(p,e.expr,e.bytes);
+        e.start=uint16_t(dest);e.expr=p;e.result=p+r;
+        if(a)e.alt=p+a;
+    }
     uint16_t next=0, used=0;
 
     static uint16_t advance(unsigned pos,unsigned size) {
@@ -125,9 +140,13 @@ class CalcPackedHistory {
     }
 
 public:
+    CalcPackedHistory() = default;
+    CalcPackedHistory(const CalcPackedHistory &) = delete;
+    CalcPackedHistory &operator=(const CalcPackedHistory &) = delete;
+    ~CalcPackedHistory(){free(arena);}
     Entry &operator[](unsigned i) { return cards[i]; }
     const Entry &operator[](unsigned i) const { return cards[i]; }
-    void clear() { next=used=0; }
+    void clear() { if(arena){free(arena);arena=nullptr;}next=used=0; }
     unsigned occupied() const { return used; }
 
     int findInput(unsigned count,int focus,const char *q,unsigned n,char *scratch,unsigned room) const {
@@ -146,11 +165,29 @@ public:
         const size_t a=alt && m<=CALC_CONVERSION_MAX ? strlen(alt)+1 : 0;
         return {n,m,a>1 && a<=CALC_CONVERSION_MAX ? a : 0};
     }
+    // Preflight before evicting or retiring any previous card. Source views
+    // owned by this ring must not be submitted as append arguments.
+    bool prepare(unsigned count,Fields f) {
+        if (arena || next+f.size()<=Max) return true;
+        char *dst=small;
+        if (used+f.size()>Max) {
+            dst=static_cast<char*>(malloc(Bytes));
+            if (!dst) return false; // all old offsets and bytes remain valid
+            arena=dst;
+        }
+        unsigned pos=0;
+        for(unsigned i=0;i<count;++i) {
+            auto &e=cards[i];relocate(e,dst+pos,pos);pos+=e.bytes;
+        }
+        next=uint16_t(pos);
+        return true;
+    }
     bool fits(unsigned count,Fields f) const { return count<Capacity && f.size()<=Bytes-used; }
 
+    // Call prepare() before policy eviction, then append only after fits().
     Entry &append(unsigned count,const char *expr,const char *result,const char *alt,Fields f) {
         auto &e=cards[count];
-        char *p=text+next;
+        char *p=at(next,f.size());
         e.start=next; e.bytes=uint16_t(f.size());
         e.expr=p;
         memcpy(p,expr,f.expr-1); p[f.expr-1]=0; p+=f.expr;
@@ -171,12 +208,9 @@ public:
         if (i) {
             for(unsigned j=i+1;j<count;++j){
                 auto &e=cards[j];
-                char *p=text+dest;
-                const auto r=e.result-e.expr;
-                const auto a=*e.alt ? e.alt-e.expr : 0;
-                memmove(p,e.expr,e.bytes);
-                e.start=dest; e.expr=p; e.result=p+r;
-                if(a)e.alt=p+a;
+                // When closing a gap a new crossing record cannot precede
+                // the old crossing record in this forward, logical-order copy.
+                relocate(e,at(dest,e.bytes),dest);
                 dest=advance(dest,e.bytes);
             }
             next=dest;

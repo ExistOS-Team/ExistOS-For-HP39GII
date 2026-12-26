@@ -38,7 +38,7 @@ def decode(p):
         return r
     rows=[first(i)if i in refs else frozenset()for i in range(len(a))]
     for i,t in enumerate(h):
-        if t and i in refs:assert rows[i]=={t}
+        if 0<t<128 and i in refs:assert rows[i]=={t}
     masks=list(dict.fromkeys(r for r in rows if len(r)>1))
     classes=list(dict.fromkeys(sum((t in r)<<i for i,r in enumerate(masks))for t in range(128)))
     print('TABLE',p,len(a),len(d),len(refs),len(set(rows)),len(masks),len(classes),Counter(len(r)for r in rows))
@@ -60,6 +60,16 @@ def code(left,right):
         for t in range(128):
             if k:assert (t in rows[i])==(k==t if k<128 else bool((allow[k-128]>>ids[t])&1))
     arr=lambda l,n: ',\n'.join('    '+', '.join(l[i:i+n])for i in range(0,len(l),n))
+    # A 16-byte membership bitmap per FIRST set. One ordinary byte lookup
+    # replaces a switch over whole predicate bodies. No runtime initialization.
+    bank=[sum((j*8+b in m)<<b for b in range(8)) for m in masks for j in range(16)]
+    for i,m in enumerate(masks):
+        for t in range(128):
+            assert bool(bank[i*16+t//8] & (1<<(t%8))) == (t in m)
+    funcs=['static const uint8_t hp39_first_bits[] = {',arr(list(map(str,bank)),16),'};',
+           'static __attribute__((noinline)) bool hp39_first_member(unsigned id, unsigned k) {',
+           '    if (id-128u >= %du) return true;'%len(masks),
+           '    return k<128u && (hp39_first_bits[(id-128u)*16u+(k>>3)] & (1u<<(k&7u)));','}']
     def expr(r):
         groups=[]
         q=sorted(r)
@@ -69,7 +79,8 @@ def code(left,right):
             elif len(sub)==sub[-1]-low+1:groups.append('((k - %du) <= %du)'%(low,len(sub)-1))
             else:groups.append('((k - %du) < 32u && ((0x%08xu >> (k - %du)) & 1u))'%(low,sum(1<<(z-low)for z in sub),low))
         return ' || '.join(groups)
-    funcs=['static __attribute__((noinline)) bool hp39_first_member(unsigned id, unsigned k) {','    switch (id) {']+['        case %d: return %s;'%(128+i,expr(r)) for i,r in enumerate(masks)]+['        default: return true;','    }','}']
+    old=['static __attribute__((noinline)) bool hp39_first_member(unsigned id, unsigned k) {','    switch (id) {']+['        case %d: return %s;'%(128+i,expr(r)) for i,r in enumerate(masks)]+['        default: return true;','    }','}']
+    funcs=['#if defined(__GNUC__) && __GNUC__ >= 14']+funcs+['#else']+old+['#endif']
     return '\n'.join(funcs)+'\n'+'static const uint8_t hp39_first_token[] = {\n'+arr(list(map(str,rule)),16)+'\n};\n'+\
       '_Static_assert(MP_ARRAY_SIZE(rule_act_table) == MP_ARRAY_SIZE(hp39_first_token), "regenerate HP39 first sets");\n'
 

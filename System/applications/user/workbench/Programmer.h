@@ -3,21 +3,76 @@
 
 namespace study {
 enum class Op : uint8_t { None, And, Or, Xor, Add, Sub, Mul, Div };
-enum class Pad : uint8_t { Main, Hex, Ops };
+enum class Pad : uint8_t { Main, Hex, Field, Float, FloatHex, Uart, Timer };
+struct Float32 {
+    static_assert(sizeof(float)==4&&FLT_RADIX==2&&FLT_MANT_DIG==24&&FLT_MAX_EXP==128,"IEEE binary32");
+    uint32_t bits;
+    unsigned sign()const{return bits>>31;}
+    unsigned exponent()const{return (bits>>23)&255;}
+    uint32_t fraction()const{return bits&0x7fffff;}
+    bool finite()const{return exponent()!=255;}
+    bool zero()const{return exponent()==0&&!fraction();}
+    bool subnormal()const{return exponent()==0&&fraction();}
+    bool nan()const{return exponent()==255&&fraction();}
+    bool inf()const{return exponent()==255&&!fraction();}
+    double value()const{float f;memcpy(&f,&bits,4);return double(f);}
+    static bool encode(const char *text,Float32 &out){double d;if(!parseDecimal(text,d))return false;float f=static_cast<float>(d);uint32_t b;memcpy(&b,&f,4);Float32 q{b};if(!q.finite())return false;out=q;return true;}
+    void reverse(){bits=(bits<<24)|((bits&0xff00u)<<8)|((bits>>8)&0xff00u)|(bits>>24);}
+};
 
 // Fixed width register. All operations below are unsigned and explicit, even
 // when the view is signed. Inputs are checked; operations wrap at bit width.
 struct Word {
-    uint64_t value, lhs;
+    uint64_t value;
+    union { uint64_t lhs; uint64_t fieldValue; uint32_t floatBits; };
+    struct FieldEdit {uint8_t high,low,focus;};
+    struct FloatEdit {bool hex,valid;};
+    union {FieldEdit field; FloatEdit fp;};
     uint8_t width, row;
     Op pending;
     Pad pad;
     bool signedView, fresh, negZero, rhs;
     uint64_t mask() const { return width==64 ? UINT64_MAX : (UINT64_C(1)<<width)-1; }
+    static uint64_t fieldMask(unsigned hi,unsigned lo) {
+        const unsigned n=hi-lo+1;
+        return n==64?UINT64_MAX:(UINT64_C(1)<<n)-1;
+    }
+    bool readField(unsigned hi,unsigned lo,uint64_t &out)const {
+        if(lo>hi||hi>=width)return false;
+        out=(value>>lo)&fieldMask(hi,lo);return true;
+    }
+    bool writeField(unsigned hi,unsigned lo,uint64_t n) {
+        if(lo>hi||hi>=width)return false;
+        const uint64_t m=fieldMask(hi,lo);
+        if(n>m)return false;
+        value=(value&~(m<<lo))|(n<<lo);
+        return true;
+    }
+    bool reverseBytes() {
+        if(pending!=Op::None)return false;
+        uint64_t n=value,out=0;
+        for(unsigned i=0;i<width/8;++i){out=(out<<8)|(n&255);n>>=8;}
+        value=out;fresh=true;negZero=false;return true;
+    }
+    bool fieldBounds()const{return field.high<width&&field.low<=field.high;}
     uint64_t sign() const { return UINT64_C(1)<<(width-1); }
     bool negative(uint64_t n) const { return signedView && (n&sign()); }
     uint64_t magnitude(uint64_t n) const { return negative(n) ? -n & mask() : n; }
     unsigned radix() const { return row==0 ? 10 : row==1 ? 16 : row==2 ? 8 : 2; }
+    // Detect only a destructive narrowing. Signed values that retain their
+    // two's-complement value (e.g. -1) do not need a confirmation.
+    bool widthLoses(unsigned n) const {
+        if(n>=width||n==0)return false;
+        const uint64_t lowMask=(UINT64_C(1)<<n)-1;
+        uint64_t restored=value&lowMask;
+        if(signedView&&(restored&(UINT64_C(1)<<(n-1))))restored|=~lowMask;
+        return (restored&mask())!=value;
+    }
+    bool widthSet(unsigned n) {
+        if((n!=8&&n!=16&&n!=32&&n!=64)||pending!=Op::None)return false;
+        if(n>width&&negative(value))value|=~mask();
+        width=uint8_t(n);value&=mask();fresh=true;negZero=false;return true;
+    }
     void widthNext() {
         if (width==64) width=8;
         else {

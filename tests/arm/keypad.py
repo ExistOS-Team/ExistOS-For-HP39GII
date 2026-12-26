@@ -23,7 +23,7 @@ KEYS = {'F1':0, 'F2':9, 'F3':1, 'F4':2, 'F5':3, 'F6':11, 'UP':4, 'DOWN':28, 'LEF
 
 
 def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=0,
-        pause_at=("sin",73), physical=None, desk=False, start_shift=False):
+        pause_at=("sin",73), physical=None, desk=False, start_shift=False, revisits=()):
     c = Calc(path, volume=volume, ui=True)
     u, sym = c.u, c.sym
     stack = c.stack = sym['g_cas_stack']
@@ -44,6 +44,7 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
         u.hook_add(UC_HOOK_CODE, action, begin=addr & ~1, end=addr & ~1)
 
     engine = 0
+    peer=None; peer_jobs=[]
     outstanding = False
     press = None
     event = None
@@ -52,8 +53,14 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
     def task():
         nonlocal engine
         assert not engine
-        engine = u.reg_read(UC_ARM_REG_R3)
-        u.reg_write(UC_ARM_REG_R0, 1)
+        if peer is not None:
+            assert peer=='PY' and not peer_jobs
+            assert c.read32(u.reg_read(UC_ARM_REG_SP)+4)==stack and u.mem_read(sym['g_cas_stack_busy'],1)==b'\1'
+            peer_jobs.append((u.reg_read(UC_ARM_REG_R0),u.reg_read(UC_ARM_REG_R3)))
+            u.reg_write(UC_ARM_REG_R0,7)
+        else:
+            engine = u.reg_read(UC_ARM_REG_R3)
+            u.reg_write(UC_ARM_REG_R0,1)
 
     def send():
         nonlocal outstanding
@@ -118,11 +125,15 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
     # for the final history serialization. This is not a live task stack
     # once vTaskDelete has returned.
     cas = None
+    epochs=iter(revisits)
 
     def retired():
-        nonlocal cas
-        assert cas is None
-        cas = len(u.mem_read(stack, 28672).lstrip(b'\xa5'))
+        nonlocal cas,engine
+        if peer is not None:
+            assert peer=='PY' and u.reg_read(UC_ARM_REG_R0)==7
+            return
+        cas=max(cas or 0,len(u.mem_read(stack,28672).lstrip(b'\xa5')))
+        engine=0
 
     hook('vTaskDelete', retired)
     hook('ll_vm_pop_key', pop)
@@ -140,23 +151,31 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
     assert c.read32(page) == 0  # no recently visited tab yet
     c.call(menu, KEYS['F6'], 0)
     assert c.read32(page) == 5
-    c.call(menu, KEYS['HOME'], 0)
-    assert c.read32(page) == 0 and not engine  # HOME stays on the launcher
+    c.call(menu, KEYS['APPS'], 0)
+    assert c.read32(page) == 0 and not engine  # APPS stays on the launcher
     c.call(menu, KEYS['VIEWS'], 0)
-    assert c.read32(page) == 5
-    if desk:
-        c.call(menu, KEYS['HOME'], 0)
-        assert c.read32(page)==0
+    # Old binaries recall About; R10 deliberately has no desktop capsule.
+    # Check each exact ABI contract before using the identical APPS launch.
+    has_capsule_contract=any('calcDraftViews' in name for name in sym)
+    assert c.read32(page) == (0 if has_capsule_contract else 5)
+    # APPS now goes to the launcher. 1 is the visible Calc launch key.
+    c.call(menu, KEYS['APPS'], 0)
+    assert c.read32(page)==0
     if start_shift:
         assert isinstance(desk,str) and c.read32(page)==0 and not engine
         c.call(menu,KEYS['SH'],0)
     u.mem_write(SP - 128 - 4096, b'\xa5' * 4096)
     u.reg_write(UC_ARM_REG_SP, SP - 128)
     u.reg_write(UC_ARM_REG_LR, RETURN)
-    u.reg_write(UC_ARM_REG_R0, KEYS[desk if isinstance(desk,str) else '4' if desk else 'APPS'])
+    u.reg_write(UC_ARM_REG_R0, KEYS[desk if isinstance(desk,str) else '4' if desk else '1'])
     u.reg_write(UC_ARM_REG_R0 + 1, 0)  # KEY_TRIG
     pc = menu
-    keys = iter(names.split())
+    def teardown(sequence):
+        parts=sequence.split()
+        if parts and parts[-1]=='HOME':
+            parts[-1]='APPS'  # legacy harness terminator; HOME inside path is physical
+        return iter(parts)
+    keys = teardown(names)
     started = False
     suspended, frames = None, []
     hits = 0
@@ -167,7 +186,7 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
         if hits == pause_at[1]:
             uc.emu_stop()
 
-    for _ in range(2 * len(names) + 10):
+    for _ in range(2*(len(names)+sum(len(k[2])+len(k[0])+10 for k in revisits))+25):
         event = None
         try:
             u.emu_start(pc, RETURN, timeout=5_000_000)
@@ -177,6 +196,45 @@ def run(path, volume, names, settings=False, *, hold=0, observe=None, hold_skip=
         if u.reg_read(UC_ARM_REG_PC) == RETURN:
             assert started and not volume.handles and not outstanding
             assert not list(keys) and c.read32(page) == 0  # HOME on exit
+            next_visit=next(epochs,None)
+            if next_visit:
+                assert not engine and not outstanding
+                assert u.mem_read(sym['g_cas_stack_busy'],1)==b'\0'
+                if observe:observe(c,'LAUNCHER',fb)
+                for k in next_visit[0].split():
+                    if k.startswith(('PY:','3D:')):
+                        peer,inputs=k.split(':',1);event=None
+                        u.reg_write(UC_ARM_REG_SP,SP-128);u.reg_write(UC_ARM_REG_LR,RETURN)
+                        u.reg_write(UC_ARM_REG_R0,KEYS['2' if peer=='PY' else '3']);u.reg_write(UC_ARM_REG_R0+1,0)
+                        peerpc=menu;ins=iter(inputs.split('/'))
+                        for frame in range(3*len(inputs)+5):
+                            u.emu_start(peerpc,RETURN,timeout=8_000_000)
+                            if u.reg_read(UC_ARM_REG_PC)==RETURN:break
+                            assert event=='tick', (peer,frame,event)
+                            peerpc=u.reg_read(UC_ARM_REG_LR)
+                            if observe:observe(c,'PEER:'+peer,fb)
+                            if peer_jobs:
+                                fjob,ctx=peer_jobs.pop();saved=u.context_save()
+                                u.reg_write(UC_ARM_REG_SP,stack+28672);u.reg_write(UC_ARM_REG_LR,RETURN);u.reg_write(UC_ARM_REG_R0,ctx)
+                                c.run(fjob,sym['vTaskSuspend']&~1)
+                                first,n,chars=struct.unpack('<iii',u.mem_read(ctx+64*41,12))
+                                content=b'\n'.join(bytes(u.mem_read(ctx+((first+i)%64)*41,41)).split(b'\0')[0] for i in range(n))
+                                assert b'Sum of squares: 385' in content and b'Hello, HP 39gII!' in content,content
+                                u.context_restore(saved)
+                                if observe:observe(c,'PY_OK',fb)
+                            k2=next(ins);press=None if k2=='.' else KEYS[k2]
+                        else:raise AssertionError('peer did not return')
+                        assert not list(ins) and not peer_jobs and u.mem_read(sym['g_cas_stack_busy'],1)==b'\0'
+                        peer=None
+                    else:
+                        c.call(menu,KEYS[k],0)
+                    if observe:observe(c,'DESK:'+k,fb)
+                assert c.read32(page)==0
+                started=False;keys=teardown(next_visit[2]);key='RESUME'
+                u.reg_write(UC_ARM_REG_SP,SP-128);u.reg_write(UC_ARM_REG_LR,RETURN)
+                u.reg_write(UC_ARM_REG_R0,KEYS[next_visit[1]])
+                u.reg_write(UC_ARM_REG_R0+1,0);pc=menu
+                continue
             ui = len(u.mem_read(SP - 128 - 4096, 4096).lstrip(b'\xa5'))
             assert 0 < ui < 4096 and 0 < cas < 28672
             print('stack bytes touched UI/worker', ui, cas)

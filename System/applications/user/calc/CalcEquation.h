@@ -328,4 +328,14 @@ inline bool resultText(const char *stored, const char *answer, bool approximate,
     return true;
 }
 
+
+inline bool canAdd(const char *expr, const calc_eq::Info &info) {
+    return info.rows == 1 && !strchr(expr, '\n');
+}
+
+inline unsigned choices(const calc_eq::Info &info) {
+    if (info.domainCheck) return 0;
+    return info.rows == 1 ? info.count : (info.rows == 2 && info.count == 2 ? 1 : 0);
+}
+
 } // namespace calc_eq

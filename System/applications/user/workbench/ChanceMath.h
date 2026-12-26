@@ -7,7 +7,7 @@
 // Shape parameters are integers or half-integers. Never call lgamma(): its
 // sign state would change the embedded runtime. Sources in PROBABILITY.md.
 namespace chance {
-enum class Law : uint8_t { Normal, Student, Chi2, Fisher, Binomial, Poisson };
+enum class Law : uint8_t { Normal, Student, Chi2, Fisher, Binomial, Poisson, Uniform, Exponential, Geometric };
 enum class Query : uint8_t { Left, Right, Range, Inverse, Density };
 enum class Status : uint8_t { OK, Domain, Spread, Df, Count, Rate, Success, Integer,
                              Order, Target, Convergence, Precision, Infinite, Interrupted,
@@ -53,7 +53,7 @@ struct Distribution {
     double a,b,base; // mu,scale / df / df1,df2 / n,p / lambda; cached log normalization
     bool (*stop)();
     Status status;
-    bool discrete() const {return law==Law::Binomial || law==Law::Poisson;}
+    bool discrete() const {return law==Law::Binomial || law==Law::Poisson || law==Law::Geometric;}
     bool positive() const {return law==Law::Chi2 || law==Law::Fisher;}
     bool interrupted() {
         if (stop && stop()) {status=Status::Interrupted;return true;}
@@ -92,8 +92,31 @@ struct Distribution {
         case Law::Poisson:
             if (!(a>=0 && a<=1000)) return failure(Status::Rate);
             return true;
+        case Law::Uniform:
+            return (isfinite(a)&&isfinite(b)&&fabs(a)<=1e12&&fabs(b)<=1e12&&a<b)||failure(Status::Order);
+        case Law::Exponential:
+            return (a>=1e-6&&a<=1e6)||failure(Status::Domain);
+        case Law::Geometric:
+            if(!(a>=1e-6&&a<=1))return failure(Status::Success);
+            base=log1p(-a);return true;
         }
         return failure(Status::Domain);
+    }
+    // Internal Welch-Satterthwaite test path: degrees of freedom are
+    // continuous, unlike the integer field in the distribution worksheet.
+    bool initStudentReal(double df,bool (*cancel)()=nullptr) {
+        law=Law::Student;a=df;b=0;base=0;stop=cancel;status=Status::OK;
+        if(interrupted())return false;
+        if(!(df>=1&&df<=2000))return failure(Status::Df);
+        base=logB(.5*df,.5);return isfinite(base)||failure(Status::Precision);
+    }
+    // Internal one-way ANOVA: 4 groups of 256 worksheet rows permit 1020
+    // denominator df. The public Fisher worksheet's bound remains 1000.
+    bool initAnova(unsigned df1,unsigned df2,bool (*cancel)()=nullptr){
+        law=Law::Fisher;a=df1;b=df2;base=0;stop=cancel;status=Status::OK;
+        if(interrupted())return false;
+        if(df1<1||df1>3||df2<1||df2>1020)return failure(Status::Df);
+        base=logB(.5*a,.5*b);return isfinite(base)||failure(Status::Precision);
     }
     // Series for the lower gamma; a contracted continued fraction for the
     // upper gamma. Compute the small tail directly whenever possible.
@@ -152,6 +175,7 @@ struct Distribution {
     double sole() const {
         if (law==Law::Binomial && (b==0 || b==1)) return b==0 ? 0 : a;
         if (law==Law::Poisson && a==0) return 0;
+        if (law==Law::Geometric && a==1) return 1;
         return -1;
     }
     bool normal(double z,Tails &r) {
@@ -159,6 +183,9 @@ struct Distribution {
         return r.set(.5*r.upper,z>0) || failure();
     }
     bool tails(double x,Tails &r) {
+        if(law==Law::Uniform){if(x<=a){r.exact(false);return true;}if(x>=b){r.exact(true);return true;}r.lower=(x-a)/(b-a);r.upper=(b-x)/(b-a);return true;}
+        if(law==Law::Exponential){if(x<=0){r.exact(false);return true;}r.lower=-expm1(-a*x);r.upper=exp(-a*x);return true;}
+        if(law==Law::Geometric){x=floor(x);if(x<1){r.exact(false);return true;}if(a==1){r.exact(true);return true;}r.lower=-expm1(x*base);r.upper=exp(x*base);return true;}
         if (law==Law::Normal) return normal((x-a)/b,r);
         if (law==Law::Student) {
             const double xx=x*x;
@@ -185,6 +212,9 @@ struct Distribution {
     }
     bool density(double x,double &v) {
         v=0;
+        if(law==Law::Uniform){if(x>=a&&x<=b)v=1/(b-a);return isfinite(v)||failure(Status::Precision);}
+        if(law==Law::Exponential){if(x>=0)v=a*exp(-a*x);return true;}
+        if(law==Law::Geometric){if(x>=1&&x==floor(x))v=a==1?double(x==1):a*exp((x-1)*base);return true;}
         if (x<0 && (positive()||discrete())) return true;
         if (x==0 && positive()) {
             if (a==1) return failure(Status::Infinite);
@@ -206,6 +236,7 @@ struct Distribution {
         case Law::Fisher:z=.5*a*log(a/b)+(.5*a-1)*log(x)-.5*(a+b)*log1p(a*x/b)-base;break;
         case Law::Binomial:z=base-logGamma(x+1)-logGamma(a-x+1)+x*log(b)+(a-x)*log1p(-b);break;
         case Law::Poisson:z=x*log(a)-a-logGamma(x+1);break;
+        case Law::Uniform:case Law::Exponential:case Law::Geometric:return failure(Status::Domain);
         }
         v=exp(z);
         return isfinite(v) || failure(Status::Precision);
@@ -247,6 +278,9 @@ struct Distribution {
     bool inverse(double p,double &x) {
         if (!(p>=1e-9 && p<=1-1e-9)) return failure(Status::Target);
         if (sole()>=0) {x=sole();return true;}
+        if(law==Law::Uniform){x=a+(b-a)*p;return (isfinite(x)&&x>a&&x<b)||failure(Status::Precision);}
+        if(law==Law::Exponential){x=-log1p(-p)/a;return isfinite(x)||failure(Status::Precision);}
+        if(law==Law::Geometric){double k=log1p(-p)/base;x=fmax(1.,ceil(k-8*DBL_EPSILON*fabs(k)));Tails r;tails(x,r);if(r.lower<p-8*DBL_EPSILON*p)++x;return x<=1e12||failure(Status::Precision);}
         const double t=p<=.5?p:1-p;
         if (discrete()) {
             int lo=-1,hi=law==Law::Binomial?int(a):4096;
@@ -302,6 +336,21 @@ struct Distribution {
         const bool range=q==Query::Range,right=q==Query::Right,densityOnly=q==Query::Density;
         if (!(fabs(x)<=1e12 && (!range || fabs(y)<=1e12))) return failure(Status::Domain);
         if (range && x>y) return failure(Status::Order);
+        if(law==Law::Uniform||law==Law::Exponential||law==Law::Geometric){
+            const bool geo=law==Law::Geometric;
+            if(geo&&(x!=floor(x)||(range&&y!=floor(y))))return failure(Status::Integer);
+            const double min=geo?1:law==Law::Exponential?0:a;
+            if(densityOnly){if(!density(x,v))return false;if(v==0&&x>=min&&(law!=Law::Uniform||x<=b)&&!(geo&&a==1&&x!=1))return failure(Status::Precision);return true;}
+            if(range){if(y<min||(!geo&&x==y)||(law==Law::Uniform&&x>=b)){v=0;return true;}double lo=fmax(x,min),hi=law==Law::Uniform?fmin(y,b):y;
+                if(law==Law::Uniform){v=fmax(0.,hi-lo)/(b-a);return true;}
+                if(geo&&a==1){v=double(lo<=1&&hi>=1);return true;}
+                const double rate=geo?-base:a;const double start=geo?lo-1:lo;const double width=geo?hi-lo+1:hi-lo;
+                v=exp(-rate*start)*(-expm1(-rate*width));return v>0||failure(Status::Precision);
+            }
+            Tails t{};if(!tails(x-(geo&&right),t))return false;v=right?t.upper:t.lower;
+            if(!v&&((law==Law::Exponential&&right&&x>0)||(geo&&right&&a<1&&x>1)))return failure(Status::Precision);
+            return true;
+        }
         const bool mass=discrete();
         if (mass && (fabs(x)>10000 || x!=floor(x) ||
            (range && (fabs(y)>10000 || y!=floor(y))))) return failure(Status::Integer);

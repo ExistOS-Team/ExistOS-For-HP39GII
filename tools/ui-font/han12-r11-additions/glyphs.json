@@ -1,0 +1,18 @@
+{
+  "font_sha256": "431dfbd94b5dad560ed781acb6ad6aa635a6de1d0ebfa8de0dbea91633dcead1",
+  "glyphs": [
+    {
+      "cp": "8C31",
+      "path": "U+8C31.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0008845fe0480ccdfe4004fc4845fc6844fc",
+      "review": "12px 原始点阵；左右部件留白与下部日可辨，无缩放或加粗。",
+      "png_sha256": "39b4ff7ec80dac32f509012147347efd9613f8628be092c16689484bf8dce3cf",
+      "bitmap_hex": "0008845fe0480ccdfe4004fc4845fc6844fc"
+    }
+  ]
+}

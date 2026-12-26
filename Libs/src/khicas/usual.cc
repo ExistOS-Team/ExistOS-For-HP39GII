@@ -27,7 +27,9 @@ using namespace std;
 #include <cmath>
 #include <cstdlib>
 #if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG 
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 #include "gen.h"
 #include "identificateur.h"
@@ -388,7 +390,11 @@ namespace giac {
       }
       else {
 	if (!escape_real(contextptr) && !complex_mode(contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Taking ln of negative real " << e << '\n';
+#else
+	  (void)0;
+#endif
 #ifdef _SOFTMATH_H
 	return M_PI*cst_i+std::giac_gnuwince_log(-e._DOUBLE_val);
 #else
@@ -406,7 +412,11 @@ namespace giac {
 	return e._REALptr->log();
       else {
 	if (!escape_real(contextptr) && !complex_mode(contextptr))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Taking ln of negative real " << e << '\n';
+#else
+	  (void)0;
+#endif
 	return (-e)._REALptr->log()+cst_pi*cst_i;
       }
     }
@@ -1089,7 +1099,11 @@ namespace giac {
 #ifdef NO_STDEXCEPT
       u=ifactors(e_copy,contextptr);
       if (is_undef(u)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Unable to factor ") << e << '\n';
+#else
+	(void)0;
+#endif
 	simpl=e;
 	pos=true;
 	return;
@@ -1099,7 +1113,11 @@ namespace giac {
 	u=ifactors(e_copy,contextptr);
       } catch (std::runtime_error & err){
 	last_evaled_argptr(contextptr)=NULL;
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Unable to factor ") << e << '\n';
+#else
+	(void)0;
+#endif
 	simpl=e;
 	pos=true;
 	return;      
@@ -1361,7 +1379,11 @@ namespace giac {
 	rho=evalf(rho,1,contextptr);
 	if (rho.type>=_IDNT)
 	  return pow(e,plus_one_half,contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Warning converting to approx sqrt"<<'\n';
+#else
+	(void)0;
+#endif
       }
 #ifdef EMCC
       if (rho.type>=_IDNT)
@@ -3028,7 +3050,11 @@ namespace giac {
       gen expo=arg._SPOL1ptr->front().exponent;
       char sv=series_variable_name(contextptr);
       if (expo!=1)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "order_size argument should always be the series variable name. This means that O("<<sv<<"^"<<expo << ") should be written "<< sv << "^" << expo <<"*order_size("<< sv << ")" << '\n';
+#else
+	(void)0;
+#endif
       return sparse_poly1(1,monome(undef,0));
     }
     return symb_order_size(arg);
@@ -3602,7 +3628,11 @@ namespace giac {
 	    if (a.type==_DOUBLE_ && a._DOUBLE_val<=RAND_MAX && a._DOUBLE_val>=-RAND_MAX){
 	      int i=int(a._DOUBLE_val);
 	      if (i!=a._DOUBLE_val)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 		*logptr(contextptr) << gettext("Converting ") << a._DOUBLE_val << gettext(" to integer ") << i << '\n';
+#else
+		(void)0;
+#endif
 	      return sto(i,b,in_place,contextptr);
 	    }
 	    if (a.type!=_INT_){
@@ -3705,7 +3735,11 @@ namespace giac {
 	if (!done) {// store b globally
 	  if (contains(lidnt(a),b)){
 	    if (a.is_symb_of_sommet(at_when) || a.is_symb_of_sommet(at_ifte) || a.is_symb_of_sommet(at_program))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << b.print(contextptr)+gettext(": recursive definition") << '\n';
+#else
+	      (void)0;
+#endif
 	    else
 	      return gensizeerr(b.print(contextptr)+gettext(": recursive definition (in sto) "));
 	  }
@@ -3733,7 +3767,11 @@ namespace giac {
       } // end if (contextptr)
       if (contains(lidnt(a),b)){
 	if (a.is_symb_of_sommet(at_when) || a.is_symb_of_sommet(at_ifte) || a.is_symb_of_sommet(at_program))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << b.print(contextptr)+gettext(": recursive definition") << '\n';
+#else
+	  (void)0;
+#endif
 	else
 	  return gensizeerr(b.print(contextptr)+gettext(": recursive definition (in sto) "));
       }
@@ -3771,7 +3809,7 @@ namespace giac {
 	  if (!child_id && signal_store)
 	    _signal(symb_quote(symbolic(at_sto,gen(makevecteur(aa,b),_SEQ__VECT))),contextptr);
 #endif
-#if !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38
+#if !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38 && !defined HP39_NO_STDIOSTREAM
 	  if (!secure_run && variables_are_files(contextptr)){
 	    ofstream a_out((b._IDNTptr->name()+string(cas_suffixe)).c_str());
 	    a_out << aa << '\n';
@@ -4241,7 +4279,11 @@ namespace giac {
       }
       string errmsg=b.print(contextptr)+ gettext(" is a reserved word, sto not allowed: ")+a.print(contextptr);
       if (abs_calc_mode(contextptr)!=38)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << errmsg << '\n';
+#else
+	(void)0;
+#endif
       return makevecteur(string2gen(errmsg,false),a);
     }
     if (a==b) return a;
@@ -4799,7 +4841,11 @@ namespace giac {
 	if (cur.type==_IDNT){
 	  gen cur1=cur._IDNTptr->eval(eval_level(contextptr),arg0,contextptr);
 	  if (equalposcomp(lidnt(cur1),arg0)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << "Recursive assumption " << a << " ignored\n";
+#else
+	    (void)0;
+#endif
 	    return 0;
 	  }
 	}
@@ -5264,11 +5310,11 @@ namespace giac {
 #else
     if ( args.type==_STRNG && args.subtype==-1) return  args;
     if (is_zero(args,contextptr)){
-      __pow.printsommet=&cprintaspow;
+      __pow.GIAC_OWN_MEMBER(printsommet)=&cprintaspow;
       return string2gen("pow",false);
     }
     else {
-      __pow.printsommet=&printsommetasoperator;
+      __pow.GIAC_OWN_MEMBER(printsommet)=&printsommetasoperator;
       if (is_minus_one(args))
 	__pow.s="**";
       else
@@ -5359,7 +5405,11 @@ namespace giac {
     vecteur lv(1,var);
     lvar(v,lv);
     if (lv.size()!=1)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Too many variables ")+gen(lv).print(contextptr) << '\n';
+#else
+      (void)0;
+#endif
     gen aa=e2r(a,lv,contextptr),aan,aad,bb=e2r(p,lv,contextptr),bbn,bbd;
     fxnd(aa,aan,aad);
     if ( (aad.type==_POLY) && (aad._POLYptr->lexsorted_degree() ) )
@@ -5546,9 +5596,17 @@ namespace giac {
     if (abs_calc_mode(contextptr)==38)
       return false;
     if (contains(lidnt(b),i__IDNT_e))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Implicit multiplication does not work with complex numbers.")<<'\n';
+#else
+      (void)0;
+#endif
     else
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning : using implicit multiplication for (") << a.print(contextptr) << ")(" << b.print(contextptr) << ')' << '\n';
+#else
+      (void)0;
+#endif
     return true;
   }
   gen check_symb_of(const gen& a,const gen & b0,GIAC_CONTEXT){
@@ -5568,7 +5626,11 @@ namespace giac {
     if (va.empty()){
       if (abs_calc_mode(contextptr)==38)
 	return gensizeerr("Invalid implicit multiplication for ("+ a.print(contextptr)+")(" + b.print(contextptr)+')');
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Warning, input parsed as a constant function " << a << " applied to " << b << '\n';
+#else
+      (void)0;
+#endif
     }
     if (!va.empty() && calc_mode(contextptr)==38){
       // check names in va
@@ -5727,7 +5789,11 @@ namespace giac {
       return sto(ve,v,contextptr);
     }
     if (f.type<=_POLY || f.type==_FRAC || f.type==_FLOAT_)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Warning, constant function " << f << " applied to " << b << '\n';
+#else
+      (void)0;
+#endif
     if ( f.is_symb_of_sommet(at_program) && qf.type==_IDNT ){
       value=f._SYMBptr->feuille;
       if (value.type!=_VECT)
@@ -5828,7 +5894,11 @@ namespace giac {
 #ifdef GIAC_HAS_STO_38
       alert(gettext("Python compatibility enabled. List index will start at 0, run index:=1 or of:=1 to disable Python compatibility."),contextptr);
 #else
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Python compatibility enabled. List index will start at 0, run index:=1 or python_compat(0) to disable Python compatibility.") << '\n';
+#else
+      (void)0;
+#endif
 #endif
     }
     if (storcl_38){
@@ -6284,7 +6354,11 @@ namespace giac {
 	if (same_warning){
 	  string s=autosimplify(contextptr);
 	  if (unlocalize(s)!="'simplify'"){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Warning, the test a==b is performed by checking\nthat the internal representation of ") << s << gettext("(a-b) is not 0.\nTherefore a==b may return false even if a and b are mathematically equal,\nif they have different internal representations.\nYou can explicitly call a simplification function like simplify(a-b)==0 to avoid this.") << '\n';
+#else
+	    (void)0;
+#endif
 	    same_warning=false;
 	  }
 	}
@@ -7628,7 +7702,11 @@ namespace giac {
     if (a.type!=_INT_ || b.type!=_INT_)
       return Gamma(a+1,contextptr)/Gamma(b+1,contextptr)/Gamma(a-b+1,contextptr);
     if (a.val<0 || b.val<0){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "comb with negative argument " << a << "," << b <<'\n';
+#else
+      (void)0;
+#endif
       //return gensizeerr(contextptr);
     }
     return comb((unsigned long int) a.val,(unsigned long int) b.val);
@@ -8047,7 +8125,7 @@ namespace giac {
       return false;
     if (u==at_neg || u==at_inv || u==at_minus || u==at_and || u==at_et || u==at_ou || u==at_oufr || u==at_xor || u==at_same || u==at_equal || u==at_equal2 || u==at_superieur_egal || u==at_superieur_strict || u==at_inferieur_egal || u==at_inferieur_strict)
       return true;
-    if (!u.ptr()->printsommet)
+    if (!u.ptr()->GIAC_FN_MEMBER(printsommet))
       return false;
     return true;
   }
@@ -8674,7 +8752,7 @@ namespace giac {
       bm++;
       Pm=bm*Pm1+a2m1*Pm2;
       Qm=bm*Qm1+a2m1*Qm2;
-      // cerr << Pm/Qm << " " << Pm2/Qm2 << '\n';
+      // CERR << Pm/Qm << " " << Pm2/Qm2 << '\n';
       if (absdouble(Pm/Qm-Pm2/Qm2)<1e-16){
 	double res=Pm/Qm;
 	if (regularize)
@@ -9222,7 +9300,11 @@ namespace giac {
     if (is_integral(n))
       return Psi(x,n.val,contextptr);
     if (is_integral(x)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Warning, please use Psi(x,n), not Psi(n,x)" << '\n';
+#else
+      (void)0;
+#endif
       return Psi(n,x.val,contextptr);
     }
     return gensizeerr(contextptr);
@@ -9258,7 +9340,11 @@ namespace giac {
     static bool warnmod=true;
     if (f.type==_MOD){
       if (warnmod){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "// Warning: a % b returns the class of a in Z/bZ. Use irem(a,b) for remainder" << '\n';
+#else
+	(void)0;
+#endif
 	warnmod=false;
       }
       f=*f._MODptr;
@@ -9269,7 +9355,11 @@ namespace giac {
     }
     if (b.type==_MOD){
       if (warnmod){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "// Warning: a % b returns the class of a in Z/bZ. Use irem(a,b) for remainder" << '\n';
+#else
+	(void)0;
+#endif
 	warnmod=false;
       }
       b=*b._MODptr;
@@ -9724,7 +9814,11 @@ namespace giac {
 	res=std::exp(-z*z)*res/complex_long_double(std::sqrt(M_PI));
 	erfc=gen(double(res.real()),double(res.imag()));
 	if (std::abs(z.real())<=1e-2*std::abs(z.imag())){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << "Low accuracy\n";
+#else
+	  (void)0;
+#endif
 	  return -erfc;
 	}
 	gen e=1-erfc;
@@ -10535,7 +10629,11 @@ namespace giac {
   define_unary_function_ptr5( at_Ei_f ,alias_at_Ei_f,&__Ei_f,0,true);
   static gen Ei_replace(const gen & g,GIAC_CONTEXT){
     if (has_i(g)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Ei with non real argument: "+g.print() << '\n';
+#else
+      (void)0;
+#endif
       return Ei(g,contextptr);
     }
     return _Ei_f(g,contextptr)*exp(g,contextptr);
@@ -10885,7 +10983,11 @@ namespace giac {
     if (n.type!=_INT_)
       return gensizeerr(contextptr);
     if (n==1)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning, Ei(x,1) is defined as -Ei(-x), not as Ei(x)") << '\n';
+#else
+      (void)0;
+#endif
     return Ei(x,n.val,contextptr);
   }
   static const char _Ei_s []="Ei";
@@ -11668,7 +11770,7 @@ namespace giac {
 #endif
     return os;
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   ostream & operator << (ostream & os,const alias_ref_vecteur & v){
 #ifdef IMMEDIATE_VECTOR
     os << &v << ":" << *(gen *)v.begin_immediate_vect << "," << *(gen*) (v.begin_immediate_vect+1);
@@ -11680,7 +11782,7 @@ namespace giac {
 #endif
 
   void fonction_bidon(){
-#if !defined GIAC_GENERIC_CONSTANTS && !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38
+#if !defined GIAC_GENERIC_CONSTANTS && !defined NSPIRE && !defined FXCG && !defined GIAC_HAS_STO_38 && !defined HP39_NO_STDIOSTREAM
     ofstream of("log");
     of << gen_inv_2 << '\n';
     of <<  alias_cst_two_pi_tab << " " <<  cst_two_pi_refv << '\n';
@@ -11791,7 +11893,7 @@ namespace giac {
       if (handle!=NULL)
         fclose(handle);
       if (remove(_fname.c_str())!=0 && debug_infolevel)
-        cerr << gettext("Failed to remove temporary file") << " '" << _fname << "'\n";
+        CERR << gettext("Failed to remove temporary file") << " '" << _fname << "'\n";
     }
   }
 #endif

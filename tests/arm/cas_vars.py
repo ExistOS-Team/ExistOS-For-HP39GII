@@ -21,8 +21,8 @@ def catalog(c):
         field=c.u.mem_read(RESULT+4+i*73,73)
         name=bytes(field[:24]).split(b'\0')[0]
         preview=bytes(field[24:72]).split(b'\0')[0]
-        assert name not in result and field[-1] < 8
-        result[name]=(preview,field[-1])
+        assert name not in result and 1 <= (field[-1] >> 3) <= 5
+        result[name]=(preview,field[-1]&7)
     return result
 def ui(elf,expr,*,keys='UP F1 ENTER . . VARS . . F6 HOME',initial=OLD,short=False,read=False,save=False,extra=()):
     v=FatFs({PRIMARY:initial,H:snapshot(3,b''.join(b'E\t'+s.encode()+b'\t1\t\n'for s in [*extra,expr]))})

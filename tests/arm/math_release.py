@@ -195,8 +195,14 @@ def inventory(path, c):
 
     tab = '_ZN4giac23builtin_lexer_functionsE'
     count = c.read32(c.sym['_ZN4giac30builtin_lexer_functions_numberE'])
-    stride = length(tab) // count
-    assert stride == 12
+    if tab in c.sym:
+        stride = length(tab) // count
+        assert stride == 12
+    else:
+        tab = '_ZN4giac14hpBuiltinNamesE'
+        stride = length(tab) // count
+        assert stride == 4
+        assert length('_ZN4giac13hpBuiltinMetaE') == count
     names = [cstr(c.read32(c.sym[tab] + stride*i)) for i in range(count)]
     ptrs = '_ZN4giac24builtin_lexer_functions_E'
     assert length(ptrs) == count*4
@@ -219,12 +225,16 @@ def inventory(path, c):
         functions.append((fn_names[op],quote) if op in fn_names else None)
     assert sum(x is not None for x in functions)>count*9//10
 
-    cat = '_ZL8kCatalog'
-    rows = []
-    for i in range(length(cat)//16):
-        name, template, hint, section, back, freq, flags = struct.unpack(
-            '<III4B', c.u.mem_read(c.sym[cat]+16*i, 16))
-        rows.append((cstr(name), cstr(template), section, back, freq, flags))
+    from catalog_abi import has_r11,rows as catalog_rows
+    if has_r11(c):
+        rows=[(n,t,cat,back,freq,flags) for n,t,h,cat,back,freq,flags in catalog_rows(c)]
+    else:
+        cat = '_ZL8kCatalog'
+        rows = []
+        for i in range(length(cat)//16):
+            name, template, hint, section, back, freq, flags = struct.unpack(
+                '<III4B', c.u.mem_read(c.sym[cat]+16*i, 16))
+            rows.append((cstr(name), cstr(template), section, back, freq, flags))
     keywords = '_ZN4giac20lexer_tab_int_valuesE'
     int_names = {cstr(c.read32(c.sym[keywords] + i)) for i in range(0,length(keywords),16)}
     return names, functions, rows, int_names
@@ -340,7 +350,8 @@ def user_entry(path):
 def main(path, output=None):
     c = Calc(path)
     names, funcs, rows, int_names = inventory(path,c)
-    listed = {r[0] for r in rows}
+    listed = {r[0] for r in rows if not (r[5]&128)}
+    formula_names = {r[0] for r in rows if r[5]&128}
     templates = {n:(t,b) for n,t,_,b,_,_ in rows}
     assert templates['taylor']==('taylor(,x=0,5)',7)
     assert templates['solve']==('solve(,x)',3)
@@ -349,15 +360,29 @@ def main(path, output=None):
     assert answer(c,'csolve(x^2+1,x)')==answer(c,'csolve(x^2=-1,x)')=='list[i,-i]'
     assert answer(c,'fsolve(x-2,x,0)')==answer(c,'fsolve(x=2,x,0)')=='2'
     assert templates['list2mat']==('list2mat([],)',3)
-    assert len(listed)==339==len(rows) and len({n.lower() for n in listed})==len(rows)
+    from catalog_expansion_review import EXPECTED_COMMANDS, EXPECTED_ROWS, FORMULAS, R6_MANIFEST
+    assert len(listed)==EXPECTED_COMMANDS and len(formula_names)==len(FORMULAS) and len(rows)==EXPECTED_ROWS
+    assert len({r[0].lower() for r in rows})==len(rows)
+    from catalog_expansion_review import CASES as new_cases, EXTRA_CASES, FINAL_ALG_CASES, STAT_EXAMPLES, check_stats
+    CASES.update(new_cases|EXTRA_CASES|FINAL_ALG_CASES)
+    check_stats(c)
     verified = {a.split('(',1)[0] for a in CASES | CONTROLS}
     verified.update(e.split('(',1)[0] for e in R2_REGRESSION)
     for e, expected in R2_REGRESSION.items():
         actual = tuple(map(float,answer(c, 'approx('+e+')').split(',')))
         assert len(actual)==len(expected) and all(abs(a-b)<1e-8 for a,b in zip(actual,expected)), (e,actual)
+    verified.update(STAT_EXAMPLES)
+    for row in R6_MANIFEST:
+        assert answer(c,row[9])==row[10],(row[0],row[9])
+        verified.add(row[0])
     assert verified <= listed
     for ex, expected in (CASES | UNCHANGED | ALIASES | CONTROLS).items():
-        assert answer(c, ex)==expected, ex
+        actual=answer(c,ex)
+        if (ex,actual) in {('sin2costan(sin(x))','tan(x)*cos(x)'),
+                             ('expln2trig(exp(i*x))','i*sin(x)+cos(x)')}:
+            assert answer(c,'normal(('+actual+')-('+expected+'))')=='0'
+        else:
+            assert actual==expected,(ex,expected,actual)
     assert answer(c, 'harmonic(1000001)', status=4)=='Harmonic resource limit'
     assert answer(c, 'plot(x,x)')=='Graphic object'
     assert 'syntax error' in answer(c,'union([1,2],[2,3])',status=1)
@@ -383,9 +408,11 @@ def main(path, output=None):
         with output.open('w', newline='') as fp:
             w=csv.writer(fp,lineterminator='\n',delimiter='\t')
             w.writerow(['spelling','classification','listed_alias','linked_evaluator'])
-            for n in sorted(set(names) | listed | int_names | CATEGORIES.keys() | ALIAS_NAMES.keys()):
+            for n in sorted(set(names) | listed | formula_names | int_names | CATEGORIES.keys() | ALIAS_NAMES.keys()):
                 aliases = same.get(byname.get(n), [])
-                if n in listed:
+                if n in formula_names:
+                    tag = 'formula-template/not-CAS-command'
+                elif n in listed:
                     tag = 'catalog+value' if n in verified else 'catalog+legacy-smoke'
                 elif n in ALIAS_NAMES:
                     tag, aliases = 'checked-equivalent', [ALIAS_NAMES[n]]

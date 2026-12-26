@@ -2,6 +2,7 @@
 // Declare the sampler before per-function ARM/Thumb target attributes.
 #include "CalcPlotAnalysis.h"
 #include "CalcStats.h"
+#include "CalcPyMatrix.h"
 #include "CalcDecimal.h"
 #include "CalcResultRows.h"
 #include "CalcPlotRoot.h"
@@ -23,6 +24,8 @@
 #include "SystemFs.h"
 #include "CalcStorage.h"
 #include "CalcPlotRpn.h"
+#include "CalcOverflowSyntax.h"
+#include "CalcLocalAnalysis.h"
 #include "CalcPlotInverse.h"
 #include "CalcPlotSlope.h"
 #include "CalcPlotIntegral.h"
@@ -49,6 +52,7 @@ static_assert(sizeof(mpz_t) == sizeof(mp_int), "HP39 Giac integer ABI");
 #include "CalcArithmetic.h"
 #include "CalcPair.h"
 #include "CalcRatioPreview.h"
+#include "CalcMatrixPinv.h"
 #include "hp_factorial_scope.h"
 #include "hp_harmonic.h"
 
@@ -364,14 +368,17 @@ bool CalcEngine::start() {
         return false;
     }
 
+    m_park_requested = false;
     m_stop_requested = false;
     m_running = true;
     m_ready = false;
+    if (!m_parked) {
     m_has_answer = false;
     m_busy = false;
     m_aborted = false;
     m_eval_ready = false;
     m_plot_ready = false;
+    m_overflow_ready=false;m_overflow_out=nullptr;
     m_root_ready = false;
     m_reset_ready = false;
     m_grid_ready = false;
@@ -384,6 +391,8 @@ bool CalcEngine::start() {
         m_rpn_valid[s] = false;
         m_rpn_len[s] = 0;
     }
+
+    } // On resume keep math state and all completed, unconsumed mailboxes.
 
     /* Non-blocking async startup: return immediately so Calc UI paints in <30 ms
      * while workerLoop initializes giac::context and restores /calc_vars.txt. */
@@ -398,6 +407,21 @@ bool CalcEngine::start() {
     }
     m_task_handle = (void *)h;
     return true;
+}
+
+void CalcEngine::park() {
+    if(!m_task_handle)return;
+    // No command is discarded, including one just posted before HOME.
+    // Waiting is bounded by the current operation; foreground HOME already
+    // permits cancelling a long user evaluation.
+    m_park_requested=true;
+    (void)xSemaphoreGive((SemaphoreHandle_t)m_req_sem);
+    while(xSemaphoreTake((SemaphoreHandle_t)m_done_sem,portMAX_DELAY)!=pdTRUE){}
+    vTaskDelete((TaskHandle_t)m_task_handle);
+    m_task_handle=m_req_sem=m_done_sem=nullptr;
+    m_running=m_ready=m_busy=false;
+    m_park_requested=false;
+    SystemReleaseCasStack();
 }
 
 void CalcEngine::stop() {
@@ -415,6 +439,14 @@ void CalcEngine::stop() {
      * deletes the task, so FreeRTOS can retire its static TCB synchronously. */
     while (xSemaphoreTake((SemaphoreHandle_t)m_done_sem, portMAX_DELAY) != pdTRUE) {}
     vTaskDelete((TaskHandle_t)m_task_handle);
+    // A stop may beat the worker's semaphore receipt. Complete the
+    // outstanding borrowed lease only after the worker has joined.
+    if(m_overflow_out&&!m_overflow_ready){
+        m_overflow_out->status=CalcOverflowStatus::Cancelled;
+        m_overflow_out->count=0;m_overflow_out->partial=true;m_overflow_out->segmentValid=0;
+        memset(m_overflow_out->bits,0,CALC_PLOT_IMPL_BYTES);
+        m_overflow_ready=true;
+    }
 
     m_running = false;
     m_ready = false;
@@ -443,7 +475,8 @@ void CalcEngine::abortCurrent() {
 // the UI poll. Drain its result before reusing any of the request state.
 bool CalcEngine::canSubmit() const {
     return m_running && m_ready && !m_busy && !m_eval_ready && !m_plot_ready &&
-           !m_root_ready && !m_grid_ready && !m_vars_ready && !m_purge_ready && !m_reset_ready;
+           !m_root_ready && !m_grid_ready && !m_vars_ready && !m_purge_ready && !m_reset_ready &&
+           !m_overflow_ready && !m_overflow_out;
 }
 
 bool CalcEngine::beginEval(const char *expr, bool approx_mode, bool deg_mode) {
@@ -534,6 +567,13 @@ bool CalcEngine::beginPlotCompile(const char *expr, bool deg_mode,
     return true;
 }
 
+bool CalcEngine::beginPlotValidate(const char *expr,int slot,bool deg_mode){
+    if(!canSubmit()||!expr||!*expr||strlen(expr)>=sizeof(m_req_expr)||slot<0||slot>=CALC_PLOT_SLOTS)return false;
+    strcpy(m_req_expr,expr);m_req_slot=slot;m_req_deg=deg_mode;
+    m_plot_ready=false;m_aborted=false;m_busy=true;m_cmd=CMD_PLOT_VALIDATE;
+    giac::ctrl_c=giac::interrupted=giac::kbd_interrupted=false;
+    (void)xSemaphoreGive((SemaphoreHandle_t)m_req_sem);return true;
+}
 CalcPlotData *CalcEngine::takePlotResult() {
     if (!m_plot_ready) return NULL;
     __asm volatile("" ::: "memory");
@@ -541,6 +581,27 @@ CalcPlotData *CalcEngine::takePlotResult() {
     return &m_plot_res;
 }
 
+bool CalcEngine::beginPlotOverflow(const CalcOverflowRequest &r,CalcOverflowResult &out){
+    const double dx=r.xmax-r.xmin,dy=r.ymax-r.ymin;
+    if(!canSubmit()||!r.expr||!*r.expr||strlen(r.expr)>=sizeof(m_req_expr)||
+       !std::isfinite(r.xmin)||!std::isfinite(r.ymin)||
+       !(dx>0)||!(dy>0)||!std::isfinite(dx)||!std::isfinite(dy)||
+       !std::isfinite(255./dx)||!std::isfinite(97./dy)||
+       (r.kind!=CalcOverflowKind::Explicit&&r.kind!=CalcOverflowKind::Implicit&&r.kind!=CalcOverflowKind::ExplicitAnalysis&&r.kind!=CalcOverflowKind::ImplicitAnalysis)||
+       (r.kind==CalcOverflowKind::ExplicitAnalysis&&r.samples>2)||(r.kind==CalcOverflowKind::ImplicitAnalysis&&r.samples>2)||
+       (r.kind==CalcOverflowKind::Explicit&&(r.samples<16||r.samples>64)))return false;
+    memset(&out,0,sizeof(out));out.ticket=r.ticket;out.kind=r.kind;out.status=CalcOverflowStatus::Invalid;
+    strcpy(m_req_expr,r.expr);m_req_deg=r.ticket.degrees;
+    m_req_xmin=r.xmin;m_req_xmax=r.xmax;m_req_ymin=r.ymin;m_req_ymax=r.ymax;m_req_samples=r.samples;
+    m_overflow_out=&out;m_overflow_ready=false;m_aborted=false;m_busy=true;m_cmd=CMD_PLOT_OVERFLOW_SAMPLE;
+    giac::ctrl_c=giac::interrupted=giac::kbd_interrupted=false;
+    (void)xSemaphoreGive((SemaphoreHandle_t)m_req_sem);return true;
+}
+bool CalcEngine::takePlotOverflow(){
+    if(!m_overflow_ready)return false;
+    __asm volatile("" ::: "memory");
+    m_overflow_out=nullptr;m_overflow_ready=false;return true;
+}
 bool CalcEngine::beginPlotRoot(bool intersection, bool deg_mode, double x_min, double x_max,
                                double near_x) {
     return beginPlotRootForSlots(intersection, 0, 1, deg_mode, x_min, x_max, near_x);
@@ -596,12 +657,17 @@ bool CalcEngine::takePlotRoot(CalcRootResult *out) {
 }
 
 bool CalcEngine::beginGrid(const CalcGrid &grid, bool deg_mode) {
-    if (!canSubmit() || grid.slot >= 9 || grid.cmd > GRID_STATS ||
+    if (!canSubmit() || grid.slot >= 9 || grid.cmd > GRID_PY_WRITE ||
+        (grid.cmd >= GRID_PY_READ && !grid.matrix) ||
         (grid.cmd == GRID_STATS && (grid.matrix || grid.cols > 9))) return false;
     static_assert(sizeof(CalcGrid) <= sizeof(CalcVarList), "keep the shared mailbox bounded");
     // Only a save consumes cell text. Index and clear return metadata only.
-    if (grid.cmd == GRID_SAVE) m_grid = grid;
+    if (grid.cmd == GRID_SAVE || grid.cmd >= GRID_PY_PREVIEW) m_grid = grid;
     else memcpy(&m_grid, &grid, offsetof(CalcGrid, cells));
+    return submitGrid(deg_mode);
+}
+
+bool CalcEngine::submitGrid(bool deg_mode) {
     m_grid.error = GRID_OK;
     m_req_deg = deg_mode;
     m_aborted = false;
@@ -620,20 +686,23 @@ bool CalcEngine::takeGrid(CalcGrid *out) {
             const size_t head = offsetof(CalcGrid, cells);
             memcpy(out, &m_grid, head + (m_grid.error == GRID_OK ? sizeof(CalcStats) : 0));
         } else if (m_grid.error != GRID_OK) out->error = m_grid.error;  // Keep the UI draft.
-        else if (m_grid.cmd == GRID_READ || m_grid.cmd == GRID_SAVE) *out = m_grid;
+        else if (m_grid.cmd == GRID_READ || m_grid.cmd == GRID_SAVE || m_grid.cmd >= GRID_PY_READ) *out = m_grid;
         else memcpy(out, &m_grid, offsetof(CalcGrid, cells));
     }
     m_grid_ready = false;
     return true;
 }
 
-bool CalcEngine::beginListVars() {
+bool CalcEngine::beginListVars(){return beginListVars(VAR_ALL);}
+
+bool CalcEngine::beginListVars(CalcVarKind kind) {
     if (!canSubmit()) {
         return false;
     }
     m_vars_ready = false;
     m_aborted = false;
     m_busy = true;
+    m_req_slot=kind; // mailbox slot is unused by this read-only command
     m_cmd = CMD_LIST_VARS;
     (void)xSemaphoreGive((SemaphoreHandle_t)m_req_sem);
     return true;
@@ -729,28 +798,26 @@ void CalcEngine::workerLoop() {
     if (m_stop_requested) return;
     giac_ensure_slab_init();
 
-    giac::context *ctx = new (std::nothrow) giac::context();
-    if (ctx == NULL) {
-        return;
-    }
-
-    m_ctx = (void *)ctx;
-    contextptr = ctx;
-    configureCasContext(ctx);
-    if (!m_stop_requested) {
-        loadVarsFromDisk();
-    }
-    m_ready = true;
-
+    const bool resumed=m_parked;
+    giac::context *ctx = resumed ? static_cast<giac::context*>(m_ctx) : new (std::nothrow) giac::context();
+    if(!ctx)return;
+    m_ctx=ctx;contextptr=ctx;
+    if(!resumed){configureCasContext(ctx);if(!m_stop_requested)loadVarsFromDisk();}
+    static_assert(CALC_PLOT_SLOTS*sizeof(giac::gen)<=sizeof(m_park_expr),"bounded saved plot handles");
     giac::gen plot_expressions[CALC_PLOT_SLOTS];
-    for (int s = 0; s < CALC_PLOT_SLOTS; s++) plot_expressions[s] = giac::undef;
+    for(unsigned i=0;i<CALC_PLOT_SLOTS;++i){
+        if(resumed){
+            auto *v=reinterpret_cast<giac::gen*>(m_park_expr+i*sizeof(giac::gen));
+            plot_expressions[i]=*v;v->~gen();
+        }else plot_expressions[i]=giac::undef;
+    }
+    m_parked=false;
+    m_ready=true;
     while (!m_stop_requested) {
         if (xSemaphoreTake((SemaphoreHandle_t)m_req_sem, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        if (m_stop_requested) {
-            break;
-        }
+        if (m_stop_requested || (m_park_requested && m_cmd==CMD_NONE)) break;
 
         int cmd = m_cmd;
         m_cmd = CMD_NONE;
@@ -770,6 +837,10 @@ void CalcEngine::workerLoop() {
             if (new_vars != prev_vars) m_vars_dirty = true;
         } else if (cmd == CMD_PLOT) {
             runPlotJob(plot_expressions[m_req_slot]);
+        } else if(cmd==CMD_PLOT_VALIDATE){
+            runPlotValidateJob();
+        } else if(cmd==CMD_PLOT_OVERFLOW_SAMPLE){
+            runPlotOverflowJob();
         } else if (cmd == CMD_RESAMPLE_IMPLICIT) {
             evalImplicitPlotFast(m_req_xmin, m_req_xmax, m_req_ymin, m_req_ymax,
                                  m_req_deg, &m_plot_res, m_req_slot);
@@ -822,14 +893,24 @@ void CalcEngine::workerLoop() {
             giac::ctrl_c = giac::interrupted = giac::kbd_interrupted = false;
         }
 
+        if(cmd==CMD_PLOT_OVERFLOW_SAMPLE){
+            if(m_overflow_out&&(m_aborted||m_stop_requested||giac::ctrl_c||giac::interrupted)){
+                m_overflow_out->status=CalcOverflowStatus::Cancelled;
+                m_overflow_out->count=0;m_overflow_out->partial=true;m_overflow_out->segmentValid=0;
+                memset(m_overflow_out->bits,0,CALC_PLOT_IMPL_BYTES);
+            }
+            giac::ctrl_c=giac::interrupted=giac::kbd_interrupted=false;
+        }
         // Publish only after all job-local Giac objects have been destroyed.
         // The UI must never see an idle worker with a result still unpublished.
         taskENTER_CRITICAL();
         switch (cmd) {
         case CMD_EVAL: m_eval_ready = true; break;
         case CMD_PLOT:
+        case CMD_PLOT_VALIDATE:
         case CMD_RESAMPLE_IMPLICIT: m_plot_ready = true; break;
         case CMD_PLOT_ROOT: m_root_ready = true; break;
+        case CMD_PLOT_OVERFLOW_SAMPLE: m_overflow_ready=true;break;
         case CMD_GRID: m_grid_ready = true; break;
         case CMD_LIST_VARS: m_vars_ready = true; break;
         case CMD_PURGE_VAR: m_purge_ready = true; break;
@@ -838,6 +919,7 @@ void CalcEngine::workerLoop() {
         }
         m_busy = false;
         taskEXIT_CRITICAL();
+        if(m_park_requested) break;
     }
 
     giac::ctrl_c = false;
@@ -847,6 +929,13 @@ void CalcEngine::workerLoop() {
         saveVarsToDisk();
     }
 
+    if(m_park_requested && m_ctx){
+        for(unsigned i=0;i<CALC_PLOT_SLOTS;++i)
+            new(m_park_expr+i*sizeof(giac::gen)) giac::gen(plot_expressions[i]);
+        m_parked=true;
+        contextptr=nullptr;
+        return;
+    }
     for (giac::gen &expr : plot_expressions) expr = giac::undef;
     giac::context *old_ctx = static_cast<giac::context *>(m_ctx);
     contextptr = NULL;
@@ -908,6 +997,22 @@ static bool simpleRow(const giac::gen &v, giac::context *ctx, char *out) {
 static bool sessionOnly(const char *name, const giac::gen &v, giac::context *ctx,
                         const std::string *preview);
 
+// Classify the stored gen directly. Symbolic algebra (including unevaluated
+// constants) is an expression, while native exact fractions and complex
+// numbers belong to Numbers. Never evaluate a user program to classify it.
+static CalcVarKind storedVarKind(const giac::gen &v) {
+    if(v.type<=giac::_CPLX || v.type==giac::_FLOAT_)return VAR_NUMBER;
+    if(v.type==giac::_FRAC){
+        const auto &f=*v._FRACptr;
+        if(f.num.type<=giac::_CPLX && f.den.type<=giac::_CPLX)return VAR_NUMBER;
+    }
+    if(v.type==giac::_FUNC || (v.type==giac::_SYMB && v._SYMBptr->sommet==giac::at_program))
+        return VAR_FUNCTION;
+    if(v.type==giac::_VECT)
+        return giac::ckmatrix(*v._VECTptr)?VAR_MATRIX:VAR_LIST;
+    return VAR_EXPRESSION;
+}
+
 void CalcEngine::runListVarsJob() {
     giac::context *ctx = static_cast<giac::context *>(m_ctx);
     memset(&m_vars_res, 0, sizeof(m_vars_res));
@@ -919,11 +1024,14 @@ void CalcEngine::runListVarsJob() {
             if (nm == NULL || nm[0] == '\0' || nm[0] == '_' || nm[0] == '$') {
                 continue;
             }
+            const CalcVarKind kind=storedVarKind(it->second);
+            if(m_req_slot!=VAR_ALL&&m_req_slot!=kind)continue;
             if (m_vars_res.count == CALC_VAR_MAX) {
                 m_vars_res.items[0].more = true;
                 break;
             }
             CalcVarItem *item = &m_vars_res.items[m_vars_res.count++];
+            item->kind=kind;
             strncpy(item->name, nm, sizeof(item->name) - 1U);
             item->name[sizeof(item->name) - 1U] = '\0';
             item->truncated_name = strlen(nm) >= sizeof(item->name);
@@ -1463,6 +1571,31 @@ static CalcGridError statsValue(const giac::gen &v, giac::context *ctx, double &
     return std::isfinite(out) ? GRID_OK : GRID_NOT_REAL;
 }
 
+// Matrix workspace command, also valid when explicitly inserted into Calc.
+static bool slotPinv(const char *text,giac::gen &result,giac::context *ctx){
+    if(strlen(text)!=8||strncmp(text,"pinv(M",6)||text[6]<'1'||text[6]>'9'||text[7]!=')')return false;
+    result=giac::undef;
+    if(!ctx->tabptr)return true;
+    char name[3]={'M',text[6],0};
+    const auto pos=ctx->tabptr->find(name);
+    if(pos==ctx->tabptr->end())return true;
+    const giac::gen &matrix=pos->second;
+    if(!giac::ckmatrix(matrix))return true;
+    const unsigned rows=matrix._VECTptr->size(),cols=(*matrix._VECTptr)[0]._VECTptr->size();
+    if(!rows||!cols||rows>calc_matrix::limit||cols>calc_matrix::limit)return true;
+    double a[5][5]={},out[5][5]={};
+    for(unsigned i=0;i<rows;++i)for(unsigned j=0;j<cols;++j)
+        if(statsValue((*matrix._VECTptr)[i][j],ctx,a[i][j])!=GRID_OK)return true;
+    if(!calc_matrix::inverse(a,rows,cols,out)||giac::ctrl_c||giac::interrupted)return true;
+    giac::vecteur v;
+    for(unsigned i=0;i<cols;++i){
+        giac::vecteur row;
+        for(unsigned j=0;j<rows;++j)row.push_back(giac::gen(out[i][j]));
+        v.push_back(giac::gen(row,0));
+    }
+    result=giac::gen(v,giac::_MATRIX__VECT);return true;
+}
+
 // A Giac double carries its type in five low bits. For wide dyadics this
 // may turn distinct exact samples into one point. Certify both complete
 // columns first: correcting only some values can reverse their order.
@@ -1555,6 +1688,8 @@ void CalcEngine::runStatsJob() {
     memcpy(g.cells, &stats, sizeof(stats)); // cells aren't aligned for double
 }
 
+static bool snapshotValue(const giac::gen &v,giac::context *ctx,bool slot,bool matrix,
+                          char (&clean)[GRID_TEXT_MAX],const std::string *preview);
 void CalcEngine::runGridJob() {
     auto *ctx = static_cast<giac::context *>(m_ctx);
     CalcGrid &g = m_grid;
@@ -1576,9 +1711,58 @@ void CalcEngine::runGridJob() {
         } else if (!unpackGrid(g, old, ctx) && g.error == GRID_OK) g.error = GRID_BAD_SHAPE;
         return;
     }
-    if (g.cmd == GRID_SAVE || g.cmd == GRID_CLEAR) {
+    if(g.cmd==GRID_PY_READ){
+        g.rows=g.cols=0;
+        if(!exists)return;
+        const unsigned size=gridSize(old,true);
+        if(size==255){g.error=GRID_BAD_SHAPE;return;}
+        g.rows=size/8;g.cols=size%8;
+        for(unsigned r=0;r<g.rows;++r)for(unsigned c=0;c<g.cols;++c){
+            const auto &v=(*old._VECTptr)[r][c];
+            double x;
+            if(v.type==giac::_INT_&&!v.subtype)x=v.val;
+            else if(v.type==giac::_DOUBLE_)x=v._DOUBLE_val;
+            else if(v.type==giac::_ZINT){
+                if(mp_count_bits(v._ZINTptr)>53){g.error=GRID_PRECISION;return;}
+                x=mpz_get_d(*v._ZINTptr);
+            }else {g.error=GRID_NOT_REAL;return;}
+            if(!std::isfinite(x)){g.error=GRID_NOT_REAL;return;}
+            memcpy(reinterpret_cast<char*>(g.cells)+sizeof(double)*(r*g.cols+c),&x,sizeof(x));
+        }
+        return;
+    }
+    if (g.cmd == GRID_SAVE || g.cmd == GRID_CLEAR || g.cmd >= GRID_PY_PREVIEW) {
         giac::gen value;
-        if (g.cmd == GRID_SAVE) {
+        if(g.cmd>=GRID_PY_PREVIEW){
+            // Check the actual destination binding again, inside the serialized
+            // native worker. A stale review can never overwrite it.
+            if(exists){g.error=GRID_OCCUPIED;return;}
+            if(!g.rows||!g.cols||g.rows>5||g.cols>5){g.error=GRID_BAD_SHAPE;return;}
+            bool rounded=false;giac::vecteur matrix;matrix.reserve(g.rows);
+            for(unsigned r=0;r<g.rows;++r){
+                giac::vecteur row;row.reserve(g.cols);
+                for(unsigned c=0;c<g.cols;++c){
+                    double x;memcpy(&x,reinterpret_cast<const char*>(g.cells)+sizeof(double)*(r*g.cols+c),sizeof(x));
+                    if(!std::isfinite(x)){g.error=GRID_NOT_REAL;return;}
+                    const giac::gen v(x);
+                    const double y=v._DOUBLE_val;
+                    if(v.type!=giac::_DOUBLE_||!std::isfinite(y)||(x!=0&&y==0)||
+                       (x==0&&std::signbit(x)!=std::signbit(y))){g.error=GRID_PRECISION;return;}
+                    if(y!=x){
+                        if(g.cmd==GRID_PY_WRITE){g.error=GRID_PRECISION;return;}
+                        rounded=true;
+                        memcpy(reinterpret_cast<char*>(g.cells)+sizeof(double)*(r*g.cols+c),&y,sizeof(y));
+                    }
+                    row.push_back(v);
+                }
+                matrix.push_back(giac::gen(row,0));
+            }
+            // Same untagged vector of rows produced by parseNumberGrid.
+            value=giac::gen(matrix);
+            char clean[GRID_TEXT_MAX];
+            if(!snapshotValue(value,ctx,true,true,clean,nullptr)){g.error=GRID_SLOT_LIMIT;return;}
+            if(g.cmd==GRID_PY_PREVIEW){g.sizes[0]=rounded;return;}
+        }else if (g.cmd == GRID_SAVE) {
             // Includes row brackets and delimiters. Enforce the smaller
             // snapshot limit after evaluation, when expressions may shrink.
             char literal[sizeof(g.cells) + 12];
@@ -2699,11 +2883,15 @@ void CalcEngine::runEvalJob() {
 
     giac::gen g;
     // No change to the ordinary interruption, preview or Ans boundary.
-    // Only a complete, bounded EXACT arithmetic expression may use a literal.
-    const bool literal=!m_req_approx && (*m_req_expr=='s' ?
-        CalcPair::literal(m_req_expr,g,ctx) : *m_req_expr=='[' ?
-        CalcArithmetic::arrayLiteral(m_req_expr,g,ctx) :
+    // Only a complete, bounded EXACT arithmetic expression or fresh
+    // integer array may use a literal. DEC arrays retain ordinary conversion,
+    // preview, range and final Ans semantics.
+    const bool pinv=slotPinv(m_req_expr,g,ctx);
+    if(pinv)m_eval_res.is_approx=true;
+    const bool literal=pinv || (*m_req_expr=='[' && CalcArithmetic::arrayLiteral(m_req_expr,g,ctx)) ||
+        ((*m_req_expr=='s') ? (!m_req_approx && CalcPair::literal(m_req_expr,g,ctx)) :
         ((*m_req_expr>='0' && *m_req_expr<='9') || *m_req_expr=='(' || *m_req_expr=='-') &&
+        (!m_req_approx || !strchr(m_req_expr,'/')) &&
         CalcArithmetic::literal(m_req_expr,g,ctx));
     if (!literal) g=giac::gen(expandBareAns(m_req_expr),ctx);
     bool syntax_err = giac::first_error_line(ctx) != 0;
@@ -2719,7 +2907,7 @@ void CalcEngine::runEvalJob() {
         } else {
             strncpy(m_eval_res.output, "Syntax error", CALC_OUT_MAX - 1U);
         }
-    } else if (literal && g.type == giac::_INT_ && !g.subtype && !factorialScope.exceeded()) {
+    } else if (!m_req_approx && literal && g.type == giac::_INT_ && !g.subtype && !factorialScope.exceeded()) {
         // This fresh canonical integer has no symbolic child, preview or
         // side effect. The same final ON check still precedes replacement.
         static_assert(CALC_OUT_MAX >= 12, "signed decimal output");
@@ -3083,9 +3271,29 @@ void CalcEngine::runEvalJob() {
     giac::kbd_interrupted = false;
 }
 
+bool CalcEngine::compileLocalPlot(int slot,const char *expr,double a){
+    if(slot<0||slot>=CALC_PLOT_SLOTS||isBusy()||!isReady()||!std::isfinite(a))return false;
+    char normalized[CALC_EXPR_MAX+5];bool implicit=false;
+    if(!preparePlotEquation(expr,normalized,sizeof(normalized),&implicit)||implicit)return false;
+    uint8_t ops[RPN_MAX_OPS],args[RPN_MAX_OPS];double constants[RPN_MAX_CONSTS];
+    RpnCompiler p{};p.p=normalized;p.out_op=ops;p.out_arg=args;p.out_consts=constants;
+    p.max_ops=RPN_MAX_OPS;p.max_consts=RPN_MAX_CONSTS;p.bind_a=true;p.bound_a=a;
+    // Constant folding is deliberately disabled: the a slot is mutable.
+    if(!p.parseAll(18)||!p.saw_a)return false;
+    m_rpn_valid[slot]=false;__asm volatile("" ::: "memory");
+    memcpy(m_rpn_op[slot],ops,p.len);memcpy(m_rpn_arg[slot],args,p.len);
+    memcpy(m_rpn_consts[slot],constants,p.const_cnt*sizeof(double));
+    m_rpn_len[slot]=p.len;m_rpn_const_cnt[slot]=p.const_cnt;
+    m_rpn_is_implicit[slot]=false;m_plot_uses_cas[slot]=false;m_rpn_local_a[slot]=true;
+    __asm volatile("" ::: "memory");m_rpn_valid[slot]=true;return true;
+}
+bool CalcEngine::updateLocalPlot(int slot,double a){
+    if(slot<0||slot>=CALC_PLOT_SLOTS||isBusy()||!m_rpn_valid[slot]||!m_rpn_local_a[slot]||!std::isfinite(a))return false;
+    m_rpn_consts[slot][0]=a;return true;
+}
 bool CalcEngine::compileRpn(int slot, const char *expr, bool allow_y) {
     if (slot < 0 || slot >= CALC_PLOT_SLOTS) return false;
-    m_rpn_valid[slot] = false;
+    m_rpn_valid[slot] = false;m_rpn_local_a[slot]=false;
     // Giac fallback still needs this flag to substitute y=0 during root finding.
     m_rpn_is_implicit[slot] = allow_y;
     __asm volatile("" ::: "memory");
@@ -3262,6 +3470,180 @@ CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
     return true;
 }
 
+// A plot outside the four original slots: no user symbol table, no
+// native expression/program/result writes, no arbitrary evaluation jobs.
+// Normalize a strictly bounded ordinary numeric expression and use the
+// established Giac scalar substitution and numeric evaluation only.
+static bool overflowReadBinding(void *raw,const char *name,size_t n,double &v){
+    const giac::context *ctx=static_cast<const giac::context *>(raw);
+    if(!ctx||!ctx->tabptr||!n||n>8)return false;
+    char key[9];memcpy(key,name,n);key[n]=0;
+    const giac::sym_tab &tab=*ctx->tabptr;
+    const giac::sym_tab::const_iterator it=tab.find(static_cast<const char *>(key));
+    if(it==tab.end())return false;
+    const giac::gen &g=it->second;
+    if(g.type==giac::_DOUBLE_)v=g._DOUBLE_val;
+    else if(g.type==giac::_INT_)v=double(g.val);
+    else return false;
+    return std::isfinite(v);
+}
+// The regular symbolic and extra-layer evaluators have different language and
+// cancellation contracts, but use exactly the same slow 32x12 contour grid.
+// Keep the optimized, axis-cached RPN instantiation separate. Typed adapters
+// below borrow stack objects synchronously; nothing survives the worker call.
+namespace {
+struct SlowContourSample { const void *obj; bool(*fn)(const void*,double,double,double*);
+    bool operator()(double x,double y,double *out)const{return fn(obj,x,y,out);} };
+struct SlowContourStop { const void *obj; bool(*fn)(const void*);
+    bool operator()()const{return fn(obj);} };
+static __attribute__((noipa)) bool slowContour(const SlowContourSample &sample,const SlowContourStop &stop,
+        double x0,double x1,double y0,double y1,CalcPlotData *out) {
+    return rasterizeImplicitField(sample,stop,x0,x1,y0,y1,32,12,out);
+}
+template<class E,class A> bool symbolicContour(const E &eval,const A &abort,
+        double x0,double x1,double y0,double y1,CalcPlotData *out) {
+    const SlowContourSample sample{&eval,[](const void *p,double x,double y,double *v){return (*static_cast<const E*>(p))(x,y,v);}};
+    const SlowContourStop stop{&abort,[](const void *p){return (*static_cast<const A*>(p))();}};
+    return slowContour(sample,stop,x0,x1,y0,y1,out);
+}
+}
+
+void CalcEngine::runPlotOverflowJob(){
+    if(!m_overflow_out)return;
+    auto &out=*m_overflow_out;
+    using S=CalcOverflowStatus;const bool implicit=out.kind==CalcOverflowKind::Implicit||out.kind==CalcOverflowKind::ImplicitAnalysis;
+    const bool analysis=out.kind==CalcOverflowKind::ExplicitAnalysis||out.kind==CalcOverflowKind::ImplicitAnalysis;
+    auto stopped=[&](){return m_aborted||m_stop_requested||giac::ctrl_c||giac::interrupted;};
+    if(stopped()){out.status=S::Cancelled;return;}
+    char work[384];
+    // Copy a direct, finite real binding to a numeric literal. This
+    // read-only lookup neither invokes nor copies executable/symbolic
+    // user objects into the separate evaluation context.
+    if(!calc_overflow_syntax::normalize(m_req_expr,implicit,work,sizeof(work),overflowReadBinding,m_ctx)){out.status=S::Unsupported;return;}
+    // Local context does not consult or mutate the user's x,y,Ans, modes,
+    // variables or history. Keep the global compatibility pointer restored.
+    giac::context *isolated=new(std::nothrow) giac::context();
+    if(!isolated){out.status=S::Memory;return;}
+    struct ContextLease{
+        giac::context *local,*prior;
+        explicit ContextLease(giac::context *p):local(p),prior(contextptr){contextptr=local;}
+        ~ContextLease(){contextptr=prior;delete local;}
+    } lease(isolated);
+    giac::python_compat(0,isolated);giac::angle_radian(!m_req_deg,isolated);
+    giac::approx_mode(true,isolated);giac::first_error_line(0,isolated);
+    giac::gen expression(work,isolated);
+    if(giac::first_error_line(isolated)||giac::is_undef(expression)){out.status=S::Invalid;return;}
+    giac::identificateur x_id("x"),y_id("y");
+    giac::vecteur vars(implicit?2:1),vals(implicit?2:1);
+    vars[0]=x_id;if(implicit)vars[1]=y_id;
+    constexpr unsigned budget=4096;unsigned calls=0;bool exhausted=false;
+    auto eval=[&](double x,double y,double *value)->bool{
+        if(stopped())return false;
+        if(calls>=budget){exhausted=true;return false;}
+        ++calls;vals[0]=giac::gen(x);if(implicit)vals[1]=giac::gen(y);
+        giac::gen sub=giac::subst(expression,vars,vals,false,isolated);
+        giac::gen result=giac::evalf_double(sub,1,isolated);
+        double v=NAN;if(result.type==giac::_DOUBLE_)v=result._DOUBLE_val;
+        else if(result.type==giac::_INT_)v=double(result.val);
+        if(!std::isfinite(v)||fabs(v)>=1e30){out.partial=true;return false;}
+        *value=v;return true;
+    };
+    if(analysis){
+        // Analysis re-evaluates the original function, never its picture.
+        calc_local::Point p;
+        auto abort=[&](){return stopped()||exhausted;};
+        auto f=[&](double x,double y,double &z){return eval(x,y,&z);};
+        const bool branch=implicit&&m_req_samples!=0;
+        bool found=calc_local::find(m_req_xmin,m_req_xmax,m_req_samples,
+            [&](double x,double &y){return branch?calc_local::implicitY(x,m_req_ymin,m_req_ymax,f,abort,y):eval(x,0,&y);},abort,p,branch?24:64);
+        if(found&&branch){double residual;found=eval(p.x,p.y,&residual)&&fabs(residual)<=1e-9;if(found)p.residual=fabs(residual);}
+        if(stopped())out.status=S::Cancelled;
+        else if(exhausted)out.status=S::Unsupported;
+        else if(found){memcpy(out.bits,&p,sizeof(p));out.count=1;out.status=S::Ready;out.partial=true;}
+        else out.status=S::Empty;
+        return;
+    }
+    if(implicit){
+        // Borrow the result bitmap directly, never allocate a second full
+        // frame. Reset the borrowed pointer before the local object's dtor.
+        CalcPlotData tmp;tmp.implicit_bits=out.bits;
+        out.partial=true;
+        auto abort=[&](){return stopped()||exhausted;};
+        bool complete=symbolicContour(eval,abort,m_req_xmin,m_req_xmax,m_req_ymin,m_req_ymax,&tmp);
+        tmp.implicit_bits=nullptr;
+        if(stopped())out.status=S::Cancelled;
+        else if(exhausted)out.status=S::Unsupported;
+        else if(!complete||tmp.aborted)out.status=S::Invalid;
+        else out.status=tmp.valid?S::Ready:S::Empty;
+    }else{
+        const int n=m_req_samples;unsigned finite=0;
+        for(int i=0;i<n;++i){
+            double x=i==n-1?m_req_xmax:m_req_xmin+(m_req_xmax-m_req_xmin)*double(i)/double(n-1);
+            double y;
+            out.y[i]=eval(x,0,&y)?(++finite,float(y)):NAN;
+            if(stopped())break;
+        }
+        // 63 independent midpoint evaluations at most; never infer a
+        // connecting stroke from endpoints alone. Half a screen y-pixel
+        // tolerance certifies only approximate interpolation at this test.
+        const double step=(m_req_xmax-m_req_xmin)/double(n-1);
+        const double tolerance=(m_req_ymax-m_req_ymin)/(2.*(CALC_PLOT_IMPL_H-1));
+        for(int i=0;i<n-1&&!stopped();++i){
+            double a=double(out.y[i]),b=double(out.y[i+1]),mid;
+            const double x=m_req_xmin+step*(double(i)+.5);
+            if(std::isfinite(a)&&std::isfinite(b)&&eval(x,0,&mid)&&
+               fabs(mid-(a*.5+b*.5))<=tolerance)
+                out.segmentValid|=UINT64_C(1)<<i;
+            else out.partial=true;
+        }
+        if(stopped())out.status=S::Cancelled;
+        else if(exhausted)out.status=S::Unsupported;
+        else{out.count=uint16_t(n);out.status=finite?S::Ready:S::Empty;}
+    }
+    if(out.status==S::Cancelled||out.status==S::Unsupported||out.status==S::Invalid){
+        out.count=0;out.segmentValid=0;memset(out.bits,0,CALC_PLOT_IMPL_BYTES);
+    }
+}
+
+bool CalcEngine::parsePlotSyntax(const char *work,bool implicit,int budget){
+    uint8_t ops[RPN_MAX_OPS],args[RPN_MAX_OPS];double constants[RPN_MAX_CONSTS];
+    RpnCompiler p{};p.p=work;p.out_op=ops;p.out_arg=args;p.out_consts=constants;
+    p.max_ops=RPN_MAX_OPS;p.max_consts=RPN_MAX_CONSTS;p.allow_y=implicit;
+    return p.parseAll(budget);
+}
+bool CalcEngine::fastPlotSyntax(const char *expr) const{
+    char work[CALC_EXPR_MAX+5];bool implicit=false;
+    // Short, bounded RPN parsing on the UI preserves everyday fast Save
+    // routes. A budget or parser miss is NOT a rejection: defer to worker.
+    return preparePlotEquation(expr,work,sizeof(work),&implicit)&&parsePlotSyntax(work,implicit,12);
+}
+bool CalcEngine::hasUserVar(const char *name) const{
+    if(!name||!*name||isBusy()||!isReady())return false;
+    const auto *ctx=static_cast<const giac::context*>(m_ctx);
+    return ctx&&ctx->tabptr&&ctx->tabptr->find(name)!=ctx->tabptr->end();
+}
+void CalcEngine::runPlotValidateJob(){
+    auto &r=m_plot_res;r.slot=m_req_slot;r.valid=false;r.aborted=false;
+    char work[CALC_EXPR_MAX+5];bool implicit=false;
+    if(!m_aborted&&!m_stop_requested&&preparePlotEquation(m_req_expr,work,sizeof(work),&implicit)){
+        r.valid=parsePlotSyntax(work,implicit,32);
+        // A valid fast expression need not be accepted by Giac's grammar.
+        // Otherwise use exactly the original Giac parse entrance (no eval).
+        if(!r.valid&&!m_aborted&&!m_stop_requested){
+            auto *ctx=static_cast<giac::context*>(m_ctx);
+            if(ctx){
+                PlotVarGuard x(ctx->tabptr,"x"),y(ctx->tabptr,"y");
+                giac::first_error_line(0,ctx);
+                giac::gen candidate(expandBareAns(work),ctx);
+                r.valid=giac::first_error_line(ctx)==0;
+                // Parse diagnostics are not a published CAS result.
+                giac::first_error_line(0,ctx);
+            }
+        }
+    }
+    r.aborted=m_aborted||m_stop_requested||giac::ctrl_c||giac::interrupted;
+    if(r.aborted)r.valid=false;
+}
 void CalcEngine::runPlotJob(giac::gen &expression) {
     expression = giac::undef;
     giac::context *ctx = static_cast<giac::context *>(m_ctx);
@@ -3273,7 +3655,7 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
     m_plot_res.y_min = m_req_ymin;
     m_plot_res.y_max = m_req_ymax;
     m_plot_res.count = m_req_samples;
-    m_rpn_valid[slot] = false;
+    m_rpn_valid[slot] = false;m_rpn_local_a[slot]=false;
     m_rpn_is_implicit[slot] = false;
     m_rpn_len[slot] = 0;
     m_rpn_const_cnt[slot] = 0;
@@ -3393,9 +3775,7 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
         auto checkAbort = [&]() -> bool {
             return m_aborted || giac::ctrl_c || giac::interrupted;
         };
-        rasterizeImplicitField(evalGiac2D, checkAbort,
-                               m_req_xmin, m_req_xmax, m_req_ymin, m_req_ymax,
-                               32, 12, &m_plot_res);
+        symbolicContour(evalGiac2D,checkAbort,m_req_xmin,m_req_xmax,m_req_ymin,m_req_ymax,&m_plot_res);
         if (m_plot_res.aborted) {
             strncpy(m_plot_res.err_msg, "Interrupted", sizeof(m_plot_res.err_msg) - 1U);
         } else if (!m_plot_res.valid && m_plot_res.err_msg[0] == '\0') {

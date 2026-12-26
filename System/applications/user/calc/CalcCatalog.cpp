@@ -13,7 +13,9 @@ static const char *const kCatNames[CAT_COUNT] = {
  * Within each category, commands are ordered logically; `freq` drives search
  * ranking and [All] browse order, while `CAT_FLAG_QUICK` avoids duplicating
  * F1 CAS / F2 Func / dedicated hardware-key functions on [All]'s front pages. */
-static constexpr CalcCatalogEntry kCatalog[] = {
+struct SourceRow { const char *name,*tmpl,*hint; uint8_t cat; int8_t cursor_back; uint8_t freq,flags; };
+// Authoritative human-reviewed data used for compile-time contracts and the offline codec.
+static constexpr SourceRow kCatalog[] = {
     /* ==================== Calculus & Transforms (CAT_CALC) ==================== */
     { "diff",          kDiffTemplate,        "diff(f,x[,n]) / Jacobian",  CAT_CALC, 4,   1, CAT_FLAG_QUICK },
     { "int",           kIntTemplate,         "int(f,x[,a,b]) integral",   CAT_CALC, 5,   2, CAT_FLAG_QUICK },
@@ -371,6 +373,119 @@ static constexpr CalcCatalogEntry kCatalog[] = {
     { "randbinomial", "randbinomial(,)", "Binomial random draw", CAT_STAT, 2, 213, CAT_FLAG_NONE },
     { "evalb", "evalb()", "Evaluate truth value", CAT_ALG, 1, 214, CAT_FLAG_NONE },
     { "romberg", "romberg(,,,)", "Romberg integral", CAT_CALC, 4, 215, CAT_FLAG_NONE },
+    { "tchebyshev2", "tchebyshev2()", "Chebyshev U_n(x)", CAT_ALG, 1, 216, CAT_FLAG_NONE },
+    { "laguerre", "laguerre(,x,0)", "Laguerre polynomial", CAT_ALG, 5, 217, CAT_FLAG_NONE },
+    { "quartile1", "quartile1([])", "Lower quartile", CAT_STAT, 2, 218, CAT_FLAG_NONE },
+    { "quartile3", "quartile3([])", "Upper quartile", CAT_STAT, 2, 219, CAT_FLAG_NONE },
+    { "fft", "fft([])", "Discrete Fourier transform", CAT_CALC, 2, 220, CAT_FLAG_NONE },
+    { "ifft", "ifft([])", "Inverse Fourier transform", CAT_CALC, 2, 221, CAT_FLAG_NONE },
+    { "normalize", "normalize([])", "Unit vector", CAT_MAT, 2, 222, CAT_FLAG_NONE },
+    { "spline", "spline([],[],x,3)", "Spline interpolation", CAT_CALC, 9, 223, CAT_FLAG_NONE },
+    { "count", "count([])", "Count distinct values", CAT_STAT, 2, 224, CAT_FLAG_NONE },
+    { "covariance_correlation", "covariance_correlation([],[])", "Covariance and correlation", CAT_STAT, 5, 225, CAT_FLAG_NONE },
+    { "isfinite", "isfinite()", "Test finite value", CAT_NUM, 1, 226, CAT_FLAG_NONE },
+    { "rowAdd", "rowAdd(,,)", "Add matrix rows", CAT_MAT, 3, 227, CAT_FLAG_NONE },
+    { "is_polynomial", "is_polynomial(,x)", "Test polynomial expression", CAT_ALG, 3, 228, CAT_FLAG_NONE },
+    { "acos2atan", "acos2atan()", "Rewrite acos via atan", CAT_TRIG, 1, 229, CAT_FLAG_NONE },
+    { "asin2atan", "asin2atan()", "Rewrite asin via atan", CAT_TRIG, 1, 230, CAT_FLAG_NONE },
+    { "cos2sintan", "cos2sintan()", "Rewrite cos via sin, tan", CAT_TRIG, 1, 231, CAT_FLAG_NONE },
+    { "sin2costan", "sin2costan()", "Rewrite sin via cos, tan", CAT_TRIG, 1, 232, CAT_FLAG_NONE },
+    { "tan2sincos", "tan2sincos()", "Rewrite tan as sin/cos", CAT_TRIG, 1, 233, CAT_FLAG_NONE },
+    { "tan2cossin2", "tan2cossin2()", "Rewrite tan; double angle", CAT_TRIG, 1, 234, CAT_FLAG_NONE },
+    { "tan2sincos2", "tan2sincos2()", "Rewrite tan; double angle", CAT_TRIG, 1, 235, CAT_FLAG_NONE },
+    { "trigexpand", "trigexpand()", "Expand trig expressions", CAT_TRIG, 1, 236, CAT_FLAG_NONE },
+    { "exp2pow", "exp2pow()", "Exponential to power", CAT_TRIG, 1, 237, CAT_FLAG_NONE },
+    { "lnexpand", "lnexpand()", "Expand logarithms", CAT_TRIG, 1, 238, CAT_FLAG_NONE },
+    { "matpow", "matpow(,)", "Matrix power", CAT_MAT, 2, 239, CAT_FLAG_NONE },
+    { "conjugate_gradient", "conjugate_gradient(,)", "Conjugate gradient solver", CAT_SOLVE, 2, 240, CAT_FLAG_NONE },
+    { "jacobi_linsolve", "jacobi_linsolve(,)", "Jacobi iteration", CAT_SOLVE, 2, 241, CAT_FLAG_NONE },
+    { "randmatrix", "randmatrix(,,,)", "Random integer matrix", CAT_MAT, 4, 242, CAT_FLAG_NONE },
+    { "randvector", "randvector(,,)", "Random integer vector", CAT_MAT, 3, 243, CAT_FLAG_NONE },
+    { "randgeometric", "randgeometric()", "Geometric random draw", CAT_STAT, 1, 244, CAT_FLAG_NONE },
+    { "randrange", "randrange(,)", "Random integer in range", CAT_STAT, 2, 245, CAT_FLAG_NONE },
+    { "area", "area([])", "Polygon area", CAT_NUM, 2, 246, CAT_FLAG_NONE },
+    { "realproot", "realproot([])", "Real roots from coeffs", CAT_SOLVE, 2, 247, CAT_FLAG_NONE },
+    { "singular", "singular(,x)", "Find singularities", CAT_CALC, 3, 248, CAT_FLAG_NONE },
+    { "gaussquad", "gaussquad(,x,,)", "Gaussian quadrature", CAT_CALC, 5, 249, CAT_FLAG_NONE },
+    { "linear_interpolate", "linear_interpolate(,,,)", "Linear sample interpolation", CAT_CALC, 4, 250, CAT_FLAG_NONE },
+    { "multinomial", "multinomial(,[],[])", "Multinomial PMF", CAT_STAT, 7, 251, CAT_FLAG_NONE },
+    { "pow2exp", "pow2exp()", "Power to exponential", CAT_TRIG, 1, 252, CAT_FLAG_NONE },
+    { "combine", "combine(,)", "Combine selected function", CAT_ALG, 2, 253, CAT_FLAG_NONE },
+    { "pythagorean", "subst('sqrt(a^2+b^2)',['a'=,'b'=])", "Hypotenuse", CAT_NUM, 7, 165, CAT_FLAG_FORMULA },
+    { "circle_area", "subst('pi*r^2','r'=)", "Circle area", CAT_NUM, 1, 166, CAT_FLAG_FORMULA },
+    { "sphere_volume", "subst('4*pi*r^3/3','r'=)", "Sphere volume", CAT_NUM, 1, 167, CAT_FLAG_FORMULA },
+    { "cylinder_volume", "subst('pi*r^2*h',['r'=,'h'=])", "Cylinder volume", CAT_NUM, 7, 168, CAT_FLAG_FORMULA },
+    { "triangle_area", "subst('b*h/2',['b'=,'h'=])", "Triangle area", CAT_NUM, 7, 169, CAT_FLAG_FORMULA },
+    { "arithmetic_sum", "subst('n*(2*a+(n-1)*d)/2',['n'=,'a'=,'d'=])", "Arithmetic series sum", CAT_ALG, 12, 170, CAT_FLAG_FORMULA },
+    { "geometric_sum", "subst('limit(a*(1-x^n)/(1-x),x,q)',['a'=,'q'=,'n'=])", "Geometric series sum", CAT_ALG, 12, 171, CAT_FLAG_FORMULA },
+    { "quadratic_roots", "subst('[(-b+sqrt(b^2-4*a*c))/(2*a),(-b-sqrt(b^2-4*a*c))/(2*a)]',['a'=,'b'=,'c'=])", "Quadratic root formula", CAT_SOLVE, 12, 172, CAT_FLAG_FORMULA },
+    { "compound_growth", "subst('a*(1+r)^n',['a'=,'r'=,'n'=])", "Compound growth", CAT_ALG, 12, 173, CAT_FLAG_FORMULA },
+    { "nDeriv", "nDeriv(,x,0.001)", "Numerical derivative", CAT_CALC, 9, 155, CAT_FLAG_NONE },
+    { "avgRC", "avgRC(,x,0.001)", "Average rate of change", CAT_CALC, 9, 156, CAT_FLAG_NONE },
+    { "odesolve", "odesolve(,t=0..1,y,0)", "Numerical ODE solution", CAT_CALC, 12, 157, CAT_FLAG_NONE },
+    { "abscissa", "abscissa([])", "Abscissa of point", CAT_NUM, 2, 157, CAT_FLAG_NONE },
+    { "angle", "angle(,,)", "Directed angle BAC", CAT_TRIG, 3, 158, CAT_FLAG_NONE },
+    { "colspace", "colspace()", "Column space basis", CAT_MAT, 1, 159, CAT_FLAG_NONE },
+    { "cross_ratio", "cross_ratio(,,,)", "Cross-ratio of four points", CAT_NUM, 4, 160, CAT_FLAG_NONE },
+    { "chisquaret", "chisquaret([],[])", "Chi-square test statistic", CAT_STAT, 5, 160, CAT_FLAG_NONE },
+    { "logistic_regression", "logistic_regression([],0,)", "Logistic growth fit", CAT_STAT, 5, 161, CAT_FLAG_NONE },
+    { "normalt", "normalt([,],,,0)", "Normal mean test", CAT_STAT, 7, 162, CAT_FLAG_NONE },
+    { "randchisquare", "randchisquare()", "Chi-square random draw", CAT_STAT, 1, 163, CAT_FLAG_NONE },
+    { "randexp", "randexp()", "Exponential random draw", CAT_STAT, 1, 164, CAT_FLAG_NONE },
+    { "randfisher", "randfisher(,)", "F random draw", CAT_STAT, 2, 165, CAT_FLAG_NONE },
+    { "randmarkov", "randmarkov([],0)", "Markov transition matrix", CAT_STAT, 4, 166, CAT_FLAG_NONE },
+    { "randmultinomial", "randmultinomial([],[])", "Random category draw", CAT_STAT, 5, 167, CAT_FLAG_NONE },
+    { "randperm", "randperm()", "Random permutation", CAT_STAT, 1, 168, CAT_FLAG_NONE },
+    { "randpoisson", "randpoisson()", "Poisson random draw", CAT_STAT, 1, 169, CAT_FLAG_NONE },
+    { "randstudent", "randstudent()", "Student t random draw", CAT_STAT, 1, 170, CAT_FLAG_NONE },
+    { "accumulate_head_tail", "accumulate_head_tail([],,)", "Sum list ends", CAT_STAT, 4, 171, CAT_FLAG_NONE },
+    { "atrig2ln", "atrig2ln()", "Inverse trig as complex log", CAT_TRIG, 1, 172, CAT_FLAG_NONE },
+    { "exp2list", "exp2list()", "Or equations to list", CAT_ALG, 1, 173, CAT_FLAG_NONE },
+    { "list2exp", "list2exp([],x)", "List to OR of equations", CAT_ALG, 4, 174, CAT_FLAG_NONE },
+    { "expln2trig", "expln2trig()", "Exp/log to trig", CAT_TRIG, 1, 175, CAT_FLAG_NONE },
+    { "expr", "expr()", "Evaluate math string", CAT_ALG, 1, 176, CAT_FLAG_NONE },
+    { "interval2center", "interval2center()", "Interval midpoint", CAT_NUM, 1, 177, CAT_FLAG_NONE },
+    { "powexpand", "powexpand()", "Expand exponent", CAT_TRIG, 1, 178, CAT_FLAG_NONE },
+    { "rationalroot", "rationalroot()", "Rational polynomial roots", CAT_SOLVE, 1, 179, CAT_FLAG_NONE },
+    { "sum_riemann", "sum_riemann(,[n,k])", "Riemann sum limit", CAT_CALC, 7, 180, CAT_FLAG_NONE },
+    { "truncate", "truncate(,x,)", "Truncate polynomial degree", CAT_ALG, 4, 181, CAT_FLAG_NONE },
+
+    /* R6 ordinary catalog additions */
+    { "cdf", "cdf(,)", "Cumulative distribution", CAT_STAT, 2, 110, CAT_FLAG_NONE },
+    { "icdf", "icdf(,)", "Inverse distribution / quantile", CAT_STAT, 2, 111, CAT_FLAG_NONE },
+    { "studentt", "studentt([,],,,0)", "Student t test; 0 two-sided", CAT_STAT, 7, 112, CAT_FLAG_NONE },
+    { "gauss_seidel_linsolve", "gauss_seidel_linsolve(,)", "Gauss-Seidel iteration", CAT_SOLVE, 2, 113, CAT_FLAG_NONE },
+    { "delrows", "delrows(,)", "Delete matrix rows", CAT_MAT, 2, 114, CAT_FLAG_NONE },
+    { "delcols", "delcols(,)", "Delete matrix columns", CAT_MAT, 2, 115, CAT_FLAG_NONE },
+    { "adjoint_matrix", "adjoint_matrix()", "Characteristic & adjoint polys", CAT_MAT, 1, 184, CAT_FLAG_NONE },
+    { "rectangular2spherical", "rectangular2spherical([,,])", "XYZ to spherical", CAT_TRIG, 4, 117, CAT_FLAG_NONE },
+    { "spherical2rectangular", "spherical2rectangular([,,])", "Spherical to XYZ", CAT_TRIG, 4, 118, CAT_FLAG_NONE },
+    { "ordinate", "ordinate()", "Y coordinate", CAT_NUM, 1, 119, CAT_FLAG_NONE },
+    { "is_collinear", "is_collinear(,,)", "Are three points collinear?", CAT_NUM, 3, 120, CAT_FLAG_NONE },
+    { "Heaviside", "Heaviside()", "Unit step function", CAT_CALC, 1, 121, CAT_FLAG_NONE },
+    { "Dirac", "Dirac()", "Dirac delta distribution", CAT_CALC, 1, 122, CAT_FLAG_NONE },
+    { "Ei", "Ei()", "Exponential integral", CAT_CALC, 1, 123, CAT_FLAG_NONE },
+    { "Si", "Si()", "Sine integral", CAT_CALC, 1, 124, CAT_FLAG_NONE },
+    { "Ci", "Ci()", "Cosine integral", CAT_CALC, 1, 125, CAT_FLAG_NONE },
+    { "equal2diff", "equal2diff()", "Equation to difference", CAT_ALG, 1, 126, CAT_FLAG_NONE },
+    { "equal2list", "equal2list()", "Equation to two sides", CAT_ALG, 1, 127, CAT_FLAG_NONE },
+    { "unapply", "unapply(,x)", "Expression to function", CAT_ALG, 3, 128, CAT_FLAG_NONE },
+    { "function_diff", "function_diff()", "Derivative of callable function", CAT_CALC, 1, 183, CAT_FLAG_NONE },
+    { "isinf", "isinf()", "Test infinity", CAT_NUM, 1, 185, CAT_FLAG_NONE },
+    { "isnan", "isnan()", "Test NaN / undefined", CAT_NUM, 1, 186, CAT_FLAG_NONE },
+    { "center2interval", "center2interval([],)", "Class centers to intervals", CAT_STAT, 3, 187, CAT_FLAG_NONE },
+    { "halftan_hyp2exp", "halftan_hyp2exp()", "Half angle / hyperbolic rewrite", CAT_TRIG, 1, 188, CAT_FLAG_NONE },
+    { "seqsolve", "seqsolve(,[x,n],)", "Solve recurrence by iteration", CAT_SOLVE, 8, 129, CAT_FLAG_NONE },
+    { "parabolic_interpolate", "parabolic_interpolate(,,,)", "Parabolic interpolation", CAT_NUM, 4, 189, CAT_FLAG_NONE },
+    { "critical", "critical(,x)", "Stationary points", CAT_CALC, 3, 109, CAT_FLAG_NONE },
+    { "preval", "preval(,,,x)", "F(b)-F(a)", CAT_CALC, 5, 110, CAT_FLAG_NONE },
+    { "lower", "lower()", "Lower triangular part", CAT_MAT, 1, 112, CAT_FLAG_NONE },
+    { "upper", "upper()", "Upper triangular part", CAT_MAT, 1, 113, CAT_FLAG_NONE },
+    { "is_included", "is_included([],[])", "Subset inclusion", CAT_ALG, 5, 131, CAT_FLAG_NONE },
+    { "is_parallel", "is_parallel(line(,),line(,))", "Are two lines parallel?", CAT_NUM, 11, 190, CAT_FLAG_NONE },
+    { "is_perpendicular", "is_perpendicular(line(,),line(,))", "Are two lines perpendicular?", CAT_NUM, 11, 191, CAT_FLAG_NONE },
+    { "is_concyclic", "is_concyclic(,,,)", "Are four points concyclic?", CAT_NUM, 4, 192, CAT_FLAG_NONE },
+    { "is_coplanar", "is_coplanar(,,,)", "Are four points coplanar?", CAT_NUM, 4, 193, CAT_FLAG_NONE },
 
 };
 
@@ -391,12 +506,17 @@ static constexpr char catalogCloser(char c) {
 static constexpr bool catalogRecipesWellFormed() {
     for (const auto &e:kCatalog) {
         int nameLen=0, len=0;
-        for (;e.name[nameLen];++nameLen)
-            if (e.tmpl[nameLen]!=e.name[nameLen]) return false;
+        // Formula lookup labels are intentionally NOT evaluator names:
+        // recipes use the existing subst command with quoted symbols.
+        const bool formula=e.flags&CAT_FLAG_FORMULA;
+        const char *command=formula ? "subst" : e.name;
+        for (;command[nameLen];++nameLen)
+            if (e.tmpl[nameLen]!=command[nameLen]) return false;
         for (;e.tmpl[len];++len) {}
         if (len<nameLen+2 || e.tmpl[nameLen]!='(' || e.tmpl[len-1]!=')' ||
             e.cursor_back<0 || e.cursor_back>len-nameLen-1) return false;
         const int caret=len-e.cursor_back;
+        if (formula && (caret<=nameLen || e.tmpl[caret-1]!='=')) return false;
         if (caret==len && len!=nameLen+2) return false;
         const auto isEdge=[](char c) {
             return c=='(' || c=='[' || c=='{' || c=='=' || c==',';
@@ -461,9 +581,18 @@ int calcCatalogTotalCount(void) {
     return kCatalogCount;
 }
 
+struct StableCatalog {
+    CalcCatalogEntry row[kCatalogCount]{};
+    constexpr StableCatalog() {
+        for (unsigned i=0;i<kCatalogCount;++i) {
+            const auto &r=kCatalog[i];row[i]={r.name,r.cat,r.cursor_back,r.freq,r.flags};
+        }
+    }
+};
+static constexpr StableCatalog kStableCatalog;
 const CalcCatalogEntry *calcCatalogGet(int index) {
     if (index < 0 || index >= kCatalogCount) return NULL;
-    return &kCatalog[index];
+    return &kStableCatalog.row[index];
 }
 
 static constexpr char lowerAscii(char c) {
@@ -472,26 +601,38 @@ static constexpr char lowerAscii(char c) {
 
 /* Materialize stable indices in flash at compile time. The menu no longer
  * sorts hundreds of entries on-device every time it opens or search changes. */
+// 450 ordinals fit in nine bits. Two byte-addressed planes, no unaligned loads.
+struct Ids9 {
+    uint8_t lo[kCatalogCount]{},hi[(kCatalogCount+7)/8]{};
+    constexpr unsigned operator[](unsigned i) const {
+        return lo[i] | (((hi[i>>3]>>(i&7))&1u)<<8);
+    }
+    constexpr void set(unsigned i,unsigned v) {
+        lo[i]=uint8_t(v);unsigned m=1u<<(i&7);
+        hi[i>>3]=uint8_t((hi[i>>3]&~m)|(v&256?m:0));
+    }
+};
+static_assert(kCatalogCount<=512,"nine-bit catalog index");
 struct CatalogOrder {
-    uint16_t idx[kCatalogCount]{};
+    Ids9 idx{};
     constexpr explicit CatalogOrder(bool demoteQuick) {
         for (int i = 0; i < kCatalogCount; ++i) {
             int j = i;
             while (j > 0 && rank(idx[j - 1], demoteQuick) > rank(i, demoteQuick)) {
-                idx[j] = idx[j - 1];
+                idx.set(j,idx[j-1]);
                 --j;
             }
-            idx[j] = (uint16_t)i;
+            idx.set(j,i);
         }
     }
 private:
     static constexpr int rank(int index, bool demoteQuick) {
-        const CalcCatalogEntry &e = kCatalog[index];
+        const auto &e = kCatalog[index];
         if (!demoteQuick) return e.freq;
         if (e.flags & CAT_FLAG_QUICK) return 256 + e.freq;
         // Numeric roots, systems, inverses, divisibility and averages.
         // This is a stable estimate of everyday use, not usage logging.
-        const int home = e.flags >> 1;
+        const int home = (e.flags & CAT_HOME_MASK) >> 1;
         return home ? home - 6 : e.freq;
     }
 };
@@ -548,32 +689,19 @@ int CalcCatalogMatches::operator[](int index) const {
 static int matchName(const char *s,const char *q,bool canBridge) {
     const char first=*q;
     for (const char *p=s; *p; ++p) {
-        if (*p!=first) continue;
+        if (lowerAscii(*p)!=first) continue;
         int i=1;
-        while (q[i] && p[i]==q[i]) ++i;
+        while (q[i] && lowerAscii(p[i])==q[i]) ++i;
         if (!q[i]) return p==s ? 0 : 1;
     }
-    if (!canBridge || *s!=first) return -1;
+    if (!canBridge || lowerAscii(*s)!=first) return -1;
     while (*q) {
         while (*s=='_' || (*s>='0' && *s<='9')) ++s;
-        if (*s++!=*q++) return -1;
+        if (lowerAscii(*s++)!=*q++) return -1;
     }
     return 0;
 }
 
-static constexpr unsigned foldedNameBytes() {
-    unsigned size=0;
-    for (const auto &entry:kCatalog) {
-        bool mixed=false;
-        unsigned len=0;
-        for (const char *p=entry.name; *p; ++p) {
-            mixed|=lowerAscii(*p)!=*p;
-            ++len;
-        }
-        if (mixed) size+=len+1;
-    }
-    return size;
-}
 static constexpr unsigned maxCommandLength() {
     unsigned max=0;
     for (const auto &entry:kCatalog) {
@@ -588,7 +716,7 @@ static constexpr unsigned kMaxCommandLength=maxCommandLength();
 // The guide's 43 usage examples stay separate. The searchable command
 // completion inventory is exactly MATH, in stable ASCII lexical order.
 struct CompletionIndex {
-    uint16_t id[kCatalogCount]{};
+    Ids9 id{};
     uint16_t first[27]{};
     bool asciiInitials=true;
 
@@ -602,10 +730,10 @@ struct CompletionIndex {
             asciiInitials &= unsigned(lowerAscii(name[0])-'a')<26;
             unsigned at=n;
             while (at && before(name,kCatalog[id[at-1]].name)) {
-                id[at]=id[at-1];
+                id.set(at,id[at-1]);
                 --at;
             }
-            id[at]=uint16_t(n);
+            id.set(at,n);
         }
         unsigned at=0;
         for (unsigned lead=0;lead<26;++lead) {
@@ -649,17 +777,17 @@ CalcCatalogPrefixRange calcCatalogCompletionPrefix(const char *prefix,unsigned l
     unsigned hi=end;
     while (lo<hi) {
         const unsigned mid=lo+(hi-lo)/2;
-        if (compareCompletionSuffix(kCatalog[kCompletionIndex.id[mid]].name,key,len)<0) lo=mid+1;
+        if (compareCompletionSuffix(kStableCatalog.row[kCompletionIndex.id[mid]].name,key,len)<0) lo=mid+1;
         else hi=mid;
     }
     const unsigned begin=lo;
-    if (begin==end || compareCompletionSuffix(kCatalog[kCompletionIndex.id[begin]].name,key,len))
+    if (begin==end || compareCompletionSuffix(kStableCatalog.row[kCompletionIndex.id[begin]].name,key,len))
         return {0,0};
     ++lo;
     hi=end;
     while (lo<hi) {
         const unsigned mid=lo+(hi-lo)/2;
-        if (compareCompletionSuffix(kCatalog[kCompletionIndex.id[mid]].name,key,len)<=0) lo=mid+1;
+        if (compareCompletionSuffix(kStableCatalog.row[kCompletionIndex.id[mid]].name,key,len)<=0) lo=mid+1;
         else hi=mid;
     }
     return {uint16_t(begin),uint16_t(lo-begin)};
@@ -673,38 +801,27 @@ int calcCatalogCompletionId(unsigned ordinal) {
 // catalog order. The final hit is always verified against the command name.
 struct CatalogIndex {
     uint32_t letters[26][kWords]{};
-    uint32_t initial[26][kWords]{};
+    Ids9 initialRank{}; // one occurrence per command, not 26 mostly-empty bit planes
     uint32_t category[CAT_COUNT][kWords]{};
     uint32_t categoryRanked[CAT_COUNT][kWords]{};
     uint16_t size[CAT_COUNT]{};
-    uint16_t rank[kCatalogCount]{};
-    char mixedNames[foldedNameBytes()+1]{};
-    const char *searchNames[kCatalogCount]{};
     constexpr CatalogIndex() {
-        unsigned next=0;
+        unsigned next[26]{};
+        for(unsigned c=0;c<26;++c)next[c]=kCompletionIndex.first[c];
         for (int pos=0; pos<kCatalogCount; ++pos) {
             const unsigned c=kCatalog[pos].cat;
             category[c][pos/32]|=1u<<(pos%32);
             ++size[c];
             const unsigned i=kSearchOrder.idx[pos];
-            rank[i]=uint16_t(pos);
             const uint32_t bit=1u<<(pos%32);
             categoryRanked[kCatalog[i].cat][pos/32]|=bit;
             const unsigned first=lowerAscii(kCatalog[i].name[0])-'a';
-            if (first<26) initial[first][pos/32]|=bit;
+            if (first<26) initialRank.set(next[first]++,pos);
             const char *name=kCatalog[i].name;
-            bool mixed=false;
             for (const char *p=name; *p; ++p) {
                 const char lower=lowerAscii(*p);
-                mixed|=(lower!=*p);
                 const unsigned ch=lower-'a';
                 if (ch<26) letters[ch][pos/32]|=bit;
-            }
-            searchNames[pos]=name;
-            if (mixed) {
-                searchNames[pos]=mixedNames+next;
-                for (const char *p=name; *p; ++p) mixedNames[next++]=lowerAscii(*p);
-                ++next; // zero separator
             }
         }
     }
@@ -726,11 +843,16 @@ static __attribute__((noinline)) int matchSingle(uint8_t cat,unsigned letter,
     for (int i=0;i<kWords;++i) {
         uint32_t all=kIndex.letters[letter][i];
         if (cat!=CAT_ALL) all&=kIndex.categoryRanked[cat][i];
-        const uint32_t prefix=all&kIndex.initial[letter][i];
-        out->bits[M::NamePrefix][i]=prefix;
-        out->bits[M::NameSubstring][i]=all&~prefix;
-        prefixes+=countBits(prefix);
+        out->bits[M::NamePrefix][i]=0;
+        out->bits[M::NameSubstring][i]=all;
         names+=countBits(all);
+    }
+    for(unsigned p=kCompletionIndex.first[letter];p<kCompletionIndex.first[letter+1];++p){
+        const unsigned pos=kIndex.initialRank[p],w=pos>>5;
+        const uint32_t mask=1u<<(pos&31);
+        if(out->bits[M::NameSubstring][w]&mask){
+            out->bits[M::NamePrefix][w]|=mask;out->bits[M::NameSubstring][w]^=mask;++prefixes;
+        }
     }
     out->end[M::NamePrefix]=out->end[M::InitialsExact]=prefixes;
     out->end[M::NameSubstring]=out->end[M::InitialsPrefix]=out->end[M::InitialsInfix]=names;
@@ -738,7 +860,25 @@ static __attribute__((noinline)) int matchSingle(uint8_t cat,unsigned letter,
 }
 
 
-#include "CalcCatalogPinyin.inc"
+// Build-time source generation guard; these helpers and their literals need no
+// runtime storage. NUL boundaries separate adjacent fields unambiguously.
+static constexpr uint32_t stampText(uint32_t h,const char *s){
+    do{h=(h^uint8_t(*s))*16777619u;}while(*s++);return h;
+}
+static constexpr uint32_t rankedStamp(){
+    uint32_t h=2166136261u;for(unsigned i=0;i<kCatalogCount;++i)h=stampText(h,kCatalog[kSearchOrder.idx[i]].name);return h;
+}
+#include "CalcCatalogPinyinR11.inc"
+static_assert(rankedStamp()==kRankStamp,"rerun catalog-pinyin/compact-r11.py after changing catalogue ranks");
+static constexpr unsigned searchRank(unsigned i) {
+    for(unsigned pos=0;pos<kCatalogCount;++pos) if(kSearchOrder.idx[pos]==i)return pos;
+    return 0;
+}
+static constexpr uint16_t kAliasRank[]={0,searchRank(kEnglishAliasTargets[1]),searchRank(kEnglishAliasTargets[2]),searchRank(kEnglishAliasTargets[3])};
+static inline unsigned pinBits(unsigned pos) {
+    const uint8_t *b=kPinyinEntries+(pos>>3);
+    return (unsigned(b[0])|(unsigned(b[1])<<8)|(unsigned(b[2])<<16))>>(pos&7);
+}
 
 static __attribute__((noinline)) int matchPinyin(uint8_t cat,const char *query,
                                                 CalcCatalogMatches *out,int names) {
@@ -752,24 +892,25 @@ static __attribute__((noinline)) int matchPinyin(uint8_t cat,const char *query,
     // then flagged suffixes. The latter can only add previously unseen rows.
     uint16_t exact=0,prefix=0,inside=0;
     bool haveInside=false;
-    for (; i<end; ++i) {
-        const auto &entry=kPinyinEntries[i];
-        const unsigned keyOff=entry.off;
-        const char *key=kPinyinKeys+(keyOff&~kPinyinInfix)+2;
-        const char *q=query+2;
-        while (*q && *key==*q) {++key;++q;}
-        if (*q || (cat!=CAT_ALL && kCatalog[entry.index].cat!=cat)) continue;
-        const unsigned pos=kIndex.rank[entry.index], word=pos/32;
-        const uint32_t mask=1u<<(pos%32);
+    while (i<end) {
+        const unsigned head=pinBits(i),pos=head&511u,count=(head>>10)&7u;
+        const bool suffix=head&512;
+        unsigned tail=i+13;
+        i=tail+5*count;
+        const unsigned word=pos/32,mask=1u<<(pos%32);
+        if (cat!=CAT_ALL && !(kIndex.categoryRanked[cat][word]&mask)) continue;
+        unsigned j=0;
+        for(;query[j+2] && j<count;++j,tail+=5) if((pinBits(tail)&31u)!=unsigned(query[j+2]-'a'))break;
+        if(query[j+2])continue;
         if ((out->bits[0][word]|out->bits[1][word]|out->bits[2][word]|out->bits[3][word])&mask) continue;
-        if (keyOff&kPinyinInfix) {
+        if (suffix) {
             if (!haveInside) {
                 for (int j=0;j<kWords;++j) out->bits[M::InitialsInfix][j]=0;
                 haveInside=true;
             }
             auto &group=out->bits[M::InitialsInfix][word];
             if (!(group&mask)) {group|=mask;++inside;}
-        } else if (!*key) {out->bits[M::InitialsExact][word]|=mask;++exact;}
+        } else if (j==count) {out->bits[M::InitialsExact][word]|=mask;++exact;}
         else {out->bits[M::InitialsPrefix][word]|=mask;++prefix;}
     }
     out->end[M::InitialsExact]+=exact;
@@ -849,7 +990,7 @@ int calcCatalogFilter(uint8_t cat,const char *query,CalcCatalogMatches *out,int 
         uint32_t prefix=0,other=0;
         for (uint32_t hits=cat==CAT_ALL ? candidates[i] : (candidates[i]&kIndex.categoryRanked[cat][i]); hits; hits&=hits-1) {
             const unsigned bit=firstBit(hits);
-            const int group=matchName(kIndex.searchNames[i*32+bit],key,bridge);
+            const int group=matchName(kStableCatalog.row[kSearchOrder.idx[i*32+bit]].name,key,bridge);
             if (group<0) continue;
             if (group) other|=1u<<bit;
             else {prefix|=1u<<bit;++namePrefixes;}
@@ -866,9 +1007,9 @@ int calcCatalogFilter(uint8_t cat,const char *query,CalcCatalogMatches *out,int 
     if (pinyin && len>=7) {
         const unsigned a=englishAlias(key,len,first);
         if (a) {
-            const unsigned entry=kEnglishAliasTargets[a], pos=kIndex.rank[entry], word=pos/32;
+            const unsigned entry=kEnglishAliasTargets[a], pos=kAliasRank[a], word=pos/32;
             const uint32_t mask=1u<<(pos%32);
-            if ((cat==CAT_ALL || kCatalog[entry].cat==cat) &&
+            if ((cat==CAT_ALL || kStableCatalog.row[entry].cat==cat) &&
                 !((out->bits[0][word]|out->bits[1][word]|out->bits[2][word]|out->bits[3][word])&mask)) {
                 out->englishAlias=a;
                 auto &inside=out->bits[M::InitialsInfix][word];
@@ -881,57 +1022,68 @@ int calcCatalogFilter(uint8_t cat,const char *query,CalcCatalogMatches *out,int 
     return count<max_out ? count : max_out;
 }
 
-// Row identity matches kCatalog at compile time; commands and help syntax are not translated.
-// Generated by tools/ui-font/pack-catalog.py from the paired reviewable
-// label headers. 16-bit offsets preserve stable ROM pointers, with no RAM
-// scratch, runtime decode work, or relocation for every label.
-#include "CalcCatalogZhPacked.inc"
-static_assert(sizeof(kZhOffset)/sizeof(kZhOffset[0])==kCatalogCount, "catalog rows");
-static_assert(sizeof(kZhBytes)<65536, "catalog offset overflow");
-const char *calcCatalogZh(int i) {
-    return unsigned(i)<unsigned(kCatalogCount) ? kZhBytes+kZhOffset[i][0] : "";
-}
-const char *calcCatalogDetailZh(int i) {
-    return unsigned(i)<unsigned(kCatalogCount) ? kZhBytes+kZhOffset[i][1] : "";
-}
-
-// Full parameter help. Keep the compact right column as a summary.
-static const char *const kEnDetail[] = {
+#include "CalcCatalogTextR11.inc"
+static constexpr uint32_t sourceStamp(){
+    constexpr const char *zhName[]={
+#include "CalcCatalogZhNames.h"
+    };
+    constexpr const char *enDetail[]={
 #include "CalcCatalogEnDetail.h"
-};
-static_assert(sizeof(kEnDetail)/sizeof(kEnDetail[0])==kCatalogCount, "catalog rows");
-const char *calcCatalogDetailEn(int i) {
-    return unsigned(i)<unsigned(kCatalogCount) ? kEnDetail[i] : "";
-}
-
-
-// Keep row layout from decoding static strings on every repaint. Count a
-// UTF-8 leading byte once; the compiled bilingual inventory is valid UTF-8.
-static constexpr unsigned labelWidth(const char *s) {
-    if (*s=='\x1f') ++s;
-    unsigned width=0;
-    for (; *s; ++s) {
-        const auto b=static_cast<unsigned char>(*s);
-        if (b<0x80) width+=6;
-        else if (b>=0xc0) width+=12;
+    };
+    constexpr const char *zhDetail[]={
+#include "CalcCatalogZhDetail.h"
+    };
+    static_assert(sizeof(zhName)/sizeof(*zhName)==kCatalogCount && sizeof(enDetail)==sizeof(zhName) && sizeof(zhDetail)==sizeof(zhName));
+    uint32_t h=2166136261u;
+    for(unsigned i=0;i<kCatalogCount;++i){
+        const auto &r=kCatalog[i];
+        h=stampText(h,r.name);h=stampText(h,r.tmpl);h=stampText(h,r.hint);
+        h=stampText(h,zhName[i]);h=stampText(h,enDetail[i]);h=stampText(h,zhDetail[i]);
     }
-    return width;
+    return h;
 }
-struct CatalogWidths {
-    CalcCatalogRowWidths widths[kCatalogCount]{};
-    bool representable=true;
-    constexpr CatalogWidths() {
-        for (int i=0;i<kCatalogCount;++i) {
-            const unsigned t=labelWidth(kCatalog[i].tmpl);
-            const unsigned en=labelWidth(kCatalog[i].hint);
-            const unsigned zh=labelWidth(kZhBytes+kZhOffset[i][0]);
-            if (t>220 || en>255 || zh>255) representable=false;
-            widths[i]={uint8_t(t),uint8_t(en),uint8_t(zh)};
+static_assert(kTextRows==kCatalogCount && sourceStamp()==kTextStamp,"rerun ui-font/pack-catalog-r11.py after editing catalogue text");
+const char *calcCatalogRecipe(int i,CalcCatalogRecipeBuffer &out) {
+    const auto *e=calcCatalogGet(i);out[0]=0;if(!e)return out;
+    const char *s=reinterpret_cast<const char*>(kTails+kTailOffset[kTailId[i]]);
+    char *d=out;
+    if(*s=='('){const char *n=e->name;while(*n)*d++=*n++;}
+    strcpy(d,s);return out;
+}
+static const char *readText(int i,unsigned col,CalcCatalogDetailBuffer &out) {
+    const auto *e=calcCatalogGet(i);if(!e){out[0]=0;return out;}
+    const uint32_t block=kTextBlock[col*kTextBlocks+(unsigned(i)>>2)];
+    unsigned offset=uint16_t(block);
+    switch(unsigned(i)&3u){
+        case 3:offset+=(block>>26)&31; // fall through
+        case 2:offset+=(block>>21)&31; // fall through
+        case 1:offset+=(block>>16)&31;
+    }
+    const uint8_t *p=kTextBlob+offset;
+    unsigned bit=0;char *d=out;
+    if(col&1)*d++=0x1f;
+    for(;;){
+        const unsigned head=(((unsigned(*p)<<16)|(unsigned(p[1])<<8)|p[2])>>(8-bit))&65535;
+        const unsigned fast=kFast[head>>8];
+        unsigned n=fast>>12, id=fast&4095;
+        if(!n){
+            n=9;while(n<kCodeMax && (head>>(16-n))>=kLimit[n])++n;
+            id=(head>>(16-n))+kAdjust[n];
         }
+        bit+=n;p+=bit>>3;bit&=7;
+        const unsigned u=kLeaf[id];
+        if(!u){*d=0;return out;}
+        if(u==1){const char *s=e->name;while(*s)*d++=*s++;continue;}
+        if(u<128){*d++=char(u);continue;}
+        if(u>=0xa000&&u<0xc000){
+            const uint8_t *s=kPhrase+u-0xa000;unsigned len=*s++;
+            do{*d++=char(*s++);}while(--len);continue;
+        }
+        if(u>=2048){*d++=char(0xe0|(u>>12));*d++=char(0x80|((u>>6)&63));}
+        else *d++=char(0xc0|(u>>6));
+        *d++=char(0x80|(u&63));
     }
-};
-static constexpr CatalogWidths kCatalogWidths{};
-static_assert(kCatalogWidths.representable,"catalog row width exceeds its layout range");
-CalcCatalogRowWidths calcCatalogRowWidths(int i) {
-    return unsigned(i)<unsigned(kCatalogCount) ? kCatalogWidths.widths[i] : CalcCatalogRowWidths{};
 }
+const char *calcCatalogShort(int i,bool zh,CalcCatalogDetailBuffer &out) {return readText(i,zh?1:0,out);}
+const char *calcCatalogDetailZh(int i,CalcCatalogDetailBuffer &out) {return readText(i,3,out);}
+const char *calcCatalogDetailEn(int i,CalcCatalogDetailBuffer &out) {return readText(i,2,out);}

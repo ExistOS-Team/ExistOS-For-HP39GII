@@ -37,7 +37,11 @@
 #endif
 #endif // WIN32
 */
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 #include <algorithm>
 #include <stdexcept>
 #include "vector.h"
@@ -387,7 +391,7 @@ namespace giac {
     }
     return os << '\n';
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   template<class T,class U>
   std::ostream & operator << (std::ostream & os, const std::vector< T_unsigned<T,U> > & v){  
     typename std::vector< T_unsigned<T,U> >::const_iterator it=v.begin(),itend=v.end();

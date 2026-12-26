@@ -20,6 +20,10 @@ static struct {
     int (*poll)(void *);
     int (*read_line)(void *, char *, size_t);
     int (*show_data)(void *, const double *, const double *, size_t);
+    int (*read_column)(void *,unsigned,unsigned,double *);
+    int (*stage_column)(void *,unsigned,const double *,size_t);
+    int (*read_matrix)(void *,unsigned,double *,unsigned *,unsigned *);
+    int (*stage_matrix)(void *,unsigned,const double *,unsigned,unsigned);
     unsigned remaining;
     const char *stop;
     bool active;
@@ -148,6 +152,248 @@ static mp_obj_t hp39_show_data(size_t argc, const mp_obj_t *argv) {
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hp39_show_data_obj, 1, 2, hp39_show_data);
 
+static unsigned worksheet_column(mp_obj_t arg) {
+    if (!mp_obj_is_str(arg)) mp_raise_TypeError(MP_ERROR_TEXT("column must be A..D"));
+    size_t n;const char *c=mp_obj_str_get_data(arg,&n);
+    if(n!=1||*c<'A'||*c>'D')mp_raise_ValueError(MP_ERROR_TEXT("column must be A..D"));
+    return (unsigned)(*c-'A');
+}
+
+// The read callback is restricted to the immutable worksheet already
+// parked by Calc. No disk fallback, CAS calls, VM pointers or cell writes.
+static mp_obj_t hp39_data_col(mp_obj_t column) {
+    hp39_mpy_checkpoint();
+    const unsigned c=worksheet_column(column);
+    const int n=runner.read_column?runner.read_column(runner.ctx,c,0,NULL):-1;
+    if(n<0||n>(int)HP39_MPY_COLUMN_ROWS)mp_raise_msg(&mp_type_RuntimeError,MP_ERROR_TEXT("open Data and finish cell edit first"));
+    mp_obj_t list=mp_obj_new_list((size_t)n,NULL);
+    mp_obj_t *items;size_t count;mp_obj_get_array(list,&count,&items);
+    for(size_t i=0;i<count;++i)items[i]=mp_const_none; // valid GC roots
+    for(size_t i=0;i<count;++i){
+        if (!(i&31))hp39_mpy_checkpoint();
+        double v;
+        if(!runner.read_column(runner.ctx,c,(unsigned)i,&v))
+            mp_raise_msg(&mp_type_RuntimeError,MP_ERROR_TEXT("worksheet unavailable"));
+        if(isfinite(v))items[i]=mp_obj_new_float_from_d(v);
+    }
+    return list;
+}
+MP_DEFINE_CONST_FUN_OBJ_1(hp39_data_col_obj,hp39_data_col);
+
+// Both native numeric destinations share the same finite real / exact
+// integer guard. Missing worksheet cells are handled by the column caller.
+static double transfer_number(mp_obj_t item){
+    const bool integer=mp_obj_is_int(item);
+    if(!integer&&!mp_obj_is_float(item))mp_raise_TypeError(MP_ERROR_TEXT("expected real int or float"));
+    const double x=mp_obj_get_float(item);
+    if(integer&&fabs(x)>=9007199254740992.0)mp_raise_msg(&mp_type_OverflowError,MP_ERROR_TEXT("need abs(int) < 2**53"));
+    if(!isfinite(x))mp_raise_ValueError(MP_ERROR_TEXT("expected finite numbers"));
+    return x;
+}
+// A successful return means staged for review, NOT imported. Last successful
+// call wins. The foreground discards on error/stop; only its explicit
+// confirmation after showing the target may change an empty native column.
+static mp_obj_t hp39_write_col(mp_obj_t column,mp_obj_t sequence) {
+    hp39_mpy_checkpoint();
+    const unsigned c=worksheet_column(column);size_t n;mp_obj_t *items;
+    mp_obj_get_array(sequence,&n,&items);
+    if(!n||n>HP39_MPY_COLUMN_ROWS)mp_raise_ValueError(MP_ERROR_TEXT("expected 1..256 rows"));
+    if(!runner.stage_column)mp_raise_msg(&mp_type_RuntimeError,MP_ERROR_TEXT("worksheet transfer disabled"));
+    // Use GC scratch, never a large C recursion frame. A raised exception
+    // drops this temporary allocation; no native draft changes until all
+    // values have been validated.
+    double *v=m_new(double,n);bool any=false;
+    for(size_t i=0;i<n;++i){
+        if(!(i&31))hp39_mpy_checkpoint();
+        if(items[i]==mp_const_none){v[i]=NAN;continue;}
+        v[i]=transfer_number(items[i]);any=true;
+    }
+    if(!any)mp_raise_ValueError(MP_ERROR_TEXT("need a finite observation"));
+    if(!runner.stage_column(runner.ctx,c,v,n))mp_raise_msg(&mp_type_MemoryError,MP_ERROR_TEXT("column staging allocation"));
+    m_del(double,v,n);
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_2(hp39_write_col_obj,hp39_write_col);
+
+
+static unsigned matrix_slot(mp_obj_t arg) {
+    if(!mp_obj_is_str(arg))mp_raise_TypeError(MP_ERROR_TEXT("matrix must be M1..M9"));
+    size_t n;const char *s=mp_obj_str_get_data(arg,&n);
+    if(n!=2||s[0]!='M'||s[1]<'1'||s[1]>'9')mp_raise_ValueError(MP_ERROR_TEXT("matrix must be M1..M9"));
+    return (unsigned)(s[1]-'1');
+}
+static mp_obj_t hp39_matrix_get(mp_obj_t name){
+    hp39_mpy_checkpoint();
+    double values[25];unsigned rows=0,cols=0;
+    if(!runner.read_matrix||!runner.read_matrix(runner.ctx,matrix_slot(name),values,&rows,&cols))
+        mp_raise_msg(&mp_type_RuntimeError,MP_ERROR_TEXT("select matrix source before Run"));
+    if(!rows||!cols||rows>5||cols>5)mp_raise_ValueError(MP_ERROR_TEXT("bad matrix shape"));
+    mp_obj_t mat=mp_obj_new_list(0,NULL);
+    for(unsigned r=0;r<rows;++r){
+        mp_obj_t row=mp_obj_new_list(0,NULL);
+        for(unsigned c=0;c<cols;++c)mp_obj_list_append(row,mp_obj_new_float_from_d(values[r*cols+c]));
+        mp_obj_list_append(mat,row);
+    }
+    return mat;
+}
+MP_DEFINE_CONST_FUN_OBJ_1(hp39_matrix_get_obj,hp39_matrix_get);
+
+static mp_obj_t hp39_matrix_set(mp_obj_t name,mp_obj_t sequence){
+    hp39_mpy_checkpoint();
+    const unsigned slot=matrix_slot(name);
+    if(!runner.stage_matrix)mp_raise_msg(&mp_type_RuntimeError,MP_ERROR_TEXT("matrix transfer unavailable"));
+    size_t rows,cols=0;mp_obj_t *items;
+    mp_obj_get_array(sequence,&rows,&items);
+    if(!rows||rows>5)mp_raise_ValueError(MP_ERROR_TEXT("need 1..5 rows"));
+    double values[25];
+    for(size_t r=0;r<rows;++r){
+        size_t n;mp_obj_t *cells;
+        mp_obj_get_array(items[r],&n,&cells);
+        if(!n||n>5||(cols&&cols!=n))mp_raise_ValueError(MP_ERROR_TEXT("need rectangular 1..5 columns"));
+        cols=n;
+        for(size_t c=0;c<cols;++c){
+            values[r*cols+c]=transfer_number(cells[c]);
+        }
+    }
+    if(!runner.stage_matrix(runner.ctx,slot,values,rows,cols))mp_raise_msg(&mp_type_MemoryError,MP_ERROR_TEXT("matrix staging allocation"));
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_2(hp39_matrix_set_obj,hp39_matrix_set);
+
+__attribute__((weak)) int hp39_sci_native_fit(const double *xs, const double *ys, size_t n, int model_id,
+                                              double out_coeff[4], unsigned *out_ncoeff,
+                                              double *out_r2, double *out_rmse) {
+    (void)xs; (void)ys; (void)n; (void)model_id; (void)out_coeff; (void)out_ncoeff; (void)out_r2; (void)out_rmse;
+    return -3;
+}
+__attribute__((weak)) int hp39_sci_native_fft(const double *xs, size_t n, double *out_mag) {
+    (void)xs; (void)n; (void)out_mag;
+    return -3;
+}
+__attribute__((weak)) int hp39_sci_poly_roots(const double *coeffs, size_t n,
+                                              double *out_re, double *out_im, size_t *out_deg) {
+    (void)coeffs; (void)n; (void)out_re; (void)out_im; (void)out_deg;
+    return -3;
+}
+__attribute__((weak)) int hp39_sci_send_calc(const char *expr, size_t len) {
+    (void)expr; (void)len;
+    return -3;
+}
+
+static int parse_fit_model(mp_obj_t obj) {
+    if (mp_obj_is_int(obj)) {
+        mp_int_t v = mp_obj_get_int(obj);
+        if (v >= 0 && v <= 6) return (int)v;
+        mp_raise_ValueError(MP_ERROR_TEXT("model must be 0..6"));
+    }
+    if (!mp_obj_is_str(obj)) mp_raise_TypeError(MP_ERROR_TEXT("model must be str or int"));
+    size_t len = 0;
+    const char *s = mp_obj_str_get_data(obj, &len);
+    static const char *const names[7] = {"lin", "quad", "cubic", "log", "exp", "pow", "origin"};
+    for (int i = 0; i < 7; ++i) {
+        if (strlen(names[i]) == len && memcmp(s, names[i], len) == 0) return i;
+    }
+    mp_raise_ValueError(MP_ERROR_TEXT("unknown fit model"));
+}
+
+static mp_obj_t hp39_native_fit(size_t argc, const mp_obj_t *argv) {
+    hp39_mpy_checkpoint();
+    size_t nx = 0, ny = 0;
+    mp_obj_t *ix = NULL, *iy = NULL;
+    mp_obj_get_array(argv[0], &nx, &ix);
+    mp_obj_get_array(argv[1], &ny, &iy);
+    if (nx != ny || nx < 1 || nx > 256) {
+        mp_raise_ValueError(MP_ERROR_TEXT("need 1..256 matching points"));
+    }
+    int model = (argc >= 3) ? parse_fit_model(argv[2]) : 0;
+    double *xs = m_new(double, nx);
+    double *ys = m_new(double, nx);
+    for (size_t i = 0; i < nx; ++i) {
+        xs[i] = transfer_number(ix[i]);
+        ys[i] = transfer_number(iy[i]);
+    }
+    double coeff[4] = {0}, r2 = 0.0, rmse = 0.0;
+    unsigned ncoeff = 0;
+    int rc = hp39_sci_native_fit(xs, ys, nx, model, coeff, &ncoeff, &r2, &rmse);
+    m_del(double, ys, nx);
+    m_del(double, xs, nx);
+    if (rc == -3) mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("native_fit unavailable"));
+    if (rc != 0) mp_raise_ValueError(MP_ERROR_TEXT("fit failed"));
+    mp_obj_t clist = mp_obj_new_list(ncoeff, NULL);
+    mp_obj_t *citems; size_t ccnt;
+    mp_obj_get_array(clist, &ccnt, &citems);
+    for (size_t i = 0; i < ccnt; ++i) citems[i] = mp_obj_new_float_from_d(coeff[i]);
+    mp_obj_t tup[3] = {clist, mp_obj_new_float_from_d(r2), mp_obj_new_float_from_d(rmse)};
+    return mp_obj_new_tuple(3, tup);
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hp39_native_fit_obj, 2, 3, hp39_native_fit);
+
+static mp_obj_t hp39_native_fft(mp_obj_t seq) {
+    hp39_mpy_checkpoint();
+    size_t n = 0;
+    mp_obj_t *items = NULL;
+    mp_obj_get_array(seq, &n, &items);
+    if (n < 8 || n > 256 || (n & (n - 1))) {
+        mp_raise_ValueError(MP_ERROR_TEXT("need power-of-2 length 8..256"));
+    }
+    double *xs = m_new(double, n);
+    for (size_t i = 0; i < n; ++i) xs[i] = transfer_number(items[i]);
+    size_t bins = n / 2 + 1;
+    double *mag = m_new(double, bins);
+    int rc = hp39_sci_native_fft(xs, n, mag);
+    m_del(double, xs, n);
+    if (rc == -3) { m_del(double, mag, bins); mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("native_fft unavailable")); }
+    if (rc == -2) { m_del(double, mag, bins); mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("fft memory")); }
+    if (rc != 0) { m_del(double, mag, bins); mp_raise_ValueError(MP_ERROR_TEXT("fft failed")); }
+    mp_obj_t out = mp_obj_new_list(bins, NULL);
+    mp_obj_t *oitems; size_t ocnt;
+    mp_obj_get_array(out, &ocnt, &oitems);
+    for (size_t i = 0; i < ocnt; ++i) oitems[i] = mp_obj_new_float_from_d(mag[i]);
+    m_del(double, mag, bins);
+    return out;
+}
+MP_DEFINE_CONST_FUN_OBJ_1(hp39_native_fft_obj, hp39_native_fft);
+
+static mp_obj_t hp39_poly_roots(mp_obj_t seq) {
+    hp39_mpy_checkpoint();
+    size_t n = 0;
+    mp_obj_t *items = NULL;
+    mp_obj_get_array(seq, &n, &items);
+    if (n < 2 || n > 17) mp_raise_ValueError(MP_ERROR_TEXT("need 2..17 coefficients"));
+    double coeffs[17], re[16], im[16];
+    for (size_t i = 0; i < n; ++i) coeffs[i] = transfer_number(items[i]);
+    size_t deg = 0;
+    int rc = hp39_sci_poly_roots(coeffs, n, re, im, &deg);
+    if (rc == -3) mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("poly_roots unavailable"));
+    if (rc == -2) mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("poly_roots memory"));
+    if (rc != 0) mp_raise_ValueError(MP_ERROR_TEXT("poly_roots failed"));
+    mp_obj_t out = mp_obj_new_list(deg, NULL);
+    mp_obj_t *oitems; size_t ocnt;
+    mp_obj_get_array(out, &ocnt, &oitems);
+    for (size_t i = 0; i < ocnt; ++i) {
+        if (fabs(im[i]) <= 1e-10 * fmax(1.0, fabs(re[i]))) {
+            oitems[i] = mp_obj_new_float_from_d(re[i]);
+        } else {
+            mp_obj_t pair[2] = {mp_obj_new_float_from_d(re[i]), mp_obj_new_float_from_d(im[i])};
+            oitems[i] = mp_obj_new_tuple(2, pair);
+        }
+    }
+    return out;
+}
+MP_DEFINE_CONST_FUN_OBJ_1(hp39_poly_roots_obj, hp39_poly_roots);
+
+static mp_obj_t hp39_send_calc(mp_obj_t obj) {
+    hp39_mpy_checkpoint();
+    if (!mp_obj_is_str(obj)) mp_raise_TypeError(MP_ERROR_TEXT("expected str"));
+    size_t len = 0;
+    const char *s = mp_obj_str_get_data(obj, &len);
+    int rc = hp39_sci_send_calc(s, len);
+    if (rc == -3) mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("send_calc unavailable"));
+    if (rc != 0) mp_raise_ValueError(MP_ERROR_TEXT("invalid expression"));
+    return mp_const_true;
+}
+MP_DEFINE_CONST_FUN_OBJ_1(hp39_send_calc_obj, hp39_send_calc);
+
 void gc_collect(void) {
     gc_collect_start();
     gc_helper_collect_regs_and_stack();
@@ -183,11 +429,15 @@ static void print_exception(void *exc, unsigned *error_line) {
     }
 }
 
-int hp39_mpy_run(const char *src, size_t len, void *heap, size_t bytes, void *ctx,
+int hp39_mpy_run_transfer(const char *src, size_t len, void *heap, size_t bytes, void *ctx,
                  void (*out)(void *, const char *, size_t), int (*poll)(void *),
                  int (*read_line)(void *, char *, size_t),
                  int (*show_data)(void *, const double *, const double *, size_t),
-                 unsigned *error_line) {
+                 unsigned *error_line,
+                 int (*read_column)(void *,unsigned,unsigned,double *),
+                 int (*stage_column)(void *,unsigned,const double *,size_t),
+                 int (*read_matrix)(void *,unsigned,double *,unsigned *,unsigned *),
+                 int (*stage_matrix)(void *,unsigned,const double *,unsigned,unsigned)) {
     if (error_line) *error_line = 0;
     if (!src || !heap || len > HP39_MPY_SOURCE_MAX || bytes < 16u * 1024u ||
         bytes > 24u * 1024u || ((uintptr_t)heap & 7u) || runner.active) {
@@ -201,6 +451,8 @@ int hp39_mpy_run(const char *src, size_t len, void *heap, size_t bytes, void *ct
     runner.poll = poll;
     runner.read_line = read_line;
     runner.show_data = show_data;
+    runner.read_column = read_column;runner.stage_column = stage_column;
+    runner.read_matrix=read_matrix;runner.stage_matrix=stage_matrix;
     runner.remaining = VM_BUDGET;
     memset(&mp_state_ctx, 0, sizeof(mp_state_ctx));
     mp_cstack_init_with_top(&stack_top, STACK_LIMIT);
@@ -209,6 +461,10 @@ int hp39_mpy_run(const char *src, size_t len, void *heap, size_t bytes, void *ct
     int result;
     if (nlr_push(&nlr) == 0) {
         mp_init();
+        mp_store_global(qstr_from_str("native_fit"), MP_OBJ_FROM_PTR(&hp39_native_fit_obj));
+        mp_store_global(qstr_from_str("native_fft"), MP_OBJ_FROM_PTR(&hp39_native_fft_obj));
+        mp_store_global(qstr_from_str("poly_roots"), MP_OBJ_FROM_PTR(&hp39_poly_roots_obj));
+        mp_store_global(qstr_from_str("send_calc"), MP_OBJ_FROM_PTR(&hp39_send_calc_obj));
         MP_STATE_VM(nlr_abort) = &nlr;
         hp39_mpy_checkpoint();
         mp_lexer_t *lex = mp_lexer_new_from_str_len(MP_QSTR__lt_stdin_gt_, src, len, 0);
@@ -231,6 +487,25 @@ int hp39_mpy_run(const char *src, size_t len, void *heap, size_t bytes, void *ct
     memset(&mp_state_ctx, 0, sizeof(mp_state_ctx));
     memset(&runner, 0, sizeof(runner));
     return result;
+}
+
+int hp39_mpy_run_columns(const char *src,size_t len,void *heap,size_t bytes,void *ctx,
+                 void (*out)(void *,const char *,size_t),int (*poll)(void *),
+                 int (*read_line)(void *,char *,size_t),
+                 int (*show_data)(void *,const double *,const double *,size_t),
+                 unsigned *error_line,
+                 int (*read_column)(void *,unsigned,unsigned,double *),
+                 int (*stage_column)(void *,unsigned,const double *,size_t)){
+    return hp39_mpy_run_transfer(src,len,heap,bytes,ctx,out,poll,read_line,show_data,error_line,read_column,stage_column,NULL,NULL);
+}
+
+// Preserve the original entry point and host test ABI.
+int hp39_mpy_run(const char *src,size_t len,void *heap,size_t bytes,void *ctx,
+                 void (*out)(void *,const char *,size_t),int (*poll)(void *),
+                 int (*read_line)(void *,char *,size_t),
+                 int (*show_data)(void *,const double *,const double *,size_t),
+                 unsigned *error_line){
+    return hp39_mpy_run_columns(src,len,heap,bytes,ctx,out,poll,read_line,show_data,error_line,NULL,NULL);
 }
 
 #if defined(HP39_VM_NAMES) && defined(HP39_VM_QSTR_HINT)

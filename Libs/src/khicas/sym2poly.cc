@@ -24,7 +24,9 @@
  */
 using namespace std;
 #if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG 
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 #include <string>
 #include "gen.h"
@@ -4599,6 +4601,7 @@ namespace giac {
   define_unary_function_ptr5( at_resultant ,alias_at_resultant,&__resultant,0,true);
 
   /* I/O on stream */
+#ifndef HP39_NO_STDIOSTREAM
 #ifdef NSPIRE
   template<class T>
   void readargs_from_stream(nio::ios_base<T> & inf,vecteur & args,GIAC_CONTEXT)
@@ -4628,7 +4631,9 @@ namespace giac {
     else
       args=makevecteur(e);
   }
+#endif
 
+#ifndef HP39_NO_STDIOSTREAM
 #ifdef NSPIRE
   template<class T>
   gen read1arg_from_stream(nio::ios_base<T> & inf,GIAC_CONTEXT)
@@ -4650,9 +4655,10 @@ namespace giac {
     }
     return gen(to_parse,contextptr);
   }
+#endif
 
   void readargs(int ARGC, char *ARGV[],vecteur & args,GIAC_CONTEXT){
-#ifdef FXCG
+#if defined(FXCG) || defined(HP39_NO_STDIOSTREAM)
     return;
 #else
     // first initialize random generator for factorizations

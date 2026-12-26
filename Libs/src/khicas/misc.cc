@@ -1,5 +1,10 @@
 /* -*- mode:C++ ; compile-command: "g++ -I.. -I../include -DHAVE_CONFIG_H -DIN_GIAC -DGIAC_GENERIC_CONSTANTS -fno-strict-aliasing -g -c misc.cc -Wall" -*- */
 #include "giacPCH.h"
+#if defined(HP39) && defined(__has_include)
+#if __has_include("hp39_giac_plot_config.h")
+#include "hp39_giac_plot_config.h"
+#endif
+#endif
 /*
  *  Copyright (C) 2001, 2007 R. De Graeve, B. Parisse, Institut Fourier, 38402 St Martin d'Heres
  *
@@ -25,9 +30,14 @@ using namespace std;
 #include <sys/stat.h>
 #include <sys/types.h>
 #endif
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #include <string>
 #include "misc.h"
+#if HP39_DISPATCH_LEGACY_RASTER
+#include "hp39_legacy_raster.h"
+#endif
 #if defined(HP39) && defined(USE_GMP_REPLACEMENTS)
 #include "hp_factorial_scope.h"
 #include <new>
@@ -1537,7 +1547,11 @@ namespace giac {
 	remain.push_back(tmp);
       f=_floor(tmp,0);
       if (has_op(f,*at_floor)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Unable to simplify " << f << "\n";
+#else
+	(void)0;
+#endif
 	return res; 
       }
       res.push_back(f);
@@ -2269,7 +2283,11 @@ namespace giac {
     matrice m;
     vecteur d;
     if (!egv(*g._VECTptr,m,d,contextptr,false,false,true))
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Low accuracy") << '\n';
+#else
+      (void)0;
+#endif
     complex_mode(b,contextptr);
     return gen(d,_SEQ__VECT);
   }
@@ -2698,7 +2716,11 @@ namespace giac {
     std::string S;
     const char * prompt = args.type==_STRNG?args._STRNGptr->c_str():"?";
     inputline(prompt,0,S,false,194,contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << prompt << S << '\n';
+#else
+    (void)0;
+#endif
     return string2gen(S,false);
     string s;
 #else // KHICAS
@@ -3327,7 +3349,11 @@ namespace giac {
     if (withstddev){
       m2=m2-apply(s,apply(m,m,prod),prod);
       if (s.type!=_VECT && is_greater(1,s,contextptr) && withstddev==2)
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "stddevp called with N<=1, perhaps you are misusing this command with frequencies" << '\n';
+#else
+	(void)0;
+#endif
       m2=apply(m2,s-(withstddev==2),contextptr,rdiv);
       if (withstddev==3)
 	return m2;
@@ -3353,6 +3379,26 @@ namespace giac {
     return stddevmean(mtran(*v[0]._VECTptr),withstddev,xcol,freqcol,contextptr);
   }
 
+#ifdef HP39
+  // A one-row matrix already is the double transpose of a non-empty flat
+  // ordinary numeric list. Keep the original arithmetic/order/context0.
+  static bool hpStatsPlainRow(const vecteur &v){
+    if(v.empty()) return false;
+    for(unsigned i=0;i<v.size();++i){const gen &x=v[i];
+      if(x.type==_INT_ && !x.subtype) continue;
+      if(x.type==_ZINT) continue;
+      if(x.type==_FRAC && (x._FRACptr->num.type==_INT_ || x._FRACptr->num.type==_ZINT) && (x._FRACptr->den.type==_INT_ || x._FRACptr->den.type==_ZINT) && !is_zero(x._FRACptr->den)) continue;
+      if(x.type==_DOUBLE_ && std::isfinite(x._DOUBLE_val)) continue;
+      return false;
+    }
+    return true;
+  }
+  static __attribute__((noinline)) gen hpStatsFlat(const vecteur &v,int kind){
+    matrice row(1,v);const bool direct=hpStatsPlainRow(v);
+    if(!direct) row=mtran(row);
+    return kind ? stddev(row,!direct,kind)[0] : mean(row,!direct)[0];
+  }
+#endif
   gen _mean(const gen & g,GIAC_CONTEXT){
     if ( g.type==_STRNG && g.subtype==-1) return  g;
     int nd=is_distribution(g);
@@ -3395,8 +3441,13 @@ namespace giac {
     if (g.type==_VECT && g.subtype==_SEQ__VECT)
       return stddevmean(g,0,contextptr);
     vecteur v(gen2vecteur(g));
-    if (!ckmatrix(v))
+    if (!ckmatrix(v)){
+#ifdef HP39
+      return hpStatsFlat(v,0);
+#else
       return mean(mtran(vecteur(1,v)),true)[0];
+#endif
+    }
     else
       v=mean(v,true);
     return v;
@@ -3414,8 +3465,13 @@ namespace giac {
     if (g.type==_VECT && g.subtype==_SEQ__VECT)
       return stddevmean(g,2,contextptr);
     vecteur v(gen2vecteur(g));
-    if (!ckmatrix(v))
+    if (!ckmatrix(v)){
+#ifdef HP39
+      return hpStatsFlat(v,2);
+#else
       return stddev(mtran(vecteur(1,v)),true,2)[0];
+#endif
+    }
     else
       v=stddev(v,true,2);
     return v;
@@ -3479,8 +3535,13 @@ namespace giac {
     if (g.type==_VECT && g.subtype==_SEQ__VECT)
       return stddevmean(g,1,contextptr);
     vecteur v(gen2vecteur(g));
-    if (!ckmatrix(v))
+    if (!ckmatrix(v)){
+#ifdef HP39
+      return hpStatsFlat(v,1);
+#else
       return stddev(mtran(vecteur(1,v)),true,1)[0];
+#endif
+    }
     else
       v=stddev(v,true,1);
     return v;
@@ -3498,8 +3559,13 @@ namespace giac {
     if (g.type==_VECT && g.subtype==_SEQ__VECT)
       return stddevmean(g,3,contextptr);
     vecteur v(gen2vecteur(g));
-    if (!ckmatrix(v))
+    if (!ckmatrix(v)){
+#ifdef HP39
+      return hpStatsFlat(v,3);
+#else
       return stddev(mtran(vecteur(1,v)),true,3)[0];
+#endif
+    }
     else
       v=stddev(v,true,3);
     return v;
@@ -4074,7 +4140,11 @@ static define_unary_function_eval (__power_regression,&_power_regression,_power_
     if (ad.type==_DOUBLE_ && bd.type==_DOUBLE_ && cd.type==_DOUBLE_){
       string eqs="y="+print_DOUBLE_(ad._DOUBLE_val,3)+"*x+"+print_DOUBLE_(bd._DOUBLE_val,3);
       string R2s=" , R2="+print_DOUBLE_(cd._DOUBLE_val,3);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << eqs << R2s << '\n';
+#else
+      (void)0;
+#endif
       string s;
       if (eq)
 	s += eqs;
@@ -4101,7 +4171,11 @@ static define_unary_function_eval (__linear_regression_plot,&_linear_regression_
     if (ad.type==_DOUBLE_ && bd.type==_DOUBLE_ && cd.type==_DOUBLE_){
       string eqs="y="+print_DOUBLE_(std::exp(ad._DOUBLE_val),3)+"^x*"+print_DOUBLE_(std::exp(bd._DOUBLE_val),3);
       string R2s=" , R2="+print_DOUBLE_(cd._DOUBLE_val,3);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << eqs << R2s << '\n';
+#else
+      (void)0;
+#endif
       string s;
       if (eq)
 	s += eqs;
@@ -4129,7 +4203,11 @@ static define_unary_function_eval (__exponential_regression_plot,&_exponential_r
     if (ad.type==_DOUBLE_ && bd.type==_DOUBLE_ && cd.type==_DOUBLE_){
       string eqs="y="+print_DOUBLE_(ad._DOUBLE_val,3)+"*ln(x)+"+print_DOUBLE_(bd._DOUBLE_val,3);
       string R2s=" , R2="+print_DOUBLE_(cd._DOUBLE_val,3);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << eqs << R2s << '\n';
+#else
+      (void)0;
+#endif
       string s;
       if (eq)
 	s += eqs;
@@ -4155,7 +4233,11 @@ static define_unary_function_eval (__logarithmic_regression_plot,&_logarithmic_r
     if (is_undef(res) || res.type!=_VECT || res._VECTptr->size()!=4) return res;
     res = res[0]*symb_sin(res[2]*vx_var+res[3])+res[1];
     string eqs="y="+res.print(contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << eqs << '\n';
+#else
+    (void)0;
+#endif
     return makesequence(_scatterplot(g,contextptr),put_attributs(_plot(makesequence(res,vx_var,xmin,xmax),contextptr),attributs,contextptr));
   }
   static const char _sin_regression_plot_s []="sin_regression_plot";
@@ -4176,7 +4258,11 @@ static define_unary_function_eval (__sin_regression_plot,&_sin_regression_plot,_
     if (ad.type==_DOUBLE_ && bd.type==_DOUBLE_ && cd.type==_DOUBLE_){
       string eqs="y="+print_DOUBLE_(exp(bd,contextptr)._DOUBLE_val,3)+"*x^"+print_DOUBLE_(ad._DOUBLE_val,3);
       string R2s=" , R2="+print_DOUBLE_(cd._DOUBLE_val,3);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << eqs << R2s << '\n';
+#else
+      (void)0;
+#endif
       string s;
       if (eq)
 	s += eqs;
@@ -4303,7 +4389,11 @@ static define_unary_function_eval (__polynomial_regression_plot,&_polynomial_reg
       gen tmp=_correlation(evalf_double(args,1,contextptr),contextptr);
       if (tmp.type==_STRNG && tmp.subtype==-1) return  tmp;
       Pinit=w[0]/(exp(res._VECTptr->front(),contextptr)-1);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Initial cumulative estimated to ") << Pinit << '\n' << gettext("Correlation for 5 first years to estimate initial cumulative : ") << tmp << '\n';
+#else
+      (void)0;
+#endif
     }
     else
       Pinit=v[2];
@@ -4342,7 +4432,11 @@ static define_unary_function_eval (__polynomial_regression_plot,&_polynomial_reg
     if (res.type!=_VECT || res._VECTptr->size()!=2)
       return gendimerr(contextptr);
     gen a=res._VECTptr->front(),b=res._VECTptr->back(),urr=-b/a;
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Pinstant=") << a << gettext("*Pcumul+") << b << '\n' << gettext("Correlation ") << r << gettext(", Estimated total P=") << urr << '\n' << gettext("Returning estimated Pcumul, Pinstant, Ptotal, Pinstantmax, tmax, R")<< '\n';
+#else
+    (void)0;
+#endif
     if (is_positive(-urr,contextptr))
       return gensizeerr(gettext("Data not suited for logistic regression (instant production should be a decreasing function of cumulated production)"));
     // y'/y=a*y+b -> y=urr/[1+exp(-b*(t-t0))]
@@ -4524,7 +4618,11 @@ static define_unary_function_eval (__parabolic_interpolate,&_parabolic_interpola
     if (data.empty())
       return data;
     if (class_size<=0){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Invalid class size (replaced by 1) ") << class_size << '\n';
+#else
+      (void)0;
+#endif
       class_size=1;
     }
     vector<double>  w1;
@@ -6432,7 +6530,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
       ms=m.size();
       g=_sum(m,contextptr);
       if (!is_zero(g-vecteur(ms,1)))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Warning: not a graph matrix!") << '\n';
+#else
+	(void)0;
+#endif
     }
     // first make points, 
     double xmin(0),xmax(0),ymin(0),ymax(0);
@@ -6724,7 +6826,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
       addvecteur(rk,tmp,pk);
       rk2=newrk2;
     }
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Warning! Leaving conjugate gradient algorithm after dimension of matrix iterations. Check that your matrix is hermitian/symmetric definite.") << '\n';
+#else
+    (void)0;
+#endif
     return xk;
   }
 
@@ -6754,7 +6860,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
       if (is_greater(eps,g,contextptr))
 	return xn;
     }
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Warning! Leaving Jacobi iterative algorithm after maximal number of iterations. Check that your matrix is diagonal dominant.") << '\n';
+#else
+    (void)0;
+#endif
     return xn;    
   }
   
@@ -6786,7 +6896,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
       if (is_greater(eps,g,contextptr))
 	return xn;
     }
+#ifndef HP39 /* HP39_PRUNED_WARN */
     *logptr(contextptr) << gettext("Warning! Leaving Gauss-Seidel iterative algorithm after maximal number of iterations. Check that your matrix is diagonal dominant.") << '\n';
+#else
+    (void)0;
+#endif
     return xn;    
   }
   
@@ -7432,7 +7546,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
       string as=*a._STRNGptr;
       if (s.size()>as.size()){
 	s.swap(as);
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Exchanging arguments" << '\n';
+#else
+	(void)0;
+#endif
       }
       vecteur res;
       for (;;++pos){
@@ -7447,7 +7565,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
     }
     if (v[1].type!=_VECT){
       if (a.type==_VECT){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Exchanging arguments" << '\n';
+#else
+	(void)0;
+#endif
 	v[0]=v[1];
 	v[1]=a;
 	a=v[0];
@@ -7857,7 +7979,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
       sto(tval,t,contextptr);
     step_infolevel(st,contextptr);
     if (cx.type!=_VECT || cy.type!=_VECT){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Unable to find critical points") << '\n';
+#else
+      (void)0;
+#endif
       purgenoassume(t,contextptr);
       return 0;
     }
@@ -7867,14 +7993,22 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
       c=mergevecteur(c,infl);
     }
     else
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Unable to find inflection points") << '\n';
+#else
+      (void)0;
+#endif
     for (int i=0;i<int(infl.size());++i)
       infl[i]=ratnormal(infl[i],contextptr);
     for (int i=0;i<int(c.size());++i)
       c[i]=ratnormal(c[i],contextptr);
     comprim(c);
     if (!lidnt(evalf(c,1,contextptr)).empty()){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Infinite number of critical points. Try with optional argument ") << t << "=tmin..tmax" << '\n';
+#else
+      (void)0;
+#endif
       purgenoassume(t,contextptr);
       return 0;
     }
@@ -8337,7 +8471,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
   int step_param(const gen & f,const gen & g,const gen & t,gen & tmin,gen&tmax,vecteur & poi,vecteur & tvi,bool printtvi,bool exactlegende,GIAC_CONTEXT){
     bool c=complex_mode(contextptr); int st=step_infolevel(contextptr),s=0;
     if (t==x__IDNT_e || t==y__IDNT_e)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Warning, using x or y as variable in parametric plot may lead to confusion!") << '\n';
+#else
+      (void)0;
+#endif
     step_infolevel(0,contextptr);
 #ifdef NO_STDEXCEPT
     s=step_param_(f,g,t,tmin,tmax,poi,tvi,printtvi,exactlegende,contextptr);
@@ -8480,7 +8618,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
     if (x!=xval)
       sto(xval,x,contextptr);
     if (c1.type!=_VECT){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Unable to find critical points") << '\n';
+#else
+      (void)0;
+#endif
       return 0;
     }
     if (c2.type==_VECT){
@@ -8488,13 +8630,21 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
       c=gen(mergevecteur(gen2vecteur(c1),infl));
     }
     else
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Unable to find convexity") << '\n';
+#else
+      (void)0;
+#endif
     // if (c.type==_VECT && c._VECTptr->empty()) c=_fsolve(makesequence(f,x),contextptr);
 #else
     gen c=critical(makesequence(f,x),false,contextptr);
     step_infolevel(st,contextptr);
     if (c.type!=_VECT){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Unable to find critical points") << '\n';
+#else
+      (void)0;
+#endif
       purgenoassume(x,contextptr);
       return 0;
     }
@@ -8502,7 +8652,11 @@ static define_unary_function_eval (__os_version,&_os_version,_os_version_s);
     if (ctrl_c || interrupted)
       return 0;
     if (!lidnt(evalf(c,1,contextptr)).empty()){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Infinite number of critical points. Try with optional argument ") << x << "=xmin..xmax" << '\n';
+#else
+      (void)0;
+#endif
       purgenoassume(x,contextptr);
       return 0;
     }
@@ -9554,6 +9708,9 @@ void sync_screen(){}
 
   //Uses the Bresenham line algorithm 
   void draw_line(int x1, int y1, int x2, int y2, int color,GIAC_CONTEXT) {
+#if HP39_DISPATCH_LEGACY_RASTER
+    if (!hp39_legacy_raster::ActiveSink::consumes_pixels) return;
+#endif
     if ( (absint(x1) & 0x7ffff000) ||
 	 (absint(x2) & 0x7ffff000) ||
 	 (absint(y1) & 0x7ffff000) ||
@@ -9674,6 +9831,10 @@ void sync_screen(){}
       L.push_back(L[0]);
     else
       n--;
+
+#if HP39_DISPATCH_LEGACY_RASTER
+    if (!hp39_legacy_raster::ActiveSink::consumes_pixels) return;
+#endif
     // ordered list of ymin,x,index (ordered by ascending ymin)
     vector< vector<int> > om(n,vector<int>(4)); // size==12K for n==384 
     for (int j=0;j<n;j++){
@@ -9758,6 +9919,9 @@ void sync_screen(){}
     if (v1.empty()) return;
     if (!(v1.back()==v1.front()))
       v1.push_back(v1.front());
+#if HP39_DISPATCH_LEGACY_RASTER
+    if (!hp39_legacy_raster::ActiveSink::consumes_pixels) return;
+#endif
     int n=v1.size()-1;
     for (int i=0;i<n;++i){
       int x1=v1[i][0],y1=v1[i][1],x2=v1[i+1][0],y2=v1[i+1][1];
@@ -9793,6 +9957,9 @@ void sync_screen(){}
   define_unary_function_ptr5( at_draw_polygon ,alias_at_draw_polygon,&__draw_polygon,0,true);
 
   void draw_rectangle(int x, int y, int width, int height, unsigned short color,GIAC_CONTEXT){
+#if HP39_DISPATCH_LEGACY_RASTER
+    if (!hp39_legacy_raster::ActiveSink::consumes_pixels) return;
+#endif
     if (width<0){
       width=-width;
       x-=width; // adapt for Casio 
@@ -9815,6 +9982,9 @@ void sync_screen(){}
   }
 
   void draw_circle(int xc,int yc,int r,int color,bool q1,bool q2,bool q3,bool q4,GIAC_CONTEXT){
+#if HP39_DISPATCH_LEGACY_RASTER
+    if (!hp39_legacy_raster::ActiveSink::consumes_pixels) return;
+#endif
     int x=0,y=r,delta=0;
     while (x<=y){
       if (q4){
@@ -9843,6 +10013,9 @@ void sync_screen(){}
   }
 
   void draw_filled_arc(int x,int y,int rx,int ry,int theta1_deg,int theta2_deg,int color,int xmin,int xmax,int ymin,int ymax,bool segment,GIAC_CONTEXT){
+#if HP39_DISPATCH_LEGACY_RASTER
+    if (!hp39_legacy_raster::ActiveSink::consumes_pixels) return;
+#endif
     // approximation by a filled polygon
     // points: (x,y), (x+rx*cos(theta)/2,y+ry*sin(theta)/2) theta=theta1..theta2
     while (theta2_deg<theta1_deg)
@@ -9883,6 +10056,9 @@ void sync_screen(){}
   // arc of ellipse, for y/x in [t1,t2] and in quadrant 1, 2, 3, 4
   // y must be replaced by -y 
   void draw_arc(int xc,int yc,int rx,int ry,int color,double t1, double t2,bool q1,bool q2,bool q3,bool q4,GIAC_CONTEXT){
+#if HP39_DISPATCH_LEGACY_RASTER
+    if (!hp39_legacy_raster::ActiveSink::consumes_pixels) return;
+#endif
     double x=0,y=rx,delta=0;
     double ryx=double(ry)/rx;
     // *logptr(contextptr) << "t1,t2:" << t1 << "," << t2 << ",q1234" << q1 << "," << q2 << "," << q3 << "," << q4 << '\n';
@@ -9914,6 +10090,9 @@ void sync_screen(){}
   }
   
   void draw_arc(int xc,int yc,int rx,int ry,int color,double theta1, double theta2,GIAC_CONTEXT){
+#if HP39_DISPATCH_LEGACY_RASTER
+    if (!hp39_legacy_raster::ActiveSink::consumes_pixels) return;
+#endif
     if (theta2-theta1>=2*M_PI){
       draw_arc(xc,yc,rx,ry,color,-1e307,1e307,true,true,true,true,contextptr);
       return;
@@ -9961,6 +10140,9 @@ void sync_screen(){}
   }
   
   void draw_filled_circle(int xc,int yc,int r,int color,bool left,bool right,GIAC_CONTEXT){
+#if HP39_DISPATCH_LEGACY_RASTER
+    if (!hp39_legacy_raster::ActiveSink::consumes_pixels) return;
+#endif
     int x=0,y=r,delta=0;
     while (x<=y){
       for (int Y=-y;Y<=y;Y++){

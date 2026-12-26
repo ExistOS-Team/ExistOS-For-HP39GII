@@ -68,13 +68,19 @@ SECTIONS
 		*utils/newlib_stub.c.obj(.text .text.*)
 		*libgcc.a:*df3.o(.text .text.*)
 		*libgcc.a:*df2.o(.text .text.*)
-		*libgcc.a:*sf3.o(.text .text.*)
-		*libgcc.a:*sf2.o(.text .text.*)
-		*libgcc.a:*div*.o(.text .text.*)
+		*libgcc.a:*_udivsi3.o(.text .text.*)
+		*libgcc.a:*_divsi3.o(.text .text.*)
+		*libgcc.a:*_aeabi_ldivmod.o(.text .text.*)
+		*libgcc.a:*_aeabi_uldivmod.o(.text .text.*)
+		*libgcc.a:*bpabi.o(.text .text.*)
+		*libgcc.a:*divdi3.o(.text .text.*)
+		*libgcc.a:*udivdi3.o(.text .text.*)
 		*freertos/core/tasks.c.obj(.text .text.*)
 		*freertos/core/queue.c.obj(.text .text.*)
 		*freertos/core/list.c.obj(.text .text.*)
 		*freertos/memory/memMang.c.obj(.text .text.*)
+		*libgcc.a:*sf3.o(.text .text.*)
+		*libgcc.a:*sf2.o(.text .text.*)
 		*libgcc.a:*(.text .text.*)
 		/* Keep ARM/Thumb interwork veneers inside Tier 1 (pinned first 16 KB VROM) */
 		*(.glue_7 .glue_7t)
@@ -162,12 +168,56 @@ SECTIONS
 		*index.cc.obj(.text .text.*)
 		*usual.cc.obj(.text .text.*)
 
-		/* Keep UI hot code together but after the math core: future menu
-		 * edits should not shift every Giac function. Replay all workloads. */
+		/* Keep UI hot code together in domain-clustered order after math core:
+		 * future menu edits never shift Giac, and each domain TU stays contiguous. */
 		*UICore.cpp.obj(.text .text.*)
+		*DatumChrome.cpp.obj(.text .text.*)
+		*DatumRaster.cpp.obj(.text .text.*)
+		*DatumNavigation.cpp.obj(.text .text.*)
+		*DatumMenu.cpp.obj(.text .text.*)
+		*DatumForm.cpp.obj(.text .text.*)
+		*UIFont.cpp.obj(.text .text.*)
+		*SystemUI.c.obj(.text .text.*)
+		*SystemConfig.c.obj(.text .text.*)
 		*CalcApp.cpp.obj(.text .text.*)
+		*CalcStatusChrome.cpp.obj(.text .text.*)
+		*CalcHistoryInk.cpp.obj(.text .text.*)
+		*CalcEditorActions.cpp.obj(.text .text.*)
+		*CalcHistoryStore.cpp.obj(.text .text.*)
+		*CalcPageInput.cpp.obj(.text .text.*)
+		*CalcNaturalEdit.cpp.obj(.text .text.*)
+		*CalcNaturalView.cpp.obj(.text .text.*)
 		*CalcPretty.cpp.obj(.text .text.*)
+		*CalcStorage.cpp.obj(.text .text.*)
+		*CalcHistoryCodec.cpp.obj(.text .text.*)
+		*WorkbenchRef.cpp.obj(.text .text.*)
+		*CalcDataApp.cpp.obj(.text .text.*)
+		*CalcGridInput.cpp.obj(.text .text.*)
+		*CalcWorkbookMenu.cpp.obj(.text .text.*)
+		*CalcWorkbookStudy.cpp.obj(.text .text.*)
+		*CalcSpectrumApp.cpp.obj(.text .text.*)
+		*CalcResponseBridge.cpp.obj(.text .text.*)
+		*CalcWorkspaceActions.cpp.obj(.text .text.*)
+		*CalcPlotApp.cpp.obj(.text .text.*)
+		*CalcPlotCanvas.cpp.obj(.text .text.*)
+		*CalcGraphKeys.cpp.obj(.text .text.*)
+		*CalcGraphViews.cpp.obj(.text .text.*)
+		*CalcGraphSampling.cpp.obj(.text .text.*)
+		*CalcGraphScene.cpp.obj(.text .text.*)
+		*CalcPlotPaper.cpp.obj(.text .text.*)
+		*CalcGraphMenu.cpp.obj(.text .text.*)
+		*GraphForm.cpp.obj(.text .text.*)
+		*CalcPickerUi.cpp.obj(.text .text.*)
+		*CalcPopupUi.cpp.obj(.text .text.*)
+		*WorkbenchSolver.cpp.obj(.text .text.*)
+		*WorkbenchEvaluate.cpp.obj(.text .text.*)
+		*WorkbenchProbSys.cpp.obj(.text .text.*)
+		*CalcCatalog.cpp.obj(.text .text.*)
+		*SurfaceApp.cpp.obj(.text .text.*)
+		*PythonApp.cpp.obj(.text .text.*)
 		. = ALIGN(2048);
+		*CalcSession.cpp.obj(.text .text.*)
+		*CalcWorkbenchSession.cpp.obj(.text .text.*)
 		*(.text.startup .text.startup.*)
 		*(.text .text.* .gnu.linkonce.t.*)
 	} >vmROM
@@ -201,28 +251,111 @@ SECTIONS
 		*(.rodata._ZN4giac*at_regroupE .rodata._ZN4giac*at_simplifyE .rodata._ZN4giac*at_factorE)
 		*(.rodata._ZN4giac*at_expandE .rodata._ZN4giac*at_solveE .rodata._ZN4giac*at_limitE)
 		*(.rodata._ZN4giac*zeroE .rodata._ZN4giac*cst_pi* .rodata._ZN4giac*ref_x38* .rodata._ZN4giac*sqrt*_symb*)
-		*vgafont.c.obj(.rodata .rodata.*)
+		/* Non-UI rodata (Giac CAS, libc, libm, TomMath, MicroPython) stays in
+		 * .rodata so GNU ld SHF_MERGE never mixes UI strings into Giac's pool. */
+		EXCLUDE_FILE (
+			*vgafont.c.obj *UICore.cpp.obj *UIFont.cpp.obj *DatumChrome.cpp.obj
+			*DatumRaster.cpp.obj *DatumNavigation.cpp.obj *DatumMenu.cpp.obj
+			*DatumForm.cpp.obj *SystemUI.c.obj
+			*CalcApp.cpp.obj *CalcViews.cpp.obj *CalcPlotApp.cpp.obj *CalcDataApp.cpp.obj
+			*CalcStatusChrome.cpp.obj *CalcEditorActions.cpp.obj *CalcHistoryInk.cpp.obj
+			*CalcPageInput.cpp.obj *CalcPlotCanvas.cpp.obj *CalcGraphKeys.cpp.obj
+			*CalcGraphViews.cpp.obj *CalcGraphSampling.cpp.obj *CalcGraphScene.cpp.obj
+			*CalcDecimal.cpp.obj *CalcNumericKernels.cpp.obj *CalcTraceLine.cpp.obj
+			*CalcWorkspaceActions.cpp.obj *CalcPickerUi.cpp.obj *CalcPopupUi.cpp.obj
+			*CalcGridInput.cpp.obj *CalcWorkbookMenu.cpp.obj *CalcWorkbookStudy.cpp.obj
+			*CalcSpectrumApp.cpp.obj *CalcResponseBridge.cpp.obj *CalcLabCsv.cpp.obj
+			*VerifiedCsv.cpp.obj *WorkbenchEvaluate.cpp.obj *CalcPySciBridge.cpp.obj
+			*CalcWorkbookInput.cpp.obj *CalcDataPreview.cpp.obj *CalcHistoryStore.cpp.obj
+			*WorkbenchRef.cpp.obj *WorkbenchSolver.cpp.obj *WorkbenchProbSys.cpp.obj
+			*CalcPretty.cpp.obj *CalcCatalog.cpp.obj
+			*CalcNaturalView.cpp.obj *CalcNaturalEdit.cpp.obj
+			*CalcStorage.cpp.obj *CalcWorkbenchSession.cpp.obj *CalcSession.cpp.obj *CalcHistoryCodec.cpp.obj *CalcPlotPaper.cpp.obj
+			*CalcGraphMenu.cpp.obj *GraphForm.cpp.obj *SurfaceApp.cpp.obj *PythonApp.cpp.obj
+		) *(.rodata .rodata.* .gnu.linkonce.r.*)
+		. = ALIGN(4);
+	} >vmROM
 
-		/* UI code may change without interleaving its bulk read-only constants
-		 * into the rest of the image. Earlier pinned aliases stay untouched. */
-		EXCLUDE_FILE (*UICore.cpp.obj *UIFont.cpp.obj *CalcApp.cpp.obj *CalcPretty.cpp.obj *CalcCatalog.cpp.obj *CalcNaturalView.cpp.obj *CalcNaturalEdit.cpp.obj *SurfaceApp.cpp.obj *PythonApp.cpp.obj) *(.rodata .rodata.* .gnu.linkonce.r.*)
-		*(.rodata .rodata.* .gnu.linkonce.r.*)
-		/* Keep Chinese help beyond ordinary rodata; neither heap nor page padding. */
+	/* Separate output section for UI/App rodata: keeps SHF_MERGE UI string
+	 * tables dense and completely isolated from Giac's 170+ KiB string pool.
+	 * Cold modules (CalcCatalog, PythonApp, SurfaceApp, CalcSession) sit in
+	 * their own output section so their strings never bloat the hot UI/Calc
+	 * SHF_MERGE pool across the 128-page VROM cache boundary. */
+	.rodata.ui :
+	{
+		. = ALIGN(1024);
+		*vgafont.c.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*UIFont.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*DatumChrome.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*DatumRaster.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*DatumNavigation.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*DatumMenu.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*DatumForm.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*SystemUI.c.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcApp.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcStatusChrome.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcEditorActions.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcHistoryInk.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcPageInput.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcViews.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcNaturalView.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcNaturalEdit.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcPretty.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcStorage.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcHistoryCodec.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcDecimal.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcNumericKernels.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcTraceLine.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcWorkspaceActions.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcPickerUi.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcPopupUi.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*WorkbenchRef.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcDataApp.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcWorkbookInput.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcPlotApp.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcPlotCanvas.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcGraphKeys.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcGraphViews.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcGraphSampling.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcGraphScene.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcPlotPaper.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcGraphMenu.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*GraphForm.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*WorkbenchSolver.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*WorkbenchProbSys.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		. = ALIGN(4);
+	} >vmROM
+
+	.rodata.ui_cold :
+	{
+		. = ALIGN(1024);
+		*UICore.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*SurfaceApp.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*PythonApp.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcCatalog.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcSession.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcDataPreview.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcHistoryStore.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcWorkbenchSession.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcGridInput.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcWorkbookMenu.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcWorkbookStudy.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcSpectrumApp.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcResponseBridge.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcLabCsv.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*VerifiedCsv.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*WorkbenchEvaluate.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		*CalcPySciBridge.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
+		/* Keep Chinese help beyond ordinary UI rodata; neither heap nor page padding. */
 		*(.ui_zh_index .ui_zh_pool)
 		. = ALIGN(4);
 	} >vmROM
 
-	.ARM.extab :
+	/DISCARD/ :
 	{
 		*(.ARM.extab* .gnu.linkonce.armextab.*)
-	} >vmROM
-
-	.ARM.exidx :
-	{
-		__exidx_start = .;
 		*(.ARM.exidx* .gnu.linkonce.armexidx.*)
-		__exidx_end = .;
-	} >vmROM
+	}
 
 	.data :
 	{

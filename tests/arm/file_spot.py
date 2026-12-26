@@ -32,7 +32,15 @@ def check(elf,capture=None):
             assert d.rows()==names
             assert not d.num('viewer_active')
         if no_read:assert disk.calls==calls,(name,disk.calls)
-        tick('HOME')
+        else:
+            # HOME legitimately opens Calc and checks its five history
+            # paths. The Finder itself must not read or execute a result.
+            assert name=='home' and disk.calls[:len(calls)]==calls
+            assert disk.calls[len(calls):]==[('file',b'/'+leaf) for leaf in (
+                b'history5.txt',b'history5.bak',b'calc_history.txt',b'calc_history.bak',b'calc_history.tmp')],disk.calls
+        # HOME has already entered Calc on the explicit home route.
+        # The desktop harness must not feed Calc a second HOME.
+        if steps[-1][0].split()[-1]!='HOME':tick('HOME')
         assert not d.num('fm_entries') and not d.num('fm_path_buf') and not disk.writes
         assert 0<d.stack<4096
         print('PASS',name,len(records),'frames, selection',selection,'stack',d.stack,flush=True)
@@ -46,8 +54,8 @@ def check(elf,capture=None):
         ('MATH',0,None),('3',0,'none'),('ENTER BS',0,'recovered'),
         ('ALPHA 9 9 9',0,'empty2'),('ENTER F5',0,'unavailable'),('F6',0,'cancelled')],0)
     route('cursors',listing(256),[
-        ('MATH RIGHT RIGHT DOWN',0,'ninth'),('UP',0,'eighth'),('F5',8,None),
-        ('MATH F4 NUM 2',8,'count2'),('F1 BS RIGHT RIGHT RIGHT',8,None),('F5',12,None)],12)
+        ('MATH RIGHT RIGHT DOWN',0,'two-pages-plus-one'),('UP',0,'two-pages'),('F5',10,None),
+        ('MATH F4 NUM 2',10,'count2'),('F1 BS RIGHT RIGHT RIGHT',10,None),('F5',15,None)],15)
     samples=[(b'a.py',100,False),(b'Model.PY',145,False),(b'99.PY.backup',250,False),
              (b'plots.py',1,True),(b'Sets',1,True),(b'x.py',56,False)]
     # Sorted: plots.py/, Sets/, 99.PY.backup, a.py, Model.PY, x.py.
@@ -61,7 +69,7 @@ def check(elf,capture=None):
     route('truncated',listing(260,'reverse'),[
         ('MATH',0,'available'),('NUM 2 5 9',0,'hit'),('F5',255,'end')],255)
     route('cancel',samples,[('PLOT DOWN MATH BS',0,None),('ON',0,'cancelled')],0)
-    route('home',samples,[('PLOT DOWN HOME',None,'home')],None)
+    route('home',samples,[('PLOT DOWN HOME',None,'home')],None,no_read=False)
     route('blank',[],[('PLOT MATH',0,None)],0)
     # Selecting an entry in the overlay must not execute/open it. A second
     # Enter is independent. Check viewer/search memory lifetime both ways.

@@ -3,7 +3,7 @@ from pathlib import Path
 import argparse,hashlib
 from keypad import run,KEYS
 from fatfs import FatFs
-q='7 ';m=q+'F1 ';x=m+'F1 ';p=x+'F1 '
+q='3 ';m=q+'F1 ';x=m+'F1 ';p=x+'F1 '
 CASES=[
     ('quadratic',q+'F5 F5','(-3)','-3'),
     ('positive',q+'F5 RIGHT F5','3','3'),
@@ -33,8 +33,8 @@ CASES=[
     ('two_seed',p+'DOWN DOWN DOWN DOWN 1 DOWN 2 F5 F5','1','1'),
     ('no_real',q+'F2 F2 1 ENTER 0 ENTER 0 ENTER 0 ENTER 1 F5 NEG 1 F5 RIGHT F5','1','1'),
     ('cancel',x+'CANCEL X MINUS 3 F5 F5','3','3'),
-    ('import','X X2 MINUS 9 SH F5 7 F1 F1 F2 F5 RIGHT F4 APPS ON SH RP','3','3'),
-    ('copy','2 PLUS SH F5 7 F5 RIGHT F4 APPS SH RP','2+3','5'),
+    ('import','X X2 MINUS 9 SH F5 3 F1 F1 F2 F5 RIGHT F4 APPS ON SH RP','3','3'),
+    ('copy','2 PLUS SH F5 3 F5 RIGHT F4 APPS SH RP','2+3','5'),
     ('symbolic',q+'F4 APPS SH RP','solve((1)*x^2+(-9),x)','list[-3,3]'),
     ('simultaneous',m+'F4 APPS SH RP','solve([(1)*x+(1)*y=(3),(1)*x+(-1)*y=(1)],[x,y])','list[[2,1]]'),
     ('numeric_cas',p+'F4 APPS SH RP','solve([x^2+y^2=5,x+y=3],[x,y])','list[[1,2],[2,1]]')

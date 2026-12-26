@@ -33,7 +33,7 @@ class Search {
         return 0;
     }
 public:
-    enum { Capacity=256, MaxText=21, Rows=4 };
+    enum { Capacity=256, MaxText=21, Rows=5 };
     enum FilterType { All, Scripts, Folders };
     enum Action { Ignore, Redraw, Rebuild, Accept, Cancel };
     explicit Search(char (&buf)[64]):raw(buf),p(reinterpret_cast<unsigned char*>(buf)){

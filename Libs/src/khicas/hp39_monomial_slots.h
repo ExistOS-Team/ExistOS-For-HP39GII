@@ -18,7 +18,18 @@ std::size_t hp39_mono_max() noexcept {
   return __PTRDIFF_MAX__/sizeof(hp39_mono);
 }
 
-HP39_MONO_HOT hp39_mono * hp39_mono_allocate(std::size_t n) {
+static HP39_MONO_HOT hp39_mono * hp39_mono_allocate_impl(std::size_t n);
+static HP39_MONO_HOT void hp39_mono_deallocate_impl(hp39_mono *p,std::size_t n) noexcept;
+
+hp39_mono * hp39_mono_allocate(std::size_t n) {
+  return hp39_mono_allocate_impl(n);
+}
+
+void hp39_mono_deallocate(hp39_mono *p,std::size_t n) noexcept {
+  hp39_mono_deallocate_impl(p,n);
+}
+
+static HP39_MONO_HOT hp39_mono * hp39_mono_allocate_impl(std::size_t n) {
   if (tab24 && n && n<=4) {
     const bool pair=n>2;
     const unsigned first=pair ? 10 : 8;
@@ -37,7 +48,7 @@ HP39_MONO_HOT hp39_mono * hp39_mono_allocate(std::size_t n) {
   return static_cast<hp39_mono *>(::operator new(n*sizeof(hp39_mono)));
 }
 
-HP39_MONO_HOT void hp39_mono_deallocate(hp39_mono *p,std::size_t n) noexcept {
+static HP39_MONO_HOT void hp39_mono_deallocate_impl(hp39_mono *p,std::size_t n) noexcept {
   const std::size_t offset=std::size_t(p)-std::size_t(tab24);
   if (!tab24 || offset>=16*32*sizeof(six_int)) {
     ::operator delete(p);

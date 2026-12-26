@@ -222,7 +222,7 @@ def workbench(elf):
     from fatfs import FatFs
     from keypad import run
 
-    for action, name in (('F6',b'Complete / Commands'),('F5',b'Study Lab')):
+    for action, name in (('F6',b'Complete / Commands'),('F5',b'Lab   0:Constants')):
         for degraded in (False,True):
             raw = U32 if degraded else 12*3600+34*60+56
             expected = b'~00:00' if degraded else b'12:34'

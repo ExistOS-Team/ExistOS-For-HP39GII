@@ -84,7 +84,11 @@ inline double giac_log(double d){
 #if !defined( NSPIRE) && !defined(FXCG)
 #include <cstring>
 #endif
+#ifdef HP39_NO_STDIOSTREAM
+#include <iosfwd>
+#else
 #include <iostream>
+#endif
 //#include <fstream>
 #include <map>
 
@@ -850,8 +854,24 @@ throw(std::runtime_error("Stopped by user interruption.")); \
   void * & evaled_table(GIAC_CONTEXT);
   void * & extra_ptr(GIAC_CONTEXT);
 
+#ifdef HP39
+  struct hp39_zero_int_t {
+    operator int() const { return 0; }
+    hp39_zero_int_t & operator=(int) { return *this; }
+    hp39_zero_int_t & operator++() { return *this; }
+    hp39_zero_int_t & operator--() { return *this; }
+  };
+  struct hp39_false_bool_t {
+    operator bool() const { return false; }
+    hp39_false_bool_t & operator=(bool) { return *this; }
+    hp39_false_bool_t & operator=(int) { return *this; }
+  };
+  inline hp39_zero_int_t xcas_mode(GIAC_CONTEXT) { (void)contextptr; return hp39_zero_int_t(); }
+  inline void xcas_mode(int,GIAC_CONTEXT) {}
+#else
   int & xcas_mode(GIAC_CONTEXT);
   void xcas_mode(int b,GIAC_CONTEXT);
+#endif
 
   int & python_compat(GIAC_CONTEXT);
   void python_compat(int b,GIAC_CONTEXT);
@@ -958,8 +978,13 @@ throw(std::runtime_error("Stopped by user interruption.")); \
   bool & lexer_close_parenthesis(GIAC_CONTEXT);
   void lexer_close_parenthesis(bool b,GIAC_CONTEXT);
 
+#ifdef HP39
+  inline hp39_false_bool_t rpn_mode(GIAC_CONTEXT) { (void)contextptr; return hp39_false_bool_t(); }
+  inline void rpn_mode(bool,GIAC_CONTEXT) {}
+#else
   bool & rpn_mode(GIAC_CONTEXT);
   void rpn_mode(bool b,GIAC_CONTEXT);
+#endif
 
   std::string lastprog_name(GIAC_CONTEXT);
   std::string lastprog_name(const std::string & b,GIAC_CONTEXT);
@@ -997,8 +1022,13 @@ throw(std::runtime_error("Stopped by user interruption.")); \
   int & series_flags(GIAC_CONTEXT);
   void series_flags(int b,GIAC_CONTEXT);
 
+#ifdef HP39
+  inline hp39_zero_int_t step_infolevel(GIAC_CONTEXT) { (void)contextptr; return hp39_zero_int_t(); }
+  inline void step_infolevel(int,GIAC_CONTEXT) {}
+#else
   int & step_infolevel(GIAC_CONTEXT);
   void step_infolevel(int b,GIAC_CONTEXT);
+#endif
 
   bool & local_eval(GIAC_CONTEXT);
   void local_eval(bool b,GIAC_CONTEXT);

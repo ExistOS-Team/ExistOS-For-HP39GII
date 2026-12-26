@@ -14,6 +14,14 @@ namespace calc_decimal {
 #define CALC_DEC_ARM
 #endif
 
+#if defined(HP39_SHARED_NUMERIC_KERNELS)
+// The bounded typed front end cannot be called with an undersized array.
+// The firmware's single out-of-line formatter has a plain C pointer ABI, so
+// private C++ reference/optimization types need not be merged by LTO.
+extern "C" void hp39_decimal_format(char *,double,int);
+static inline void format(char (&buf)[32],double value,int digits) {hp39_decimal_format(buf,value,digits);}
+#endif
+#if !defined(HP39_SHARED_NUMERIC_KERNELS) || defined(HP39_DECIMAL_OWNER)
 // A finite nonzero value is m * 2^e. For e < 0 form (m * 5^-e) * 10^e.
 // Even the largest numerator is < 2^53 * 5^1074 < 10^767 (192 limbs).
 // Using radix 10^4 keeps a multiply by 5^8 or 2^18 inside 32 bits; ARM
@@ -35,7 +43,11 @@ struct Integer {
     }
 };
 
-CALC_DEC_ARM inline void format(char (&buf)[32], double value, int digits) {
+#if defined(HP39_DECIMAL_OWNER)
+extern "C" CALC_DEC_ARM void hp39_decimal_format(char *buf,double value,int digits) {
+#else
+CALC_DEC_ARM inline void format(char (&buf)[32],double value,int digits) {
+#endif
     static_assert(sizeof(value)==8,"IEEE binary64");
     uint64_t bits;
     std::memcpy(&bits,&value,8);
@@ -132,5 +144,6 @@ CALC_DEC_ARM inline void format(char (&buf)[32], double value, int digits) {
     }
     *p=0;
 }
+#endif
 #undef CALC_DEC_ARM
 } // namespace calc_decimal

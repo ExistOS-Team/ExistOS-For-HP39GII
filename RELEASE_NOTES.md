@@ -1,79 +1,102 @@
-# ExistOS for HP 39gII `v4.3 Datum`（GPT + Gemini 重构版）更新说明
+# ExistOS for HP 39gII `v4.5 Datum`（GPT + Gemini 重构版）更新说明
 
-> **版本状态**：`v4.3 Datum`（2026-12-21，**System + OSLoader 成对维护里程碑** `existos-rtc-availability-r9`）· **简体中文 / English 双语界面（默认英文）** · **USB 充电默认关闭** · **GCC 10.3.1 成对镜像已通过 HP 39gII 实机验证**（GCC 14.2.1 完成离线双工具链全门禁对照）。
+> **版本状态**：`v4.5 Datum`（2026-12-26，对应 **`existos-datum-r11`** 重大架构升级里程碑）· **简体中文 / English 双语界面（默认英文）** · **USB 充电默认关闭** · **已先发布至个人仓库**（离线双工具链全门禁通过，**尚待 HP 39gII 实机刷写验收**）。
 >
 > 📎 配套文档：[**`USER_GUIDE.md`**（中文使用手册）](USER_GUIDE.md) · [**`USER_GUIDE_en.md`**](USER_GUIDE_en.md) · [**`docs/NATURAL_INPUT.zh.md`**](docs/NATURAL_INPUT.zh.md) · [**`docs/RTC_RECOVERY.md`**](docs/RTC_RECOVERY.md) · [**`docs/DEVICE_VALIDATION.md`**](docs/DEVICE_VALIDATION.md)
 
 ---
 
-## 一、`v4.3 Datum` 核心修复（对比 `v4.2`，合入 R8 + R9）
+## 一、`v4.5 Datum` 重大突破（基于 `existos-datum-r11`）
 
-### 1. OSLoader RTC 关机加固与防误重启（`stmp_rtc.c` / `stmp_power.c` / `ftl_service.c` / `start.c`）
-- **关机前主域刷新与双重清理验证**：当 RTC 已判故障或寄存器忙（无待写 `NEW_REGS`）时，用户关机/重启前主动从模拟主域刷新一次影子（避免过期影子隐藏 `AUTO_RESTART`），并在清除 `OFFPOL` 后回读验证、最多重试两次；健康时钟仍保持 **0 µs / 0 写入**快速路径，紧急断电不增加回读。
-- **全面覆盖唤醒与看门狗残留位**：`OFFPOL` 纳入 `BM_RTC_PERSISTENT0_ALARM_WAKE`（bit 7，`0x30016 → 0x30096`），开机清理与关机准备一并清除挂起的闹钟唤醒标志；若 `HW_RTC_CTRL.WATCHDOGEN` 已置位，关机前自动清除（正常机零额外写入）。
-- **移除慢复制 `READ_LATE` 绕过 & `STALE_REGS` 兜底清理**：慢速模拟域复制（>10 ms）保持 `WAIT_COPY` 直到完成后照常清理 `OFFPOL`；`rtc_prepare_poweroff(true)` 若刷新超时但 `NEW_REGS == 0`，仍执行一次尽力而为的 `OFFPOL` 清理与有界 `NEW_REGS` 等待（`NEW_REGS != 0` 时绝不强写）。
-- **ON 松键防抖加严至 ~25 ms**：用户关机确认松键由连续 3 次采样（~10 ms）提升至 6 次（~25 ms）并保留最终复查，减少关机松键抖动触发立即重启；同步紧凑 `.rtc_boot_bss` 与少量 CDC/FTL 日志，严格保持 GCC 10/14 OSLoader SRAM 边界（`__HEAP_START = 0x76000`）。
+### 1. 系统级 ROM 瘦身（净省 > 530 KiB，4 MiB 余量提升 3.3×–3.6×）
+- **Giac 分区 LTO 与死根裁剪**：保留全部核心符号代数/微积分/ODE/矩阵/复数/数论/级数/求解能力及 106 题 CAS / 71 项 GiacPlot 回归的前提下，启用 `HP39_GIAC_COLD_PROFILE=SECTIONS`、`HP39_NATIVE_SERVICE_LTO=ON`、Thumb-1 nano 运行库（`HP39_NANO_THUMB_RUNTIME=ON`）并精简词法/语法表（`tools/giac-prune`、`compact_flex*.py`）。
+- **目录数据与引擎去膨胀**：`CalcCatalog` 450 项中英文释义与拼音索引紧凑打包（隔离实测净省 **25.43 KiB**，零删词条）；归并 `rasterizeImplicitField` 重复实例，并将原 12 个 `workspace/*.inc` 全部拆分为独立编译单元。
+- **双工具链签名镜像实账（对比 R10 `3,960,228 / 3,984,712 B`）**：
+  - **GCC 10.3.1 `ExistOS.sys`**：`3,429,460 B`（净减 **530,768 B**，4 MiB 内余量 **`764,844 B`**，**3.27×**；较 `v4.3` `3,933,608 B` 净减 **504,148 B**）
+  - **GCC 14.2.1 `ExistOS.sys`**：`3,447,800 B`（净减 **536,912 B**，4 MiB 内余量 **`746,504 B`**，**3.56×**）
+  - **静态 `.data + .bss`**：GCC 10.3.1 `56,552 → 54,988 B`；GCC 14.2.1 `56,772 → 55,224 B`
+  - **UI 静态栈帧检查**：全部已链接帧 GCC 10.3.1（2,164 个）最大 `624 B`、GCC 14.2.1（2,131 个）最大 `640 B`（均 ≤ `640 B`）
 
-### 2. 自然书写模式退格与左右导航统一修复（`CalcNaturalEdit.h/.cpp` / `CalcApp.cpp`）
-- **仅保护 2D 投影隐藏语法**：将 `naturalKey()` 对 `strchr("(),[]{}", left)` 的一刀切拦截替换为 `CalcNaturalEdit::protectedBackspace()`（与 `CalcNaturalView::Panel::shape()` 及 `MaxDepth = 5` 一一对应），**仅保护被 2D 投影实际隐藏的结构语法**（14 类投影调用的名称/括号/分隔逗号、分式包装括号与 `/`、分组幂 `^(...)`/`**(...)` 的隐藏符号）。
-- **普通结构全面恢复可编辑**：矩阵 `[[1,2],[3,4]]`、列表 `[1,2,3]`、集合 `{1,2}`、普通括号、未匹配括号、普通多参函数（如 `gcd`、`round`、`solve`）、非投影重载（如 `abs([1,2])`、`binomial(n,p)`、`diff(x,x,y)`、`int("ff",16)`、`root(-8,3)`）、嵌套深度 ≥ 5 回退为原文本的内容、字符串与双行方程中的可见符号均可正常退格删除。
-- **方向键不再误跳过可见 `(`**：移除 `linkedBoundary()` 对 `sqrt`/`abs` 的重复硬编码，修复左右方向键在 `abs([1,2])`、`abs(list[1,2])`、`abs(matrix[[1,2]])`、`abs(1,2)`、`sqrt(1,2)` 等非投影重载中错误跳过可见 `(` 的问题。
+### 2. 极限提速、热区重排与堆内存大幅收敛
+- **256 行数据首次 `F2` 七模型拟合横评（软浮点单趟充分统计 + 预变换缓存 + Horner）**：
+  - GCC 10.3.1：`43,497,033 → 5,083,102` 条 ARM 指令（**8.56×**；7 类测试表全部 ≤ `12M`，**4.06×–9.60×**）
+  - GCC 14.2.1：`44,632,902 → 5,082,832` 条 ARM 指令（**8.78×**；7 类测试表全部 ≤ `12M`，**4.08×–9.93×**）
+  - 数值病态边界（近常数、跨数量级、精确直线）自动退回稳定 QR，原 1,512 拟合 / 1,104 残差 / 11,648 诊断流与基准逐位一致。
+- **VROM FIFO 模型页读与日常指令（128 页 × 1 KiB 模拟模型，非 NAND 秒表）**：
+  - 基础算式 `1+2` 页读：G10 英/中 `64→18` / `59→17`；G14 英/中 `65→25` / `80→21`（全部 ≤ `28`）
+  - 历史回看页读：G10 英/中 `103→26` / `107→26`；G14 英/中 `108→30` / `227→29`（全部 ≤ `45`）
+  - 四条日常约定键路总指令降幅：G10 英 `-17.4%` / 中 `-16.0%`；G14 英 `-21.7%` / 中 `-17.5%`
+- **按需 8,960 B 历史环与运行时堆高水位下降**（短历史驻留 448 B 内联缓冲，最多仍保留 64 条）：
+  - 基础算式 / 历史：`31,188 → 22,236 B`
+  - 256 行分析与拟合：`48,492 → 36,184 B`
+  - Calc → 3D → Python → Calc：`67,932 → 58,980 B`
 
-### 3. 仓库瘦身清理
-- 清理 `Libs/src/{khicas,libtommath-0.39}` 中 92 个不参与 CMake 编译、未被任何源码 `#include` 的遗留 Casio/NumWorks 移植文件及旧平台构建脚本（保留 `LICENSE`、`README`、`stdstream`、`input_lexer.ll`、`input_parser.yy` 及全部头文件），再释放约 **5.72 MiB**（自 `v3.7` 累计瘦身约 **22.5 MiB**）。
+### 3. 2D 绘图图层革命：独显优先 + 显式叠加 + 真实数据快照
+- **消除出厂 `sin(x)` 示例污染**：空白工程 `SYMB` 仅提示 `F1` 新建，任何绘图入口（Calc / 历史 `F3` / Data / `SYMB` 全部 7 类对象）统一落槽 `G1`。
+- **直觉化按键契约**：
+  - **Calc → 短按 `PLOT`（独显 Solo）**：临时隐藏其他图层（不删除）并**重置/适配当前曲线视窗**，彻底解决从 Data 拟合返回后画 `cos(x)` 视窗卡死的问题，顶栏以 `1/N` 显示可见/总数。
+  - **Calc → `SHIFT + PLOT`（叠加 Overlay）**：保留可见图层，把当前公式追加叠放。
+  - **Data → `PLOT`**：独显有效 XY 散点与活动拟合曲线并适配数据视窗。
+  - **`SYMB` 对象管理器**：所见即所得（上限 16 个混合对象，tag `07` 持久化并兼容迁移 tag `02`），**`SHIFT + F2`** 独显所选，**`SHIFT + F4`** 冻结最多 24 对有效数据的独立快照（含模型与系数）。
+
+### 4. 三大工程/科研闭环功能
+- **FFT 实序列幅度谱（`Apps 4 数据 → F3 → 5`）**：支持 8/16/32/64/128/256 点等间隔采样（矩形窗，不补零不猜缺测），`F1` 回交流主峰、`F2` 切换 DC、`F3` 送频率至 Calc、`F5` 送幅值至 Calc、`F4` 非覆盖导出 CSV。
+- **控制响应导出（`Apps 7 系统 → 1 → F5` 波特/Nyquist/阶跃）**：**`SHIFT + F1`** 一键写入空数据表，**`SHIFT + F2`** 非覆盖导出 `/BODE*.CSV`、`/NYQ*.CSV`、`/STEP*.CSV`（含 61 行物理量、单位与模型系数）。
+- **动态参数滑块 & Python 原生科学计算桥**：参数滑块支持 `0.1x / 1x / 10x` 步长切换与极值/零点实时追踪锁定；Python 支持原生 `fit`、`fft`、`roots`、`croot` 与 `send_calc` / `matrix_get` / `matrix_set` 互操作。
+
+### 5. 界面规范统一与中文渲染修复
+- 桌面顶栏品牌统一为 **`ExistOS | 应用`**（去除内部代号），恢复桌面非焦点图标统一灰色圆角数字徽标。
+- **`MATH` 目录按键契约修正**：`abc` 搜索态撤掉左侧假数字徽标（腾出 16 px 给长签名）；**`SHIFT + 1..5`** 直接移动光标，**`ALPHA`** 切换至 `123` 数字选行态后才显示真实灰底 `1–5`。
+- **`SHIFT + VARS`** 15 个希腊字母升级为真 `6×12` 原生字形；补齐 `SYMB`/3D 顶栏与底栏中文角度标签；修复 `BUSY.` 时顶栏 `A B [VIEWS]` 消失闪烁；统一 `POPUP_MODES` 数字直选；合入 `UILang.h`（保留 `UI_UTF8_MARK`）、`CalcPlotCanvas.cpp`（参数极值中文状态）与 `WorkbenchRef.cpp`（程序员计算器中文状态）渲染修复。
+- **合入异步 RTC 开机与 USB 电源复核加固（`OSLoader`）**：继承 `53399be`（健康板保留硬件时钟、探测失败改用 uptime；关机前联动检查 PMU 开关与真实 USB 主机活动，有界 LRADC 复核争议 VBUS）。
 
 ---
 
-## 二、累计里程碑对比（`v4.3` vs `v4.2` vs `v4.1` vs `v4.0` vs `v3.7.1`）
+## 二、版本演进对比（`v4.5` vs `v4.3` vs `v4.0` vs `v3.7.1`）
 
-| 维度 | `v3.7.1` | `v4.0` / `v4.1 Datum` | `v4.2 Datum`（R7） | **`v4.3 Datum`（R9）** |
+| 维度 | `v3.7.1` | `v4.0 Datum` | `v4.3 Datum`（R9） | **`v4.5 Datum`（R11）** |
 | :--- | :--- | :--- | :--- | :--- |
-| **界面与本地化** | 仅英文 | 中/英 + 参数/极坐标中文 | Datum 弹窗统一、全双语、`SH+VARS` 30 项 | 保持 `v4.2` 全双语与弹窗契约 |
-| **自然输入编辑** | 线性输入 | 堆叠分式/根式、自动增高、`F2` 回贴 | 同 `v4.1` | **精准 `protectedBackspace`（矩阵/列表/普通函数可自由退格）+ 修正非投影重载方向键** |
-| **RTC 与防误重启** | 孤立秒 `QuickOff` | 沿用 `v3.7.1` | 异步 RTC、`~HH:MM` 会话时钟、故障不否决关机 | **+ 主域刷新与二次清位验证、`ALARM_WAKE`/`WATCHDOGEN` 清理、`STALE` 兜底、ON 松键 25 ms 防抖** |
-| **低电冷启与关机** | 固定策略 | `OSLoader R3` USB-A 图标 | 冷启 1375 mV、`ΔV≥64 mV`、先降频居中关机、弱电 LCDIF 降频、4 次断电重试 | 保持 `v4.2` 全部低电/防卡死保护（Loader 体积更紧凑） |
-| **参考体积（GCC 10.3.1）** | `Sys`: `3.80 MB` / `Ldr`: `101.5 KB` | `v4.1`: `3,915,392 B` / `101,552 B` | `3,932,592 B` / `101,616 B` | **`Sys`: `3,933,608 B`** / **`Ldr`: `101,552 B`** |
+| **GCC 10.3.1 `ExistOS.sys`** | `3,795,396 B` | `3,909,008 B` | `3,933,608 B` | **`3,429,460 B`**（余 `764.8 KB`） |
+| **GCC 14.2.1 `ExistOS.sys`** | `3,849,952 B` | `3,961,364 B` | `3,984,892 B` | **`3,447,800 B`**（余 `746.5 KB`） |
+| **256 行首开 `F2` 七模型** | — | — | `43.50M`（R10） | **`5.08M`（8.56×–8.78×）** |
+| **2D 绘图模型** | 4 槽固定 | 4 槽 + 示例正弦 | 4 槽 + 示例正弦 | **空册 + 独显/叠加 + 16 混合对象 + 冻结快照** |
+| **工程与科研闭环** | 基础统计/绘图 | 339 项拼音目录 | 矩阵/CSV/方程 | **+ FFT 幅度谱、波特/阶跃导出、参数极值追踪、Python 科学桥** |
+| **`MATH` 按键与字形** | 英文数字混用 | 339 项 + 统一模板 | 同左 | **`abc` / `SHIFT+1–5` / `ALPHA 123` + 真 12 px 希腊字形** |
+| **验证状态** | 实机验证 | 实机验证 | 实机验证 | **离线双链全门禁通过，待实机刷写验证** |
 
 ---
 
-## 三、升级与刷写指引（务必成对刷写）
+## 三、已知权衡与未达/未测边界（诚实披露）
+- **ROM 冲刺目标未达**：`≤ 3,200,000 B`（1 MiB 余量）未达成；实际 GCC 10.3.1 为 `3,429,460 B`（余 `764,844 B`），GCC 14.2.1 为 `3,447,800 B`（余 `746,504 B`）。
+- **局部页读权衡**：`four`、`reference`、`six_math`、`explicit_num` 等少量路径的模型页读较 R10 有回退；满表（256×4）存档直读降低堆峰值 `8,244 B`，但 FatFs 读调用由 `6` 增至 `23`；长历史保留最大容量并增加少量元数据字节。
+- **尚未实机验证**：本版所有验证均在离线 Ubuntu 双工具链、ARM926 仿真器与内存 FatFs 模型中完成；物理反射屏对比度/余影、实体按键手感、真实 NAND 墙钟耗时、电池续航及掉电行为仍待 HP 39gII 真机刷写确认。
 
-> **重要**：`v4.3 Datum` 同时包含 **OSLoader RTC 关机加固** 与 **System 自然输入编辑修复**，**请务必先刷 `OSLoader.sb` 再刷 `ExistOS.sys`**。
+---
 
-1. **备份用户数据**：关机后按住 **`F2`** 开机进入 `USB MSC Mode`，备份 `/calc_vars.*`、`/calc_history.*`、`/history5.*`、`/existos_config.*`，电脑安全弹出后按 `VIEWS` 退出。
-2. **成对升级固件**：关机后按住 **`F3`** 开机进入 **`USB EDB Maintenance`**（`RO=0`）：
+## 四、升级与刷写指引（建议成对刷写，先备份）
+1. 关机后按住 **`F2`** 开机进入 `USB MSC Mode`，备份 `/calc_vars.*`、`/calc_history.*`、`/history5.*`、`/existos_config.*`、`/DATA*.CSV`，安全弹出后按 `VIEWS` 退出。
+2. 关机后按住 **`F3`** 开机进入 **`USB EDB Maintenance`**（`RO=0`）：
    ```bash
-   # 1. 先刷 OSLoader.sb（命令期间请继续按住 F3，等待设备自动重枚举回 EDB）
    ./edb -r -s -f OSLoader.sb 1408 b
-   # 2. 再刷配套 ExistOS.sys
    ./edb -r -s -f ExistOS.sys 1984
    ```
-3. 首次从 HP 原厂固件安装详见 [README.md](README.md#42-从-hp-原厂固件首次安装linux--windows)。
 
 ---
 
-# English Release Notes (`v4.3 Datum` — GPT + Gemini Refactored Edition)
+# English Release Notes (`v4.5 Datum` — GPT + Gemini Refactored Edition)
 
-> **Status**: `v4.3 Datum` (2026-12-21, **paired System + OSLoader maintenance milestone** `existos-rtc-availability-r9`) · **English / Simplified Chinese bilingual UI (English default)** · **USB charging OFF by default** · **GCC 10.3.1 paired build hardware-verified on HP 39gII** (GCC 14.2.1 verified offline).
->
-> 📎 Docs: [**`USER_GUIDE_en.md`**](USER_GUIDE_en.md) · [**`USER_GUIDE.md`**](USER_GUIDE.md) · [**`docs/NATURAL_INPUT.en.md`**](docs/NATURAL_INPUT.en.md) · [**`docs/RTC_RECOVERY.md`**](docs/RTC_RECOVERY.md) · [**`docs/DEVICE_VALIDATION.md`**](docs/DEVICE_VALIDATION.md)
+> **Status**: `v4.5 Datum` (2026-12-26, **`existos-datum-r11`** major architecture milestone) · **English / Simplified Chinese bilingual UI (English default)** · **USB charging OFF by default** · **Published to personal fork first** (offline dual-toolchain gates passed; **physical HP 39gII hardware verification pending**).
 
-### What Changed from `v4.2` to `v4.3 Datum` (R8 + R9)
-1. **OSLoader RTC shutdown hardening & anti-spurious-restart fixes (`stmp_rtc.c`, `stmp_power.c`, `ftl_service.c`, `start.c`)**:
-   - **Master-domain refresh & verified double clear**: Before user power-off/reboot when RTC is marked failed or busy (with `NEW_REGS == 0`), refreshes the shadow from the analog master so stale shadows cannot hide `AUTO_RESTART`, clears `OFFPOL`, and verifies via readback up to twice; healthy clocks keep the **0 µs / 0 write** fast path.
-   - **Complete wake & watchdog cleanup**: Adds `BM_RTC_PERSISTENT0_ALARM_WAKE` (bit 7, `0x30016 → 0x30096`) to `OFFPOL` for both boot and shutdown cleanup, and clears `HW_RTC_CTRL.WATCHDOGEN` if set (0 extra writes on healthy units).
-   - **No `READ_LATE` bypass & `STALE_REGS` fallback**: Slow analog-domain copies (>10 ms) remain in `WAIT_COPY` and run normal `OFFPOL` cleanup once finished; if refresh times out while `NEW_REGS == 0`, `rtc_prepare_poweroff(true)` still performs a best-effort `OFFPOL` clear with bounded `NEW_REGS` wait (never writes when `NEW_REGS != 0`).
-   - **Longer `ON` release debounce (~25 ms)**: Raises power-off key-release confirmation from 3 samples (~10 ms) to 6 samples (~25 ms) with final recheck, keeping all OSLoader SRAM bounds intact (`__HEAP_START = 0x76000`).
-2. **Natural Input backspace & navigation unification (`CalcNaturalEdit.h/.cpp`, `CalcApp.cpp`)**:
-   - **Protect only invisible 2D scaffolding**: Replaces blanket `strchr("(),[]{}", left)` blocking in `naturalKey()` with `CalcNaturalEdit::protectedBackspace()` mirroring `CalcNaturalView::Panel::shape()` and `MaxDepth = 5`. Visible commas, empty/ordinary/unmatched brackets in matrices (`[[1,2],[3,4]]`), lists (`[1,2,3]`), sets (`{1,2}`), ordinary functions (`gcd`, `round`, `solve`), literal overloads (`abs([1,2])`, `binomial(n,p)`, `diff(x,x,y)`, `int("ff",16)`, `root(-8,3)`), depth ≥ 5 raw fallbacks, strings, and 2-row equations now delete cleanly.
-   - **Fixed arrow navigation on literal overloads**: Removes duplicated `sqrt`/`abs` fallbacks in `linkedBoundary()`, so Left/Right no longer skips the visible `(` in `abs([1,2])`, `abs(list[1,2])`, `abs(matrix[[1,2]])`, `abs(1,2)`, or `sqrt(1,2)`.
-3. **Repository cleanup**:
-   - Removed 92 uncompiled, unreferenced legacy Casio/NumWorks KhiCAS port sources and obsolete platform Makefiles/Perl scripts under `Libs/src/{khicas,libtommath-0.39}` (retaining `LICENSE`, `README`, `stdstream`, `input_lexer.ll`, `input_parser.yy`, and all headers), freeing **~5.72 MiB** more (**~22.5 MiB** total freed since `v3.7`).
-
-### Reference Sizes (GCC 10.3.1)
-- `ExistOS.sys`: **`3,933,608 B`** (`v4.2`: `3,932,592 B`; `v4.1`: `3,915,392 B`; `v4.0`: `3,909,008 B`; `v3.7.1`: `3,795,396 B`)
-- `OSLoader.sb`: **`101,552 B`** (`v4.2`: `101,616 B`; `v4.1`: `101,552 B`; `v4.0`/`v3.7.1`: `101,456 B`)
-
-### Upgrading (Flash as a Matched Pair)
-1. Back up `/calc_vars.*`, `/calc_history.*`, `/history5.*`, `/existos_config.*` in `F2` USB MSC mode.
-2. Hold **`F3`** to enter **`USB EDB Maintenance`** (`RO=0`), then flash **`OSLoader.sb` first** (`./edb -r -s -f OSLoader.sb 1408 b`, keep `F3` held through re-enumeration), followed by **`ExistOS.sys`** (`./edb -r -s -f ExistOS.sys 1984`).
+### Highlights
+- **Major ROM slimming (> 530 KiB saved vs R10)**: Giac partition LTO + `HP39_GIAC_COLD_PROFILE=SECTIONS` + pruned lexer/parser tables (`tools/giac-prune`, `compact_flex*.py`), `HP39_NANO_THUMB_RUNTIME=ON`, `HP39_NATIVE_SERVICE_LTO=ON`, packed `CalcCatalog` descriptions/pinyin (`−25.43 KiB` standalone, all 450 entries retained), merged `rasterizeImplicitField`, and removal of all 12 `workspace/*.inc` aggregates.
+  - **GCC 10.3.1 `ExistOS.sys`**: `3,429,460 B` (`764,844 B` free in 4 MiB, `3.27×` R10 headroom; `−530,768 B` vs R10, `−504,148 B` vs `v4.3`).
+  - **GCC 14.2.1 `ExistOS.sys`**: `3,447,800 B` (`746,504 B` free in 4 MiB, `3.56×` R10 headroom; `−536,912 B` vs R10).
+  - **Static `.data + .bss`**: `54,988 B` (G10) / `55,224 B` (G14); max linked UI static stack frame `624 B` (G10) / `640 B` (G14).
+- **Speed, VROM & heap gains**:
+  - 256-row first `F2` 7-model comparison: **`43.50M → 5.08M`** ARM instructions (**8.56×** G10, **8.78×** G14; all 7 inputs `≤ 12M`, with QR fallback on ill-conditioned cases).
+  - Everyday VROM FIFO model reads (128 × 1 KiB): arithmetic `1+2` `64→18` / `59→17` (G10 EN/ZH), `65→25` / `80→21` (G14 EN/ZH); history `103→26` / `107→26` (G10), `108→30` / `227→29` (G14); 4-route combined instruction reduction `−17.4% / −16.0%` (G10), `−21.7% / −17.5%` (G14).
+  - Peak heap: arithmetic/history `31,188 → 22,236 B` (on-demand 8,960 B history ring, 448 B inline buffer), 256-row fit `48,492 → 36,184 B`, Calc→3D→Python→Calc `67,932 → 58,980 B`.
+- **2D layer revolution**: Empty factory `SYMB` (no `sin(x)` pollution); Calc **`PLOT` = Solo** (hides others non-destructively and resets/fits the window); **`SHIFT + PLOT` = Overlay**; Data **`PLOT`** fits XY + active fit; **`SYMB`** supports up to 16 mixed objects (tag `07` persistence migrating tag `02`), **`SHIFT + F2`** Solo, and **`SHIFT + F4`** data snapshots (up to 24 valid pairs).
+- **Engineering & scientific loops**: **FFT amplitude spectrum** (`Apps 4 → F3 → 5`, 8–256 uniform real samples, DC toggle, send freq/amp to Calc, non-overwriting CSV); **Control response export** (`Apps 7 → 1 → F5` Bode/Nyquist/Step → `SHIFT+F1` Data / `SHIFT+F2` CSV with 61 rows, units & coefficients); **Dynamic parameter slider** (`0.1x/1x/10x` + extremum/root tracking); **Python native scientific bridge** (`fit`, `fft`, `roots`, `croot`, `send_calc`, `matrix_get`/`matrix_set`).
+- **UI & Chinese fixes**: `"ExistOS"` header branding, unified gray app badges, `MATH` `abc` search (`SHIFT+1..5` jump, `ALPHA` toggles true `123` row-number mode), 15 native 6×12 Greek glyphs in `SHIFT+VARS`, localized `弧度`/`角度` & 3D labels, persistent `A B [VIEWS]` during `BUSY.`, unified `POPUP_MODES` digits, and `UILang.h`/`CalcPlotCanvas.cpp`/`WorkbenchRef.cpp` UTF-8 marker fixes. Includes `53399be` async RTC boot & LRADC USB-power verification in `OSLoader`.
+- **Honest boundaries**: ROM stretch goal (`≤ 3.2 MB`) was not reached; some paths (`four`, `reference`, `six_math`, `explicit_num`, archive direct reads `6→23` FatFs calls, direct 6-expr engine reads) trade off model page reads or I/O calls; physical HP 39gII hardware validation has not been performed yet.

@@ -1,13 +1,36 @@
 # HP 39gII · 发布校验台账、历史基线与真机验收清单
 
-> **当前版本：`v4.3 Datum`（2026-12-21，System + OSLoader 成对维护里程碑 `existos-rtc-availability-r9`）** —— 在 `v4.2`（R7）基础上合入 R8 + R9 两项专项修复：① **OSLoader RTC 关机加固与防误重启**（`OFFPOL` 纳入 `ALARM_WAKE` `0x30096`、清除置位 `WATCHDOGEN`、移除 `READ_LATE` 绕过、故障/忙 RTC 主域刷新与双重清理回读、`STALE` 且 `NEW==0` 兜底清理、`ON` 松键确认增至 ~25 ms，健康机维持 0 µs / 0 写入）；② **自然书写模式退格与左右导航统一修复**（`CalcNaturalEdit::protectedBackspace()` 精准仅保护 2D 投影隐藏语法，矩阵/列表/集合/普通函数/非投影重载/深度≥5/双行方程恢复正常退格，并修复 `abs([1,2])` 等非投影重载方向键误跳过 `(`）；**USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）**。
+> **当前版本：`v4.5 Datum`（2026-12-26，对应 `existos-datum-r11` 重大架构升级，先推送个人仓库）** —— 完成 Giac 分区 LTO 与死根裁剪、目录打包压缩、`workspace/*.inc` 彻底解体、2D 图层独显/叠加革命、FFT 幅度谱、控制响应导出、动态参数极值追踪、Python 科学计算桥及 `MATH` `abc/123` 契约统一，并继承 `53399be` 的异步 RTC 开机与 USB 电源 LRADC 复核加固。**USB 充电保持默认关闭（`EXISTOS_ENABLE_USB_CHARGING=OFF`）**。
 >
-> **实机验证状态**：`existos-rtc-availability-r9`（System + OSLoader 成对候选，GCC 10.3.1）**已通过 HP 39gII 实机验证**；GCC 14.2.1 完成离线双工具链全门禁对照（双工具链各 41/41 ARM926 验证进程全通，零编译警告）。
+> **实机验证状态**：`existos-datum-r11`（`r11-final`）已通过离线双工具链全门禁验证（2×2 洁净冷构建、每链 35 项宿主回归 + 23 组强制 ARM 合同、106 题 CAS、71 项 GiacPlot、899 组高精度统计/拟合/残差、576 次独立 DFT、2,000+ 对逐像素比对）；**尚未在 HP 39gII 物理真机上刷写验收**（物理反射屏对比度、按键手感、NAND 墙钟耗时、电池与掉电行为均待实测）。
 >
-> [v4.3 更新说明](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [自然输入详单](NATURAL_INPUT.zh.md) · [RTC 与安全关机详单](RTC_RECOVERY.md) · [弹窗契约](DATUM_DIALOGS.zh.md) · [本地化原则](DATUM_LOCALE.zh.md) · [架构与加固指南](HARDENING_GUIDE.md)
+> [v4.5 更新说明](../RELEASE_NOTES.md) · [使用手册](../USER_GUIDE.md) · [User Guide](../USER_GUIDE_en.md) · [自然输入详单](NATURAL_INPUT.zh.md) · [RTC 与安全关机详单](RTC_RECOVERY.md) · [弹窗契约](DATUM_DIALOGS.zh.md) · [本地化原则](DATUM_LOCALE.zh.md) · [架构与加固指南](HARDENING_GUIDE.md)
+
+<a id="v45-milestone"></a>
+## 0. 当前里程碑：`v4.5 Datum`（`existos-datum-r11`，离线双链全通，待真机验证）
+
+| 镜像（来源 `existos-datum-r11` `evidence/r11-final`） | 字节 | 较 R10 | 4 MiB 余量 | SHA-256（`r11-final`） | 说明 |
+| --- | ---: | ---: | ---: | --- | --- |
+| **GCC 10.3.1 `ExistOS.sys`** | **3,429,460** | `−530,768 B` | **764,844 B** | `fa8714e1d8b1f7be4f45734a344353a16832eea5f5db3b4a12f3acefa5049ef4` | 离线双链全通（`.data+.bss 54,988 B`，最大 UI 帧 `624 B`） |
+| **GCC 14.2.1 `ExistOS.sys`** | **3,447,800** | `−536,912 B` | **746,504 B** | `959c940dc3727f8463021867d8f9f46cb53eef50c5bb5c2f0cad6fa92f0608dd` | 离线双链全通（`.data+.bss 55,224 B`，最大 UI 帧 `640 B`） |
+| GCC 10.3.1 `OSLoader` (`rom.bin`) | 101,456 | 同 `53399be` | — | `5e265e282a888f33ccce2c882a9c2f2197901041cbcf392f5af18f4753eb8956` | 异步 RTC 开机 + PMU/USB 活动 + LRADC VBUS 复核 |
+| GCC 14.2.1 `OSLoader` (`rom.bin`) | 99,680 | 同 `53399be` | — | `907ac03212e7f1ddad67d52711f21337b080450f86e5e250d4aa60e2a1f50178` | 离线双工具链对照 |
+
+> 注：本仓库已将 `UI_build_stamp.h` 更新为 `GPT+Gemini v4.5 Datum`（`DATUM_SOURCE_REVIEW_DATE "2026-12-26"`），并合入了 `r11-final` 冻结后补齐的 3 处中文渲染修复（`UILang.h` 保留 `UI_UTF8_MARK`、`CalcPlotCanvas.cpp`、`WorkbenchRef.cpp`）；重新编译的本地/CI 镜像 SHA-256 会随版本戳与时间戳变化，请以对应 GitHub Release 或本地构建输出为准。
+
+- **关键性能与页读基准（离线 ARM926 仿真 + 128×1 KiB FIFO 模型，非 NAND 毫秒）**：
+  - 256 行首次 `F2` 七模型对比：GCC 10.3.1 `43,497,033 → 5,083,102`（**8.56×**）；GCC 14.2.1 `44,632,902 → 5,082,832`（**8.78×**）；7 类表全部 ≤ `12M`（`4.06×–9.93×`）。
+  - 基础算式 `1+2` 页读：G10 英/中 `64→18` / `59→17`；G14 英/中 `65→25` / `80→21`（全部 ≤ `28`）。
+  - 历史回看页读：G10 英/中 `103→26` / `107→26`；G14 英/中 `108→30` / `227→29`（全部 ≤ `45`）。
+  - 四条约定日常键路总指令降幅：G10 英 `-17.4%` / 中 `-16.0%`；G14 英 `-21.7%` / 中 `-17.5%`。
+  - 堆高水位（newlib `heap`）：`1+2`/历史 `31,188→22,236 B`、256 行拟合 `48,492→36,184 B`、Calc→3D→Python→Calc `67,932→58,980 B`。
+- **已知权衡**：`≤ 3.2 MB` 冲刺目标未达；`four`/`reference`/`six_math`/`explicit_num` 模型页读与直调 6 式引擎页读存在回退；满表直读 FatFs 读调用 `6→23`（换取堆峰值 `−8,244 B`）。
+- **真机待验收清单**：成对刷入 `OSLoader.sb` + `ExistOS.sys`；验证空 `SYMB` → `PLOT` 独显 / `SHIFT+PLOT` 叠加 / Data 切回 Calc 视窗不卡死、256 行首开 `F2` 与 FFT 导出、波特/阶跃 `SHIFT+F1/F2`、`MATH` `abc/123` 与 `SHIFT+VARS` 希腊字母、以及 `SHIFT+ON` 关机与 USB 复插。
+
+---
 
 <a id="v43-milestone"></a>
-## 0. 当前里程碑：`v4.3 Datum`（`existos-rtc-availability-r9`，GCC 10.3.1 已实机验证，成对升级）
+## 1. 历史版本：`v4.3 Datum`（`existos-rtc-availability-r9`，GCC 10.3.1 已实机验证，成对升级）
 
 | 镜像（来源候选包 `existos-rtc-availability-r9`） | 字节 | 较 `v4.2` | SHA-256 | 说明 |
 | --- | ---: | ---: | --- | --- |

@@ -26,12 +26,13 @@ enum CalcCatFlags : uint8_t {
      * non-duplicated entries when browsing [All] with an empty query. */
     CAT_FLAG_QUICK = 1,
     // Optional curated home rank in the upper bits. Search never uses it.
-    CAT_HOME_1 = 2, CAT_HOME_2 = 4, CAT_HOME_3 = 6, CAT_HOME_4 = 8, CAT_HOME_5 = 10
+    CAT_HOME_1 = 2, CAT_HOME_2 = 4, CAT_HOME_3 = 6, CAT_HOME_4 = 8, CAT_HOME_5 = 10, CAT_HOME_MASK = 0x0e,
+    CAT_FLAG_FORMULA = 0x80 // lookup label for a real expression recipe, not a CAS command
 };
 
 // The first four groups retain their original order; pinyin infix is last.
 // The empty All picker still uses its direct ROM order.
-static constexpr int CALC_CATALOG_MAX = 352;
+static constexpr int CALC_CATALOG_MAX = 480;
 struct CalcCatalogMatches {
     enum Group : uint8_t { NamePrefix, InitialsExact, NameSubstring, InitialsPrefix, InitialsInfix, GroupCount };
     uint32_t bits[GroupCount][CALC_CATALOG_MAX / 32];
@@ -40,13 +41,11 @@ struct CalcCatalogMatches {
     uint8_t englishAlias; // 0, or one exact alias before the final infix group
     int operator[](int index) const;
 };
-static_assert(sizeof(CalcCatalogMatches) <= 244, "keep picker RAM bounded");
+static_assert(sizeof(CalcCatalogMatches) <= 312, "keep picker RAM bounded");
 
-/* Packed 16-byte .rodata entry on 32-bit ARM (0 B static RAM). */
+/* Stable direct command identity. All decoded strings are owned by their caller. */
 struct CalcCatalogEntry {
     const char *name;
-    const char *tmpl;
-    const char *hint;
     uint8_t cat;
     int8_t cursor_back;
     uint8_t freq;   /* Estimated usage frequency rank (lower = more frequent) */
@@ -72,13 +71,15 @@ const CalcCatalogEntry *calcCatalogGet(int index);
  *   non-leading initials are searched last, without changing prior ranks. */
 int calcCatalogFilter(uint8_t cat, const char *query, CalcCatalogMatches *out, int max_out);
 
-const char *calcCatalogZh(int idx);
-const char *calcCatalogDetailZh(int idx);
-const char *calcCatalogDetailEn(int idx);
 
-// Precomputed in flash, using the fixed 6/12 px catalogue font metrics.
-struct CalcCatalogRowWidths { uint8_t tmpl, hintEn, hintZh; };
-CalcCatalogRowWidths calcCatalogRowWidths(int idx);
+// Detail decoding uses caller-owned storage; the returned pointer is
+// valid until that buffer is reused, never a shared mutable cache.
+using CalcCatalogDetailBuffer=char[64];
+using CalcCatalogRecipeBuffer=char[88];
+const char *calcCatalogRecipe(int idx, CalcCatalogRecipeBuffer &out);
+const char *calcCatalogShort(int idx,bool zh,CalcCatalogDetailBuffer &out);
+const char *calcCatalogDetailZh(int idx, CalcCatalogDetailBuffer &out);
+const char *calcCatalogDetailEn(int idx, CalcCatalogDetailBuffer &out);
 
 // Compact read-only projection from completion commands onto the MATH catalog.
 int calcCatalogGuideId(unsigned guideIndex);

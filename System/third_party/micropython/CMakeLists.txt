@@ -9,6 +9,9 @@ target_compile_options(micropython_hp39 PRIVATE
     -std=gnu99 -Os -mthumb -mthumb-interwork -mcpu=arm926ej-s -mlittle-endian
     -mfloat-abi=soft --specs=nano.specs -fomit-frame-pointer
     -ffunction-sections -fdata-sections)
+if(CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "12")
+    target_compile_options(micropython_hp39 PRIVATE -Oz)
+endif()
 target_link_libraries(micropython_hp39 PUBLIC m)
 
 # On ARM926, a variable access otherwise rehashes a qstr and uses a software
@@ -62,8 +65,12 @@ if(HP39_SCRIPT_CORE AND HP39_FAST_VM AND HP39_FAST_PARSE)
     hp39_require_source(vendor/py/obj.h deda9df8b3ada653b3535927aee6258b7f9d53d74080740d615e0e54dbd5ec4c)
     hp39_require_source(vendor/py/smallint.h 50ff0297b9167a1d6ee19f2b273b641f0d20826c0c5ee8b4480373418e265201)
     hp39_require_source(vendor/py/map.c 06c6fc5e49dd778b1abb4cd989b3705d21e6f338a8eef0474815b717ee7e33a0)
-    hp39_require_source(mpconfigport.h 05ef9d930ca6cea5f988f41a1f78ab950b51ca44eede4e5eef8896decfe92f9a)
-    hp39_require_source(hp39_first.inc e63ba685c46c120717761d971b662cc8d84a51bf6469c154a778bf72bebea6f0)
+    # R6 adds two ordinary port builtins. FIRST grammar/token masks and the
+    # static QDEF0 ABI are unchanged; QDEF1's sorted intern pool carries
+    # two independently computed hash/length/name entries.
+    hp39_require_source(mpconfigport.h 39ee007320765907f6de9e19997e7994049e06614df697fb1abb591ccd2decad)
+    hp39_require_source(vendor/genhdr/qstrdefs.generated.h bb307b186b7c722809be51dabd27094a67a8ef811bfaffeb4d0549835b25e511)
+    hp39_require_source(hp39_first.inc 61b505ca6838b3f0d9a243d359ac086fa9fd2e2204e8b68647b83b1e868f238b)
     set_property(SOURCE vendor/py/parse.c APPEND PROPERTY
         COMPILE_DEFINITIONS HP39_FIRST_CODE=1)
     set_property(SOURCE vendor/py/vm.c APPEND PROPERTY COMPILE_DEFINITIONS

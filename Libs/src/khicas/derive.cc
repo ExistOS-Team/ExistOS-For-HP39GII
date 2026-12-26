@@ -350,9 +350,9 @@ namespace giac {
       }
     }
     // now look at other operators, first onearg operator
-    if (s.sommet.ptr()->D){
+    if (s.sommet.ptr()->GIAC_FN_MEMBER(D)){
       if (s.feuille.type!=_VECT)
-	return derive(s.feuille,i,contextptr)*(*s.sommet.ptr()->D)(1)(s.feuille,contextptr);
+	return derive(s.feuille,i,contextptr)*(*s.sommet.ptr()->GIAC_FN_MEMBER(D))(1)(s.feuille,contextptr);
       // multiargs operators
       int taille=int(s.feuille._VECTptr->size());
       vecteur v;
@@ -364,7 +364,7 @@ namespace giac {
 	if (is_undef(e))
 	  return e;
 	if (!is_zero(e))
-	  v.push_back(e*(*s.sommet.ptr()->D)(j)(s.feuille,contextptr));
+	  v.push_back(e*(*s.sommet.ptr()->GIAC_FN_MEMBER(D))(j)(s.feuille,contextptr));
       }
       if (v.size()==1)
 	return v.front();

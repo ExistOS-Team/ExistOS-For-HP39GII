@@ -24,7 +24,12 @@
 #define _LIBINTL_H      1
 #define __LIBINTL_H_DEFINED__ // Pour NetBSD 
 #if defined GIAC_HAS_STO_38 || defined EMCC || defined HP39
-const char * gettext(const char * s); // in aspen.cc or opengl.cc
+#if defined(HP39_INLINE_CATALOG_IDENTITY) && defined(HP39)
+static inline const char *hp39_message_text(const char *s) { return s ? s : ""; }
+#define gettext(s) hp39_message_text(s)
+#else
+const char * gettext(const char * s); // target has a real catalog, or provides the platform shim
+#endif
 #else
 inline const char * gettext(const char * s) { return s; };
 #endif

@@ -251,6 +251,14 @@ int main() {
     prot("[[[[[sqrt(4)]]]]]",10,false);
     prot("x+y=5\n[1,2]",9,false);
     prot("((1)/(2))=x\n((3)/(4))=y",17,true);
+    // Deep fallback is drawn as raw ASCII, so each character remains reachable.
+    load("[[[[[sqrt(4)]]]]]");
+    assert(horizontal(b,5,1,c)<0 && horizontal(b,10,-1,c)<0);
+    load("[[[[[root(8,3)]]]]]");
+    assert(horizontal(b,5,1,c)<0 && horizontal(b,12,-1,c)<0);
+    assert(operatorBoundary(b,c,11,1,true,nullptr)<0);
+    load("[[[[sqrt(4)]]]]");
+    assert(horizontal(b,4,1,c)==9 && horizontal(b,9,-1,c)==4);
     // abs/sqrt literal overloads no longer skip visible '(' on horizontal arrows.
     load("abs([1,2])"); assert(horizontal(b,0,1,c)<0 && horizontal(b,4,-1,c)<0);
     load("abs(list[1,2])"); assert(horizontal(b,0,1,c)<0 && horizontal(b,4,-1,c)<0);

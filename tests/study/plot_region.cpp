@@ -33,7 +33,7 @@ int main(){
         t.now.mode=mode?Axis:Box;
         assert(!t.choose(-1) && !t.choose(4));
         assert(t.choose(int(t.next(3,1))));
-        for(int j=0;j<4;++j)for(int i=0;i<W;++i)t.level[j][i]=int8_t(int(rng()%101)-1);
+        for(int j=0;j<4;++j)for(int i=0;i<W;++i)t.level[j][i]=int8_t(int(rng()%(H+3))-1);
         delta=original;
         for(int j=0;j<500;++j) {
             const unsigned key=keys[rng()%(sizeof(keys)/sizeof(keys[0]))];

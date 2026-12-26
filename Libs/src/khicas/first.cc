@@ -88,8 +88,13 @@ init_gmp_memory::~init_gmp_memory() { }
 
 
 #ifdef GIAC_CHECK_NEW 
+#ifdef HP39_NO_STDIOSTREAM
+
+#include <iosfwd>
+#else
 
 #include <iostream>
+#endif
 
 size_t giac_allocated = 0;
 void* operator new(std::size_t size)

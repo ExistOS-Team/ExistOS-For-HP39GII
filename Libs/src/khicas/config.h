@@ -2,7 +2,11 @@
 /* config.h.in.  Generated from configure.in by autoheader.  */
 
 /* Set if debugging is enabled */
-#define DEBUG_SUPPORT 
+/* Embedded release keeps algebra and its failure paths; developer-only
+   diagnostics must not pull expression rendering into ordinary evaluation. */
+#ifndef HP39
+#define DEBUG_SUPPORT
+#endif
 
 /* Name of package */
 #define PACKAGE "giac"

@@ -3,44 +3,24 @@
 #include <stdint.h>
 #include "keyboard_gii39.h"
 
-// Keep the physical ALPHA legends identical in Calc and Python input().
-static inline char mapAlphaChar(uint32_t key, bool upper) {
-    char ch = 0;
-    switch (key) {
-    case KEY_VARS:           ch = 'a'; break;
-    case KEY_MATH:           ch = 'b'; break;
-    case KEY_ABC:            ch = 'c'; break;
-    case KEY_XTPHIN:         ch = 'd'; break;
-    case KEY_SIN:            ch = 'e'; break;
-    case KEY_COS:            ch = 'f'; break;
-    case KEY_TAN:            ch = 'g'; break;
-    case KEY_LN:             ch = 'h'; break;
-    case KEY_LOG:            ch = 'i'; break;
-    case KEY_X2:             ch = 'j'; break;
-    case KEY_XY:             ch = 'k'; break;
-    case KEY_LEFTBRACKET:    ch = 'l'; break;
-    case KEY_RIGHTBRACKET:   ch = 'm'; break;
-    case KEY_DIVISION:       ch = 'n'; break;
-    case KEY_COMMA:          ch = 'o'; break;
-    case KEY_7:              ch = 'p'; break;
-    case KEY_8:              ch = 'q'; break;
-    case KEY_9:              ch = 'r'; break;
-    case KEY_MULTIPLICATION: ch = 's'; break;
-    case KEY_4:              ch = 't'; break;
-    case KEY_5:              ch = 'u'; break;
-    case KEY_6:              ch = 'v'; break;
-    case KEY_SUBTRACTION:    ch = 'w'; break;
-    case KEY_1:              ch = 'x'; break;
-    case KEY_2:              ch = 'y'; break;
-    case KEY_3:              ch = 'z'; break;
-    case KEY_PLUS:           return ' ';
-    case KEY_0:              return '"';
-    case KEY_DOT:            return ':';
-    case KEY_NEGATIVE:       return ';';
-    default:                 return 0;
-    }
-    if (upper && ch >= 'a' && ch <= 'z') {
-        ch = (char)(ch - 'a' + 'A');
-    }
-    return ch;
+// The keyboard encodes a physical row in its top bits and a column in the low three.
+// The same immutable legend drives Calc, Python, Workbench and file dialogs.
+#if defined(__arm__) && defined(__GNUC__)
+__attribute__((noinline,noclone))
+#endif
+inline char mapAlphaChar(uint32_t key, bool upper) {
+    static constexpr char legends[][8] = {
+        {0,   0,   0,   'd'},           // row 2
+        {'a', 0,   'c'},                // row 3
+        {'e', 'b', 'g', 'h', 'i'},      // row 4
+        {'j', 'f', 'l', 'm', 'n'},      // row 5
+        {'o', 'k', 'q', 'r', 's'},      // row 6
+        {0,   'p', 'u', 'v', 'w'},      // row 7
+        {0,   't', 'y', 'z', ' '},      // row 8
+        {'"', 'x', ':', ';'}            // row 9
+    };
+    const uint32_t offset=key-(2U<<3);
+    if(offset>=sizeof(legends))return 0;
+    const char ch=legends[offset>>3][offset&7];
+    return upper && ch>='a' && ch<='z' ? char(ch-'a'+'A') : ch;
 }

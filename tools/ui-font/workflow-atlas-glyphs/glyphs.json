@@ -1,0 +1,88 @@
+{
+  "baseline_sha256": "2fd6f6a69892a539e8f1a0463491245981c40ca615d398d2921a15d930af9af1",
+  "source_sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+  "source": "Existing system Noto TTC (OFL-1.1); generate.py raster_noto + pack",
+  "license": "../OFL-Noto-Sans-CJK.txt",
+  "glyphs": [
+    {
+      "cp": "0x4f1a",
+      "path": "U+4F1A.png",
+      "sha256": "739c1a485288c89736bdba09559544d2f985c4649bbf91e2f5f49fd898d4aa06",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000600f01987fe0003fc3fc19833c3e4000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x53e0",
+      "path": "U+53E0.png",
+      "sha256": "62e1064846736f55eeedf3e475e5919af46cef491b794ecbb638aa54ad6a2d44",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0001f80f039c3bc7bc7fe1f81f81f87fe000",
+      "uses": [
+        "applications/user/workbench/MeasurementPaint.h"
+      ]
+    },
+    {
+      "cp": "0x578b",
+      "path": "U+578B.png",
+      "sha256": "f63a99e25540efb909675f791a489f542c691bd74bc9b05bbac0b83f9e6a29ef",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000043d43d47f42c46cc0603fc0607fe000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x6237",
+      "path": "U+6237.png",
+      "sha256": "44ed2c95c2dd2bd3c8a049c4bcb87d582f9134c070650bd5ee006d40a927088f",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000603fc3fc2043fc3fc200200600400000",
+      "uses": [
+        "applications/user/workbench/MeasurementPaint.h"
+      ]
+    },
+    {
+      "cp": "0x624b",
+      "path": "U+624B.png",
+      "sha256": "685c2701d4ba00c7c57a8c9748532b8a20e062a295b963a6fe074dd846fbb68c",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00007c3e00603fc0600607fe0600601e0000",
+      "uses": [
+        "applications/user/workbench/MeasurementPaint.h"
+      ]
+    },
+    {
+      "cp": "0x7167",
+      "path": "U+7167.png",
+      "sha256": "421179f4d404e35d8b73d163423eb135fc1be86ed74e2b709245de26bf701355",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0007fe4924ac7ec4fc6e477c204296492000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x77e5",
+      "path": "U+77E5.png",
+      "sha256": "f07c893ff335ab5301628caf303a1b22fecca8686072deae07d75dcb231d3484",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0002003fe5325327f21321b23b227e420000",
+      "uses": [
+        "applications/user/workbench/MeasurementPaint.h"
+      ]
+    },
+    {
+      "cp": "0x8bdd",
+      "path": "U+8BDD.png",
+      "sha256": "29e27fed9ed17bd421b8cbaa521a150589fdf53fbf30e7cf56a3dbe19dae39ea",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00021c35001067e31031037e3c634627e000",
+      "uses": [
+        "applications/user/calc/CalcApp.cpp"
+      ]
+    }
+  ]
+}

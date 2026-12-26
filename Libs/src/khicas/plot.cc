@@ -32,6 +32,11 @@
  */
 
 #include "giacPCH.h"
+#if defined(HP39) && defined(__has_include)
+#if __has_include("hp39_giac_plot_config.h")
+#include "hp39_giac_plot_config.h"
+#endif
+#endif
 
 using namespace std;
 #if !defined NSPIRE && !defined FXCG && !defined KHICAS
@@ -39,13 +44,20 @@ using namespace std;
 #undef clock
 #undef clock_t
 #endif
+#ifndef HP39_NO_STDIOSTREAM
 #include <iomanip>
 #endif
+#endif
 #if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG 
+#ifndef HP39_NO_STDIOSTREAM
 #include <fstream>
+#endif
 #endif
 #include "vector.h"
 #include <algorithm>
+#if HP39_SPARSE_TRACE_WORKSPACE
+#include "hp39_trace_tiles.h"
+#endif
 #include <cmath>
 
 #if 0
@@ -1446,11 +1458,19 @@ namespace giac {
 	  for (i=0;i<vs/2;++i){
 	    gen cond=piecev[2*i];
 	    if (is_equal(cond) || cond.is_symb_of_sommet(at_same)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Assuming false condition ") << cond << '\n';
+#else
+	      (void)0;
+#endif
 	      continue;
 	    }
 	    if (cond.is_symb_of_sommet(at_different)){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Assuming true condition ") << cond << '\n';
+#else
+	      (void)0;
+#endif
 	      f=quotesubst(f,piece,piecev[2*i+1],contextptr);
 	      return plotfunc(f,vars,attributs,densityplot,function_xmin,function_xmax,function_ymin,function_ymax,function_zmin,function_zmax,nstep,jstep,showeq,contextptr);
 	    }
@@ -2403,7 +2423,11 @@ namespace giac {
     int nd;
     if ( (nd=is_distribution(args)) || (args.type==_VECT && !args._VECTptr->empty() && (nd=is_distribution(args._VECTptr->front())) ) ){
       if (is_discrete_distribution(nd))
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Correct commandname is histogram" << '\n';
+#else
+	(void)0;
+#endif
       return _plot(args,contextptr);
     }
     return funcplotfunc(args,false,contextptr);
@@ -4130,7 +4154,11 @@ namespace giac {
     // find angles
     gen a1(zero),a2(cst_two_pi);
     if (s==1+narg){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Assuming circumcircle call" << '\n';
+#else
+      (void)0;
+#endif
       return _circonscrit(args,contextptr);
     }
     if (s>1+narg){
@@ -6533,7 +6561,11 @@ namespace giac {
 #ifndef NO_STDEXCEPT
     } catch (std::runtime_error & e){
       last_evaled_argptr(contextptr)=NULL;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << e.what() << '\n';
+#else
+      (void)0;
+#endif
     }
 #endif
     return res;
@@ -6676,7 +6708,11 @@ namespace giac {
 	    gen f=tmp[1]._SYMBptr->feuille;
 	    if (f.type==_VECT && f._VECTptr->size()==2){
 	      tmp[1]=symb_sto(string2gen(f._VECTptr->front().print(contextptr),false),f._VECTptr->back());
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << tmp[1] << '\n';
+#else
+	      (void)0;
+#endif
 	      res=tmp;
 	    }
 	  }
@@ -6924,7 +6960,11 @@ namespace giac {
 	  gen d=gcd(fx,fy);
 	  fx=normal(fx/d,contextptr); fy=normal(fy/d,contextptr); c=normal(c/d,contextptr);
 #ifndef GIAC_HAS_STO_38
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("Line ") << fx*x+fy*y+c<< "=0" << '\n';
+#else
+	  (void)0;
+#endif
 #endif
 	  // line
 	  if (fy0){
@@ -7328,7 +7368,11 @@ namespace giac {
 	    lieu_eq=_factor(lieu_eq,contextptr);
 #endif
 #ifndef GIAC_HAS_STO_38
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Equation 0 = ") << lieu_eq << '\n';
+#else
+	    (void)0;
+#endif
 #endif
 	  }
 	  // FIXME: recognize 3-d locus
@@ -9046,11 +9090,19 @@ namespace giac {
     gen v0=eval(v[0],1,contextptr);
     gen v1=eval(v[1],1,contextptr);
     if (s>1 && v0.type<=_REAL && v1.type<=_REAL){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("To get a point, run point(")<<v0<<","<<v1<<")" << '\n';
+#else
+      (void)0;
+#endif
       // gen pos=v[0]+cst_i*v1; s=read_attributs(v,attributs,contextptr); return put_attributs(_point(pos,contextptr),attributs,contextptr);
     }
     if (s>1 && v0.type==_VECT && v1.type==_VECT && v0._VECTptr->size()==v1._VECTptr->size()){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Assuming you want to run polygonplot") << '\n';
+#else
+      (void)0;
+#endif
       vecteur w0=*v0._VECTptr,w1=*v1._VECTptr;
       int ss=w0.size(),i;
       for (i=0;i<ss;++i){
@@ -9196,49 +9248,77 @@ namespace giac {
   void ck_parameter_x(GIAC_CONTEXT){
 #if 1 // ndef GIAC_HAS_STO_38
     if (x__IDNT_e.evalf(1,contextptr)!=x__IDNT_e)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Variable x should be purged") << '\n';
+#else
+      (void)0;
+#endif
 #endif
   }
 
   void ck_parameter_y(GIAC_CONTEXT){
 #if 1 // ndef GIAC_HAS_STO_38
     if (y__IDNT_e.evalf(1,contextptr)!=y__IDNT_e)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Variable y should be purged") << '\n';
+#else
+      (void)0;
+#endif
 #endif
   }
 
   void ck_parameter_z(GIAC_CONTEXT){
 #if 1 // ndef GIAC_HAS_STO_38
     if (z__IDNT_e.evalf(1,contextptr)!=z__IDNT_e)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Variable z should be purged") << '\n';
+#else
+      (void)0;
+#endif
 #endif
   }
 
   void ck_parameter(const gen & g,GIAC_CONTEXT){
 #if 1 // ndef GIAC_HAS_STO_38
     if ( (g.type==_IDNT) && (g.evalf(1,contextptr)!=g) )
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Variable ")+g.print(contextptr)+gettext(" should be purged") << '\n';
+#else
+      (void)0;
+#endif
 #endif
   }
 
   void ck_parameter_t(GIAC_CONTEXT){
 #if 1 // ndef GIAC_HAS_STO_38
     if (t__IDNT_e.evalf(1,contextptr)!=t__IDNT_e)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Variable t should be purged") << '\n';
+#else
+      (void)0;
+#endif
 #endif
   }
 
   void ck_parameter_u(GIAC_CONTEXT){
 #if 1 // ndef GIAC_HAS_STO_38
     if (u__IDNT_e.evalf(1,contextptr)!=u__IDNT_e)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Variable u should be purged") << '\n';
+#else
+      (void)0;
+#endif
 #endif
   }
 
   void ck_parameter_v(GIAC_CONTEXT){
 #if 1 // ndef GIAC_HAS_STO_38
     if (v__IDNT_e.evalf(1,contextptr)!=v__IDNT_e)
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Variable v should be purged") << '\n';
+#else
+      (void)0;
+#endif
 #endif
   }
 
@@ -9826,7 +9906,11 @@ namespace giac {
 #ifndef NO_STDEXCEPT
     } catch (std::runtime_error & ){
       last_evaled_argptr(contextptr)=NULL;
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Unable to solve intersection equation ") << eq << '\n';
+#else
+      (void)0;
+#endif
       return makevecteur(symbolic(at_inter,makesequence(curve,circle)));
     }
 #endif
@@ -10367,7 +10451,11 @@ namespace giac {
 	    }
 	    // not on the curve, if not polynomial return undef
 	    if (lvarx(m,v[1]).size()>=2){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << "Point is not on curve" << '\n';
+#else
+	      (void)0;
+#endif
 	      return undef;
 	    }
 	  }
@@ -10427,7 +10515,11 @@ namespace giac {
 	}
 	catch (std::runtime_error & error ){
 	  last_evaled_argptr(contextptr)=NULL;
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << error.what() << '\n';
+#else
+	  (void)0;
+#endif
 	  sol.clear();
 	}
 #endif
@@ -11228,7 +11320,11 @@ namespace giac {
     /* end display image */
 #endif
     if (a.type==_STRNG){
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Use pencolor for the turtle") << '\n';
+#else
+      (void)0;
+#endif
       return _couleur(gen(*a._STRNGptr,contextptr),contextptr);
     }
     if (a.type==_INT_){
@@ -11301,7 +11397,11 @@ namespace giac {
     gen fp=v[0];
     if (fp.is_symb_of_sommet(at_equal) && fp._SYMBptr->feuille[0].type==_INT_){
       fp=fp._SYMBptr->feuille[1];
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << "Warning, replacing plotode(" << v[0] << " by plotode(" << fp << '\n';
+#else
+      (void)0;
+#endif
     }
     if (fp.type!=_VECT) // y'=f(x,y)
       fp=makevecteur(plus_one,fp);
@@ -11504,7 +11604,11 @@ namespace giac {
       // accept plotfield(y'=f(t,y),...) instead of plotfield(f(t,y),...)
       gen f=v[0]._SYMBptr->feuille;
       if (f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->front().type==_INT_){
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << "Warning, replacing plotfield of " << v[0] << " by " << f._VECTptr->back() << '\n';
+#else
+	(void)0;
+#endif
 	v[0]=f._VECTptr->back(); 
       }
     }
@@ -11666,7 +11770,11 @@ namespace giac {
 	  y0=(localisation._CPLXptr+1)->_DOUBLE_val;
 	}
 	else {
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << gettext("End interactive_plotode") << '\n';
+#else
+	  (void)0;
+#endif
 	  break;
 	}
       }
@@ -11689,7 +11797,7 @@ namespace giac {
   static define_unary_function_eval (__interactive_odeplot,&_interactive_plotode,_interactive_odeplot_s);
   define_unary_function_ptr5( at_interactive_odeplot ,alias_at_interactive_odeplot,&__interactive_odeplot,0,true);
 
-#if !defined NSPIRE && !defined FXCG //&& !defined EMCC
+#if !defined NSPIRE && !defined FXCG && !defined HP39_NO_STDIOSTREAM
   static vecteur unarchive_VECT(istream & is,GIAC_CONTEXT){
     vecteur v;
     int taille;
@@ -11727,9 +11835,14 @@ namespace giac {
 	if (debug_infolevel>20)
 	  *logptr(contextptr) << s << '\n';
 	// read function from lexer_functions
+#ifdef HP39_COMPACT_LEXICON
+        int pos=hpBuiltinFullIndex(s.c_str());
+        if (pos>=0) return hpBuiltinRaw(pos);
+#else
 	std::pair<charptr_gen *,charptr_gen *> p= equal_range(builtin_lexer_functions_begin(),builtin_lexer_functions_end(),std::pair<const char *,gen>(s.c_str(),0),tri);
 	if (p.first!=p.second && p.first!=builtin_lexer_functions_end())
 	  return p.first->second;
+#endif
 	map_charptr_gen::const_iterator i = lexer_functions().find(s.c_str());
 	if (i==lexer_functions().end()) // should be error
 	  return undef;
@@ -11761,7 +11874,7 @@ namespace giac {
 	  CERR << "Unarchive error: "+e.print(contextptr) << '\n';
 	  return e;
 	}
-	if (e._SYMBptr->sommet.ptr()->printsommet==printastifunction)
+	if (e._SYMBptr->sommet.ptr()->GIAC_FN_MEMBER(printsommet)==printastifunction)
 	  return e._SYMBptr->sommet;
 	return e._SYMBptr->feuille;
       }
@@ -11970,8 +12083,8 @@ namespace giac {
 #ifndef NO_STDEXCEPT
       try {
 #endif
-	if (u.ptr()->printsommet) 
-	  s=(u.ptr()->printsommet(zero,u.ptr()->s,0));
+	if (u.ptr()->GIAC_FN_MEMBER(printsommet)) 
+	  s=(u.ptr()->GIAC_FN_MEMBER(printsommet)(zero,u.ptr()->s,0));
 #ifndef NO_STDEXCEPT
       }
       catch (std::runtime_error & ){
@@ -12124,8 +12237,10 @@ namespace giac {
   }
 
   // Archive cas, geo setup, history_in(contextptr), history_out(contextptr), all variable values
+#endif // HP39_NO_STDIOSTREAM (stream archive/unarchive)
+#if !defined NSPIRE && !defined FXCG
   gen archive_session(bool save_history,const string & s,GIAC_CONTEXT){
-#if defined GIAC_BINARY_ARCHIVE || defined GIAC_HAS_STO_38
+#if defined GIAC_BINARY_ARCHIVE || defined GIAC_HAS_STO_38 || defined HP39_NO_STDIOSTREAM
     FILE * f =fopen(s.c_str(),"w");
     fprintf(f,"%s","giac binarch\n");
     gen g(giac_current_status(save_history,contextptr));
@@ -12137,7 +12252,7 @@ namespace giac {
   }
 
   std::string archive_session(bool save_history,GIAC_CONTEXT){
-#ifdef HAVE_SSTREAM
+#if defined(HAVE_SSTREAM) && !defined(HP39_NO_STDIOSTREAM)
     ostringstream os;
     archive_session(save_history,os,contextptr);
     return os.str();
@@ -12149,6 +12264,7 @@ namespace giac {
   // Unarchive a session from archive named s
   // Replace one level of history by replace
   // Return 0 if not successful, or a vector of remaining gen in the archive
+#ifndef HP39_NO_STDIOSTREAM
   gen unarchive_session(istream & is,int level, const gen & replace,GIAC_CONTEXT){
 #if defined BESTA_OS || defined VISUALC
     ALLOCA(char, buf, BUFFER_SIZE ); //char * buf = ( char * )alloca( BUFFER_SIZE );
@@ -12170,6 +12286,7 @@ namespace giac {
     }
     return res;
   }
+#endif
 
   gen unarchive_session(const string & s,int level, const gen & replace,GIAC_CONTEXT){
     ::FILE * f = fopen(s.c_str(),"r");
@@ -12190,7 +12307,7 @@ namespace giac {
     }
     fclose(f);
     delete [] buf;
-#if defined GIAC_HAS_STO_38
+#if defined GIAC_HAS_STO_38 || defined HP39_NO_STDIOSTREAM
     return false;
 #else
 #if defined NSPIRE
@@ -12207,7 +12324,7 @@ namespace giac {
   }
 
   gen unarchive_session_string(const std::string & s,int level, const gen & replace,GIAC_CONTEXT){
-#ifdef HAVE_SSTREAM
+#if defined(HAVE_SSTREAM) && !defined(HP39_NO_STDIOSTREAM)
     istringstream is(s);
     if (!is)
       return false;
@@ -12241,7 +12358,7 @@ namespace giac {
       fclose(f);
       return b;
     }
-#if defined NSPIRE || defined GIAC_HAS_STO_38
+#if defined NSPIRE || defined GIAC_HAS_STO_38 || defined HP39_NO_STDIOSTREAM
     return 0;
 #else
     ofstream os(a._STRNGptr->c_str());
@@ -12268,7 +12385,8 @@ namespace giac {
       return res;
     }
     fclose(f);
-#if defined NSPIRE || defined GIAC_HAS_STO_38
+#if defined NSPIRE || defined GIAC_HAS_STO_38 || defined HP39_NO_STDIOSTREAM
+    delete [] buf;
     return 0;
 #else
     ifstream is(args._STRNGptr->c_str());
@@ -12574,7 +12692,7 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
   }
   
   // FIXME: this function is using absolute constants 0.1 and 0.2 for checking singular points, they should use better estimates depending on f_orig (search for dfxyabs2)
-  static gen in_plotimplicit(const gen& f_orig,const gen&x,const gen & y,double xmin,double xmax,double ymin,double ymax,int nxstep,int nystep,double eps,const vecteur & attributs,int ckgeo2d,const context * contextptr){
+  static gen in_plotimplicit(const gen& f_orig,const gen&x,const gen & y,double xmin,double xmax,double ymin,double ymax,int nxstep,int nystep,double eps,const vecteur & attributs,int ckgeo2d,const context * contextptr,bool &trace_oom){
 #ifdef RTOS_THREADX
     return undef;
 #else
@@ -12582,7 +12700,9 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
       vecteur & v = *f_orig._VECTptr,w;
       int vs = int(v.size());
       for (int i=0;i<vs;++i){
-	w.push_back(in_plotimplicit(v[i],x,y,xmin,xmax,ymin,ymax,nxstep,nystep,eps,attributs,ckgeo2d,contextptr));
+	gen part=in_plotimplicit(v[i],x,y,xmin,xmax,ymin,ymax,nxstep,nystep,eps,attributs,ckgeo2d,contextptr,trace_oom);
+        if (trace_oom) return undef;
+        w.push_back(part);
       }
       return gen(w,_SEQ__VECT);
     }
@@ -12593,11 +12713,16 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
       vecteur & fv = *f_orig._SYMBptr->feuille._VECTptr;
       int s = int(fv.size());
       for (int i=0;i<s;++i){
-	gen tmp=in_plotimplicit(fv[i],x,y,xmin,xmax,ymin,ymax,nxstep,nystep,eps,attributs,ckgeo2d,contextptr);
+	gen tmp=in_plotimplicit(fv[i],x,y,xmin,xmax,ymin,ymax,nxstep,nystep,eps,attributs,ckgeo2d,contextptr,trace_oom);
+        if (trace_oom) return undef;
 	if (!is_undef(tmp))
 	  res=mergevecteur(res,gen2vecteur(tmp));
 	else
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	  *logptr(contextptr) << tmp << '\n';
+#else
+	  (void)0;
+#endif
       }
       return res; // gen(res,_SEQ__VECT);
     }
@@ -12607,7 +12732,7 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
 	gen arg=farg._VECTptr->front();
 	gen expo=farg._VECTptr->back();
 	if (ck_is_positive(expo,contextptr))
-	  return in_plotimplicit(arg,x,y,xmin,xmax,ymin,ymax,nxstep,nystep,eps,attributs,ckgeo2d,contextptr);
+	  return in_plotimplicit(arg,x,y,xmin,xmax,ymin,ymax,nxstep,nystep,eps,attributs,ckgeo2d,contextptr,trace_oom);
 	else
 	  return vecteur(0); // gen(vecteur(0),_SEQ__VECT);
       }
@@ -12651,12 +12776,17 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
     int protect=giac_bind(makevecteur(xmin,ymin),localvar,newcontextptr);
     vector< vector<bool> > visited(nxstep+2,vector<bool>(nystep+2));
     // vector< vector<bool> > visited(nxstep+2,vector<bool>(nystep+2) );
+#if HP39_SPARSE_TRACE_WORKSPACE
+    vector<vector<double> > fxy(nxstep+1,vector<double>(nystep+1));
+    hp39_trace::Tiles trace(nxstep+1,nystep+1);
+#else
     vector< vector<double> > 
       fxy(nxstep+1,vector<double>(nystep+1)),
       dfxorig(nxstep+1,vector<double>(nystep+1)),
       dfyorig(nxstep+1,vector<double>(nystep+1)),
       dfxyorig_abs(nxstep+1,vector<double>(nystep+1));
     vector< vector<double> > xorig(nxstep+1,vector<double>(nystep+1)),yorig(nxstep+1,vector<double>(nystep+1));
+#endif
     gen gtmp;
     // initialize each cell to non visited
     local_sto_double(ymin,yloc,newcontextptr);
@@ -12827,7 +12957,11 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
       } // end if k<singular_points.size()
 #ifndef GIAC_HAS_STO_38
       if (!singular_points.empty())
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	*logptr(contextptr) << gettext("Singular points directions: [cell_i, cell_j, singularity, next solution] ") << singular_points_directions << '\n';
+#else
+	(void)0;
+#endif
 #endif
     }
     bool pathfound;
@@ -12926,29 +13060,44 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
       chemin.push_back(gen(xcurrent,ycurrent));
       visited[iorig][jorig]=true;
       int icur,jcur,oldi=iorig,oldj=jorig;
+#if HP39_SPARSE_TRACE_WORKSPACE
+      hp39_trace::Origin origin{xcurrent,ycurrent,0,0};
+      double &origin_dx=origin.dx,&origin_dy=origin.dy,origin_abs;
+#else
       xorig[iorig][jorig]=xcurrent;
       yorig[iorig][jorig]=ycurrent;
+      double &origin_dx=dfxorig[iorig][jorig],&origin_dy=dfyorig[iorig][jorig],
+             &origin_abs=dfxyorig_abs[iorig][jorig];
+#endif
       gtmp=subst(dfx,xy,makevecteur(xcurrent,ycurrent),false,contextptr).evalf2double(eval_level(contextptr),contextptr);
       if (gtmp.type==_DOUBLE_)
-	dfxorig[iorig][jorig]=gtmp._DOUBLE_val;
+	origin_dx=gtmp._DOUBLE_val;
       else
-	dfxorig[iorig][jorig]=oldi?(fxy[oldi][oldj]-fxy[oldi-1][oldj])/xstep:(fxy[oldi+1][oldj]-fxy[oldi][oldj])/xstep;
+	origin_dx=oldi?(fxy[oldi][oldj]-fxy[oldi-1][oldj])/xstep:(fxy[oldi+1][oldj]-fxy[oldi][oldj])/xstep;
       gtmp=subst(dfy,xy,makevecteur(xcurrent,ycurrent),false,contextptr).evalf2double(eval_level(contextptr),contextptr);
       if (gtmp.type==_DOUBLE_)
-	dfyorig[iorig][jorig]=gtmp._DOUBLE_val;
+	origin_dy=gtmp._DOUBLE_val;
       else
-	dfyorig[iorig][jorig]=oldj?(fxy[oldi][oldj]-fxy[oldi][oldj-1])/ystep:(fxy[oldi][oldj+1]-fxy[oldi][oldj])/ystep;
-      dfxyorig_abs[iorig][jorig]=l2norm(dfxorig[iorig][jorig],dfyorig[iorig][jorig]);
+	origin_dy=oldj?(fxy[oldi][oldj]-fxy[oldi][oldj-1])/ystep:(fxy[oldi][oldj+1]-fxy[oldi][oldj])/ystep;
+      origin_abs=l2norm(origin_dx,origin_dy);
+#if HP39_SPARSE_TRACE_WORKSPACE
+      if (!trace.put(iorig,jorig,origin)) {
+#ifndef WIN32
+        io_graph(old_iograph,contextptr);
+#endif
+        trace_oom=true; return undef;
+      }
+#endif
       int sign=1; // + for increasing y, - for decreasing y
       if (chemin.size()==2){
-	gen tmp=chemin[1]-chemin[0],direction(dfyorig[iorig][jorig],-dfxorig[iorig][jorig]);
+	gen tmp=chemin[1]-chemin[0],direction(origin_dy,-origin_dx);
 	if (is_greater(abs(arg(tmp/direction,contextptr),contextptr),cst_pi_over_2,contextptr))
 	  sign=-1;
       }
       else {
-	if ( (dfyorig[iorig][jorig]<-100*eps*dfxyorig_abs[iorig][jorig]) ||
-	     ((dfyorig[iorig][jorig]<100*eps*dfxyorig_abs[iorig][jorig])&&
-	      (dfxorig[iorig][jorig]>0)) )
+	if ( (origin_dy<-100*eps*origin_abs) ||
+	     ((origin_dy<100*eps*origin_abs)&&
+	      (origin_dx>0)) )
 	  sign=-1;
       }
       gen last_direction=0;
@@ -13029,7 +13178,11 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
 	      singular_points_directions.erase(singular_points_directions.begin()+pos);
 	    else {
 #ifndef GIAC_HAS_STO_38
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	      *logptr(contextptr) << gettext("Bad branch, questionnable accuracy") << '\n';
+#else
+	      (void)0;
+#endif
 #endif
 	    }
 	    break; // singular points were already done
@@ -13099,7 +13252,11 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
 	  }
 	  else {
 #ifndef GIAC_HAS_STO_38
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Warning! Could not loop or reach boundaries ") << fy << '\n';
+#else
+	    (void)0;
+#endif
 #endif
 	    break;
 	  }
@@ -13141,7 +13298,11 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
 	  }
 	  else {
 #ifndef GIAC_HAS_STO_38
+#ifndef HP39 /* HP39_PRUNED_WARN */
 	    *logptr(contextptr) << gettext("Warning! Could not loop or reach boundaries ") << fx << '\n';
+#else
+	    (void)0;
+#endif
 #endif
 	    break;
 	  }	    
@@ -13173,7 +13334,12 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
 	  continue;
 	}
 	if (visited[icur][jcur]){  
+#if HP39_SPARSE_TRACE_WORKSPACE
+          const hp39_trace::Origin origin=trace.get(icur,jcur);
+          if (0.1*l2norm(origin.dx,origin.dy)*dfxycurrent_abs>fabs(dfxcurrent*origin.dy-dfycurrent*origin.dx)){
+#else
 	  if (0.1*dfxyorig_abs[icur][jcur]*dfxycurrent_abs>fabs(dfxcurrent*dfyorig[icur][jcur]-dfycurrent*dfxorig[icur][jcur])){
+#endif
 	    if (count<2)
 	      chemin_ok=false;
 	    else {
@@ -13181,20 +13347,35 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
 	      if (is_greater(xstep,abs(re(chemin.front()-xycurrent,contextptr),contextptr),contextptr) && is_greater(ystep,abs(im(chemin.front()-xycurrent,contextptr),contextptr),contextptr) )
 		chemin.push_back(chemin.front());
 	      else
+#if HP39_SPARSE_TRACE_WORKSPACE
+                chemin.push_back(gen(origin.x,origin.y));
+#else
 		chemin.push_back(gen(xorig[icur][jcur],yorig[icur][jcur]));
+#endif
 	    }
 	    break;
 	  }
 	}
 	else {
 	  visited[icur][jcur]=true;
+#if HP39_SPARSE_TRACE_WORKSPACE
+          if (!trace.put(icur,jcur,{xcurrent,ycurrent,dfxcurrent,dfycurrent})) {
+#ifndef WIN32
+            io_graph(old_iograph,contextptr);
+#endif
+            trace_oom=true; return undef;
+          }
+#else
 	  dfxorig[icur][jcur]=dfxcurrent;
 	  dfyorig[icur][jcur]=dfycurrent;
 	  xorig[icur][jcur]=xcurrent;
 	  yorig[icur][jcur]=ycurrent;
+#endif
 	  if (debug_infolevel)
 	    *logptr(contextptr)	<< icur << " " << jcur << " " << xcurrent << " " << ycurrent <<'\n';	  
+#if !HP39_SPARSE_TRACE_WORKSPACE
 	  dfxyorig_abs[icur][jcur]=dfxycurrent_abs;
+#endif
 	}
 	if (debug_infolevel)
 	  *logptr(contextptr) << gettext("Implicitplot ") << icur << " " << jcur << '\n';	  
@@ -13244,15 +13425,23 @@ int find_plotseq_args(const gen & args,gen & expr,gen & x,double & x0d,double & 
     bool cplx=complex_mode(contextptr);
     if (cplx){
       complex_mode(false,contextptr);
+#ifndef HP39 /* HP39_PRUNED_WARN */
       *logptr(contextptr) << gettext("Impliciplot: temporarily swtiching to real mode") << '\n';
+#else
+      (void)0;
+#endif
     }
     // factorization without sqrt
     if (!unfactored && has_num_coeff(f_orig))
       unfactored=true;
     gen ff(unfactored?f_orig:factor(f_orig,false,contextptr));
-    gen res=in_plotimplicit(ff,x,y,xmin,xmax,ymin,ymax,nxstep,nystep,eps,attributs,ckgeo2d,contextptr);
+    // Keep workspace failure separate from an empty mathematical set. The legacy
+    // factor combiner deliberately ignores undefined factors; it must not hide OOM.
+    bool trace_oom=false;
+    gen res=in_plotimplicit(ff,x,y,xmin,xmax,ymin,ymax,nxstep,nystep,eps,attributs,ckgeo2d,contextptr,trace_oom);
     if (cplx)
       complex_mode(true,contextptr);
+    if (trace_oom) return gensizeerr("Implicit trace workspace exhausted");
     return res;
   }
 
@@ -14932,7 +15121,7 @@ gen _vers(const gen & g,GIAC_CONTEXT){
   static define_unary_function_eval2 (__debut_enregistrement,&_debut_enregistrement,_debut_enregistrement_s,&printastifunction);
   define_unary_function_ptr5( at_debut_enregistrement ,alias_at_debut_enregistrement,&__debut_enregistrement,0,T_LOGO);
 
-#if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG && !defined POCKETCAS
+#if !defined GIAC_HAS_STO_38 && !defined NSPIRE && !defined FXCG && !defined POCKETCAS && !defined HP39_NO_STDIOSTREAM
   gen _fin_enregistrement(const gen & g0,GIAC_CONTEXT){
     if ( g0.type==_STRNG && g0.subtype==-1) return  g0;
     gen g(g0);

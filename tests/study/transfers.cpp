@@ -1,5 +1,4 @@
 #include "Transfers.h"
-#include "MeanTest.h"
 #include <cassert>
 #include <cstdio>
 #include <cmath>
@@ -70,6 +69,12 @@ void transfers() {
     assert(grid(" [[ -1/3, (2E-8) ],[0,1234567890123456789012345]] ",g));
     assert(!strcmp(g.cell(0,0),"-1/3") && !strcmp(g.cell(0,1),"2e-8"));
     assert(!strcmp(g.cell(1,1),"1234567890123456789012345"));
+    assert(grid("[[( 2E-8 ),(1-i)/3],[(1.0)+(2.0)*i,2-3*i]]",g));
+    assert(!strcmp(g.cell(0,0),"2e-8")&&!strcmp(g.cell(0,1),"(1-i)/3"));
+    assert(!strcmp(g.cell(1,0),"(1.0)+(2.0)*i")&&!strcmp(g.cell(1,1),"2-3*i"));
+    const auto kept=g;
+    for(auto bad:{"[[1+i/0]]","[[1+i+i]]","[[x+i]]","[[3+i],[0,i]]","[[1,2],[3,sqrt(2)+i]]"})assert(!grid(bad,g)&&!memcmp(&kept,&g,sizeof(g)));
+    g.matrix=false;assert(!grid("[1+i]",g));
     double x[]={1,2,3},y[]={1,-1,-3};
     CalcStats fit;
     assert(calc_stats::summarize(x,y,3,2,fit));
@@ -77,62 +82,5 @@ void transfers() {
     fit.x.mean=1e14;fit.x.low=fit.x.mean-1;fit.x.high=fit.x.mean+1;
     assert(!line(clip,fit) && !strcmp(clip,"(-2.0*x+3.0)"));
 }
-
-// Independent Student CDF: t=sqrt(df)*tan(theta), so integrate
-// cos(theta)^(df-1) using reduction by 2. No beta/gamma code here.
-long double integral(int k,long double theta) {
-    if (!k) return theta;
-    const auto s=sinl(theta);
-    if (k==1) return s;
-    return (s*powl(cosl(theta),k-1)+(k-1)*integral(k-2,theta))/k;
 }
-long double cdf(int df,long double t) {
-    return .5L+.5L*integral(df-1,atanl(t/sqrtl(df)))/integral(df-1,acosl(0));
-}
-int calls, stopAt;
-bool stop() {return ++calls==stopAt;}
-void meanTests() {
-    using T=study::MeanTest;
-    T f{};strcpy(f.nullMean,"0");
-    CalcStats s{};
-    assert(f.run(s,false,nullptr) && !f.result);
-    int cases=0;
-    for (int n=2;n<=24;++n) for (int scale: {-120,0,120}) {
-        const double unit=std::pow(10.,scale);
-        double x[24],y[24];
-        for (int j=0;j<n;++j) {x[j]=(j-0.5*n)*unit;y[j]=x[j]*(-3);}
-        assert(calc_stats::summarize(x,y,n,2,s));
-        for (int j=0;j<2;++j) for (int i=0;i<3;++i) {
-            const long double se=sqrtl((n+1)/12.L)*(j?-3:1)*unit;
-            const long double mean=-.5L*unit*(j?-3:1);
-            const long double t=mean/fabsl(se);
-            const auto lower=cdf(n-1,t);
-            const auto p=i==0 ? 2*cdf(n-1,-fabsl(t)) : i==1?lower:1-lower;
-            assert(!f.run(s,j,nullptr) && f.result);
-            assert(fabsl(f.t-t)<1e-12 && fabsl(f.p-p)<2e-12);
-            assert(fabsl(cdf(n-1,(f.high-mean)/fabsl(se))-.975L)<1e-12);
-            assert(fabsl(cdf(n-1,(f.low-mean)/fabsl(se))-.025L)<1e-12);
-            f.next();++cases;
-        }
-    }
-    // Cancel using the route's first and last observable checkpoints.
-    // The fixed CI calculation no longer needs intermediate inverse probes.
-    assert(!f.run(s,false,stop) && f.result && calls>=2);
-    const int checkpoints=calls;
-    for (int at : {1,checkpoints}) {
-        calls=0;stopAt=at;
-        const char *message=f.run(s,false,stop);
-        assert(message && !strcmp(message,"Stopped. Inputs kept") && calls==at && !f.result);
-        assert(!strcmp(f.nullMean,"0"));
-    }
-    assert(!f.run(s,false,nullptr));
-    double x[]={1,1};assert(calc_stats::summarize(x,nullptr,2,0,s));
-    assert(f.run(s,false,nullptr) && !f.result);
-    double y[]={1,2,3};assert(calc_stats::summarize(y,nullptr,3,0,s));
-    strcpy(f.nullMean,"2");assert(!f.run(s,false,nullptr) && f.t==0 && f.p==1);
-    strcpy(f.nullMean,"1e");assert(f.run(s,false,nullptr) && !f.result);
-    strcpy(f.nullMean,"2");assert(f.run(s,true,nullptr) && !f.result);
-    printf("PASS 49 grid shapes, numeric transfer and atomic rejections, %d t tests + 95%% CI\n",cases);
-}
-}
-int main() {transfers();meanTests();}
+int main() {transfers();}

@@ -381,7 +381,9 @@ struct ProjectionScan {
           dx(step*p.cs*6*p.zoom), dy(step*p.sn*p.forward*2*p.zoom),
           zh(p.up*6*p.zoom) {}
     Point point(int h) const {
-        return {int16_t(128+x/1024),int16_t(57-(y+h*zh)/262144)};
+        const int vx=x, vy=y+h*zh;
+        return {int16_t(128+((vx+((vx>>31)&1023))>>10)),
+                int16_t(57-((vy+((vy>>31)&262143))>>18))};
     }
     void next() { x+=dx; y+=dy; }
 };

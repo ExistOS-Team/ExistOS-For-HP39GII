@@ -163,7 +163,7 @@ def test_natural(elf: Path):
     # Quotes, depth >= 5 raw fallback, and 2-row equations (entered via F5 F4).
     check('LEFT LEFT BS', '"ab"', '"a,b"')
     check('LEFT LEFT LEFT BS', '"1)"', '"(1)"')
-    check('SH LEFT ' + 'RIGHT ' * 6 + 'BS', '[[[[[sqrt4)]]]]]', '[[[[[sqrt(4)]]]]]')
+    check('SH LEFT ' + 'RIGHT ' * 10 + 'BS', '[[[[[sqrt4)]]]]]', '[[[[[sqrt(4)]]]]]')
     check('X SH DOT 1 F5 F4 3 ALPHA 2 SH DOT 1 COMMA 2 LEFT BS',
           'solve([x=1,y=12],[x,y])')
     check('1 ABC 2 RIGHT SH DOT X F5 F4 3 3 ABC 4 RIGHT SH DOT ALPHA 2 LEFT LEFT LEFT BS BS 4',

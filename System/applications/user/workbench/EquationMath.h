@@ -163,6 +163,52 @@ template <typename Stop> inline Issue polynomial(const double *raw,int degree,
     return out.n ? Issue::OK : Issue::NoReal;
 }
 
+// Independently substitute the values that will be shown and transferred,
+// using compensated summation and the product's low word. This is a
+// componentwise backward residual of the parsed binary64 coefficients,
+// not a forward-error (conditioning) certificate or an exact symbolic proof.
+struct LineCheck {
+    double lhs,rhs,residual,scale,relative;
+    bool zeroScale;
+};
+struct CheckSum {
+    double value=0,extra=0;
+    void add(double v) {
+        const double t=value+v;
+        extra+=(fabs(value)>=fabs(v))?(value-t)+v:(v-t)+value;
+        value=t;
+    }
+    double result() const {return value+extra;}
+};
+inline double lineProductError(double a,double b,double p) {
+    constexpr double split=134217729.;
+    const double as=split*a,bs=split*b;
+    const double ah=as-(as-a),bh=bs-(bs-b),al=a-ah,bl=b-bh;
+    return al*bl-(((p-ah*bh)-al*bh)-ah*bl);
+}
+inline bool checkLine(const double *a,const double *x,unsigned n,LineCheck &c) {
+    if(n<2||n>4||!a||!x||!sensible(a[n]))return false;
+    CheckSum lhs,res,scale;
+    c.rhs=a[n];
+    res.add(-c.rhs);scale.add(fabs(c.rhs));
+    for(unsigned j=0;j<n;++j) {
+        // Explicit domain of the product splitting: all coefficient
+        // magnitudes are bounded by sensible(). Reject extremely tiny
+        // or huge nonzero solution magnitudes rather than claim precision.
+        if(!sensible(a[j])||!isfinite(x[j])||
+           (x[j]&&(fabs(x[j])<1e-100||fabs(x[j])>1e100)))return false;
+        const double p=a[j]*x[j],lo=lineProductError(a[j],x[j],p);
+        if(!isfinite(p)||!isfinite(lo)||(!p&&a[j]&&x[j]))return false;
+        lhs.add(p);lhs.add(lo);res.add(p);res.add(lo);
+        scale.add(fabs(p));
+    }
+    c.lhs=lhs.result();c.residual=res.result();c.scale=scale.result();
+    c.zeroScale=c.scale==0;
+    c.relative=c.zeroScale?0:fabs(c.residual)/c.scale;
+    return isfinite(c.lhs)&&isfinite(c.residual)&&isfinite(c.scale)&&
+           isfinite(c.relative)&&(!c.zeroScale||c.residual==0);
+}
+
 inline Issue linear(const double raw[4][5],int n,EquationWork &w,Answers &out) {
     out.reset();
     if (n<2 || n>4) return Issue::Number;

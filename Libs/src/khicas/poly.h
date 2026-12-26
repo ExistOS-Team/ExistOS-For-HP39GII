@@ -512,11 +512,13 @@ namespace giac {
       return (coord[p].value);
   }
 
+#ifndef HP39_NO_STDIOSTREAM
   template <class T>
   std::ostream & operator << (std::ostream & os, const tensor<T> & t)
   {
     return os << t.print();
   }
+#endif
 
 
   template <class T>
@@ -2215,11 +2217,13 @@ namespace giac {
     pf(const tensor<T> &n, const tensor<T> & d, const tensor<T> & f,int m) : num(n), fact(f), den(d), mult(m) {};
   };
 
+#ifndef HP39_NO_STDIOSTREAM
   template<class T>
   std::ostream & operator << (std::ostream & os, const pf<T> & v){
     os << v.num << "/" << v.den ;
     return os;
   }
+#endif
 
 #ifdef NSPIRE
   template<class T,class I>
@@ -2235,7 +2239,7 @@ namespace giac {
     }
     return(os);
   }
-#else
+#elif !defined(HP39_NO_STDIOSTREAM)
   template<class T>
   std::ostream & operator << (std::ostream & os, const std::vector< pf<T> > & v){
     typename std::vector< pf<T> >::const_iterator itend=v.end();

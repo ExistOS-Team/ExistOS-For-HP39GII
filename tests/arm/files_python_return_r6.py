@@ -42,7 +42,13 @@ def verify(elf, old=False):
         assert d.text('fm_path_buf') == path
         assert d.rows()[d.num('fm_sel')][0] == script and d.num('fm_sel') == 2
         assert disk.calls[prev:] == [('dir', path), ('end', path, 4)]
-        d.verify('LEFT')
+        if any('calcDraftViews' in name for name in d.sym):
+            d.verify('LEFT')
+            assert d.text('fm_path_buf') == path and d.num('fm_sel') == 2
+            assert args == [path + script] and not disk.writes
+            d.verify('F6')
+        else:
+            d.verify('LEFT')
         assert d.text('fm_path_buf') == root
     d.verify('HOME')
     print('PASS', elf, 'legacy root reset reproduced' if old else 'correct nested return + original raw name')

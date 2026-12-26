@@ -4,11 +4,11 @@
 
 // UI and worker exchange a copy via the VARS mailbox. No borrowed Giac
 // objects or pointers to the editor survive a popup close.
-enum CalcGridCommand : uint8_t { GRID_INDEX, GRID_READ, GRID_SAVE, GRID_CLEAR, GRID_STATS };
+enum CalcGridCommand : uint8_t { GRID_INDEX, GRID_READ, GRID_SAVE, GRID_CLEAR, GRID_STATS, GRID_PY_READ, GRID_PY_PREVIEW, GRID_PY_WRITE };
 enum CalcGridError : uint8_t {
     GRID_OK, GRID_BAD_SHAPE, GRID_BAD_CELL, GRID_TOO_LONG, GRID_IO, GRID_CANCELLED,
     GRID_RESTORE_FAILED, GRID_SLOT_LIMIT, GRID_LENGTH, GRID_NOT_REAL, GRID_PRECISION,
-    GRID_NO_MEMORY
+    GRID_NO_MEMORY, GRID_OCCUPIED
 };
 
 struct CalcGrid {

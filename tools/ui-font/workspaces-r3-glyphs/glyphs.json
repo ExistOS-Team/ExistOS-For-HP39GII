@@ -1,0 +1,158 @@
+{
+  "baseline_sha256": "281028f6a1378b21a4adb020a71d3e4c3248ed56f9eb6aa9de111229ec06af48",
+  "source_sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+  "source": "Existing system Noto TTC (OFL-1.1); generate.py raster_noto + pack",
+  "license": "../OFL-Noto-Sans-CJK.txt",
+  "glyphs": [
+    {
+      "cp": "0x53f0",
+      "path": "U+53F0.png",
+      "sha256": "1790fece04e6dfeaeddc9d0bd16500e7162763e448a13c2563315246b6320994",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0000c00901083fc2023fc3fc30c30c3fc000",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "0x59c6",
+      "path": "U+59C6.png",
+      "sha256": "0cd39ad82a37b32646de2b8186628b7ddeddfea8f79c956f5cdf897e46cef968",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00023c2767fa2ee5fe55475c37e3fe41c000",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x6297",
+      "path": "U+6297.png",
+      "sha256": "34396ee412b4cf0446e8b9c77d268be8983bbe75a84b0ef388a74e9bdd67bb9d",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0003103107fe30033c3ac76c36c34e686000",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x632f",
+      "path": "U+632F.png",
+      "sha256": "71534ab213aa73004624177133ddc6269ed030d3e85654c6db6c57dc672dd793",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00027e2407fc24027e7fa67c2f42fc6b2000",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x6377",
+      "path": "U+6377.png",
+      "sha256": "aa8df765e5b800b49778fcf24d1a95aacfc0abcd4964443b01b2055a5a37cf13",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00021027e7fc2162fe77c65025c2f06be000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x6682",
+      "path": "U+6682.png",
+      "sha256": "ec890187853158defa6df780574f2e21ef09032d587435730d9136dd3b6e2ac4",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00031c3907fe1f47e40a43fc3fc30c3fc000",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "0x6d9f",
+      "path": "U+6D9F.png",
+      "sha256": "d3397f257fe3ca8be15b3c570ca6b139553f589a07f4e1586825276d6034a6ef",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0002102fe03843c3a80882be2882c853e000",
+      "uses": [
+        "applications/user/surface/SurfaceApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x6eda",
+      "path": "U+6EDA.png",
+      "sha256": "49b2355f86a012e4d5dde8a298c9ddab538e1e52f50f241adfa7d81402a4c679",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0002103fe04c4b62780fc2743cc24c462000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x6f2a",
+      "path": "U+6F2A.png",
+      "sha256": "8aa76aee4e2a45cad2aa9798a92a9b95f93ed71b58e3c31bfcd18cb742b1c95b",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0005482be09c5f22fe0da3fa27a4fa58c000",
+      "uses": [
+        "applications/user/surface/SurfaceApp.cpp"
+      ]
+    },
+    {
+      "cp": "0x73b0",
+      "path": "U+73B0.png",
+      "sha256": "0928109709ce5bb0daecad5a89eba488bb3c0aafff67acc67ae8483dccb4e5ba",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0007fc3443543543543543183ba67a08c000",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "0x7c97",
+      "path": "U+7C97.png",
+      "sha256": "ede3ec84560f94a1235d46848fa2e8c7cacf0e2494dbeaec8b9467bd4b00452d",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00013c5a43a47bc3a43a43bc52452417e000",
+      "uses": [
+        "applications/user/workbench/DeskPaint.h"
+      ]
+    },
+    {
+      "cp": "0x7eaf",
+      "path": "U+7EAF.png",
+      "sha256": "21bb8d52923f0fc08e92992cbccb325bb0e1cabe07677b70f0e4fc36c87dc4be",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00011027e2987d27522527fe01239201e000",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x7f13",
+      "path": "U+7F13.png",
+      "sha256": "bcb319ea8c911a6567692e71693e130ab0f4df26afacdcb3295d286f63b5a975",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "00037c2542d47fe77e26077c0747d80f6000",
+      "uses": [
+        "graphics/UICore.cpp"
+      ]
+    },
+    {
+      "cp": "0x8c10",
+      "path": "U+8C10.png",
+      "sha256": "b2b55c0fcee7c8db30cde05c274ad74e186737c1a389c07f74a99b0f293483ef",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0002d83fe0d86fa3fe37c3443fc3c427c000",
+      "uses": [
+        "applications/user/workbench/EngineeringPaint.h"
+      ]
+    },
+    {
+      "cp": "0x978d",
+      "path": "U+978D.png",
+      "sha256": "bcedb7fb4d22808deab72b21f8eb59eea6f438f7af7822ee9fe4cad334710af6",
+      "source": "Noto Sans CJK SC Regular 2.004, TTC face 2",
+      "bitmap_hex": "0002987fe3e23907fe5b47a479c31c172000",
+      "uses": [
+        "applications/user/surface/SurfaceApp.cpp"
+      ]
+    }
+  ]
+}
