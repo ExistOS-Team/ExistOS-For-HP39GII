@@ -587,7 +587,8 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
 
                 uint32_t row_off = y0 * 128U;
                 uint32_t row_bytes = (y1 - y0 + 1U) * 128U;
-                if (!vmMgr_checkUserRangeValid(currentCall.para0 + row_off, row_bytes, PERM_R)) {
+                if (currentCall.para0 > UINT32_MAX - row_off ||
+                    !vmMgr_checkUserRangeValid(currentCall.para0 + row_off, row_bytes, PERM_R)) {
                     *currentCall.pRet = (uint32_t)-1;
                     break;
                 }
@@ -788,7 +789,10 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 break;
 
             case LL_SWI_PWR_CLOCKLESS:
-                *currentCall.pRet = (uint32_t)portBoardPowerOffClockless();
+                *currentCall.pRet = (uint32_t)(
+                    currentCall.para0 == LL_PWR_FORCE_SYNC_BYPASS
+                        ? portBoardPowerOffForce()
+                        : portBoardPowerOffClockless());
                 break;
 
             case LL_SWI_PWR_RESET:

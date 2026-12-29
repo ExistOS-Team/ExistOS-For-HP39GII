@@ -91,6 +91,132 @@ static Report load(Book &dst,const char *name,bool (*stop)()){
     if(result.status==Status::OK)dst.takeFreshTable(*tmp);
     delete tmp;return result;
 }
+// Files preview accepts conventional one-record-per-line CSV/TSV. Reject
+// excess fields, embedded line breaks, malformed quotes, controls and long
+// headers rather than silently interpreting arbitrary mixed tables as data.
+char delimiter(const char *path){
+    if(!path)return 0;const char *e=strrchr(path,'.');
+    if(!e||strlen(e)!=4)return 0;
+    auto lower=[](char c){return c>='A'&&c<='Z'?char(c+32):c;};
+    if(lower(e[1])=='c'&&lower(e[2])=='s'&&lower(e[3])=='v')return ',';
+    if(lower(e[1])=='t'&&lower(e[2])=='s'&&lower(e[3])=='v')return '\t';
+    return 0;
+}
+namespace {
+constexpr unsigned namedLineCap=4*(2*labelBytes+3)+5;
+static bool validLabel(const char *p){
+    while(*p){
+        const unsigned c=(uint8_t)*p++;
+        if(c<32||c==127)return false;
+        if(c<128)continue;
+        unsigned n,v,min;
+        if(c>=0xc2&&c<=0xdf){n=1;v=c&31;min=0x80;}
+        else if(c>=0xe0&&c<=0xef){n=2;v=c&15;min=0x800;}
+        else if(c>=0xf0&&c<=0xf4){n=3;v=c&7;min=0x10000;}
+        else return false;
+        while(n--){unsigned d=(uint8_t)*p;if((d&0xc0)!=0x80)return false;++p;v=(v<<6)|(d&63);}
+        if(v<min||v>0x10ffff||(v>=0xd800&&v<=0xdfff)||(v>=0x80&&v<=0x9f))return false;
+    }
+    return true;
+}
+// A malformed numeric first row is NOT silently treated as a header. A
+// user can explicitly select row 1 as a header and verify it on screen.
+static bool looksNumeric(const char *p){
+    if(!*p)return false;
+    if((*p>='0'&&*p<='9')||*p=='.'||*p=='+'||*p=='-')return true;
+    char tiny[9]{};unsigned i=0;
+    for(;p[i]&&i<sizeof(tiny)-1;++i){char c=p[i];tiny[i]=c>='A'&&c<='Z'?char(c+32):c;}
+    return !p[i]&&(!strcmp(tiny,"nan")||!strcmp(tiny,"inf")||!strcmp(tiny,"infinity"));
+}
+struct NamedReader {
+    Book &b;Preview &info;Header choice;char sep;
+    char line[namedLineCap],fields[4][labelBytes+1];
+    unsigned used=0,lines=0;uint8_t bad=0;bool any=false;
+    // Split and unescape bounded fields; spaces outside quotes are syntax,
+    // spaces inside a quoted header are preserved. Numeric whitespace follows
+    // the legacy reader. Only TSV TAB separates columns (not trimming).
+    bool split(char *p,unsigned &n){
+        n=0;
+        for(;;){
+            bad=uint8_t(n+1);if(n>=4)return false;
+            auto space=[this](char ch){return ch==' '||(ch=='\t'&&sep!='\t');};
+            while(space(*p))++p;
+            char *out=fields[n];unsigned len=0;
+            if(*p=='"'){
+                ++p;bool closed=false;
+                while(*p){char ch=*p++;
+                    if(ch=='"'){if(*p!='"'){closed=true;break;}++p;}
+                    if(len>=labelBytes)return false;out[len++]=ch;
+                }
+                if(!closed)return false;while(space(*p))++p;
+                if(*p&&*p!=sep)return false;
+            }else{
+                while(*p&&*p!=sep){if(*p=='"'||len>=labelBytes)return false;out[len++]=*p++;}
+                while(len&&space(out[len-1]))--len;
+            }
+            out[len]=0;if(!validLabel(out))return false;
+            ++n;if(!*p)break;++p;
+        }
+        return true;
+    }
+    Status endLine(){
+        line[used]=0;if(used&&line[used-1]=='\r')line[--used]=0;
+        char *p=line;if(!lines&&used>=3&&!memcmp(p,"\xef\xbb\xbf",3))p+=3;
+        ++lines;unsigned n=0;
+        if(!split(p,n))return bad>4?Status::Full:Status::Format;
+        if(lines==1){
+            info.width=uint8_t(n);
+            bool label=false,numeric=false;
+            for(unsigned c=0;c<n;++c)if(*fields[c]){double v;
+                const bool asNumber=number(fields[c],v)||looksNumeric(fields[c]);
+                numeric|=asNumber;label|=!asNumber;}
+            info.header=choice==Header::First||(choice==Header::Automatic&&label&&!numeric);
+            if(info.header){for(unsigned c=0;c<n;++c)strcpy(info.label[c],fields[c]);used=bad=0;return Status::OK;}
+        }else if(n!=info.width){bad=uint8_t(n<info.width?n+1:info.width+1);return Status::Format;}
+        if(b.n>=lab_book::rows)return Status::Full;
+        for(unsigned c=0;c<n;++c){
+            bad=uint8_t(c+1);double v;
+            // Decimal and scientific notation only. Embedded/excess whitespace
+            // inside a quoted number is rejected rather than normalized.
+            if(!number(fields[c],v))return Status::Format;
+            if(std::isfinite(v))any=true;else ++info.missing;
+            if(!b.set(b.n,c,v))return Status::Memory;
+        }
+        ++b.n;used=bad=0;return Status::OK;
+    }
+    Report read(FIL &f,bool (*stop)()){
+        char buf[128];size_t total=0;const auto expected=f_size(&f);
+        for(;;){
+            if(stop&&stop())return {Status::Stopped,0,0};
+            UINT n=0;if(f_read(&f,buf,sizeof(buf),&n)!=FR_OK)return {Status::Io,0,0};
+            total+=n;
+            for(unsigned i=0;i<n;++i){const char ch=buf[i];
+                if(ch=='\n'){const auto s=endLine();if(s!=Status::OK)return {s,uint16_t(lines),bad};}
+                else if(!ch||used+1>=namedLineCap)return {Status::Format,uint16_t(lines+1),0};
+                else line[used++]=ch;
+            }
+            if(n!=sizeof(buf))break;
+        }
+        if(total!=expected)return {Status::Io,0,0};
+        if(used){const auto s=endLine();if(s!=Status::OK)return {s,uint16_t(lines),bad};}
+        return {b.n&&any?Status::OK:Status::Empty,0,0};
+    }
+};
+}
+Report preview(Book &stage,const char *name,Header choice,Preview &info,bool (*stop)()){
+    stage.clear();info=Preview{};const char sep=delimiter(name);
+    if(!sep)return {Status::Format,0,0};
+    if(!SystemFSIsMounted())return {Status::Io,0,0};
+    auto *reader=new(std::nothrow) NamedReader{stage,info,choice,sep};
+    if(!reader)return {Status::Memory,0,0};
+    FIL f;const FRESULT fr=f_open(&f,name,FA_READ);
+    Report r{fr==FR_NO_FILE?Status::NoFile:Status::Io,0,0};
+    if(fr==FR_OK){
+        r=f_size(&f)>namedLineCap*(lab_book::rows+1U)?Report{Status::Full,0,0}:reader->read(f,stop);
+        if(f_close(&f)!=FR_OK)r={Status::Io,0,0};
+    }
+    delete reader;if(r.status!=Status::OK)stage.clear();return r;
+}
 // Re-emit and byte-compare the complete close/reopened temporary. Only a
 // fully verified, closed file can acquire the requested public filename.
 struct CsvSource {const Book &b;bool (*stop)();};

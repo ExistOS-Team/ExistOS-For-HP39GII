@@ -170,34 +170,48 @@ private:
         const unsigned shift=(x&6)*4, back=31-shift;
         const uint8_t *font=h==8 ? VGA_Ascii_5x8 : orp_Ascii_6x12;
         const uint8_t *p=reinterpret_cast<const uint8_t *>(s);
+        const int groups=(clip_x1-x+1)/24;
         int n=0;
-        while (n<=limit-2 && x+6*n<=clip_x1-23) {
-            // Check left to right: a NUL can be the final accessible byte.
+        uint8_t *origin=disp_buf+y*disp_stride+(x>>3)*4;
+#if defined(__arm__)
+        const unsigned short *live=h==8 ? hp39_ascii_live8 : hp39_ascii_live12;
+#endif
+        for (int group=0;group<groups && n<=limit-2;++group) {
+            // Ordered, byte-bounded even if NUL ends a readable page.
             if (p[0]<32 || p[1]<32) break;
             const int take=n+2==limit || p[2]<32 ? 2 : (n+3==limit || p[3]<32 ? 3 : 4);
-            static constexpr uint8_t blank[12]={};
-            auto glyph=[=](unsigned ch) { return font+((ch>126 ? '?' : ch)-32)*h; };
-            const uint8_t *a=glyph(p[0]), *b=glyph(p[1]);
-            const uint8_t *c=take>2 ? glyph(p[2]) : blank, *d=take>3 ? glyph(p[3]) : blank;
-            const int start=((x+6*n)>>3)*4;
-            uint8_t *row=disp_buf+y*disp_stride+start;
+            auto index=[](unsigned ch){return (ch>126?'?':ch)-32;};
+            const unsigned ia=index(p[0]),ib=index(p[1]);
+            const unsigned ic=take>2?index(p[2]):0,id=take>3?index(p[3]):0;
+            const uint8_t *a=font+ia*h,*b=font+ib*h,*c=font+ic*h,*d=font+id*h;
+            uint8_t *row=origin;
             int first=0,end=h;
 #if defined(__arm__)
-            // Union of ink rows for this group. Transparent rows outside it
-            // cannot alter the destination. The mask is derived from the same
-            // source as the font; no mutable cache, buffer, or font I/O.
-            const unsigned short *live=h==8 ? hp39_ascii_live8 : hp39_ascii_live12;
-            auto bits=[=](unsigned ch){return live[(ch>126?'?':ch)-32];};
-            unsigned occupied=bits(p[0])|bits(p[1]);
-            if (take>2) occupied|=bits(p[2]);
-            if (take>3) occupied|=bits(p[3]);
+            // Both native fonts encode blanks as all-zero rows. Normalize
+            // the glyph index only once for rows and vertical ink bounds.
+            const unsigned occupied=live[ia]|live[ib]|live[ic]|live[id];
             if (occupied) {
                 first=__builtin_ctz(occupied);end=32-__builtin_clz(occupied);
-#if defined(HP39_TEXT6)
-                a+=first;b+=first;c+=first;d+=first;
-#endif
                 row+=first*disp_stride;
             } else end=0;
+#endif
+#if defined(HP39_TEXT6) && defined(__arm__)
+            // Exactly three framebuffer words at word-aligned origins. No
+            // right-hand carry, dynamic shifts or speculative fourth read.
+            if (!(x&7)) {
+                const auto *lut=reinterpret_cast<const uint8_t *>(table);
+                auto expand=[=](unsigned k){return *reinterpret_cast<const PixelWord *>(lut+k);};
+                auto blend=[=](PixelWord &dst,PixelWord mask){dst^=(dst^ink)&mask;};
+                for (int i=first;i<end;++i) {
+                    const PixelWord ma=expand(a[i]),mb=expand(b[i]),mc=expand(c[i]),md=expand(d[i]);
+                    auto *q=reinterpret_cast<PixelWord *>(row);
+                    blend(q[0],ma|(mb<<24));
+                    blend(q[1],(mb>>8)|(mc<<16));
+                    if (take>2)blend(q[2],(mc>>16)|(md<<8));
+                    if (i+1<end) row+=disp_stride;
+                }
+            } else {
+                a+=first;b+=first;c+=first;d+=first;
 #endif
             for (int i=first;i<end;++i) {
 #if defined(HP39_TEXT6) && defined(__arm__)
@@ -268,9 +282,14 @@ private:
 #endif
                 if (i+1<end) row+=disp_stride;
             }
+#if defined(HP39_TEXT6) && defined(__arm__)
+            }
+#endif
             n+=take;
             if (take!=4) break;
             p+=4;
+            // Advance only when a next group is geometrically valid.
+            if (group+1<groups) origin+=12;
         }
         return n;
     }
@@ -284,7 +303,7 @@ private:
             y>=clip_y0 && y<=clip_y1-fontSize+1 && !(disp_w&7) && !((uintptr_t)disp_buf&3U) &&
             limit>=2 && s[0] && s[1]) {
             i=drawText6(x,y,fontSize,fg,s,limit);
-            if (i) mark_dirty(x,y,x+6*i-1,y+fontSize-1);
+            if (i) clippedDamage(x,y,x+6*i-1,y+fontSize-1);
             x+=6*i;
         }
 #endif
@@ -292,6 +311,20 @@ private:
             const unsigned char ch=(unsigned char)s[i];
             draw_char_ascii(x,y,ch>0x7EU ? '?' : (char)ch,fontSize,fg,bg);
         }
+    }
+
+    // Only for ink which has already proved a nonempty framebuffer/clip
+    // intersection. Keep permissive mark_dirty for external/uncropped ink.
+#ifdef __arm__
+    __attribute__((target("arm"),optimize("O2"),noinline))
+#endif
+    void clippedDamage(int x0,int y0,int x1,int y1) {
+        if(batch_depth>0) {
+            if(x0<dirty_x0)dirty_x0=x0;
+            if(x1>dirty_x1)dirty_x1=x1;
+            if(y0<dirty_y0)dirty_y0=y0;
+            if(y1>dirty_y1)dirty_y1=y1;
+        } else flush_rect(x0,y0,x1,y1);
     }
 
     inline void flush_rect(int x0, int y0, int x1, int y1) {
@@ -340,39 +373,10 @@ public:
     int height() const { return disp_h; }
     bool hasBuffer() const { return disp_buf != NULL; }
 
-    // Opaque native 2-bit glyph stamp; pair palette can be shared by
-    // repeated artwork in the same card paint state. Both parities preserve
-    // neighboring nibbles. The general API still accepts arbitrary colors.
-    void stamp2(int x,int y,int w,int h,const uint8_t *bits,uint8_t paper,uint8_t ink,uint8_t detail) {
-        const uint8_t c[]={uint8_t(paper>>4),uint8_t(ink>>4),uint8_t(detail>>4),UI_COL_GROUP>>4};
-        uint8_t pairs[16];
-        for(unsigned v=0;v<16;++v)pairs[v]=(c[v>>2]<<4)|c[v&3];
-        stamp2Palette(x,y,w,h,bits,pairs);
-    }
-#ifdef __arm__
-    __attribute__((target("arm"),optimize("O2"),noinline))
-#endif
-    void stamp2Palette(int x,int y,int w,int h,const uint8_t *bits,const uint8_t *pairs) {
-        if (!disp_buf || !bits || w<=0 || h<=0 || (w&3) ||
-            x<clip_x0 || y<clip_y0 || x>clip_x1-w+1 || y>clip_y1-h+1) return;
-        for (int r=0;r<h;++r) {
-            uint8_t *dst=&disp_buf[(y+r)*disp_stride+(x>>1)];
-            if(!(x&1))for(int i=0;i<w/4;++i){
-                const unsigned v=*bits++;
-                *dst++=pairs[v>>4];*dst++=pairs[v&15];
-            }else {
-                unsigned carry=*dst & 0xf0;
-                for(int i=0;i<w/4;++i){
-                    const unsigned v=*bits++,a=pairs[v>>4],b=pairs[v&15];
-                    *dst++=uint8_t(carry|(a>>4));
-                    *dst++=uint8_t((a<<4)|(b>>4));
-                    carry=b<<4;
-                }
-                *dst=uint8_t(carry|(*dst&15));
-            }
-        }
-        mark_dirty(x,y,x+w-1,y+h-1);
-    }
+    // Fully contained, opaque native 4bpp span. The optional read-only
+    // byte palette maps both source nibbles in a single lookup. No extra
+    // framebuffer or staging copy. Odd origins preserve adjacent pixels.
+    void stamp4(int x,int y,int w,int h,const uint8_t *rows,const uint8_t *palette=nullptr);
     void setClip(int x0, int y0, int x1, int y1) {
         if (disp_w <= 0 || disp_h <= 0) return;
         if (x0 < 0) x0 = 0;
@@ -438,14 +442,7 @@ public:
         if (y0 < clip_y0) y0 = clip_y0;
         if (y1 > clip_y1) y1 = clip_y1;
         if (x0>x1 || y0>y1) return; // empty clip: no phantom transfer
-        if (batch_depth > 0) {
-            if (x0 < dirty_x0) dirty_x0 = x0;
-            if (x1 > dirty_x1) dirty_x1 = x1;
-            if (y0 < dirty_y0) dirty_y0 = y0;
-            if (y1 > dirty_y1) dirty_y1 = y1;
-        } else {
-            flush_rect(x0, y0, x1, y1);
-        }
+        clippedDamage(x0,y0,x1,y1);
     }
 
     void mark_dirty(int y0, int y1) {
@@ -752,6 +749,46 @@ public:
         // Leave clipping and preservation of the other nibble to buf_set.
         void point(int x,int y,uint8_t c) { d.buf_set(x,y,c); }
 
+        // Axis-aligned graph-paper dots, retaining the point() phase and
+        // neighbouring nibble. Check the complete span once, not each dot.
+        // The owner has already marked damage for the entire batch.
+#ifdef __arm__
+        __attribute__((noinline,target("arm"),optimize("O2")))
+#endif
+        void dots3(int fixed,int first,int last,bool vertical,uint8_t c) {
+            if (first>last || !d.disp_buf) return;
+            const bool inside=vertical ?
+                fixed>=d.clip_x0 && fixed<=d.clip_x1 &&
+                first>=d.clip_y0 && last<=d.clip_y1 :
+                fixed>=d.clip_y0 && fixed<=d.clip_y1 &&
+                first>=d.clip_x0 && last<=d.clip_x1;
+            if (!inside) {
+                // Do not restart the three-pixel phase at a clipped edge.
+                for(int v=first;v<=last;v+=3)
+                    if(vertical) point(fixed,v,c); else point(v,fixed,c);
+                return;
+            }
+            const uint8_t pair=pack_pair(c);
+            if (vertical) {
+                uint8_t *p=d.disp_buf+first*d.disp_stride+(fixed>>1);
+                const unsigned keep=fixed&1 ? 0xf0 : 0x0f;
+                const uint8_t ink=pair&~keep;
+                for(int v=first;;v+=3) {
+                    *p=uint8_t((*p&keep)|ink);
+                    if(last-v<3) break;
+                    p+=3*d.disp_stride;
+                }
+            } else {
+                uint8_t *row=d.disp_buf+fixed*d.disp_stride;
+                unsigned keep=first&1 ? 0xf0 : 0x0f;
+                for(int v=first;v<=last;v+=3) {
+                    uint8_t &b=row[v>>1];
+                    b=uint8_t((b&keep)|(pair&~keep));
+                    keep^=0xff;
+                }
+            }
+        }
+
         // Two same-colour strokes between adjacent columns, x on the
         // right. The second is one row above or below the first. As for
         // edge(), use small screen coordinates. At |dy| <= 1 Bresenham
@@ -787,33 +824,21 @@ public:
         // (0 <= lo <= hi <= 255) per row, in ascending row order.
         // Reject narrower clips here; use the clipped span() below.
         class FullRows {
-            uint8_t *row;
-            int pitch;
-            uint8_t pair;
+            uint8_t *base=nullptr;
         public:
-            FullRows(RasterBatch &b,int first,int last,uint8_t c) :
-                row(nullptr),pitch(b.d.disp_stride),pair(pack_pair(c)) {
-                if (!b.d.disp_buf || b.d.disp_w<256 || pitch<128 ||
+            // Fixed 256-wide mesh paper: one validation for the batch.
+            // The general raster remains available for other dimensions.
+            FullRows(RasterBatch &b,int first,int last) {
+                if (!b.d.disp_buf || b.d.disp_w!=256 || b.d.disp_stride!=128 ||
                     first<0 || last>=b.d.disp_h || b.d.clip_x0>0 || b.d.clip_x1<255 ||
                     first<b.d.clip_y0 || last>b.d.clip_y1 || first>last) return;
-                row=b.d.disp_buf+first*pitch;
+                base=b.d.disp_buf;
             }
-            bool ready() const { return row!=nullptr; }
-#ifdef __arm__
-            __attribute__((always_inline,target("arm"),optimize("O2","no-tree-loop-distribute-patterns")))
-#endif
-            void span(int lo,int hi) {
-                uint8_t *a=row+(lo>>1), *z=row+(hi>>1);
-                row+=pitch;
-                if (a==z) {
-                    const int keep=(lo&1 ? 0xf0 : 0) | (hi&1 ? 0 : 0x0f);
-                    *a=uint8_t((*a&keep)|(pair&~keep));
-                    return;
-                }
-                *a=lo&1 ? uint8_t((*a&0xf0)|(pair&0x0f)) : pair;
-                while (++a<z) *a=pair;
-                *z=hi&1 ? pair : uint8_t((*z&0x0f)|(pair&0xf0));
-            }
+            bool ready() const { return base!=nullptr; }
+            // Screen bounds and ascending rows are already proved by
+            // the mesh painter. Intervals are lo in low byte, hi in high.
+            void paint(int first,int n,uint8_t c,const uint16_t *spans);
+            void wireEdge(int x0,int y0,int x1,int y1);
         };
 
         // Mesh spans are short (typically a handful of pixels). Blend only
@@ -870,7 +895,7 @@ public:
             vline_raw(x0, y0, y1, (uint8_t)borderColor);
             vline_raw(x1, y0, y1, (uint8_t)borderColor);
         }
-        mark_dirty(cx0, cy0, cx1, cy1);
+        clippedDamage(cx0, cy0, cx1, cy1);
     }
 
     void draw_rect(int x, int y, int w, int h, int16_t borderColor, int16_t fillColor) {
@@ -979,7 +1004,7 @@ public:
                 vline_raw(x1,a,b,(uint8_t)border);
             }
         }
-        mark_dirty(left,top,right,bottom);
+        clippedDamage(left,top,right,bottom);
     }
 
     void draw_progress_bar(int x, int y, int w, int h, uint32_t pct) {
@@ -1031,25 +1056,11 @@ public:
         endFrame();
     }
 
-    void draw_scrollbar(int x, int y, int h, uint32_t total, uint32_t visible, uint32_t offset) {
-        if (disp_buf == NULL || h < 6 || visible == 0U || total <= visible) {
-            return;
-        }
-        beginFrame();
-        vline_raw(x + 1, y, y + h - 1, UI_COL_PILL_BG);
-        int thumb_h = (int)(((uint64_t)h * (uint64_t)visible) / (uint64_t)total);
-        if (thumb_h < 6) thumb_h = 6;
-        if (thumb_h > h) thumb_h = h;
-        uint32_t max_off = total - visible;
-        if (offset > max_off) offset = max_off;
-        int thumb_y = y;
-        if (max_off > 0U && h > thumb_h) {
-            thumb_y = y + (int)(((uint64_t)(h - thumb_h) * (uint64_t)offset) / (uint64_t)max_off);
-        }
-        draw_rect(x, thumb_y, 3, thumb_h, -1, UI_COL_MUTED);
-        mark_dirty(x, y, x + 2, y + h - 1);
-        endFrame();
-    }
+    // Every list shares one three-pixel gutter, centred at x=252.
+    // Both ends leave one line clear of the header, tray and editor.
+    static constexpr int scrollX = 251;
+    void drawListScroll(int y, int height, uint32_t total, uint32_t visible, uint32_t first);
+    void draw_scrollbar(int x, int y, int h, uint32_t total, uint32_t visible, uint32_t offset);
 
     void draw_bmp(const char *src, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
         if (disp_buf == NULL || src == NULL || w == 0U || h == 0U) return;
@@ -1150,7 +1161,7 @@ public:
             row[2]=pixels>>16;
             if (i<11) row+=disp_stride;
         }
-        mark_dirty(x,y,x+6,y+11);
+        clippedDamage(x,y,x+6,y+11);
         return true;
     }
 
@@ -1204,7 +1215,7 @@ public:
             row[2]=pixels>>16;
             if (i<11) row+=disp_stride;
         }
-        mark_dirty(x,y,x+5,y+11);
+        clippedDamage(x,y,x+5,y+11);
         return true;
     }
 
@@ -1231,7 +1242,7 @@ public:
             for (int i=0;bits;++i,bits=uint8_t(bits<<2))
                 line[i]^=(line[i]^ink)&masks[bits>>6];
         }
-        mark_dirty(l,t,r,b);
+        clippedDamage(l,t,r,b);
     }
 
 private:
@@ -1362,7 +1373,7 @@ public:
         if (font_w==6 && bg!=-1 && x0>=clip_x0 && y0>=clip_y0 &&
             x0<=clip_x1-5 && y0<=clip_y1-font_h+1) {
             glyph6Opaque(x0,y0,font_h,fg,(uint8_t)bg,pCh);
-            mark_dirty(x0,y0,x0+5,y0+font_h-1);
+            clippedDamage(x0,y0,x0+5,y0+font_h-1);
             return;
         }
         // Common path: two pixels per byte. A transparent odd-x glyph
@@ -1378,7 +1389,7 @@ public:
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
                 if (!(disp_w&7) && !((uintptr_t)disp_buf&3U)) {
                     glyph6(x0,y0,font_h,fg,pCh);
-                    mark_dirty(x0,y0,x0+5,y0+font_h-1);
+                    clippedDamage(x0,y0,x0+5,y0+font_h-1);
                     return;
                 }
 #endif
@@ -1394,7 +1405,7 @@ public:
                     line[2] ^= (line[2]^ink) & masks[(bits>>2)&3];
                     if (odd) line[3] ^= (line[3]^ink) & masks[bits&3];
                 }
-                mark_dirty(x0,y0,x0+5,y0+font_h-1);
+                clippedDamage(x0,y0,x0+5,y0+font_h-1);
                 return;
             }
             const uint8_t paper = pack_pair((uint8_t)bg);
@@ -1426,6 +1437,7 @@ public:
 #ifdef EXISTOS_UI_ZH
 private:
     void draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8_t *glyph);
+    void drawHanPair(int x,int y,uint8_t fg,const uint8_t *a,const uint8_t *b);
 public:
     typedef const uint8_t *(*Utf8Lookup)(uint32_t);
     int measure_utf8_px(const char *s) const { return UIFontMeasure(s); }
@@ -1584,6 +1596,13 @@ struct UI_Chrome {
     static void inputField(UI_Display *d,int x,int y,int w,int h,uint8_t style);
     static int pagePill(UI_Display *d,unsigned page1,unsigned totalPages,int maxRight);
     static void descriptionBand(UI_Display *d,const char *left,const char *right=nullptr,bool alert=false);
+    // Shared glyph-boundary wrapping. A null display counts rows only;
+    // row is an absolute logical line index (for paginated text).
+    static void flowText(UI_Display *d,const char *text,int face,int ink,int x,int y,int width,
+                         int pitch,unsigned &row,unsigned first,unsigned count,bool centered=false);
+    // Transient alerts wrap toward the page interior, never over either control rail.
+    static void alertBand(UI_Display *d,const char *text,bool atTop);
+
     static void gridDivider(UI_Display *d,int x,int y,int h);
     static void identitySplit(UI_Display *d,int x) {
         d->draw_vline(x,3,9,UI_COL_GROUP);
@@ -1672,29 +1691,7 @@ struct UI_CompactCard {
 
 class UI_Modal : public UI_CompactCard {
 public:
-    static void drawCard(UI_Display *disp, const char *title, const char *line1, const char *hint) {
-        if (disp == NULL || !disp->hasBuffer()) return;
-        const int mx=x,my=y,mw=w;
-
-        disp->beginFrame();
-        frame(disp);
-        UI_CompactCard::title(disp,title);
-        // Bounded labels fit these non-overlapping bands by construction.
-        // Do not set/reset the display clip: a caller can be repainting one
-        // damaged strip underneath a nested card.
-        if (line1 && *line1)
-            disp->draw_text_centered(mx+6,my+(hint && *hint ? 28 : 36),mw-12,12,UI_COL_TEXT,-1,line1);
-        if (hint && *hint) {
-            disp->draw_hline(mx+6,mx+mw-7,my+51,UI_COL_PILL_BG);
-#ifdef EXISTOS_UI_ZH
-            const bool wide=UIFontIsLabel(hint);
-#else
-            const bool wide=false;
-#endif
-            disp->draw_text_centered(mx+4,my+(wide ? 54 : 56),mw-8,wide ? 12 : 8,UI_COL_SECONDARY,-1,hint);
-        }
-        disp->endFrame();
-    }
+    static void drawCard(UI_Display *disp,const char *title,const char *body,const char *hint);
 };
 
 #define SH_FONTS 8

@@ -1,0 +1,11 @@
+        /* Stable cold desktop: co-used setup/paint, not extra pinned pages. */
+        *UICore.cpp.obj(.text.UI_Task .text.renderFullUI .text.renderContent)
+        *UICore.cpp.obj(.text.drawTopBar .text.drawSoftkeyBar .text.desktopTitle)
+        *UICore.cpp.obj(.text.drawAppsTitle .text.drawAppsContext* .text.appsContextLabel)
+        *UICore.cpp.obj(.text.drawPageApps .text.drawAppSpot .text.drawAppBadge)
+        *UICore.cpp.obj(.text.formatClock .text.desktopDigits)
+        *DatumPackedInk.cpp.obj(.text._ZN10UI_Display6stamp4EiiiiPKhS1_)
+        *DatumChrome.cpp.obj(.text._ZN10UI_Display13clippedDamageEiiii)
+        *UIFont.cpp.obj(.text._ZN10UI_Display11drawHanPairEiihPKhS1_)
+        *SystemConfig.c.obj(.text.config_init .text.config_load .text.read_config_slots .text.read_config_file*)
+        *SystemConfig.c.obj(.text.config_reset_to_default .text.find_key .text.find_json_value*)

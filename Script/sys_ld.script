@@ -108,6 +108,10 @@ SECTIONS
 		*(.text._ZN4giac*equalposcomp* .text._ZN4giac*addtolvar* .text._ZN4giac4lvar*)
 		*(.text._ZNKSt8imvectorIN4giac3genEE* .text._ZNSt8imvectorIN4giac3genEE*)
 
+        /* Place cold filesystem and diagnostic routines in the tails
+         * preceding the existing page boundaries. The slab, division,
+         * allocator and TomMath alignment requirements are unchanged. */
+        *(.text.f_getfree .text.f_mkdir)
 		/* Group nano allocator entry points, string helpers and small
 		 * Giac wrappers before broad object matches. VROM locality only;
 		 * no extra pinned pages or writable RAM. See tests/arm/vrom.py. */
@@ -131,6 +135,7 @@ SECTIONS
 		 * changes to the scalar wrappers or ARM toolchain. */
 		*(.text.s_mr_fast32 .text.s_mr_fast32.* .text.mp_prime_miller_rabin)
 
+		*(.text.f_truncate .text.f_rename)
 		/* Tier 2: start the Calc worker on a VROM page and LibTomMath
 		 * on a fresh 2 KiB NAND read, isolating the core numeric path. */
 		. = ALIGN(1024);
@@ -141,11 +146,13 @@ SECTIONS
 		 * conversion loop should not shift the following arithmetic/parser
 		 * cluster within every 2 KiB sector. Replay both VROM suites. */
 		*(.text.mp_toradix)
+		*(.text.f_unlink .text.f_stat)
 		/* Keep the expanded division kernel on one 1 KiB page; on opt55
 		 * it fits in the existing tail before the 2 KiB TomMath group.
 		 * Recheck this slack when CalcEngine or its toolchain changes. */
 		. = ALIGN(1024);
 		*(.text.mp_div)
+		*(.text.crash_log_create_file .text.crash_log_save .text.crash_copy_stack_from* .text.crash_log_write_buf* .text.crash_log_init)
 		. = ALIGN(2048);
 		*libtommath_hp39.a:*(.text .text.*)
 		*libm.a:*(.text .text.*)
@@ -215,11 +222,15 @@ SECTIONS
 		*CalcCatalog.cpp.obj(.text .text.*)
 		*SurfaceApp.cpp.obj(.text .text.*)
 		*PythonApp.cpp.obj(.text .text.*)
+        /* Cold recovery code fills the existing gap before the
+         * session group without splitting the TomMath division page. */
+        *(.text.crash_handler)
+		*(.text.f_lseek)
 		. = ALIGN(2048);
 		*CalcSession.cpp.obj(.text .text.*)
 		*CalcWorkbenchSession.cpp.obj(.text .text.*)
 		*(.text.startup .text.startup.*)
-		*(.text .text.* .gnu.linkonce.t.*)
+		EXCLUDE_FILE (*Sheet*.cpp.obj) *(.text .text.* .gnu.linkonce.t.*)
 	} >vmROM
 
 	. = ALIGN(8);
@@ -255,6 +266,7 @@ SECTIONS
 		 * .rodata so GNU ld SHF_MERGE never mixes UI strings into Giac's pool. */
 		EXCLUDE_FILE (
 			*vgafont.c.obj *UICore.cpp.obj *UIFont.cpp.obj *DatumChrome.cpp.obj
+            *Sheet*.cpp.obj
 			*DatumRaster.cpp.obj *DatumNavigation.cpp.obj *DatumMenu.cpp.obj
 			*DatumForm.cpp.obj *SystemUI.c.obj
 			*CalcApp.cpp.obj *CalcViews.cpp.obj *CalcPlotApp.cpp.obj *CalcDataApp.cpp.obj
@@ -328,7 +340,7 @@ SECTIONS
 
 	.rodata.ui_cold :
 	{
-		. = ALIGN(1024);
+        . = ALIGN(8);
 		*UICore.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
 		*SurfaceApp.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
 		*PythonApp.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
@@ -347,7 +359,28 @@ SECTIONS
 		*WorkbenchEvaluate.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
 		*CalcPySciBridge.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
 		/* Keep Chinese help beyond ordinary UI rodata; neither heap nor page padding. */
+		*Sheet*.cpp.obj(.rodata .rodata.* .gnu.linkonce.r.*)
 		*(.ui_zh_index .ui_zh_pool)
+		. = ALIGN(4);
+	} >vmROM
+
+	/* Isolate Sheet executable code after all UI/Giac rodata so adding Sheet
+	 * features never shifts .rodata / .rodata.ui VROM page offsets. */
+	.text.ui_cold :
+	{
+        . = ALIGN(8);
+        /* Only the navigation and painting cluster. Do not pull cold
+         * model edits, imports or dialogs into the common Calc pages. */
+        *Sheet*.cpp.obj(.text.*3App7shifted* .text.*repeatable* .text.*key_hold*
+                        .text.*3App6header* .text.*3App5paint* .text.*nextBand*
+                        .text.*3App4keys* .text.*3App6output* .text.*4Book5first*
+                        .text.*drawTextSafe* .text.*ensureUtf8Tag* .text.*keepVisible*
+                        .text.*3App4page* .text.*visiblePage* .text.*L7visible*
+                        .text.*drawPageRow* .text.*drawRowFrame* .text.*drawRowBadge*
+                        .text.*3App5table* .text.*drawTableGrid* .text.*7moveRow*
+                        .text.*3App5packs* .text.*filteredPack* .text.*isFavoritePack*)
+		*Sheet*.cpp.obj(.text .text.* .gnu.linkonce.t.*)
+		*(.ui_cold_text .ui_cold_text.*)
 		. = ALIGN(4);
 	} >vmROM
 

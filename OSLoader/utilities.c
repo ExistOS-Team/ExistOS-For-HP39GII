@@ -80,7 +80,7 @@ void memTest()
       //INFO("RD ADDR:%08x\n", &testaddr[p] );
       chkVal = _rand();
       if(testaddr[p] != chkVal){
-        INFO("RAND TestERRORAt:%08vlx  %08lx==%08vlx\n", &testaddr[p/4], testaddr[p/4],   chkVal  );
+        INFO("RAND TestERRORAt:%08lx  %08lx!=%08lx\n", (unsigned long)(uintptr_t)&testaddr[p], (unsigned long)testaddr[p], (unsigned long)chkVal  );
       }
 
       if((i % (1 * 1024 / 4)) == 0){ 
@@ -110,7 +110,7 @@ void memTest()
   for(int i = 0; i < (1*1024 * 1024 / 4) ; i+=(4096+1024)){
     chkVal =  _rand();
     if(testaddr[i] != chkVal){
-      INFO("TestERRORAt:%08vlx  %08vlx==%08vlx\n", &testaddr[i], testaddr[i],   chkVal  );
+      INFO("TestERRORAt:%08lx  %08lx!=%08lx\n", (unsigned long)(uintptr_t)&testaddr[i], (unsigned long)testaddr[i], (unsigned long)chkVal  );
     }
     if((i % (32 * 1024 / 4)) == 0){
       INFO("RB TEST:%d/%d\n", i, (1 * 1024 * 1024 / 4));
@@ -139,7 +139,7 @@ seedx++;
   for(int i = 0; i < (1*4 * 1024 / 4) ; i++){
     chkVal =  _rand();
     if(testaddr[i] != chkVal){
-      INFO("TestERRORAt:%08vlx  %08vlx==%08vlx\n", &testaddr[i], testaddr[i],   chkVal  );
+      INFO("TestERRORAt:%08lx  %08lx!=%08lx\n", (unsigned long)(uintptr_t)&testaddr[i], (unsigned long)testaddr[i], (unsigned long)chkVal  );
     }
     if((i % (1 * 1024 / 4)) == 0){
       INFO("RB TEST:%d/%d\n", i, (1 * 4 * 1024 / 4));

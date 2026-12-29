@@ -23,31 +23,42 @@ bool usb_host_busy(void)
            (s_usb_active && usb_maintenance_enabled());
 }
 
+/* R16: the normal calculator never requests a USB session. Power
+ * source handover and battery protection remain owned by the PMU. */
+static bool data_requested(void)
+{
+    return usb_maintenance_enabled() || msc_busy();
+}
+
+static void wait_for_data_mode(void)
+{
+    usb_phy_enable(false);
+    for (;;) {
+        if (!data_requested()) {
+            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        } else if (!portPowerHas5V()) {
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+        } else return;
+    }
+}
+
 static void usb_sleep_until_5v(void *param)
 {
     (void)param;
-    if (portPowerHas5V()) {
-        return;
-    }
-
+    if (data_requested() && portPowerHas5V()) return;
     s_usb_active = false;
     dcd_int_disable(0);
     dcd_disconnect(0);
-    usb_phy_enable(false);
-
-    while (!portPowerHas5V()) {
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
-    }
-
+    wait_for_data_mode();
     dcd_init(0);
-    dcd_int_enable(0);
     s_usb_active = true;
+    if (!data_requested() || !portPowerHas5V()) usb_service_notify_5v(false);
 }
 
 void usb_service_notify_5v(bool has_5v)
 {
     if (has_5v) {
-        if (s_usb_task != NULL) {
+        if (s_usb_task != NULL && data_requested()) {
             xTaskNotifyGive(s_usb_task);
         }
     } else if (s_usb_active) {
@@ -70,15 +81,10 @@ void vTaskTinyUSB(void *pvParameters)
 
     s_usb_task = xTaskGetCurrentTaskHandle();
 
-    if (!portPowerHas5V()) {
-        usb_phy_enable(false);
-        while (!portPowerHas5V()) {
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
-        }
-    }
-
+    wait_for_data_mode();
     tusb_init();
     s_usb_active = true;
+    if (!data_requested() || !portPowerHas5V()) usb_service_notify_5v(false);
 
     for (;;) {
         tud_task();

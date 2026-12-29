@@ -36,7 +36,7 @@ uint8_t mixedColor(const calc_mixed::Layers &m,unsigned i) {
 
 void plotObjectLabel(const CalcState *st,int slot,char (&label)[12]) {
     if(st->mixed&&slot>=0&&slot<CALC_PLOT_SLOTS&&st->mixed->scalarIds[slot])
-        snprintf(label,sizeof(label),"G%u",unsigned(st->mixed->scalarIds[slot]));
+        snprintf(label,sizeof(label),"G%u",st->mixed->displayNumber(st->mixed->scalarIds[slot]));
     else snprintf(label,sizeof(label),"f%d",slot>=0?slot+1:1);
 }
 bool plotSlotEnabled(const CalcState *st, int slot) {
@@ -45,42 +45,38 @@ bool plotSlotEnabled(const CalcState *st, int slot) {
            st->plot_expr[slot][0] != '\0';
 }
 
-int firstActivePlotSlot(const CalcState *st) {
-    if (st == NULL) return -1;
-    if(st->mixed)for(unsigned row=0;row<st->mixed->orderN;++row){
-        const int s=st->mixed->scalarAtRow(row);
-        if(plotSlotEnabled(st,s))return s;
-    }
-    for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
-        if (plotSlotEnabled(st, s)) return s;
-    }
-    return -1;
+// One stable live projection from registered object order to physical
+// scalar slots. Include a legacy/unregistered active slot at the end once.
+int activePlotSlots(const CalcState *st,int (&slots)[CALC_PLOT_SLOTS]) {
+    if (!st) return 0;
+    int n=0;
+    unsigned seen=0;
+    auto add=[&](int slot) {
+        if (plotSlotEnabled(st,slot)&&!(seen&(1U<<slot))) {
+            slots[n++]=slot;seen|=1U<<slot;
+        }
+    };
+    if(st->mixed)for(unsigned row=0;row<st->mixed->orderN;++row)
+        add(st->mixed->scalarAtRow(row));
+    for(int slot=0;slot<CALC_PLOT_SLOTS;++slot)add(slot);
+    return n;
 }
 
-int nextActivePlotSlot(const CalcState *st, int cur, int dir) {
-    if (st == NULL) return -1;
-    if (cur < 0 || cur >= CALC_PLOT_SLOTS) return firstActivePlotSlot(st);
-    if(st->mixed){
-        const auto &m=*st->mixed;const int n=m.orderN,base=m.rowOf(m.scalarIds[cur]);
-        if(base<n)for(int step=1;step<=n;++step){
-            const int i=m.scalarAtRow((base+n+dir*step)%n);
-            if(plotSlotEnabled(st,i))return i;
-        }
-    }
-    for (int step = 1; step <= CALC_PLOT_SLOTS; step++) {
-        int s = (cur + dir * step + CALC_PLOT_SLOTS * 4) % CALC_PLOT_SLOTS;
-        if (plotSlotEnabled(st, s)) return s;
-    }
-    return -1;
+int firstActivePlotSlot(const CalcState *st) {
+    int slots[CALC_PLOT_SLOTS];
+    return activePlotSlots(st,slots)?slots[0]:-1;
+}
+
+int nextActivePlotSlot(const CalcState *st,int cur,int dir) {
+    int slots[CALC_PLOT_SLOTS];const int n=activePlotSlots(st,slots);
+    if (!n)return -1;
+    for(int i=0;i<n;++i)
+        if(slots[i]==cur)return slots[(i+n+dir)%n];
+    return slots[0];
 }
 
 int activePlotCount(const CalcState *st) {
-    int n = 0;
-    if (st == NULL) return 0;
-    for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
-        if (plotSlotEnabled(st, s)) n++;
-    }
-    return n;
+    int slots[CALC_PLOT_SLOTS];return activePlotSlots(st,slots);
 }
 
 static void applyAutoYRange(CalcState *st, double ymin, double ymax) {
@@ -215,21 +211,17 @@ double tableBase(const CalcState *st) {
     return tableCoordinate(st->table_x0, tableStep(st), tableBand(st->table_row));
 }
 
-void tableChoose(CalcState *st, int slot, bool gridFocus) {
-    if (!plotSlotEnabled(st, slot)) slot = firstActivePlotSlot(st);
-    int before = 0;
-    for (int i = 0; i < slot; ++i) before += plotSlotEnabled(st, i);
-    const int offset = before > 0 && before + 1 == activePlotCount(st) ? before-1 : before;
-    // The grid highlights the X row, not the active curve. If the same
-    // columns remain visible, only the heading and copy softkeys change.
-    // Pending worker results, an overlay, or an unpainted burst must still
-    // take the old redraw path (also used by the focused detail rows).
-    const bool reuse = gridFocus && !st->table_detail && offset == st->table_col_offset &&
-                       !st->dirty_mask && !st->toast_until_ms && !st->plot_pending &&
-                       !st->plot_compile_queue && !st->engine.isBusy();
-    st->table_col_offset = offset;
-    st->table_fn = slot;
-    st->dirty_mask = reuse ? CALC_DIRTY_TOP | CALC_DIRTY_SOFT : CALC_DIRTY_FULL;
+void tableChoose(CalcState *st, int slot, bool /*gridFocus*/) {
+    int slots[CALC_PLOT_SLOTS];const int n=activePlotSlots(st,slots);
+    int i=0;
+    while(i<n&&slots[i]!=slot)++i;
+    if(i==n)i=0;
+    const int offset=i>0&&i+1==n?i-1:i;
+    st->table_col_offset=offset;
+    st->table_fn=n?slots[i]:-1;
+    // Both the selected heading underline and copy target are derived
+    // from the same slot; they must change together.
+    st->dirty_mask=CALC_DIRTY_FULL;
 }
 
 void applySquareYRange(CalcState *st, double center_y,bool equalPaper) {
@@ -615,8 +607,13 @@ void startOverflow(CalcState *st){
     const auto k=m.kinds[index];
     auto reject=[&](calc_mixed::Status why){
         if(m.overflowStage){free(m.overflowStage);m.overflowStage=nullptr;}
-        if(draft){m.overflowDraftWanted=false;m.notice=why;}
-        else{l.status=why;l.attempted=m.overflowViewSerial;}
+        if(draft){
+            m.overflowDraftWanted=false;m.notice=why;
+            if(m.importRequest>=3){
+                m.importRequest=0;m.leaveEdit();graphBack(st,false);
+                setToast(st,UI_TR("Curve not accepted","曲线未保存"));
+            }
+        }else{l.status=why;l.attempted=m.overflowViewSerial;}
         st->dirty_mask=CALC_DIRTY_FULL;
     };
     if(l.revision==UINT32_MAX||!m.overflowView.good()){reject(calc_mixed::Status::Range);return;}
@@ -658,7 +655,8 @@ void startOverflow(CalcState *st){
 bool saveMixedObject(CalcState *st){
     auto &m=*st->mixed;
     if(m.overflowDraftWanted)return false;
-    if(m.save(st->deg_mode)){m.historyEditorDirect=false;return true;}
+    const uint16_t id=m.ids[m.selected];
+    if(m.save(st->deg_mode)){m.keep(id);m.historyEditorDirect=false;return true;}
     if(m.notice!=calc_mixed::Status::Formula||m.selected>=m.size)return false;
     auto k=m.kind();
     if(k!=calc_mixed::Kind::Explicit&&k!=calc_mixed::Kind::Implicit&&k!=calc_mixed::Kind::Param&&k!=calc_mixed::Kind::Polar)return false;
@@ -719,7 +717,7 @@ void finishOverflow(CalcState *st){
             else if(draft){
                 const bool wasSlow=l.slow;
                 if(!l.commitOverflow(m.edit,pic,m.textLimit(i,pic->size()),m.overflowDomain,!m.customRange)){free(pic);why=calc_mixed::Status::Memory;}
-                else {if(!wasSlow)++m.slowCount;m.adding=false;m.historyEditorDirect=false;m.leaveEdit();l.attempted=m.overflowViewSerial;}
+                else {if(!wasSlow)++m.slowCount;if(!m.importRequest)m.keep(m.ids[i]);m.adding=false;m.historyEditorDirect=false;m.leaveEdit();l.attempted=m.overflowViewSerial;}
             }else{
                 l.forgetPicture();l.picture=pic;l.partial=pic->partial;l.status=calc_mixed::Status::Ready;
             }
@@ -743,7 +741,7 @@ void finishOverflow(CalcState *st){
         bool overlay=m.importRequest==4;m.importRequest=0;
         if(ok){
             // Pop the provisional validation form before publishing the plot.
-            const uint16_t target=m.ids[i];graphBack(st,false);displayGraphImport(st,target,overlay);
+            const uint16_t target=m.ids[i];graphBack(st,false);displayGraphImport(st,target,overlay,true);
         }else{
             m.leaveEdit();graphBack(st,false);setToast(st,UI_TR("Curve not accepted","曲线未保存"));
         }
@@ -1044,8 +1042,8 @@ void showPlotAnalysis(CalcState *st, int slot, const CalcRootResult &r) {
         return;
     }
     if (!r.found) {
-        const char *err = r.action == PLOT_ROOT ? UI_TR("No root found","没有找到零点") :
-                          r.action == PLOT_INTERSECTION ? UI_TR("No intersection found","没有找到交点") :
+        const char *err = r.action == PLOT_ROOT ? UI_TR("No root found in view","视窗内未找到零点") :
+                          r.action == PLOT_INTERSECTION ? UI_TR("No intersection found in view","视窗内未找到交点") :
                           r.action == PLOT_SLOPE ? UI_TR("No stable slope here","此处斜率不稳定") : UI_TR("No stable extremum","未找到稳定极值");
         setToast(st, err);
         return;
@@ -1059,13 +1057,13 @@ void showPlotAnalysis(CalcState *st, int slot, const CalcRootResult &r) {
     if (r.action == PLOT_SLOPE) {
         formatCompactNum(r.x, sx, sizeof(sx));
         formatCompactNum(r.slope, sy, sizeof(sy));
-        snprintf(st->scratch, sizeof(st->scratch), "f%d'(%s) = %s", slot + 1, sx, sy);
+        snprintf(st->scratch, sizeof(st->scratch), "f%d'(%s) ~ %s", slot + 1, sx, sy);
     } else {
         st->plot_trace_fn = slot;
         plotJumpTraceToX(st, r.x);
-        const char *what = r.action == PLOT_ROOT ? "Root" :
-                           r.action == PLOT_INTERSECTION ? "Isect" :
-                           r.action == PLOT_MINIMUM ? "Min" : "Max";
+        const char *what = r.action == PLOT_ROOT ? UI_TR("Root~","零点~") :
+                           r.action == PLOT_INTERSECTION ? UI_TR("Isect~","交点~") :
+                           r.action == PLOT_MINIMUM ? UI_TR("Min~","最小~") : UI_TR("Max~","最大~");
         if (widePlotValue(r.x) || widePlotValue(r.y)) {
             plotReadout(st->scratch,what,r.x,r.y,st->plot_x_max-st->plot_x_min,
                         st->plot_y_max-st->plot_y_min,(236-8)/6,false,false,true);

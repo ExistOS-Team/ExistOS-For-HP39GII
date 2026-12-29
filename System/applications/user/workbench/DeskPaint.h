@@ -9,6 +9,7 @@
 #include "DatumForm.h"
 #include "UI_Config.h"
 #include "UIClock.h"
+#include "FormDamage.h"
 #include <stdio.h>
 
 namespace study {
@@ -59,14 +60,15 @@ struct Paint {
     static const char *categoryName(unsigned i);
     static const char *compactConstantName(unsigned i);
     const char *referenceTitle(const Desk &s,char (&buf)[64]) const;
-    Error quantity(const Quantity &q,bool sh,bool tabFocus=false) const;
-    void constant(const Desk &s,bool sh,bool tabFocus=false) const;
+    Error quantity(const Quantity &q,bool sh,bool tabFocus=false,FormDamage::Bits damage=FormDamage::All) const;
+    void constant(const Desk &s,bool sh,bool tabFocus=false,FormDamage::Bits damage=FormDamage::All) const;
     void quantityPicker(const Desk &s) const;
     void bits(const char *v,int n,int y,int fg) const;
-    void bitField(const Desk &s) const;
+    void bitField(const Desk &s,FormDamage::Bits damage=FormDamage::All) const;
     void floatWord(const Desk &s) const;
     void uartBaud(const Desk &s) const;
-    void word(const Word &w,bool tabFocus=false) const;
+    void word(const Word &w,bool tabFocus=false,FormDamage::Bits damage=FormDamage::All) const;
+    void refHeader(const Desk &s,uint32_t hm,uint32_t dv,bool sh) const;
     void renderRef(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const;
 
     // Solver, Complex & Matrix/List slot tools domain (WorkbenchSolver.cpp)
@@ -87,8 +89,10 @@ struct Paint {
     void slotChoices(const CalcGrid &g,const workbook::Picker &p) const;
     void resultSlots(bool matrix) const;
     const char *slotName(bool grid,unsigned item,char (&buf)[48]) const;
+    void slotHeader(const CalcGrid &g,const workbook::Picker &p,uint32_t hm,uint32_t dv,bool sh) const;
     void slotTools(const CalcGrid &g,const workbook::Picker &p,uint32_t hm,uint32_t dv,
                    bool sh,const char *toast,const char *result,int rr,int cc,int scroll) const;
+    void solverHeader(const Desk &s,uint32_t hm,uint32_t dv,bool sh) const;
     void renderSolver(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const;
 
     // Probability & Systems/Circuits domain (WorkbenchProbSys.cpp)
@@ -98,20 +102,36 @@ struct Paint {
     static const char *probName(const chance::Fields &f);
     static const char *probField(const chance::Fields &f,unsigned i);
     static const char *probTask(const chance::Fields &f);
-    void chanceForm(const chance::Fields &f,bool sh) const;
+    void chanceForm(const chance::Fields &f,bool sh,bool tabFocus=false,FormDamage::Bits damage=FormDamage::All) const;
     void chart(const chance::Chart &a,bool alert) const;
     void chanceAnswer(const chance::Fields &f,const chance::Chart &a) const;
     void probabilityMenu(const Desk &s) const;
     static unsigned inferenceRows(const chance::MeanInference &m);
     static unsigned inferenceFirst(const chance::MeanInference &m,unsigned rows);
     static void inferenceSource(const chance::MeanInference &m,char (&note)[48]);
-    void inference(const chance::MeanInference &m) const;
+    void inference(const chance::MeanInference &m,FormDamage::Bits damage=FormDamage::All) const;
     static const char *inferenceName(chance::MeanInference::Kind k);
     static const char *tailLabel(unsigned side);
     void probabilityTop(const Desk &s,bool sh,uint32_t hm,uint32_t dv) const;
     void probability(const Desk &s,bool sh,uint32_t hm,uint32_t dv) const;
+    void probSysHeader(const Desk &s,uint32_t hm,uint32_t dv,bool sh) const;
     void renderProbSys(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const;
 
+    bool renderRefDamage(const Desk &s,FormDamage::Bits damage,uint32_t hm,uint32_t dv) const;
+    bool renderProbDamage(const Desk &s,FormDamage::Bits damage,uint32_t hm,uint32_t dv) const;
+    bool renderFormDamage(const Desk &s,FormDamage::Bits damage,uint32_t hm,uint32_t dv) const {
+        if(s.page==Probability)return renderProbDamage(s,damage,hm,dv);
+        if(s.page==Units||s.page==Constants||s.page==Bits)return renderRefDamage(s,damage,hm,dv);
+        return false;
+    }
+
+    // Same header owners as a full render, with no body layout, calculation,
+    // notification/decision arming or graph-overlay invalidation.
+    void clockHeader(const Desk &s,uint32_t hm,uint32_t dv,bool sh) const {
+        if (s.page==Units || s.page==Constants || s.page==Bits) refHeader(s,hm,dv,sh);
+        else if (s.page==Solver || s.page==Algebra) solverHeader(s,hm,dv,sh);
+        else probSysHeader(s,hm,dv,sh);
+    }
     // Zero-overhead domain router: Reference never faults Solver or ProbSys pages.
     void render(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const {
         if (s.page==Units || s.page==Constants || s.page==Bits) renderRef(s,hm,dv,sh,toast);

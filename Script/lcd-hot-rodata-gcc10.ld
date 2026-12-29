@@ -12,7 +12,6 @@
 		*vgafont.c.obj(.rodata.hp39_ascii_live8)
 		*vgafont.c.obj(.rodata.VGA_Ascii_5x8)
 		*vgafont.c.obj(.rodata.hp39_ascii_live12)
-		*DatumChrome.cpp.obj(.rodata._ZZN10UI_Display9drawText6EiiihPKciE5blank)
 		*UIFont.cpp.obj(.rodata._ZN12_GLOBAL__N_1L6kPagesE)
 		*CalcEngine.cpp.obj(.rodata._ZN14CalcArithmeticL8ordinaryEPN4giac7contextE.str1.1)
 		*CalcApp.cpp.obj(.rodata._ZN13calc_internalL17pollEngineResultsEPNS_9CalcStateE.str1.1)

@@ -46,9 +46,11 @@ class Medium:
         self.stack = Counter()
         for op in ('xQueueGenericCreate xQueueGenericSend xQueueReceive xQueueSemaphoreTake '
                    'xTaskGetCurrentTaskHandle xTaskGenericNotifyStateClear xTaskGenericNotify '
-                   'xTaskGenericNotifyWait pvPortMalloc vPortFree iprintf puts portMTDDeviceInit '
+                   'xTaskGenericNotifyWait pvPortMalloc vPortFree printf iprintf puts portMTDDeviceInit '
                    'portMTDReadPage portMTDGetMetaData portMTDWritePageMeta portMTDWritePage '
                    'portMTDEraseBlock portMTDReset').split():
+            if op in ('printf','iprintf','puts') and op not in self.sym:
+                continue  # The compact emitter or newlib may use different aliases.
             addr = self.sym[op] & ~1
             u.hook_add(UC_HOOK_CODE, self.handle, op, begin=addr, end=addr)
         self.call('MTD_DeviceInit')

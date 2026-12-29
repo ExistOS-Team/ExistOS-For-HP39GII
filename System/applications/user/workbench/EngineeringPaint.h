@@ -4,8 +4,8 @@
 // Keep this renderer separate from the existing Lab pages and use the same
 // Paint / Datum components. No new layout framework, fonts or dynamic buffers.
 namespace study { namespace engpaint {
-template<class P> inline void value(const P &p,int x,int y,int w,double v,const char *suffix="",int font=8) {
-    char raw[32],line[44];
+inline const char *formatValue(char (&line)[44],int w,double v,const char *suffix) {
+    char raw[32];
     if (isfinite(v)) {
         int digits=7;
         do {calc_decimal::format(raw,v,digits);}
@@ -15,7 +15,27 @@ template<class P> inline void value(const P &p,int x,int y,int w,double v,const 
     snprintf(line,sizeof(line),"%s%s",raw,suffix);
     // A clipped exponent would turn an extreme value into a plausible
     // different number. Narrow axis labels yield to the full readout.
-    p.label(x,y,w,strlen(line)*6>unsigned(w)?"...":line,UI_COL_INK,font);
+    return strlen(line)*6>unsigned(w)?"...":line;
+}
+template<class P> inline void value(const P &p,int x,int y,int w,double v,const char *suffix="",int font=8) {
+    char line[44];p.label(x,y,w,formatValue(line,w,v,suffix),UI_COL_INK,font);
+}
+// The edge is the actual plot endpoint, not the start of a reserved
+// text box. Account for the first/last native 5x8 glyph ink bearing so
+// even a short "1" or a long scientific exponent anchors to that pixel.
+// The original precision / whole-token fallback and width limit remain.
+template<class P> inline void axisValue(const P &p,int edge,int y,int width,double v,bool right) {
+    char line[44];const char *text=formatValue(line,width,v,"");
+    const unsigned n=strlen(text);if(!n)return;
+    const unsigned char ch=text[right?n-1:0];
+    if(ch<32||ch>126)return;
+    const unsigned char *glyph=VGA_Ascii_5x8+(ch-32U)*8U;
+    unsigned mask=0;for(unsigned i=0;i<8;++i)mask|=glyph[i];
+    int bearing=right?4:0;
+    if(right){while(bearing>0&&!(mask&(0x80U>>bearing)))--bearing;}
+    else{while(bearing<4&&!(mask&(0x80U>>bearing)))++bearing;}
+    const int x=edge-bearing-(right?int(n-1)*6:0);
+    p.label(x,y,int(n)*6,text,UI_COL_INK,8);
 }
 inline const char *engHubLabel(void *vp,unsigned i,char *,size_t){
     const bool elec=*static_cast<const bool*>(vp);
@@ -86,6 +106,7 @@ inline const char *circuitTitle(const eng::State &e) {
     if(e.e24MatchForm())return UI_TR("E24 Match","E24 速配");
     const auto &v=e.circuit();
     if(e.impedanceForm())return v.mode&1?UI_TR("Z parallel","并联复阻抗"):UI_TR("Z series","串联复阻抗");
+    if(e.rlcBandPage())return v.mode?UI_TR("Parallel BW","并联带宽"):UI_TR("Series BW","串联带宽");
     if(e.circuitKind()==Rlc)return v.mode?UI_TR("Parallel RLC","并联RLC"):UI_TR("Series RLC","串联RLC");
     if(e.circuitKind()==Levels)return UI_TR("dB / voltage","分贝与电平");
     if(e.specialCircuit())return UI_TR("E24 nominal pair","E24标称阻值");
@@ -127,24 +148,50 @@ template<class P> inline void e24Match(const P &p,const eng::State &e,const char
     }
     p.softbar(UI_TR("Preset","常用"),"","","",UI_TR("Insert","插入"),UI_TR("Back","返回"));
 }
+// Restore the actual previous marker backing pixels before drawing the
+// next cross. The 5x5 patch includes the plot border/zero line when a
+// cursor lies on an edge; the readout is a separate LCD transaction.
+template<class P> inline void rlcMarker(const P &p,const circuits::SweepChart &chart,unsigned point) {
+    auto &o=chart.marker;o.x=uint8_t(58+chart.x[point]);o.y=uint8_t(90-chart.y[point]);
+    o.point=uint8_t(point);o.zh=ui_language_zh;
+    for(int dy=-2;dy<=2;++dy)for(int dx=-2;dx<=2;++dx)
+        o.pixels[(dy+2)*5+dx+2]=p.d->pixelAt(int(o.x)+dx,int(o.y)+dy);
+    p.d->draw_line(o.x-2,o.y,o.x+2,o.y,UI_COL_INK);
+    p.d->draw_line(o.x,o.y-2,o.x,o.y+2,UI_COL_INK);
+    o.valid=true;
+}
+template<class P> inline void rlcReadout(const P &p,const circuits::SweepChart &chart,unsigned point) {
+    circuits::Result cur;double f;
+    if(!chart.plan.at(point,cur,f))return;
+    p.label(7,102,27,"f Hz",UI_COL_HELP);value(p,35,102,95,f);
+    p.label(131,102,44,chart.phase?"deg":"Z ohm",UI_COL_HELP);value(p,177,102,71,cur.v[chart.phase?3:2]);
+}
+template<class P> inline bool moveRlcCursor(const P &p,const eng::State &e,unsigned previous) {
+    if(!e.sweepOverlayMatches(previous,ui_language_zh))return false;
+    if(previous==e.formFocus)return true;
+    const auto &c=*e.rlcChart;const auto &o=c.marker;
+    p.d->resetClip();
+    p.d->beginFrame();
+    for(int dy=-2;dy<=2;++dy)for(int dx=-2;dx<=2;++dx)
+        p.d->draw_point(int(o.x)+dx,int(o.y)+dy,o.pixels[(dy+2)*5+dx+2]);
+    p.d->endFrame();
+    p.d->beginFrame();rlcMarker(p,c,e.formFocus);p.d->endFrame();
+    p.d->beginFrame();p.bg(0,102,256,8,UI_COL_WHITE);rlcReadout(p,c,e.formFocus);p.d->endFrame();
+    return true;
+}
 template<class P> __attribute__((noinline)) inline void circuitRlcSweep(const P &p,const eng::State &e,const char *modeName) {
-    float data[41];double lo=INFINITY,hi=-INFINITY,f=0,flo=0,fhi=0;bool ok=true;circuits::Result sample,cur;
+    circuits::SweepChart fallback{};
     UI_Chrome::header(p.d,3,14,250,e.formFresh?UI_TR("Phase (deg)","相位(deg)"):UI_TR("|Z| (ohm), log","阻抗幅值(欧姆，对数)"),modeName);
-    for(unsigned i=0;i<=40;++i){double freq;if(!e.sweep(i,sample,freq)){ok=false;break;}
-        if(i==0)flo=freq;if(i==40)fhi=freq;
-        const double val=e.formFresh?sample.v[3]:log10(sample.v[2]);if(!isfinite(val)){ok=false;break;}
-        data[i]=float(val);
-        lo=fmin(lo,val);hi=fmax(hi,val);if(i==e.formFocus){cur=sample;f=freq;}}
-    if(ok){if(hi==lo){hi+=1;lo-=1;}const int x=58,y=30,w=190,h=60;
+    const auto *c=e.chart(fallback);
+    if(c){const int x=58,y=30,w=190,h=60;
         p.d->draw_box(x,y,x+w,y+h,UI_COL_RULE,-1);
-        const auto yy=[&](double n){return y+h-int(.5+(n-lo)/(hi-lo)*h);};
-        value(p,6,30,50,e.formFresh?hi:pow(10.,hi));value(p,6,82,50,e.formFresh?lo:pow(10.,lo));
-        if(e.formFresh&&lo<=0&&hi>=0)p.d->draw_hline(x,x+w,yy(0),UI_COL_RULE);
-        for(unsigned i=1;i<=40;++i)p.d->draw_line(x+int((i-1)*w/40),yy(data[i-1]),x+int(i*w/40),yy(data[i]),UI_COL_INK);
-        const int cx=x+int(e.formFocus*w/40),cy=yy(data[e.formFocus]);
-        p.d->draw_line(cx-2,cy,cx+2,cy,UI_COL_INK);p.d->draw_line(cx,cy-2,cx,cy+2,UI_COL_INK);
-        value(p,58,93,88,flo);value(p,169,93,79,fhi);p.label(7,93,50,"Hz log",UI_COL_HELP);
-        p.label(7,102,27,"f Hz",UI_COL_HELP);value(p,35,102,95,f);p.label(131,102,44,e.formFresh?"deg":"Z ohm",UI_COL_HELP);value(p,177,102,71,cur.v[e.formFresh?3:2]);
+        value(p,6,30,50,e.formFresh?c->hi:pow(10.,c->hi));value(p,6,82,50,e.formFresh?c->lo:pow(10.,c->lo));
+        if(e.formFresh&&c->lo<=0&&c->hi>=0)p.d->draw_hline(x,x+w,y+h-c->yAt(0),UI_COL_RULE);
+        for(unsigned i=1;i<=circuits::SweepPlan::last;++i)
+            p.d->draw_line(x+c->x[i-1],y+h-c->y[i-1],x+c->x[i],y+h-c->y[i],UI_COL_INK);
+        rlcMarker(p,*c,e.formFocus);
+        axisValue(p,x,93,88,c->flo,false);axisValue(p,x+w,93,79,c->fhi,true);p.label(7,93,50,"Hz log",UI_COL_HELP);
+        rlcReadout(p,*c,e.formFocus);
     }else p.label(7,44,240,UI_TR("RLC or frequency out of range","RLC或频率超出范围"),UI_COL_INK,12);
     p.softbar(UI_TR("Mag","幅值"),UI_TR("Phase","相位"),"f0",UI_TR("Fields","参数"),UI_TR("Insert","插入"),UI_TR("Back","返回"),false,e.formFresh?1:0);
 }
@@ -174,6 +221,29 @@ template<class P> inline void circuitForm(const P &p,const eng::State &e) {
         }
         p.softbar("","","","",UI_TR("Open","打开"),UI_TR("Back","返回"));return;
     }
+    if(e.rlcBandPage()) {
+        circuits::Result out{};const bool ok=e.bandResult(out),resolved=ok&&out.valid(1)&&out.valid(2);
+        const char *const names[]={"f0 Hz","fL Hz","fH Hz",UI_TR("BW Hz","带宽 Hz"),"Q"};
+        for(unsigned i=0;i<e.rlcBandCount;++i){
+            const int y=UI_Chrome::MenuRows::at(i);
+            UI_Chrome::rowFocus(p.d,5,y,246,16,e.rlcBandFocus()==i);
+            UI_Chrome::index(p.d,9,y+2,char('1'+i));
+            p.aligned(30,y,66,15,names[i],UI_COL_HELP);
+            char text[32];
+            const char *reading="--";
+            if(ok&&out.valid(i)){calc_decimal::format(text,out.v[i],14);reading=text;}
+            else if(ok&&(i==1||i==2))reading="~f0";
+            p.aligned(100,y,148,15,reading,UI_COL_INK);
+        }
+        p.hint(!ok?UI_TR("Check positive RLC","检查正 RLC"):
+            v.mode?(resolved?UI_TR("Ideal Isrc: V -3dB","理想恒流：电压 -3dB"):
+                              UI_TR("Isrc: V -3dB; fL/H ~f0","恒流V -3dB；端点近f0")):
+                   (resolved?UI_TR("Ideal Vsrc: I -3dB","理想恒压：电流 -3dB"):
+                              UI_TR("Vsrc: I -3dB; fL/H ~f0","恒压I -3dB；端点近f0")),!resolved);
+        p.softbar(UI_TR("Z","阻抗"),"","",UI_TR("Fields","参数"),
+            ok&&out.valid(e.rlcBandFocus())?UI_TR("Insert","插入"):"",UI_TR("Back","返回"));
+        return;
+    }
     if(e.formResult) {
         const char *const r[]={"Re Z (ohm)","Im Z (ohm)","|Z| (ohm)","arg Z (deg)","f0 Hz","Q"};
         const char *const l[]={"Vrms V","Vpp sine V","P W","dBm","dBV"};
@@ -194,7 +264,7 @@ template<class P> inline void circuitForm(const P &p,const eng::State &e) {
                 UI_TR("Invalid impedance","阻抗输入无效"),true);
         }
         else if(e.circuitKind()==Levels)p.hint(UI_TR("Sine, resistive load R","正弦，纯电阻负载"));
-        p.softbar("","",e.complexResult()?"Z":"",UI_TR("Fields","参数"),UI_TR("Insert","插入"),UI_TR("Back","返回"));return;
+        p.softbar(e.circuitKind()==Rlc?UI_TR("BW","带宽"):"","",e.complexResult()?"Z":"",UI_TR("Fields","参数"),UI_TR("Insert","插入"),UI_TR("Back","返回"));return;
     }
     const char *const r[]={"R ohm","L mH","C uF","f Hz"};
     const char *const l[]={lModes[v.mode&3],"R ohm"};
@@ -253,7 +323,7 @@ template<class P> inline void circuitForm(const P &p,const eng::State &e) {
             (v.mode<2?UI_TR("Nonnegative voltage, R>0","电压非负，R>0"):UI_TR("dB range +/-600, R>0","dB范围±600，R>0")):
         e.circuitKind()==Divider?UI_TR("Finite Vin, R1/R2 >0","Vin有限，R1/R2>0"):
             UI_TR("Check finite values and positive RLC/f","检查有限数值及正RLC、f"),true);
-    p.softbar(UI_TR("Mode","模式"),e.circuitKind()==Rlc?UI_TR("Plot","绘图"):e.circuitKind()==Divider?"E24":"","","",UI_TR("Result","结果"),UI_TR("Back","返回"));
+    p.softbar(UI_TR("Mode","模式"),e.circuitKind()==Rlc?UI_TR("Plot","绘图"):e.circuitKind()==Divider?"E24":"",e.circuitKind()==Rlc?UI_TR("BW","带宽"):"","",UI_TR("Result","结果"),UI_TR("Back","返回"));
 }
 template<class P> inline void sourceForm(const P &p,const eng::State &e) {
     const auto &f=e.form();
@@ -276,7 +346,7 @@ template<class P> inline void sourceForm(const P &p,const eng::State &e) {
         p.aligned(9,y,83,16,label,UI_COL_HELP);
         p.aligned(96,y,154,16,active?(*e.formField(i)?e.formField(i):"0"):UI_TR("Off","关闭"),active?UI_COL_INK:UI_COL_HELP,12);
     }
-    if(e.formFields()>visible)p.d->draw_scrollbar(251,15,visible*16,e.formFields(),visible,start);
+    if(e.formFields()>visible)p.d->drawListScroll(15,visible*16,e.formFields(),visible,start);
     if(!ok)p.hint(e.pidSecond()&&atof(f.field[1])!=0&&atof(f.field[2])!=0&&atof(f.field[3])>0?UI_TR("Ki,Kd,Tf jointly nonzero: order 4","Ki,Kd,Tf同非零为四阶"):UI_TR("Invalid model; proper, order <=3","模型无效，最高三阶"),true);
     else if(e.formKind==sources::Cascade)p.hint(UI_TR("tau=0 skips stage","tau=0跳过环节"));
     else if(e.formKind==sources::Pid&&!e.pidSecond())p.hint(UI_TR("Tf=0: ideal derivative","Tf=0表示理想微分"));

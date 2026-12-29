@@ -4,6 +4,7 @@
 #include "CalcInternal.h"
 #include "FormulaArchive.h"
 #include "CalcResponseBridge.h"
+#include "../workbench/DeskPaint.h"
 namespace calc_internal {
 // Adapters between typed workspaces and the Calc clipboard, CAS worker and draft.
 const char *lastCard(const CalcState *st) {
@@ -173,7 +174,7 @@ static __attribute__((noinline)) bool deskTransfer(CalcState *st,uint32_t key) {
             double x;
             d.error=quantityInput(d.q.group,d.q.src,trial,x);
             if(d.error!=Error::None)return true;
-            strcpy(d.q.raw,trial);d.q.focus=0;d.q.fresh=true;d.q.clearAnchor();
+            strcpy(d.q.raw,trial);d.q.focus=0;d.q.fresh=true;d.q.clearAnchor();d.q.reverseEdit=false;
         }
     } else if (d.page==Solver && !d.sheet.display) {
         auto &s=d.sheet;
@@ -239,6 +240,13 @@ static __attribute__((noinline)) bool deskLineTransfer(CalcState *st,bool write)
 }
 void deskKey(CalcState *st,uint32_t key,bool repeat) {
     const bool shifted=st->shift!=0;
+    // Form damage is valid only against a settled form or a previously
+    // queued form mask, never an unrelated menu/trace cursor transaction.
+    const bool formPending=st->dirty_mask==CALC_DIRTY_POPUP&&st->form_damage;
+    const study::FormDamage::Bits priorDamage=formPending?st->form_damage:0;
+    const auto beforeForm=(!shifted&&!st->toast_until_ms&&(!st->dirty_mask||formPending))?
+        study::FormDamage::capture(st->desk):study::FormDamage::Stamp{};
+    st->form_damage=0;
     // Root-tab eligibility has already been matched to the drawn header.
     const auto menuPage=st->desk.page;
     const bool wasDataPicker=menuPage==study::Probability&&st->desk.stats.inference&&st->desk.sheet.inference.picking;
@@ -255,6 +263,11 @@ void deskKey(CalcState *st,uint32_t key,bool repeat) {
     const bool analysisMove=!shifted&&!st->toast_until_ms&&analysis&&cursorKey&&
         st->desk.error==study::Error::None&&!(st->dirty_mask&~CALC_DIRTY_POPUP)&&
         analysis->overlayMatches(prior,ui_language_zh);
+    const bool rlcPage=menuPage==study::EngineeringForm&&st->desk.sheet.engineering.rlcSweep();
+    const unsigned rlcPrior=rlcPage?(st->dirty_mask==CALC_DIRTY_POPUP?st->old_focus:st->desk.sheet.engineering.formFocus):0;
+    const bool rlcMove=rlcPage&&!shifted&&!st->toast_until_ms&&(cursorKey||key==KEY_F3)&&
+        st->desk.error==study::Error::None&&!(st->dirty_mask&~CALC_DIRTY_POPUP)&&
+        st->desk.sheet.engineering.sweepOverlayMatches(rlcPrior,ui_language_zh);
     st->shift=0;
     st->toast_until_ms=0;
     st->dirty_mask=CALC_DIRTY_FULL;
@@ -325,6 +338,11 @@ void deskKey(CalcState *st,uint32_t key,bool repeat) {
               st->desk.error==study::Error::None&&analysis->overlayMatches(prior,ui_language_zh)) {
         st->old_focus=prior;
         st->dirty_mask=prior==analysis->cursorCode()?0:CALC_DIRTY_POPUP;
+    }
+    else if(rlcMove&&action==study::Wait&&st->desk.page==study::EngineeringForm&&
+              st->desk.error==study::Error::None&&st->desk.sheet.engineering.sweepOverlayMatches(rlcPrior,ui_language_zh)) {
+        st->old_focus=rlcPrior;
+        st->dirty_mask=rlcPrior==st->desk.sheet.engineering.formFocus?0:CALC_DIRTY_POPUP;
     }
     if (action==study::Adjust) {
         const auto previous=st->desk.sheet.mode;
@@ -400,6 +418,13 @@ void deskKey(CalcState *st,uint32_t key,bool repeat) {
         const auto &f=st->desk.sheet.formula->extra;
         bool phase=st->desk.odePhase;showSolverODEPlot(st,f.samples[phase?1:0],f.samples[phase?2:1],f.rows,phase);
         return;
+    }
+    if(action==study::Wait&&!st->toast_until_ms&&beforeForm.kind!=study::FormDamage::None){
+        study::FormDamage::Bits changed=0;
+        if(study::FormDamage::compare(beforeForm,study::FormDamage::capture(st->desk),key,changed)){
+            st->form_damage=priorDamage|changed;
+            st->dirty_mask=st->form_damage?CALC_DIRTY_POPUP:0;
+        }
     }
     if(action==study::ClockUse){
         study::clock_divider::Result r{};

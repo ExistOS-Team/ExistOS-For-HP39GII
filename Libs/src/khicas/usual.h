@@ -339,10 +339,17 @@ namespace giac {
   bool check_vect_38(const std::string & s);
   // check value type for storing value in s using 38 compatibility mode
   bool check_sto_38(gen & value,const char * s);
+#if defined(HP39) && !defined(GIAC_HAS_STO_38)
+  static constexpr bool (*storcl_38)(gen & value,const char * name_space,const char * idname,gen indice,bool at_of,GIAC_CONTEXT, gen const *sto,bool OnlyLocal)=nullptr;
+  static constexpr int (*is_known_name_38)(const char * name_space,const char * idname)=nullptr;
+  static constexpr gen (*of_pointer_38)(const void * appptr,const void * varptr,const gen & args)=nullptr;
+  static constexpr gen_op_context * interactive_op_tab=nullptr;
+#else
   extern bool (*storcl_38)(gen & value,const char * name_space,const char * idname,gen indice,bool at_of,GIAC_CONTEXT, gen const *sto,bool OnlyLocal);
   extern int (*is_known_name_38)(const char * name_space,const char * idname);
   extern gen (*of_pointer_38)(const void * appptr,const void * varptr,const gen & args);
   extern gen_op_context * interactive_op_tab;
+#endif
   // if this pointer is non NULL, it should point to a table of gen_op_context replacing
   // { _input,_inputform,_interactive,_click,_getKey,
   //   _current_sheet,_Row,_Col,_xyztrange,_widget_size}

@@ -346,3 +346,12 @@ inline double summaryValue(const ColumnSummary &s,unsigned i){
  switch(i){case 0:return s.n;case 1:return s.mean;case 2:return s.sd;case 3:return s.sum;case 4:return s.low;case 5:return s.q1;case 6:return s.median;case 7:return s.q3;case 8:return s.high;default:return NAN;}
 }
 } // namespace lab_book
+
+namespace lab_model {
+inline Fit fit(const lab_book::Book &b,unsigned x,unsigned y,Model m,bool details,bool ignoreMask) {
+ static_assert(lab_book::rows==256 && lab_book::cols==4 && lab_book::blockRows==16, "fit block view");
+ ObservationView view;view.n=b.n;view.mask=b.excluded;
+ for(unsigned k=0;k<(b.n+15u)/16u;++k)view.block[k]=b.block[k];
+ return fit(view,x,y,m,details,ignoreMask);
+}
+} // namespace lab_model

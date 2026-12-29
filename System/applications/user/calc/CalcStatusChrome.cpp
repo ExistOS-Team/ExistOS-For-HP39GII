@@ -46,10 +46,10 @@ static int drawTopPill(UI_Display *disp, int x, int max_x, const char *text,
     int pw = tw + 4;
     if (x + pw > max_x) return x;
     if (!strong)
-        disp->draw_text_raw(x+2,mixed ? 1 : 3,size,UI_COL_SECONDARY,-1,text);
+        disp->draw_text_raw(x+2,mixed ? 0 : 3,size,UI_COL_SECONDARY,-1,text);
     else if (mixed) {
         disp->draw_round_rect(x,0,pw,13,UI_COL_INK,UI_COL_WHITE);
-        disp->draw_text_raw(x+2,1,12,UI_COL_INK,-1,text);
+        disp->draw_text_raw(x+2,0,12,UI_COL_INK,-1,text);
     } else UI_Chrome::topBadge(disp,x,pw,text);
     return x + pw + 2;
 }
@@ -80,16 +80,51 @@ int drawEditStatus(UI_Display *disp,const CalcState *st,int x,int end) {
 
 // The right cluster is strictly the device clock, voltage and physical
 // modifiers. CAS work and app-storage diagnostics belong to the left.
-static int calcSystemStatus(UI_Display *d,const CalcState *st) {
+static void statusBatteryText(char (&out)[16],uint32_t dv){
+    if(!dv)strcpy(out,"USB");
+    else snprintf(out,sizeof(out),"%lu.%luV",(unsigned long)(dv/10U),(unsigned long)(dv%10U));
+}
+bool drawClockDelta(UI_Display *d,uint32_t oldhm,uint32_t olddv,
+                    uint32_t hm,uint32_t dv,bool workbench) {
+    char oldtime[7],time[7],oldbat[16],bat[16];
+    const int len=UIClockMinuteText(time,hm);
+    if(UIClockMinuteText(oldtime,oldhm)!=len)return false;
+    statusBatteryText(oldbat,workbench&&olddv>99?0:olddv);
+    statusBatteryText(bat,workbench&&dv>99?0:dv);
+    const int blen=int(strlen(bat));
+    if(int(strlen(oldbat))!=blen)return false;
+    const int tx=UI_Chrome::right-6*len,bx=tx-6-6*blen;
+    d->resetClip();
+    auto cells=[&](const char *before,const char *after,int n,int x,int fg){
+        // Group consecutive changed cells, but never send the untouched
+        // gap between unrelated battery/time changes.
+        for(int i=0;i<n;){
+            if(before[i]==after[i]){++i;continue;}
+            d->beginFrame();
+            do{
+                d->draw_char_ascii(x+6*i,3,after[i],8,fg,UI_COL_WHITE);
+                ++i;
+            }while(i<n&&before[i]!=after[i]);
+            d->endFrame();
+        }
+    };
+    cells(oldbat,bat,blen,bx,UI_COL_SECONDARY);
+    cells(oldtime,time,len,tx,UI_COL_INK);
+    return true;
+}
+static int calcSystemStatus(UI_Display *d,const CalcState *st,bool core=false) {
     char hm[7],bat[16];
-    const int hw=6*UIClockMinuteText(hm,st->last_hm);
-    int rx=UI_Chrome::right-hw;
-    d->draw_text_raw(rx,3,8,UI_COL_INK,-1,hm);
-    const uint32_t dv=st->last_batt_dv; // sampled on entry; updated on each RTC second
-    if(!dv)strcpy(bat,"USB");
-    else snprintf(bat,sizeof(bat),"%lu.%luV",(unsigned long)(dv/10U),(unsigned long)(dv%10U));
-    rx-=6+6*int(strlen(bat));
-    d->draw_text_raw(rx,3,8,UI_COL_SECONDARY,-1,bat);
+    int rx=UI_Chrome::right;
+    // The Calc workspace reserves angle/number and worker context first.
+    // Physical modifiers temporarily replace optional electrical/clock text,
+    // rather than compressing Han labels or shifting the A/B capsule.
+    if(!core || (!st->alpha && !st->shift)) {
+        rx-=6*UIClockMinuteText(hm,st->last_hm);
+        d->draw_text_raw(rx,3,8,UI_COL_INK,-1,hm);
+        statusBatteryText(bat,st->last_batt_dv);
+        rx-=6+6*int(strlen(bat));
+        d->draw_text_raw(rx,3,8,UI_COL_SECONDARY,-1,bat);
+    }
     auto badge=[&](const char *label){
         const int w=6*int(strlen(label))+4;
         rx-=w+5;UI_Chrome::topBadge(d,rx,w,label);
@@ -102,10 +137,7 @@ static int calcSystemStatus(UI_Display *d,const CalcState *st) {
 
 static const char *calcWorkerNotice(const CalcState *st) {
     if(!st->engine.isReady())return "CAS...";
-    if(st->engine.isBusy()){
-        static const char *const busy[]={"BUSY.","BUSY..","BUSY..."};
-        return busy[st->busy_anim%3U];
-    }
+    if(st->engine.isBusy())return "BUSY";
     if(st->engine.varsReadFailed())return "VARS!";
     if(st->history_read_failed)return "HIST!";
     return nullptr;
@@ -145,7 +177,8 @@ static void drawVarsTitle(UI_Display *d,const CalcState *st){
         calcHeader(d,st,identity,UI_TR("Preview","预览"),stop);return;
     }
     const int n=st->vars_list.count;
-    if(n>5)stop=UI_Chrome::pagePill(d,unsigned(st->vars_scroll)/5U+1U,unsigned(n+4)/5U,stop);
+    constexpr unsigned rows=UI_Chrome::FullRows::count;
+    if(n>int(rows))stop=UI_Chrome::pagePill(d,st->vars_scroll/rows+1,(n+rows-1)/rows,stop);
     char context[64];
     const int base=snprintf(context,sizeof(context),"%s %d%s",varKindName(st->vars_kind),n,
             n&&st->vars_list.items[0].more?"+":"");
@@ -197,12 +230,6 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
         if(st->shift)UI_Chrome::modifier(disp,235,true);
         return;
     }
-    if(st->popup==POPUP_CATALOG){
-        if(st->help_page&&st->cat_match_count&&st->popup_sel<st->cat_match_count)
-            CalcDirectoryCard::helpTitle(disp,st->cat_matches[st->popup_sel],unsigned(st->help_page-1));
-        else drawCatalogQuery(disp,st);
-        return;
-    }
     if(st->popup==POPUP_PLOT_SETUP||st->popup==POPUP_NUM_SETUP||
        st->popup==POPUP_RECURRENCE||st->popup==POPUP_RESULT_ROWS||st->popup==POPUP_PRETTY){
         const bool graph=st->popup==POPUP_PLOT_SETUP||st->popup==POPUP_NUM_SETUP;
@@ -212,7 +239,7 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
             st->popup==POPUP_RESULT_ROWS?UI_TR("Result rows","分行查看"):UI_TR("2D view","二维显示");
         UI_Chrome::topBar(disp);
         UI_Chrome::titleStatus(disp,graph?UI_TR("Plot","绘图"):UI_TR("Calc","计算"),context,st->shift?207:(graph&&ui_language_zh?224:229));
-        if(graph)disp->draw_text_raw(ui_language_zh?228:233,ui_language_zh?1:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,uiAngleLabel(st->deg_mode));
+        if(graph)disp->draw_text_raw(ui_language_zh?228:233,ui_language_zh?0:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,uiAngleLabel(st->deg_mode));
         if(st->shift)UI_Chrome::modifier(disp,210,true);
         return;
     }
@@ -232,8 +259,9 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
         st->grid.dataModal==DataSubModal::None?2:0;
     const uint8_t modifiers=uint8_t((st->alpha<<1)|bool(st->shift));
     const bool keep=kind && st->fixedHeader==kind && modifiers==st->edit_hint_mod;
-    const bool retainedPrefix=keep && draftPrefix && !modifiers && st->fixedEdge>=174 && lastPrefix &&
-        calcContextStop(st,st->fixedEdge)>=lastPrefix;
+    const bool retainedPrefix=keep && draftPrefix && !modifiers &&
+        st->fixedEdge>=174 && lastPrefix && !calcWorkerNotice(st) &&
+        !st->copy_hint && !st->editor.wrap;
     if (!plot_band) {
         // "Calc"/"Data" and their Han12 names occupy 24px. Leave their
         // actual ink alone only with ample room, when both capsule variants
@@ -245,7 +273,7 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
     }
 
     if (st->mode == MODE_CALC) {
-        const int max_left=keep?st->fixedEdge:calcSystemStatus(disp,st);
+        const int max_left=keep?st->fixedEdge:calcSystemStatus(disp,st,st->popup==POPUP_NONE);
         st->edit_hint_mod=modifiers;st->fixedHeader=kind;st->fixedEdge=uint8_t(max_left);
         // Application identity and contextual state never erase the separately
         // drawn clock, battery, alpha or shift symbols.
@@ -259,29 +287,57 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
             (st->approx_mode?UI_TR("RAD DEC","弧度 近似"):UI_TR("RAD EXACT","弧度 精确"));
         int px;
         if(draftPrefix){
-            const char *const tabs[]={"A","B"};
-            const int end=calcContextStop(st,max_left);
-            px=retainedPrefix ? int(lastPrefix) :
-                UI_Chrome::segmentedHeader(disp,title,tabs,2,tabB,false,end);
-            // This same byte stores plain Calc's editable-hint coordinate
-            // only when fixedHeader==1. No retained bitmap or heap growth.
-            if (!modifiers && max_left>=174 && px>0 && px<=end && px<=255) st->edit_hint_x=uint8_t(px);
-            // A live edit hint (missing equation, pending Wrap, argument,
-            // copied range) outranks the steady angular/number settings.
-            // Keep the latter too when both fit; never erase the device cluster.
-            const char *notice=calcWorkerNotice(st);
-            if(!notice || st->copy_hint || st->editor.wrap)
-                px=drawEditStatus(disp,st,px,end);
-            if(disp->measure_text_px(shown,UIFontIsLabel(shown)?12:8)+4>end-px)
-                shown=st->deg_mode?(st->approx_mode?UI_TR("DEG ~","角度~"):UI_TR("DEG =","角度=")):
-                    (st->approx_mode?UI_TR("RAD ~","弧度~"):UI_TR("RAD =","弧度="));
-            drawTopPill(disp,px,end,shown,false);
-            if(notice)drawTopPill(disp,end,max_left,notice,true);
-            // A later hint can replace the steady status. Its invalidation
-            // redraws the header, rather than erasing or duplicating the mode.
+            // A/B tabs always have the same two labels, unlike general
+            // segmented pages. Reserve the mode strip first; use a single
+            // fixed 36px cue for VIEWS, worker states or the marked range.
+            // Neither a background job nor two Alpha/Shift latches can
+            // resize the tab capsule or replace the angle with punctuation.
+            constexpr int tabX=UI_Chrome::margin+24+8;
+            constexpr int tabW=14, modeX=tabX+2*tabW+5;
+            constexpr int cueX=modeX+64, cueW=36;
+            const char *cue=calcWorkerNotice(st);
+            if(!cue && st->copy_hint)cue=UI_TR("Copy","复制");
+            if(!cue && st->editor.wrap)cue=UI_TR("Wrap","选区");
+            const bool status=cue!=nullptr;
+            if(!retainedPrefix) {
+                disp->draw_text_raw(UI_Chrome::margin,0,12,UI_COL_INK,-1,title);
+                UI_Chrome::identitySplit(disp,tabX-5);
+                for(unsigned i=0;i<2;++i){
+                    const int tx=tabX+i*tabW;
+                    const bool active=i==unsigned(tabB);
+                    if(active){
+                        disp->draw_round_rect(tx,0,tabW,13,-1,UI_COL_PILL_BG);
+                        disp->draw_vline(tx,1,11,UI_COL_BORDER);
+                        disp->draw_vline(tx+tabW-1,1,11,UI_COL_BORDER);
+                        disp->draw_hline(tx+1,tx+tabW-2,13,UI_COL_INK);
+                    }
+                    disp->draw_text_raw(tx+4,0,12,active?UI_COL_INK:UI_COL_SECONDARY,-1,i?"B":"A");
+                }
+                if(cueX+cueW<=max_left){
+                    if(!cue)cue="VIEWS";
+                    const int size=UIFontIsLabel(cue)?12:8;
+                    const int w=disp->measure_text_px(cue,size);
+                    disp->draw_round_rect(cueX,size==12?0:2,cueW,size==12?13:10,
+                        status?UI_COL_INK:UI_COL_BORDER,status?UI_COL_WHITE:UI_COL_ALT_ROW);
+                    disp->draw_text_raw(cueX+(cueW-w)/2,size==12?0:3,size,
+                        status?UI_COL_INK:UI_COL_SECONDARY,-1,cue);
+                } else if(status)drawTopPill(disp,cueX,max_left,cue,true);
+            }
+            px=cueX+cueW<=max_left?cueX+cueW+2:cueX;
+            // The angle/number ink is independent of temporary cues and
+            // modifier widths. Draw it in the same full Han/ASCII slot.
+            drawTopPill(disp,modeX,cueX,shown,false);
+            if(!modifiers && !status && px<=max_left)st->edit_hint_x=uint8_t(px);
+            if(!status)drawEditStatus(disp,st,px,max_left);
             disp->resetClip();return;
         }
-        px=calcHeader(disp,st,title,shown,max_left);
+        // Plain Calc gives the angle/number context the same place and
+        // width while idle or busy. Notices only use the remaining area.
+        UI_Chrome::titleStatus(disp,title,shown,max_left);
+        px=5+disp->measure_text_px(title,12)+7+
+            disp->measure_text_px(shown,UIFontIsLabel(shown)?12:8)+5;
+        if(const char *notice=calcWorkerNotice(st))
+            px=drawTopPill(disp,px,max_left,notice,true);
         const bool available=st->engine.isReady() && !st->engine.isBusy() &&
             !st->engine.varsReadFailed() && !st->history_read_failed;
         if (max_left-px>=94 && (!st->alpha || alphaOnce(st->alpha)) && available) st->edit_hint_x=px;
@@ -300,7 +356,7 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
         const char *ang=uiAngleLabel(st->deg_mode);
         const int face=ui_language_zh?12:8;
         rx-=disp->measure_text_px(ang,face)+4;
-        disp->draw_text_raw(rx+2,ui_language_zh?1:3,face,UI_COL_SECONDARY,-1,ang);
+        disp->draw_text_raw(rx+2,ui_language_zh?0:3,face,UI_COL_SECONDARY,-1,ang);
 
         if(st->shift){rx-=21;UI_Chrome::modifier(disp,rx,true);}
         if (!st->shift && (st->alpha || (st->quick_alpha && st->plot_editing_fx &&
@@ -321,13 +377,15 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
             else if(st->plot_edit.wrap)type=UI_TR("Wrap","选区");
             else if(mixedFieldEditor(st)){type=mixedName(unsigned(m.kind()));
             }else type=m.form.localA?UI_TR("Function a","函数 a"):strchr(st->plot_edit.buf,'=')?UI_TR("Equation","方程"):UI_TR("Function","函数");
-            snprintf(st->scratch,sizeof(st->scratch),ui_language_zh?UI_UTF8_MARK "G%u %s":"G%u %s",id,UIFontLabelStart(type));
+            const unsigned number=m.displayNumber(id);
+            snprintf(st->scratch,sizeof(st->scratch),ui_language_zh?UI_UTF8_MARK "G%u %s":"G%u %s",
+                     number?number:unsigned(m.orderN)+1,UIFontLabelStart(type));
             UI_Chrome::titleStatus(disp,title,st->scratch,rx-3);
         }else UI_Chrome::titleStatus(disp,title,UI_TR("Objects","对象"),rx-3);
     } else if (st->mode == MODE_TABLE) {
         const char *ang=uiAngleLabel(st->deg_mode);
         const int stop=st->shift?207:(ui_language_zh?224:229);
-        disp->draw_text_raw(ui_language_zh?228:233,ui_language_zh?1:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,ang);
+        disp->draw_text_raw(ui_language_zh?228:233,ui_language_zh?0:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,ang);
         if(st->shift)UI_Chrome::modifier(disp,210,true);
         if(st->table_detail){
             char id[12];plotObjectLabel(st,st->table_fn,id);
@@ -355,7 +413,7 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
         int rx = LCD_PIX_W - 4 - ang_w;
         if (!plot_band) {
             disp->draw_text_raw(5, 0, 12, UI_COL_INK, -1, title);
-            disp->draw_text_raw(rx+2,ui_language_zh?1:3,face,UI_COL_SECONDARY,-1,ang);
+            disp->draw_text_raw(rx+2,ui_language_zh?0:3,face,UI_COL_SECONDARY,-1,ang);
         }
 
         if (st->shift != 0) {
@@ -401,7 +459,7 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
                 const auto &m=*st->mixed;
                 track::Point p;double t;
                 if(objectTracePoint(st,m.point,p,t)){
-                    char id[12],sx[20],sy[20];snprintf(id,sizeof(id),"G%u",unsigned(m.trace==-2?m.dataId:m.ids[m.trace]));
+                    char id[12],sx[20],sy[20];snprintf(id,sizeof(id),"G%u",m.displayNumber(m.trace==-2?m.dataId:m.ids[m.trace]));
                     formatCompactNum(p.x,sx,sizeof(sx));formatCompactNum(p.y,sy,sizeof(sy));
                     snprintf(st->scratch,sizeof(st->scratch),m.trace>=0&&(m.at(m.trace).slow||m.kinds[m.trace]==calc_mixed::Kind::Implicit)?"%s x=%s y~%s":"%s x=%s y=%s",id,sx,sy);
                 }else snprintf(st->scratch,sizeof(st->scratch),"%s",UI_TR("Undefined","无定义"));
@@ -447,7 +505,7 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
                 if (rem_w > 12) {
                     int fn = firstActivePlotSlot(st);
                     if(fn<0) {
-                        if(overlayActive(st))disp->draw_text_clipped(nx,ui_language_zh?1:3,rem_w,ui_language_zh?12:8,UI_COL_SECONDARY,-1,UI_TR("Layers","图层"));
+                        if(overlayActive(st))disp->draw_text_clipped(nx,ui_language_zh?0:3,rem_w,ui_language_zh?12:8,UI_COL_SECONDARY,-1,UI_TR("Layers","图层"));
                     } else {
                         char id[12];plotObjectLabel(st,fn,id);snprintf(st->scratch,sizeof(st->scratch),"%s=%s",id,st->plot_expr[fn]);
                         disp->draw_text_clipped(nx,3,rem_w,8,UI_COL_SECONDARY,-1,st->scratch);
@@ -489,6 +547,60 @@ bool canInsertTableX(const CalcState *st) {
     return st->mode==MODE_TABLE && !st->editor.wrap && !st->eval_pending && !st->engine.isBusy();
 }
 
+void drawHistorySearch(UI_Display *d,CalcState *st,uint8_t mask) {
+    const int n=st->cat_match_count;
+    const bool delta=mask==CALC_DIRTY_POPUP && !st->toast_until_ms &&
+        st->old_scroll==st->cat_scroll && st->old_focus<n;
+    d->resetClip();d->beginFrame();
+    if(!delta){
+    UI_Chrome::topBar(d);
+    char count[20];snprintf(count,sizeof(count),"%u/%d",unsigned(st->cat_match_count),st->hist_count);
+    UI_Chrome::titleStatus(d,UI_TR("History","历史"),st->history_read_failed?
+        UI_TR("Session only","仅内存"):UI_TR("Find input/result","查找式与值"),208);
+    d->draw_text_raw(251-d->measure_text_px(count,8),3,8,UI_COL_SECONDARY,-1,count);
+    if(st->shift)UI_Chrome::modifier(d,202,true);
+    d->fillBand(0,14,256,98,UI_COL_WHITE);
+    d->fillBand(4,15,248,15,UI_COL_ALT_ROW);
+    d->draw_text_raw(8,16,12,UI_COL_INK,-1,UI_TR("Find","查找"));
+    const int qx=8+d->measure_text_px(UI_TR("Find","查找"),12)+5;
+    d->draw_text_clipped(qx,18,190-qx,8,UI_COL_INK,-1,st->cat_query);
+    const int caret=qx+6*st->cat_query_len;
+    if(caret<190)d->draw_vline(caret,17,26,UI_COL_INK);
+    d->draw_text_raw(193,18,8,UI_COL_SECONDARY,-1,
+        st->cat_id==1?"ALPHA abc":st->cat_id==2?"ALPHA ABC":"ALPHA 123");
+    if(!n) {
+        d->draw_text_raw(7,46,12,UI_COL_SECONDARY,-1,
+            st->cat_query_len?UI_TR("No matching records","没有匹配记录"):UI_TR("No history yet","尚无历史记录"));
+    }
+    }
+    constexpr int firstY=32, rows=5;
+    for(int r=0;r<rows && st->cat_scroll+r<n;++r) {
+        const int i=st->cat_scroll+r,y=firstY+16*r;
+        if(delta&&i!=st->old_focus&&i!=st->popup_sel)continue;
+        const auto &e=st->historyMatchEntry(i);
+        UI_Chrome::rowFocus(d,4,y,245,16,i==st->popup_sel);
+        d->draw_text_clipped(9,y,238,8,UI_COL_INK,-1,e.expr);
+        // Prefix the saved output; avoid ambiguously presenting a stored
+        // error message or an ephemeral F<>D view as a fresh answer.
+        d->draw_text_raw(9,y+8,8,UI_COL_SECONDARY,-1,
+            e.is_error?"!":st->historyMatchApprox(i)?"~":"=");
+        d->draw_text_clipped(21,y+8,226,8,UI_COL_SECONDARY,-1,st->historyMatchValue(i));
+    }
+    if(!delta&&n>rows)d->drawListScroll(firstY,16*rows,n,rows,st->cat_scroll);
+    if(!delta||st->historyMatchEntry(st->old_focus).is_error!=
+              st->historyMatchEntry(st->popup_sel).is_error){
+    const char *keys[6]={st->cat_query_len?UI_TR("Clear","清空"):"",n?UI_TR("Recall","原式"):"",
+        n?UI_TR("View","查看"):"",n?UI_TR("Del","删除"):"",
+        n&&!st->historyMatchEntry(st->popup_sel).is_error?
+            UI_TR("InsVal","插入值"):"",UI_TR("Back","返回")};
+    UI_SoftBar::paint(d,keys,-1,false,false);
+    }
+    d->endFrame();
+    // A rejected recall briefly borrows the query strip, not any record
+    // row. The next key restores that strip before changing the query.
+    if(st->toast_until_ms)UI_Chrome::alertBand(d,st->toast_msg,true);
+}
+
 void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_only) {
     const char *labels[UI_SOFTKEY_COUNT] = { "", "", "", "", "", "" };
     int active_idx = -1;
@@ -503,8 +615,7 @@ void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_only) {
         labels[5] = UI_TR("Back","返回");
 
     } else if (st->popup==POPUP_PURGE || st->popup==POPUP_CONFIRM) {
-        labels[4] = st->popup==POPUP_PURGE || st->popup_sel<0 ? UI_TR("Delete","删除") :
-            st->popup_sel==7 ? UI_TR("Clear","清空") : UI_TR("Reset","重启");
+        labels[4] = st->popup==POPUP_PURGE ? UI_TR("Delete","删除") : UI_TR("Reset","重启");
         labels[5] = UI_TR("Cancel","取消");
 
     } else if (gridPopup(st->popup)) {
@@ -597,18 +708,6 @@ void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_only) {
         }
         labels[5]=UI_TR("Back","返回");
 
-    } else if (st->popup == POPUP_CATALOG) {
-        if(st->help_page){
-            if(st->cat_match_count&&CalcDirectoryCard::helpPages(st->cat_matches[st->popup_sel])>1)
-                labels[3]=UI_TR("Page","翻页");
-        }else {
-            labels[0]=UI_TR("<Cat","前类");labels[1]=UI_TR("Cat>","后类");
-            labels[2]=st->shift?UI_TR("Clr","清空"):st->cat_match_count?UI_TR("Info","说明"):"";
-            labels[3]=st->shift?UI_TR("<Page","前页"):UI_TR("Page","翻页");
-        }
-        if(st->cat_match_count)labels[4]=UI_TR("Insert","插入");
-        labels[5]=UI_TR("Back","返回");
-
     } else if (st->popup != POPUP_NONE) {
         labels[0] = st->popup == POPUP_MENU ? "" : "CAS";
         labels[1] = st->popup == POPUP_MENU ? "" : UI_TR("Cat","目录");
@@ -693,7 +792,7 @@ void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_only) {
                     !entry.displayError()&&history_card::graphView(entry.visibleResult(st->live_matrix))==history_card::Graph::Curve?
                     UI_TR("Plot","绘图"):UI_TR("Del","删除");
         labels[3] = st->shift?UI_TR("Del","删除"):"2D";
-        labels[4] = UI_TR("CopyR","复制值");
+        labels[4] = entry.displayError() ? "" : UI_TR("CopyR","复制值");
         labels[5] = UI_TR("Back","返回");
     } else if (st->shift) {
         labels[0] = UI_TR("Wrap","选区");
@@ -708,7 +807,7 @@ void drawSoftkeyBar(UI_Display *disp, const CalcState *st, bool first_only) {
         labels[1] = UI_TR("Func","常用");
         labels[2] = st->hist_count && st->hist[st->hist_count-1].canPage() ? UI_TR("Rows","各行") : "F<>D";
         labels[3] = UI_TR("Menu","菜单");
-        labels[4] = UI_TR("Eval","求值");
+        labels[4] = UI_TR("Hist","历史");
         labels[5] = UI_TR("Plot","绘图");
     }
 

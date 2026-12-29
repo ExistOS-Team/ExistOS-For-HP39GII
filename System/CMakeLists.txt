@@ -222,7 +222,6 @@ target_compile_options(giac_cas PRIVATE
     -DNDEBUG
     -ffunction-sections
     -fdata-sections
-    -fno-ipa-sra
     -Wno-psabi
     -w
 )
@@ -254,6 +253,8 @@ endif()
 add_library(calc_engine OBJECT
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcEngine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CasStubs.cpp
+    # Keep CalcEngine first, so its shared Giac inline functions retain the R11 hot owner.
+    applications/user/sheet/SheetCas.cpp
 )
 # Fold only the compatibility backends into Giac; CalcEngine stays native.
 # Its observable console and replaceable allocation APIs retain native boundaries.
@@ -368,7 +369,24 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
     set(_hp39_profile_known ON)
 endif()
 add_subdirectory(third_party/micropython)
-add_executable(sys.elf ${SYS_SRCS} $<TARGET_OBJECTS:calc_engine>)
+set(SHEET_UNITS
+    applications/user/sheet/SheetModel.cpp
+    applications/user/sheet/SheetExpr.cpp
+    applications/user/sheet/SheetAgg.cpp
+    applications/user/sheet/SheetExtract.cpp
+    applications/user/sheet/SheetBridge.cpp
+    applications/user/sheet/SheetBindings.cpp
+    applications/user/sheet/SheetWorker.cpp
+    applications/user/sheet/SheetCodec.cpp
+    applications/user/sheet/SheetStorage.cpp
+    applications/user/sheet/SheetApp.cpp
+    applications/user/sheet/SheetDialogs.cpp
+    applications/user/sheet/SheetPaint.cpp
+    applications/user/sheet/SheetScatter.cpp
+    applications/user/sheet/SheetPeriodic.cpp)
+set_property(SOURCE ${SHEET_UNITS} applications/user/sheet/SheetCas.cpp
+    APPEND PROPERTY COMPILE_OPTIONS -fconserve-stack -fno-rtti -fno-exceptions -Wframe-larger-than=608)
+add_executable(sys.elf ${SYS_SRCS} ${SHEET_UNITS} $<TARGET_OBJECTS:calc_engine>)
 # Cold, independently measured portable services only. Native display/keyboard
 # and ABI/decimal owners remain directly visible to the pager and stack audit.
 option(HP39_NATIVE_SERVICE_LTO "Size-oriented LTO for tested cold service owners" OFF)
@@ -413,6 +431,8 @@ if(HP39_NATIVE_SERVICE_LTO AND _hp39_giac_ipo)
       applications/user/calc/CalcHistoryStore.cpp
       applications/user/calc/CalcNaturalEdit.cpp
       applications/user/calc/CalcSpectrumApp.cpp
+      applications/user/surface/SurfaceApp.cpp
+      graphics/UICore.cpp
       APPEND PROPERTY COMPILE_OPTIONS -Oz -fconserve-stack)
   endif()
 endif()
@@ -456,6 +476,7 @@ option(HP39_PROFILE_VROM_OPT55 "Use the older opt55 order instead of the balance
 # Opt-in independently reversible application UI co-use cluster. Lists were
 # derived once from frozen UI training, never from the held-out workflows.
 option(HP39_PROFILE_UI_COACCESS "Use the separated measured application UI co-use cluster" OFF)
+option(HP39_PROFILE_LOCALITY "Overlay combined UI, boot and CAS measured order on LCD profile" OFF)
 option(HP39_PROFILE_LCD_HOT "Place measured keyboard/paint code and read-only glyphs together; no pin-budget change" ${HP39_PROFILE_UI_COACCESS})
 if(HP39_PROFILE_UI_COACCESS AND (NOT HP39_PROFILE_VROM OR HP39_PROFILE_VROM_OPT55))
     message(FATAL_ERROR "HP39_PROFILE_UI_COACCESS needs the balanced VROM profile (not opt55)")
@@ -492,6 +513,19 @@ if(HP39_PROFILE_VROM OR (HP39_FAST_VM AND HP39_PROFILE_VM))
         endif()
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_profile_file}")
         file(READ "${_profile_file}" _profile)
+        if(HP39_PROFILE_LOCALITY AND HP39_PROFILE_LCD_HOT AND NOT HP39_PROFILE_VROM_OPT55)
+            # Files: directory enumeration, sort and visible list are used
+            # together. Leave search, mutations and viewer on their cold path.
+            set(_files "${CMAKE_SOURCE_DIR}/Script/locality-files.ld")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_files}")
+            file(READ "${_files}" _directory_order)
+            set(_directory_anchor "        *(.text._ZNK8filefind6Search5countEv.isra.0)")
+            string(FIND "${_profile}" "${_directory_anchor}" _dir_pos)
+            if(_dir_pos LESS 0)
+                message(FATAL_ERROR "Directory VROM profile anchor changed")
+            endif()
+            string(REPLACE "${_directory_anchor}" "${_directory_order}${_directory_anchor}" _profile "${_profile}")
+        endif()
         if(_hp39_giac_ipo AND HP39_GIAC_COLD_PROFILE STREQUAL "COACCESS")
             if(HP39_PROFILE_VROM_OPT55)
                 message(FATAL_ERROR "Giac cold coaccess was audited on the normal profile, not OPT55")
@@ -578,6 +612,53 @@ if(HP39_PROFILE_VROM OR (HP39_FAST_VM AND HP39_PROFILE_VM))
                 set(_f "${CMAKE_SOURCE_DIR}/Script/lcd-hot-${_kind}-gcc${_profile_gcc}.ld")
                 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_f}")
                 file(READ "${_f}" _lcd_${_kind})
+                if(HP39_PROFILE_LOCALITY)
+                    set(_order "${CMAKE_SOURCE_DIR}/Script/locality-${_kind}-gcc${_profile_gcc}.ld")
+                    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_order}")
+                    file(READ "${_order}" _first)
+                    string(PREPEND _lcd_${_kind} "${_first}")
+                    # Keep shared CAS/platform locality stable when screen-only
+                    # functions change. Preserve the original trained relative
+                    # order within both domains, including broad math/runtime
+                    # selectors and the original LCD/UI order. The extra
+                    # alignment is only virtual ROM; no new pinned pages or
+                    # permanent RAM. Two-chain actual value replay qualified
+                    # this partition, not a single expression's benchmark.
+                    set(_local_owners
+                        CalcApp.cpp.obj DatumChrome.cpp.obj CalcHistoryInk.cpp.obj
+                        UICore.cpp.obj CalcNaturalEdit.cpp.obj SystemConfig.c.obj
+                        CalcEditorActions.cpp.obj CalcStatusChrome.cpp.obj
+                        CalcPlotCanvas.cpp.obj CalcHistoryStore.cpp.obj
+                        UIFont.cpp.obj DatumRaster.cpp.obj SystemUI.c.obj vgafont.c.obj)
+                    string(REGEX MATCHALL "[^
+]+" _hot_lines "${_lcd_${_kind}}")
+                    set(_shared_hot "")
+                    set(_ui_hot "")
+                    foreach(_hot_line IN LISTS _hot_lines)
+                        string(REGEX MATCH "^[ 	]*[*]([A-Za-z0-9_.]+[.]obj)[(]" _hot_match "${_hot_line}")
+                        if(_hot_match)
+                            list(FIND _local_owners "${CMAKE_MATCH_1}" _hot_owner)
+                        else()
+                            set(_hot_owner -1)
+                        endif()
+                        if(_hot_owner LESS 0)
+                            string(APPEND _shared_hot "${_hot_line}
+")
+                        else()
+                            string(APPEND _ui_hot "${_hot_line}
+")
+                        endif()
+                    endforeach()
+                    if(_ui_hot STREQUAL "" OR _shared_hot STREQUAL "")
+                        message(FATAL_ERROR "Missing shared/UI locality selector domain")
+                    endif()
+                    set(_desktop_file "${CMAKE_SOURCE_DIR}/Script/desktop-${_kind}.ld")
+                    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_desktop_file}")
+                    file(READ "${_desktop_file}" _desktop_hot)
+                    set(_lcd_${_kind} "${_shared_hot}        . = ALIGN(1024);
+        /* Stable UI-only hot region */
+${_desktop_hot}${_ui_hot}")
+                endif()
             endforeach()
             string(REPLACE "\t.text :\n" "\t.text.platform :\n" _script "${_script}")
             string(REPLACE "${_hot_pivot}" "${_hot_pivot}\n  } >vmROM :code\n  .text.hot : {\n${_lcd_text}  } >vmROM :code\n  .rodata.hot : {\n${_lcd_rodata}  } >vmROM :code\n  .text : {\n" _script "${_script}")
@@ -594,13 +675,13 @@ if(HP39_PROFILE_VROM OR (HP39_FAST_VM AND HP39_PROFILE_VM))
         endif()
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vm_file}")
         file(READ "${_vm_file}" _vm_profile)
-        set(_vm_anchor "*(.text .text.* .gnu.linkonce.t.*)")
+        set(_vm_anchor "EXCLUDE_FILE (*Sheet*.cpp.obj) *(.text .text.* .gnu.linkonce.t.*)")
         string(FIND "${_script}" "${_vm_anchor}" _vm_index)
         if(_vm_index LESS 0 OR _vm_profile STREQUAL "")
             message(FATAL_ERROR "Update Python VROM selectors or set HP39_PROFILE_VM=OFF")
         endif()
         string(REPLACE "${_vm_anchor}"
-               "EXCLUDE_FILE (*libmicropython_hp39.a:*) ${_vm_anchor}\n${_vm_profile}        ${_vm_anchor}"
+               "EXCLUDE_FILE (*Sheet*.cpp.obj *libmicropython_hp39.a:*) *(.text .text.* .gnu.linkonce.t.*)\n${_vm_profile}        EXCLUDE_FILE (*Sheet*.cpp.obj) *(.text .text.* .gnu.linkonce.t.*)"
                _script "${_script}")
         message(STATUS "MicroPython .text profile: ${_vm_file}")
     endif()
@@ -659,6 +740,7 @@ target_compile_options(sys.elf PRIVATE
     -DHP39
     -ffunction-sections
     -fdata-sections
+    -fmerge-all-constants
     -fno-exceptions
     $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
     $<$<COMPILE_LANGUAGE:CXX>:-fno-use-cxa-atexit>

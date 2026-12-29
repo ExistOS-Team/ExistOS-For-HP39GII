@@ -9,22 +9,29 @@ using namespace study;
 using namespace analysis;
 struct Sweep {
     const State &s; bool (*stop)();
-    sys::Model norm{}; double loglo=0,span=0;
+    sys::Model norm{}; double w_step=1.0;
     bool begin(){
         if(!s.sweepAvailable()||!sys::normalize(s.model,norm))return false;
-        if(s.mode!=Step){loglo=log(s.cache.lo);span=log(s.cache.hi)-loglo;}
+        if(s.mode!=Step){w_step=exp((log(s.cache.hi)-log(s.cache.lo))/double(samples-1));}
         return true;
     }
-    void row(unsigned i,double (&v)[3])const{
+    void row(unsigned i,double &w_cur,double (&v)[3])const{
         const double f=double(i)/(samples-1);
-        v[0]=i==0?s.cache.lo:i+1==samples?s.cache.hi:s.mode==Step?s.cache.hi*f:exp(loglo+f*span);
+        if(s.mode==Step){
+            v[0]=i==0?0.0:i+1==samples?s.cache.hi:s.cache.hi*f;
+        }else{
+            if(i==0)w_cur=s.cache.lo;
+            else if(i+1==samples)w_cur=s.cache.hi;
+            else w_cur*=w_step;
+            v[0]=w_cur;
+        }
         v[1]=v[2]=NAN;
         if(s.mode==Step){v[1]=s.cache.step[i];return;}
         sys::Cx h;
         if(!sys::detail::freqNorm(norm,v[0],h))return; // singular frequency stays missing
         if(s.mode==Nyquist){v[1]=h.r;v[2]=h.i;return;}
         if(!h.r&&!h.i)return; // 0 dB and 0 degrees would both be false
-        v[1]=20*log10(hypot(h.r,h.i));v[2]=atan2(h.i,h.r)*(180.0/3.14159265358979323846);
+        v[1]=State::gainDb(h.r,h.i);v[2]=atan2(h.i,h.r)*(180.0/3.14159265358979323846);
     }
 };
 Status toBook(const State &s,lab_book::Book &dst,bool (*stop)()){
@@ -35,9 +42,10 @@ Status toBook(const State &s,lab_book::Book &dst,bool (*stop)()){
     auto *tmp=new(std::nothrow) lab_book::Book{};
     if(!tmp)return Status::Memory;
     Status result=Status::OK;
+    double w_cur=s.cache.lo;
     for(unsigned i=0;i<samples;++i){
         if(stop&&stop()){result=Status::Stopped;break;}
-        double v[3];sweep.row(i,v);
+        double v[3];sweep.row(i,w_cur,v);
         for(unsigned c=0;c<3;++c){
             if(isnan(v[c]))continue;
             if(!isfinite(v[c])||!lab_model::admissible(v[c])){result=Status::Invalid;break;}
@@ -64,9 +72,10 @@ static Result emit(verified_csv::Sink &dst,void *context){
         *p++=',';memcpy(p,n,l);p+=l;
     }
     *p++='\r';*p++='\n';
+    double w_cur=s.cache.lo;
     for(unsigned i=0;i<samples;++i){
         if(sweep.stop&&sweep.stop())return Result::Stopped;
-        double v[3];sweep.row(i,v);char row[82],*q=row;
+        double v[3];sweep.row(i,w_cur,v);char row[82],*q=row;
         for(unsigned c=0;c<(s.mode==Step?2u:3u);++c){
             if(c)*q++=',';
             if(isnan(v[c]))continue;

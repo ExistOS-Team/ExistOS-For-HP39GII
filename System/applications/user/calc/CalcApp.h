@@ -50,6 +50,8 @@ int RunCalcSlots(UI_Display *disp, bool matrix);
 int RunCalcGraph(UI_Display *disp,unsigned graphKey);
 /* Open an editable native workspace using its public desktop shortcut. */
 int RunStudyTool(UI_Display *disp,unsigned shortcut);
+/* Files enters an explicitly confirmed, read-only CSV/TSV preview. */
+int RunDataFileImport(UI_Display *disp,const char *path);
 /* Pure shared renderer. No Calc state, history, or CAS worker. */
 void DrawCalcKeymapCard(UI_Display *disp,unsigned page);
 

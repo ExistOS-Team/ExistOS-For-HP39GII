@@ -12,6 +12,7 @@
 #include "../../../graphics/DatumChrome.h"
 #include "../../../graphics/DatumMenu.h"
 #include "sys_llapi.h"
+#include "graphics/KeyHold.h"
 #include <new>
 
 extern "C" void SystemNotifyUserActivity(void);
@@ -36,7 +37,11 @@ struct Reciprocals {
 
 struct Painter {
     UI_Display::RasterBatch &pixels;
+    UI_Display::RasterBatch::FullRows rows;
+    uint16_t spans[GraphBottom-GraphTop+1];
     bool lines, mustClip;
+    Painter(UI_Display::RasterBatch &p,bool wire,bool clip) :
+        pixels(p),rows(p,GraphTop,GraphBottom),lines(wire),mustClip(clip) {}
 
     // Exact trunc(dx*256/d) for |dx|<=255 and 1<=d<128, no division.
     // Rounding the reciprocal UP gives an error of less than 255/32768,
@@ -114,9 +119,9 @@ struct Painter {
                       "Q8 endpoint and reciprocal bounds");
         const int first=lower(a.y,b.y),last=upper(c.y,e.y);
         if (e.y<a.y || b.y>c.y || first<GraphTop || last>GraphBottom ||
-            unsigned(a.x|b.x|c.x|e.x)>DisplayRight) return false;
-        UI_Display::RasterBatch::FullRows ink(pixels,first,last,shade);
-        if (!ink.ready()) return false;
+            unsigned(a.x|b.x|c.x|e.x)>DisplayRight || !rows.ready()) return false;
+        uint16_t *out=spans;
+        auto emit=[&](int lo,int hi){*out++=uint16_t(lo|hi<<8);};
 
         // Q8 + half a pixel. Each monotone edge stays inside its x
         // endpoints; the accumulated slope error is <128 Q8 units, so
@@ -131,7 +136,7 @@ struct Painter {
             du=pixelSlope(c.x-b.x,c.y-b.y);
             const int sideStep=pixelSlope(a.x-b.x,a.y-b.y);
             for (int y=b.y; y<a.y; ++y) {
-                ink.span(lower(side,u)>>8,upper(side,u)>>8);
+                emit(lower(side,u)>>8,upper(side,u)>>8);
                 side+=sideStep; u+=du;
             }
         } else if (a.y<b.y) du=pixelSlope(b.x-a.x,b.y-a.y);
@@ -142,7 +147,7 @@ struct Painter {
             int lo=lower(a.x,c.x),hi=upper(a.x,c.x);
             if (b.y==a.y) { lo=lower(lo,b.x); hi=upper(hi,b.x); }
             if (e.y==c.y) { lo=lower(lo,e.x); hi=upper(hi,e.x); }
-            ink.span(lo,hi);
+            emit(lo,hi);
             v+=dv;
         } else {
             // Both intervals contain diag. Join those three edge samples
@@ -158,7 +163,7 @@ struct Painter {
                     dv=e.y<c.y ? pixelSlope(c.x-e.x,c.y-e.y) : 0;
                 }
                 const int lo=lower(diag,lower(u,v)),hi=upper(diag,upper(u,v));
-                ink.span(lo>>8,hi>>8);
+                emit(lo>>8,hi>>8);
                 diag+=step; u+=du; v+=dv;
             }
         }
@@ -169,18 +174,19 @@ struct Painter {
             const int sideStep=pixelSlope(e.x-c.x,e.y-c.y);
             for (int y=c.y+1; y<=e.y; ++y) {
                 side+=sideStep;
-                ink.span(lower(side,v)>>8,upper(side,v)>>8);
+                emit(lower(side,v)>>8,upper(side,v)>>8);
                 v+=dv;
             }
         }
+        // Stage just the exact per-row endpoints of this small face.
+        // Keeping byte stamping out of the edge iterator frees its working
+        // registers and avoids repeatedly spilling both sets of state.
+        rows.paint(first,int(out-spans),shade,spans);
         return true;
     }
 
-    CALC_PLOT_ARM_O2 void fill(const Point &a,const Point &b,const Point &c,
+    CALC_PLOT_ARM_O2 void fillClipped(const Point &a,const Point &b,const Point &c,
                               const Point &e,int shade) {
-        const Point &top=a.y>c.y ? c:a, &bottom=a.y>c.y ? a:c;
-        const Point &early=b.y>e.y ? e:b, &late=b.y>e.y ? b:e;
-        if (sharedRows(top,early,bottom,late,shade)) return;
         Triangle u,v;
         u.init(a,b,c); v.init(a,c,e);
         const int first=lower(u.first,v.first),last=upper(u.last,v.last);
@@ -200,18 +206,35 @@ struct Painter {
         }
     }
 
-    CALC_PLOT_OPT_O2 void face(const Point &a,const Point &b,const Point &c,const Point &e,int tone,bool lastX,bool lastY) {
-        if (mustClip && (upper(upper(a.x,b.x),upper(c.x,e.x))<-1 ||
-            lower(lower(a.x,b.x),lower(c.x,e.x))>DisplayRight ||
-            upper(upper(a.y,b.y),upper(c.y,e.y))<GraphTop ||
-            lower(lower(a.y,b.y),lower(c.y,e.y))>GraphBottom)) return;
-        fill(a,b,c,e,17*tone);
+#ifdef __arm__
+    __attribute__((always_inline))
+#endif
+    inline CALC_PLOT_OPT_O2 void face(const Point &a,const Point &b,const Point &c,const Point &e,int tone,bool lastX,bool lastY) {
+        const Point &top=a.y>c.y ? c:a, &bottom=a.y>c.y ? a:c;
+        const Point &early=b.y>e.y ? e:b, &late=b.y>e.y ? b:e;
+        const int shade=17*tone;
+        const bool inside=sharedRows(top,early,bottom,late,shade);
+        if(!inside){
+            if (mustClip && (upper(upper(a.x,b.x),upper(c.x,e.x))<-1 ||
+                lower(lower(a.x,b.x),lower(c.x,e.x))>DisplayRight ||
+                upper(upper(a.y,b.y),upper(c.y,e.y))<GraphTop ||
+                lower(lower(a.y,b.y),lower(c.y,e.y))>GraphBottom)) return;
+            fillClipped(a,b,c,e,shade);
+        }
         if (lines) {
-            // The following cell redraws shared edges; keep exposed hole edges.
-            pixels.edge(a.x,a.y,b.x,b.y,UI_COL_INK);
-            pixels.edge(a.x,a.y,e.x,e.y,UI_COL_INK);
-            if (lastX) pixels.edge(b.x,b.y,c.x,c.y,UI_COL_INK);
-            if (lastY) pixels.edge(e.x,e.y,c.x,c.y,UI_COL_INK);
+            // The same proof covers every endpoint; otherwise route the
+            // original clipped strokes, including exposed hole edges.
+            if(inside){
+                rows.wireEdge(a.x,a.y,b.x,b.y);
+                rows.wireEdge(a.x,a.y,e.x,e.y);
+                if(lastX)rows.wireEdge(b.x,b.y,c.x,c.y);
+                if(lastY)rows.wireEdge(e.x,e.y,c.x,c.y);
+            }else{
+                pixels.edge(a.x,a.y,b.x,b.y,UI_COL_INK);
+                pixels.edge(a.x,a.y,e.x,e.y,UI_COL_INK);
+                if(lastX)pixels.edge(b.x,b.y,c.x,c.y,UI_COL_INK);
+                if(lastY)pixels.edge(e.x,e.y,c.x,c.y,UI_COL_INK);
+            }
         }
     }
 };
@@ -287,7 +310,7 @@ struct Section {
 };
 
 struct App {
-    bool parkRequested=false,historyPreview=false;
+    bool parkRequested=false,historyPreview=false,restoring=false;
     Mesh mesh;
     Camera view;
     bool editing, trace, wire, shift, replace, help, redraw, traceOnly, progressOnly, cameraOnly, marker, traceSwitch;
@@ -305,7 +328,8 @@ struct App {
     // the last visible line before any incremental update can read it.
     char readout[42];
     enum { EditDirty=1, ShiftDirty=2 };
-    uint8_t dirty, savedSpan;
+    uint8_t dirty, savedSpan, restoreSpan;
+    int8_t restoreDemo;
     // One session-local return slot, independent of both the input draft
     // and sampling scratch. A zero span means no custom surface yet.
     char savedUser[ExprBytes], draft[ExprBytes], limits[40];
@@ -388,33 +412,71 @@ struct App {
             strncpy(savedUser,s.savedUser,sizeof(savedUser)-1U);
             savedUser[sizeof(savedUser)-1U]='\0';
         }
-        demo=s.demo;
-        nextDemo=s.demo;
-        if (!mesh.start(s.expr,s.span)) {
-            mesh.start(examples[0],4);
-            demo=nextDemo=0;
-            return false;
+        demo=s.demo>=-1 && s.demo<DemoCount ? s.demo : -1;
+        nextDemo=demo;
+        if (s.editFlags&1U) {
+            editing=true; replace=(s.editFlags&2U)!=0;
+            strcpy(draft,s.draft); caret=s.caret; firstChar=0;
+            generated.clear();
+            for (unsigned i=0;i<strlen(draft);++i)
+                if (s.generated[i/8]&(1U<<(i%8))) generated.add(i);
+            resumeTrace=trace; trace=section=false;
+        } else if (s.pendingSpan) {
+            restoreSpan=s.pendingSpan; restoreDemo=s.pendingDemo;
+            strcpy(draft,s.draft);
         }
+        if (!mesh.start(s.expr,s.span)) {
+            restoreSpan=0;
+            // Legacy snapshots could have stored a syntactically invalid
+            // unsubmitted draft as the plotted expression. Recover its
+            // text instead of silently dropping it on a default boot.
+            if (!mesh.start(examples[0],4)) return false;
+            demo=nextDemo=0;
+            if (!editing) {
+                editing=true; replace=false; strcpy(draft,s.expr);
+                caret=strlen(draft); firstChar=0; generated.clear();
+                resumeTrace=trace; trace=section=false;
+            }
+        }
+        restoring=true;
         return true;
     }
 
     bool captureToSession(datum_session::Plot3DState &out) const {
         memset(&out,0,sizeof(out));
-        const char *srcExpr=editing && draft[0] ? draft :
-                            mesh.busy && mesh.next.text[0] ? mesh.next.text :
-                            mesh.ready && mesh.shown.text[0] ? mesh.shown.text : "";
-        if (!srcExpr[0]) return false;
-        out.flags=uint8_t((wire?1U:0U)|(section?2U:0U)|(alongY?4U:0U)|(trace?8U:0U));
-        out.span=uint8_t(mesh.ready ? mesh.span : (mesh.busy ? mesh.nextSpan : 4));
+        // A warm park can occur while a submitted job is still running.
+        // Preserve the last committed mesh for a possible failed retry
+        // (and for legacy rollback). Only if no mesh has ever completed
+        // may the first in-flight expression occupy the compatible prefix.
+        const bool next=mesh.busy && !mesh.ready;
+        const bool newJob=next && !restoring;
+        const char *srcExpr=next ? mesh.next.text :
+                            mesh.ready ? mesh.shown.text : examples[0];
+        out.flags=uint8_t((wire?1U:0U)|(!newJob&&section?2U:0U)|
+                          (alongY?4U:0U)|(!newJob&&(editing?resumeTrace:trace)?8U:0U));
+        out.span=uint8_t(next ? mesh.nextSpan : mesh.ready ? mesh.span : 4);
         out.savedSpan=savedSpan;
-        out.demo=int8_t(demo);
+        out.demo=int8_t(next ? nextDemo : mesh.ready ? demo : 0);
         out.azimuth=int8_t(view.azimuth);
         out.elevation=int8_t(view.elevation);
         out.zoom=int8_t(view.zoom);
-        out.col=uint8_t(col);
-        out.row=uint8_t(row);
+        out.col=uint8_t(newJob ? Half : col);
+        out.row=uint8_t(newJob ? Half : row);
         strncpy(out.expr,srcExpr,sizeof(out.expr)-1U);
         if (savedSpan && savedUser[0]) strncpy(out.savedUser,savedUser,sizeof(out.savedUser)-1U);
+        if (editing) {
+            out.editFlags=uint8_t(1U|(replace?2U:0U));
+            out.caret=uint8_t(caret);
+            strncpy(out.draft,draft,sizeof(out.draft)-1U);
+            for (unsigned i=0;i<strlen(draft);++i)
+                if(generated.has(i)) out.generated[i/8]|=uint8_t(1U<<(i%8));
+        } else if (mesh.ready && mesh.busy) {
+            out.pendingSpan=uint8_t(mesh.nextSpan); out.pendingDemo=int8_t(nextDemo);
+            strncpy(out.draft,mesh.next.text,sizeof(out.draft)-1U);
+        } else if (restoring && restoreSpan) {
+            out.pendingSpan=restoreSpan; out.pendingDemo=restoreDemo;
+            strncpy(out.draft,draft,sizeof(out.draft)-1U);
+        }
         return true;
     }
 
@@ -458,15 +520,26 @@ struct App {
             return;
         }
         redraw=true;
+        const bool firstRestore=restoring;
+        restoring=false;
         if (r==Mesh::NoSurface) {
+            restoreSpan=0;
             message=UI_TR("No drawable cells in this range","当前范围没有可绘制的曲面");
             if (!mesh.ready && !editing && !historyPreview) beginEdit();
             return;
         }
-        editing=trace=section=false;
+        if (!firstRestore) {
+            editing=trace=section=false;
+            col=row=Half;
+        }
         demo=nextDemo;
-        col=row=Half;
         limits[0]=0;
+        // Restore the old committed mesh first. Only then retry an
+        // explicitly submitted but unfinished range/demo transaction.
+        if (firstRestore && restoreSpan) {
+            plot(draft,restoreSpan,restoreDemo);
+            restoreSpan=0;
+        }
     }
 
     const char *rangeLabel() {
@@ -629,7 +702,12 @@ struct App {
     int key(int k) {
         bool sh=shift;
         if (k==KEY_HOME||k==KEY_APPS){parkRequested=!historyPreview;return k==KEY_HOME?SURFACE_CALC:SURFACE_HOME;}
-        if (k==KEY_ON && sh) { parkRequested=!historyPreview; return SURFACE_SHUTDOWN; }
+        if (k==KEY_ON && sh) {
+            // Stop scheduling without clearing a pending transaction: the
+            // session capture needs the staged expression/range, not its
+            // sampling scratch. Explicit ON/F6 cancellation remains below.
+            parkRequested=!historyPreview; return SURFACE_SHUTDOWN;
+        }
         if (k==KEY_SHIFT) { shift=!sh; dirty|=ShiftDirty; return -1; }
         if(k==KEY_VIEWS&&!sh){
             if(haveViews()){section=!section;redraw=true;message=nullptr;}
@@ -641,6 +719,8 @@ struct App {
             if (k==KEY_ON || k==KEY_F6) {
                 shift=false; redraw=true;
                 mesh.cancel();
+                restoring=false;
+                restoreSpan=0;
                 if (!mesh.ready && !editing) beginEdit();
                 message=UI_TR("Cancelled","已取消");
             }
@@ -998,7 +1078,7 @@ struct App {
         d->clear(UI_COL_WHITE);
         UI_Chrome::topBar(d);
         const char *identity=UI_TR("3D","三维");
-        d->draw_text_raw(ui_language_zh?228:233,ui_language_zh?1:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,UI_TR("RAD","弧度"));
+        d->draw_text_raw(ui_language_zh?228:233,ui_language_zh?0:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,UI_TR("RAD","弧度"));
         drawIndicator(d);
         if (mesh.busy) {
             UI_Chrome::titleStatus(d,identity,mesh.next.text,203);
@@ -1069,32 +1149,35 @@ static_assert(sizeof(App)<=6*1024, "3D heap budget");
 // ownership is deliberately outside the loop; the viewer has no way to
 // swap a transient history mesh into the retained desktop session.
 static int driveSurface(UI_Display *display,surface::App *a) {
-    uint32_t held=~0U, next=0;
+    key_hold::Hold hold;
     int result=-1;
+    auto owner=[&](){return unsigned(a->editing)|unsigned(a->trace)*2u|unsigned(a->section)*4u|
+        unsigned(a->demoMenu)*8u|unsigned(a->help)*16u|unsigned(a->mesh.busy)*32u;};
     while (result<0) {
         SystemUICheckSuspendPoint();
-        if (UIForceRefresh) { UIForceRefresh=false; a->endOrbit(); a->redraw=true; held=~0U; }
+        if (UIForceRefresh) { UIForceRefresh=false; a->endOrbit(); a->redraw=true; hold.clear(); }
         uint32_t ev;
         while (result<0 && (ev=ll_vm_pop_key())!=~0U) {
             uint32_t k=ev&0xffffU;
-            if (!(ev>>16)) { if (held==k) { held=~0U; a->endOrbit(); } continue; }
+            if (!(ev>>16)) {const unsigned before=hold.key;hold.release(k);if(before!=hold.key)a->endOrbit();continue;}
             SystemNotifyUserActivity();
             a->endOrbit();
+            const unsigned before=owner();
+            const bool arm=!a->shift&&(key_hold::arrow(k)||(a->editing&&k==KEY_BACKSPACE))&&!a->mesh.busy&&!a->help;
             result=a->key(k);
-            held=(k==KEY_UP || k==KEY_DOWN || k==KEY_LEFT || k==KEY_RIGHT ||
-                  (a->editing && k==KEY_BACKSPACE)) && !a->mesh.busy && !a->help ? k : ~0U;
-            next=ll_get_time_ms()+260;
+            hold.clear();
+            if(arm&&before==owner())hold.arm(k);
         }
         if (result>=0) break;
-        if (held!=~0U) {
-            uint32_t now=ll_get_time_ms();
-            if (!ll_vm_is_key_down(held)) { held=~0U; a->endOrbit(); }
-            else if (int32_t(now-next)>=0) {
-                SystemNotifyUserActivity();
-                a->key(held);
-                a->repeatOrbit(held);
-                next=now+75;
-            }
+        const bool active=hold.key!=key_hold::None;
+        const unsigned repeat=hold.poll(false);
+        if(active&&hold.key==key_hold::None)a->endOrbit();
+        if(repeat!=key_hold::None){
+            SystemNotifyUserActivity();
+            const unsigned before=owner();
+            result=a->key(repeat);
+            if(before!=owner()){hold.clear();a->endOrbit();}
+            else a->repeatOrbit(repeat);
         }
         if (a->mesh.busy) {
             uint32_t t0 = ll_get_time_ms();
@@ -1108,7 +1191,11 @@ static int driveSurface(UI_Display *display,surface::App *a) {
                      !ll_vm_is_key_down(KEY_ON));
         }
         if (a->redraw || a->traceOnly || a->progressOnly || a->cameraOnly || a->traceSwitch || a->dirty) a->draw(display);
-        if (SystemCheckAutoPowerOff()) { a->parkRequested=!a->historyPreview; result=SURFACE_SHUTDOWN; break; }
+        if (SystemCheckAutoPowerOff()) {
+            // Like Shift+ON, park immediately; preserve the staged job in
+            // the snapshot for recovery, with no more sampling here.
+            a->parkRequested=!a->historyPreview; result=SURFACE_SHUTDOWN; break;
+        }
         vTaskDelay(a->mesh.busy ? 1 : pdMS_TO_TICKS(10));
     }
     return result;

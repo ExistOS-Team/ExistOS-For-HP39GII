@@ -304,7 +304,8 @@ void __attribute__((target("thumb"))) System(void *par)
                                       portMAX_DELAY);
         }
         slowDownEnable(false);
-        tud_disconnect();
+        /* In normal mode USB clocks are gated. The data task connects
+         * only after the disk and its backing store have been selected. */
 
         DisplayFillBox(32, 32, 224, 64, 17);
         DisplayPutStr(80, 41, "USB MSC Mode", 255, 17, 16);
@@ -313,8 +314,7 @@ void __attribute__((target("thumb"))) System(void *par)
         vTaskDelay(pdMS_TO_TICKS(200));
         g_MSC_Configuration = MSC_CONF_SYS_DATA;
         msc_start_data_io();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        tud_connect();
+        usb_service_notify_5v(true);
 
         for (;;) {
             vTaskDelay(pdMS_TO_TICKS(200));
@@ -332,8 +332,7 @@ void __attribute__((target("thumb"))) System(void *par)
                 DisplayFillBox(28, 8, 227, 112, 255);
 
                 g_MSC_Configuration = MSC_CONF_OSLOADER_EDB;
-                vTaskDelay(pdMS_TO_TICKS(10));
-                tud_connect();
+                /* Stay disconnected after the F2 export ends. */
                 break;
             }
         }
@@ -375,10 +374,8 @@ void __attribute__((target("thumb"))) System(void *par)
                     usb_maintenance = true;
                     osloaderDrawRecoveryText(true);
                     osloaderDrawPlug(0);
-                    /* Re-enumerate USB so host re-reads MODE_SENSE_6 as writable */
-                    tud_disconnect();
-                    vTaskDelay(pdMS_TO_TICKS(200));
-                    tud_connect();
+                    /* Missing-System recovery: start EDB on explicit F3. */
+                    usb_service_notify_5v(true);
                 }
             }
         }
@@ -880,9 +877,8 @@ static void __attribute__((target("thumb"))) battery_mon_step(bool verbose_log)
         update_cpu_freq();
     }
 
-    bool has_5v = (HW_POWER_STS.B.VDD5V_GT_VDDIO != 0U) &&
-                  (HW_POWER_STS.B.VDD5V_FAULT == 0U);
-    if (!has_5v && !portPowerIsShuttingDown() && (batt_voltage >= 400U) && (batt_voltage < 880U)) {
+    bool on_5v = portPowerOn5VSupply();
+    if (!on_5v && !portPowerIsShuttingDown() && (batt_voltage >= 400U) && (batt_voltage < 880U)) {
         low_batt_shutdown_streak++;
         if (low_batt_shutdown_streak >= 3U) {
             portBoardPowerOff();
@@ -1222,19 +1218,12 @@ static void create_task_or_panic(TaskFunction_t fn,
 void __attribute__((target("thumb"))) _startup(void)
 {
     rtc_boot_sample();
-    /* Avoid allocating a 1 KB newlib stdout buffer on the first printf() */
-    setvbuf(stdout, NULL, _IONBF, 0);
-
+    /* Diagnostics use a bounded, unbuffered Loader emitter; no stdio init. */
     printf("OSLoader #%d\n", bootTimes);
 
     boardInit();
-    /* Sample the physical key before USB and the keyboard task start. */
-    portKeyScan();
-    if (portIsKeyDown(KEY_F3)) {
-        portDelayus(10000);
-        portKeyScan();
-        usb_maintenance = portIsKeyDown(KEY_F3);
-    }
+    /* Physical boot modes must be sampled before USB and scheduler. */
+    usb_maintenance = key_sample_boot_mode();
 
     g_boot_events = xEventGroupCreate();
     if (g_boot_events == NULL) {

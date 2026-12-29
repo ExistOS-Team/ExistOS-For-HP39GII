@@ -12,6 +12,7 @@
 #include "UICore.h"
 
 namespace {
+#include "UIFontHot.inc"
 constexpr unsigned kCoreGlyphs=sizeof(ui_font_codepoints)/sizeof(ui_font_codepoints[0]);
 constexpr bool kBmpCore=sizeof(ui_font_codepoints[0])==2;
 static_assert(kCoreGlyphs==sizeof(ui_font_rows)/sizeof(ui_font_rows[0]), "Glyph table mismatch");
@@ -22,8 +23,9 @@ struct GlyphPageIndex {
     // The sorted low bytes replace the old 16-bit array, not a second copy.
     uint16_t start[257]={};
     uint8_t low[N]={};
+    uint16_t slot[N]={};
     constexpr GlyphPageIndex() {
-        static_assert(N<=UINT16_MAX, "BMP glyph offsets do not fit");
+        static_assert(N<UINT16_MAX, "BMP glyph offsets do not fit");
         unsigned i=0;
         for (unsigned page=0; page<256; ++page) {
             start[page]=i;
@@ -33,9 +35,34 @@ struct GlyphPageIndex {
             }
         }
         start[256]=i;
+        for (i=0;i<N;++i)slot[i]=UINT16_MAX;
+        unsigned slotCount=0;
+        for (const auto cp:kFrontOrder) {
+            unsigned l=0,r=N;
+            while(l<r) {
+                const unsigned m=l+(r-l)/2;
+                if(ui_font_codepoints[m]<cp)l=m+1;else r=m;
+            }
+            if(l<N&&ui_font_codepoints[l]==cp&&slot[l]==UINT16_MAX)slot[l]=slotCount++;
+        }
+        for(i=0;i<N;++i)if(slot[i]==UINT16_MAX)slot[i]=slotCount++;
     }
 };
 constexpr GlyphPageIndex<kBmpCore ? kCoreGlyphs : 1> kPages;
+
+// One immutable copy of the native rows plus the sorted lookup index.
+// Moving commonly co-used bitmaps to the front reduces sparse ROM reads,
+// with no RAM glyph cache and no change to codepoint lookup or outlines.
+struct NativeRows {
+    uint8_t bytes[kCoreGlyphs][18]={};
+    constexpr NativeRows() {
+        if constexpr (kBmpCore)
+            for(unsigned i=0;i<kCoreGlyphs;++i)
+                for(unsigned j=0;j<18;++j)bytes[kPages.slot[i]][j]=ui_font_rows[i][j];
+    }
+};
+alignas(4) constexpr NativeRows kNativeRows;
+
 }
 
 const uint8_t *UIFontCoreGlyph(uint32_t cp) {
@@ -53,7 +80,7 @@ const uint8_t *UIFontCoreGlyph(uint32_t cp) {
             if (kPages.low[mid]<key) lo=mid+1;
             else hi=mid;
         }
-        return lo<end && kPages.low[lo]==key ? ui_font_rows[lo] : nullptr;
+        return lo<end && kPages.low[lo]==key ? kNativeRows.bytes[kPages.slot[lo]] : nullptr;
     }
     lo=0;
     hi=kCoreGlyphs;
@@ -119,7 +146,7 @@ void UI_Display::draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8
                 pair(q,(unsigned(g[1]&15)<<8)|g[2]);
                 if (i!=5) q+=disp_stride;
             }
-            mark_dirty(x,y,x+11,y+11);return;
+            clippedDamage(x,y,x+11,y+11);return;
         }
         auto blend=[=](uint8_t *dst,unsigned bits) {
             if (!bits) return;
@@ -143,7 +170,7 @@ void UI_Display::draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8
             blend(q,b);
             if (i!=5) q+=disp_stride;
         }
-        mark_dirty(x,y,x+11,y+11);
+        clippedDamage(x,y,x+11,y+11);
         return;
     }
 #endif
@@ -177,8 +204,42 @@ void UI_Display::draw_ui_glyph(int x, int y, uint8_t fg, int16_t bg, const uint8
             dst=(uint8_t)((ink&m)|((bg==-1 ? dst : paper)&~m));
         }
     }
-    mark_dirty(l,top,r,bottom);
+    clippedDamage(l,top,r,bottom);
 }
+
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+// Two native Han glyphs make one 24px run. Only called after proving the
+// entire run is visible and both glyph pointers belong to the core table.
+// Merge the touching word once, not once for each half glyph.
+#ifdef __arm__
+__attribute__((target("arm"),optimize("O2"),noinline))
+#endif
+void UI_Display::drawHanPair(int x,int y,uint8_t fg,const uint8_t *a,const uint8_t *b) {
+    const PixelWord *table=textMasks(x&1);
+    const PixelWord ink=pack_pair(fg)*UINT32_C(0x01010101);
+    const unsigned sh=unsigned(x&6)*4,back=31-sh;
+    auto *dst=disp_buf+y*disp_stride+(x>>3)*4;
+    const auto paint=[=](uint8_t *q,unsigned left,unsigned right) {
+        if(!(left|right))return;
+        const PixelWord m0=table[left>>6], m1=table[left&63];
+        const PixelWord m2=table[right>>6],m3=table[right&63];
+        const PixelWord p0=m0|(m1<<24),p1=(m1>>8)|(m2<<16),p2=(m2>>16)|(m3<<8);
+        PixelWord *w=reinterpret_cast<PixelWord *>(q);
+        w[0]^=(w[0]^ink)&(p0<<sh);
+        w[1]^=(w[1]^ink)&((p1<<sh)|((p0>>1)>>back));
+        w[2]^=(w[2]^ink)&((p2<<sh)|((p1>>1)>>back));
+        const PixelWord carry=((m3>>24)<<sh)|((p2>>1)>>back);
+        if(carry)w[3]^=(w[3]^ink)&carry;
+    };
+    for(unsigned i=0;i<6;++i,a+=3,b+=3) {
+        paint(dst,(unsigned(a[0])<<4)|(a[1]>>4),(unsigned(b[0])<<4)|(b[1]>>4));
+        dst+=disp_stride;
+        paint(dst,(unsigned(a[1]&15)<<8)|a[2],(unsigned(b[1]&15)<<8)|b[2]);
+        if(i!=5)dst+=disp_stride;
+    }
+    clippedDamage(x,y,x+23,y+11);
+}
+#endif
 
 bool UI_Display::updateTaggedLabel12(int x,int y,int width,const char *old,const char *text) {
     if (!disp_buf || width<=0 || !old || !text || *old!='\x1f' || *text!='\x1f')
@@ -259,6 +320,21 @@ void UI_Display::draw_utf8(int x, int y, int width, uint8_t size, uint8_t fg, in
         if (cp<128) textSpan(x,y,adv,size,fg,bg,s-1,1);
         else if (x>=clip_x0-11) {
             const uint8_t *glyph=UIFontCoreGlyph(cp);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            if (glyph && bg==-1 && left-(pending?dotWidth:0)>=24 && x>=clip_x0 && x<=clip_x1-23 &&
+                gy>=clip_y0 && gy<=clip_y1-11 && !(disp_stride&3) &&
+                !(reinterpret_cast<uintptr_t>(disp_buf)&3) &&
+                static_cast<unsigned char>(*s)>=128) {
+                const char *next=s;
+                const auto cp2=UIFontNext(next);
+                const auto *second=cp2>=128?UIFontCoreGlyph(cp2):nullptr;
+                if (second) {
+                    drawHanPair(x,gy,fg,glyph,second);
+                    s=next;left-=24;x+=24;
+                    continue;
+                }
+            }
+#endif
             if (!glyph && extension) glyph=extension(cp);
             if (bg!=-1 && size==16) {
                 draw_rect(x,y,12,2,-1,bg);

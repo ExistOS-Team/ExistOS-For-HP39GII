@@ -1,4 +1,5 @@
 """Run Files actions by the firmware keypad against an in-memory FAT model."""
+from fatfs import filinfo_bytes
 import argparse
 from pathlib import Path
 import struct
@@ -24,7 +25,9 @@ class ManagedVolume(Volume):
 
     def install(self, c):
         super().install(c)
-        for name in ('f_stat', 'f_rename', 'f_mkdir', 'f_unlink'):
+        # Volume already installs f_stat; a second Unicorn callback would
+        # treat the first callback's FRESULT in R0 as a null path.
+        for name in ('f_rename', 'f_mkdir', 'f_unlink'):
             p = c.sym[name]
             c.u.mem_write(p & ~1, bytes.fromhex('7047' if p & 1 else '1eff2fe1'))
             self.functions[p & ~1] = name
@@ -43,8 +46,7 @@ class ManagedVolume(Volume):
             if op=='f_stat':
                 if old is None: result=4
                 elif b:
-                    u.mem_write(b,struct.pack('<I4xB13x256s2x',len(self.files.get(old,b'')),
-                                              16 if old in self.names else 0,old.rsplit(b'/',1)[-1]))
+                    u.mem_write(b,filinfo_bytes(self.calc,old.rsplit(b'/',1)[-1],len(self.files.get(old,b'')),16 if old in self.names else 0))
             elif op=='f_mkdir':
                 if old is not None: result=8
                 elif p.rsplit(b'/',1)[0]+b'/' not in self.folders: result=5
@@ -122,7 +124,7 @@ def check(elf):
     assert b'/box/x.txt' not in disk.files and disk.files[b'/x.txt']==content
     disk.files[b'/a/X.TXT']=b'keep me too'
     disk.refresh()
-    keys('LEFT 9 VARS 3 0 ENTER VARS 4')
+    keys('F6 9 VARS 3 0 ENTER VARS 4')
     assert disk.files[b'/a/X.TXT']==b'keep me too' and disk.files[b'/x.txt']==content
     del disk.files[b'/a/X.TXT']
     disk.refresh()
@@ -130,7 +132,7 @@ def check(elf):
     assert b'/x.txt' not in disk.files and disk.files[b'/a/x.txt']==content
     keys('9 VARS 1 RIGHT RIGHT RIGHT RIGHT RIGHT VARS ENTER')
     assert disk.files[b'/a/x.txta']==content
-    keys('VARS 2 LEFT 0 DOWN ENTER')
+    keys('VARS 2 F6 0 DOWN ENTER')
     disk.short_write=3
     keys('VARS 4')
     assert b'/box/x.txta' not in disk.files and disk.files[b'/a/x.txta']==content
@@ -140,7 +142,7 @@ def check(elf):
     assert b'/box/x.txta' not in disk.files
     disk.files[b'/a/child.txt']=b'kept by directory rename'
     disk.refresh()
-    keys('LEFT 0 VARS 1 RIGHT VARS ENTER')
+    keys('F6 0 VARS 1 RIGHT VARS ENTER')
     assert b'/aa' in disk.names and b'/a' not in disk.names
     assert disk.files[b'/aa/child.txt']==b'kept by directory rename' and b'/a/child.txt' not in disk.files
     keys('0 DOWN ENTER 9 ENTER')
@@ -155,7 +157,7 @@ def check(elf):
         rename=b'/aa/x.txt' if inside else b'/x.txta'
         disk=ManagedVolume({source:content},[b'/a',b'/box'])
         d=Desktop(elf,disk)
-        keys('F2 0 ENTER 9 VARS 3 LEFT' if inside else 'F2 9 VARS 3')
+        keys('F2 0 ENTER 9 VARS 3 F6' if inside else 'F2 9 VARS 3')
         if change=='delete': keys('BS ENTER')
         else:
             keys('0 VARS 1 VARS ENTER' if inside else 'VARS 1 VARS ENTER')

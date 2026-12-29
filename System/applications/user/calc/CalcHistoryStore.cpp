@@ -94,12 +94,22 @@ bool histAppend(CalcState *st, const char *expr, const char *res,
     return true;
 }
 
-static bool parseHistoryLine(CalcState *st, char *line) {
+static bool parseHistoryLine(CalcState *st, char *line, bool nonAscii) {
     if(!st)return false;
     history_card::Fields fields{};
     const auto record=history_card::decode(line,fields);
     if(record!=history_card::Record::Valid)return record==history_card::Record::Blank;
     const char *expr=fields.expr,*res=fields.result,*alternate=fields.alternate;
+    // The line reader strips CR and splits LF; the decoder rejects tabs
+    // within fields. Plain ASCII needs only the same normalization-size
+    // validation, without three temporary string copies.
+    if(!nonAscii){
+        const size_t n=strlen(res);
+        if(strlen(expr)>=CALC_HIST_EXPR_MAX || n>=CALC_HIST_RES_MAX ||
+           strlen(alternate)>=CALC_CONVERSION_MAX ||
+           (*alternate && n>=CALC_CONVERSION_MAX))return false;
+        return histAppend(st,expr,res,alternate,fields.error,fields.approximate,true);
+    }
     /* Repair any legacy UTF-8 math bytes (e.g. π = 0xCF 0x80) stored in older history files */
     char norm_expr[CALC_HIST_EXPR_MAX];
     char norm_res[CALC_HIST_RES_MAX];
@@ -120,6 +130,7 @@ struct HistoryReader {
     char *line;
     size_t len;
     bool bad;
+    bool nonAscii;
 
     static void consume(void *user, const char *data, size_t n) {
         auto &r = *static_cast<HistoryReader *>(user);
@@ -127,6 +138,7 @@ struct HistoryReader {
             r.st->hist.clear();
             r.st->hist_count = 0;
             r.bad = false;
+            r.nonAscii = false;
             r.len = 0;
             return;
         }
@@ -135,12 +147,16 @@ struct HistoryReader {
             if (c == '\n') {
                 if (r.len) {
                     r.line[r.len] = 0;
-                    if (!parseHistoryLine(r.st, r.line)) r.bad = true;
+                    if (!parseHistoryLine(r.st, r.line, r.nonAscii)) r.bad = true;
+                    r.nonAscii = false;
                     r.len = 0;
                 }
             } else if (c != '\r') {
                 if (!c || r.len + 1 >= CALC_HIST_LINE_MAX) r.bad = true;
-                else r.line[r.len++] = c;
+                else {
+                    r.line[r.len++] = c;
+                    r.nonAscii |= static_cast<unsigned char>(c) >= 0x80U;
+                }
             }
         }
     }
@@ -155,7 +171,7 @@ void loadHistory(CalcState *st) {
     char *chunk = st->history_io;
     static_assert(sizeof(st->vars_list) >= CALC_HIST_LINE_MAX + 1024,
                   "history startup scratch");
-    HistoryReader reader{st, chunk + 1024, 0, false};
+    HistoryReader reader{st, chunk + 1024, 0, false, false};
     const CalcStorageReader stream{chunk, 1024, &reader, HistoryReader::consume};
     auto read=[&](const CalcStoragePaths &paths,size_t limit) {
         HistoryReader::consume(&reader,nullptr,0);

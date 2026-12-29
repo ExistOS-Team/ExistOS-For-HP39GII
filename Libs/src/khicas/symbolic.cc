@@ -69,17 +69,31 @@ namespace giac {
     // 72
     alias_at_inferieur_egal,alias_at_superieur_strict,alias_at_superieur_egal,alias_at_different,alias_at_equal,
     // 82
+#ifdef HP39
+    0,alias_at_local,alias_at_return,0,alias_at_double_deux_points,
+#else
     alias_at_rpn_prog,alias_at_local,alias_at_return,alias_at_Dialog,alias_at_double_deux_points,
+#endif
     // 92
     alias_at_pointprod,alias_at_pointdivision,alias_at_pointpow,alias_at_hash,alias_at_pourcent,
     // 102
+#ifdef HP39
+    0,alias_at_break,alias_at_continue,alias_at_ampersand_times,0,
+#else
     alias_at_tilocal,alias_at_break,alias_at_continue,alias_at_ampersand_times,alias_at_maple_lib,
+#endif
     // 112
     alias_at_unit,alias_at_plot_style,alias_at_xor,alias_at_check_type,alias_at_quote_pow,
     // 122
+#ifdef HP39
+    alias_at_case,alias_at_dollar,alias_at_IFTE,0,0,
+    // 132
+    0,0,0,alias_at_unit,alias_at_ifte,
+#else
     alias_at_case,alias_at_dollar,alias_at_IFTE,alias_at_RPN_CASE,alias_at_RPN_LOCAL,
     // 132
     alias_at_RPN_FOR,alias_at_RPN_WHILE,alias_at_NOP,alias_at_unit,alias_at_ifte,
+#endif
     // 142
     alias_at_for,alias_at_bloc,alias_at_program,alias_at_same,alias_at_increment,
     // 152
@@ -927,8 +941,10 @@ namespace giac {
 	  switch (it->type){
 	  case _VECT:
 	    if (it->subtype==_SPREAD__VECT){
+#ifndef HP39
 	      makespreadsheetmatrice(*it->_VECTptr,contextptr);
 	      spread_eval(*it->_VECTptr,contextptr);
+#endif
 	      *destination=*it;
 	      ++it; 
 	      if (it!=itend && state<=nr_eval_op)

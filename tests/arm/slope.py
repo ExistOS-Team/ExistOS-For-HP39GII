@@ -176,7 +176,7 @@ def check(path, baseline):
     slow = drive(path, 'SYMB DOWN '+GIAC+' ENTER . PLOT . . 2 MATH 6 0 DOT 2 5 ENTER',
                  '5 MATH 5 . . 5')
     assert slow.calls == 0 and slow.info[-2][1].endswith(b"f'=undef")
-    assert slow.messages[-1] == b"f2'(0.25) = 0.254"
+    assert slow.messages[-1] == b"f2'(0.25) ~ 0.254"
     frames.extend(q[-1] for q in slow.ticks[-6:])
     print('PASS', len(frames), 'slope frames, RAD/DEG, domain and Giac fallback',
           hashlib.sha256(b''.join(frames)).hexdigest()[:16])

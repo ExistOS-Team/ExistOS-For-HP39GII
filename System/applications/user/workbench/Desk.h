@@ -420,7 +420,11 @@ HP39_WB_FN Act unitsKey(Desk &s,uint32_t key) {
             key==KEY_SUBTRACTION||key==KEY_DOT||key==KEY_XY;
         if(!editing)return Wait;
         const bool wantRev=q.focus==1;
-        const bool needMat=wantRev?(!q.reverseEdit&&(key==KEY_BACKSPACE||key==KEY_XY||!q.fresh)):(q.chained||q.reverseEdit);
+        // A fresh replace or erase doesn't consume previous digits,
+        // so an invalid/out-of-range old conversion cannot block recovery.
+        // Exponent append and non-fresh edits still materialize the exact
+        // displayed operand before any mutation.
+        const bool needMat=(wantRev?!q.reverseEdit:(q.chained||q.reverseEdit))&&(!q.fresh||key==KEY_XY);
         if(needMat) {
             // Materialize only on a successful real edit; cancellation and
             // failed edits retain the untouched original quantity.
@@ -689,7 +693,13 @@ HP39_WB_FN Act handleRef(Desk &s,uint32_t key,bool repeat) {
             if(key==KEY_F4){s.const_units=!s.const_units;return Wait;}
         }
         if(key==KEY_ON) {
-            if(s.page==Units){s.q.raw[0]=0;s.q.clearAnchor();s.q.fresh=true;}
+            if(s.page==Units){
+                s.q.raw[0]=0;s.q.clearAnchor();s.q.fresh=true;
+                // ON clears the selected source/result draft. A previous
+                // reverse edit must not require materializing a blank result
+                // before a new source digit can be entered.
+                s.q.reverseEdit=s.q.focus!=0;
+            }
             else if(s.page==Bits){if(s.reg.pending!=Op::None)s.reg.cancel();else{s.reg.value=0;s.reg.negZero=false;s.reg.fresh=true;}}
             return Wait;
         }
@@ -1058,7 +1068,7 @@ HP39_WB_FN Act chanceKey(Desk &s,uint32_t key,bool shifted,bool (*stop)()) {
         else if (key==KEY_F2) {
             if (f.query==chance::Query::Left || f.query==chance::Query::Right) {
                 f.query=f.query==chance::Query::Left?chance::Query::Right:chance::Query::Left;
-                f.calculate(s.sheet.chart,stop);
+                f.calculate(s.sheet.chart,stop,true);
             } else {
                 f.menu=2;s.chanceChoice=unsigned(f.query);
             }
@@ -1192,7 +1202,7 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
                 if(key==KEY_F1||key==KEY_F2)e.formFresh=key==KEY_F2;
                 else if(key==KEY_F3)e.formFocus=e.resonancePoint();
                 else if(key==KEY_LEFT||key==KEY_RIGHT||key==KEY_UP||key==KEY_DOWN){int p=int(e.formFocus)+(key==KEY_LEFT?-1:key==KEY_RIGHT?1:key==KEY_UP?5:-5);e.formFocus=uint8_t(p<0?0:p>40?40:p);}
-                else if(key==KEY_F4){e.formResult=e.formMenu=false;e.formFocus=0;e.formFresh=true;}
+                else if(key==KEY_F4){e.releaseSweep();e.formResult=e.formMenu=false;e.formFocus=0;e.formFresh=true;}
                 else if(key==KEY_F5||key==KEY_ENTER){circuits::Result out;double f;if(!e.sweep(e.formFocus,out,f)){s.error=Error::Input;return Wait;}
                     char buf[32];calc_decimal::format(buf,out.v[e.formFresh?3:2],14);return copy(s,buf);}
             } else if(e.circuitKind()==circuits::Divider&&(key==KEY_F5||key==KEY_ENTER)) {
@@ -1208,8 +1218,23 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
             else if((n>=1&&unsigned(n)<=e.circuitModes())||key==KEY_F5||key==KEY_ENTER) {
                 v.mode=n>0?uint8_t(n-1):e.formFocus;e.formMenu=false;e.formFocus=0;e.formFresh=true;
             }
-        } else if(e.formResult) {
+        } else if(e.rlcBandPage()) {
             if(key==KEY_UP||key==KEY_DOWN)
+                e.formFocus=e.rlcBandBase+cycle(e.rlcBandFocus(),key==KEY_UP?-1:1,e.rlcBandCount);
+            else if(n>=1&&unsigned(n)<=e.rlcBandCount)e.formFocus=e.rlcBandBase+n-1;
+            else if(key==KEY_F1) {
+                circuits::Result out;if(!e.circuitResult(out)){s.error=Error::Input;return Wait;}
+                e.formFocus=0;
+            }
+            else if(key==KEY_F4){e.formResult=false;e.formFocus=0;e.formFresh=true;}
+            else if(key==KEY_F5||key==KEY_ENTER) {
+                circuits::Result out;
+                if(!e.bandResult(out)||!out.valid(e.rlcBandFocus()))return Wait;
+                char buf[32];calc_decimal::format(buf,out.v[e.rlcBandFocus()],14);return copy(s,buf);
+            }
+        } else if(e.formResult) {
+            if(key==KEY_F1&&e.circuitKind()==circuits::Rlc)e.formFocus=e.rlcBandBase;
+            else if(key==KEY_UP||key==KEY_DOWN)
                 e.formFocus=cycle(e.formFocus,key==KEY_UP?-1:1,e.circuitResults());
             else if(n>=1&&unsigned(n)<=e.circuitResults())e.formFocus=n-1;
             else if(key==KEY_F4){e.formResult=false;e.formFocus=0;e.formFresh=true;}
@@ -1230,8 +1255,12 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
             if(!e.flipImpedance())s.error=Error::Input;
         }
         else if(key==KEY_F1){e.formMenu=true;e.formFocus=v.mode;}
-        else if(key==KEY_F2&&e.circuitKind()==circuits::Rlc){circuits::Result out;double f;if(!e.sweep(20,out,f)){s.error=Error::Input;return Wait;}e.formMenu=e.formResult=true;e.formFocus=20;e.formFresh=false;}
+        else if(key==KEY_F2&&e.circuitKind()==circuits::Rlc){if(!e.beginSweep()){s.error=Error::Input;return Wait;}e.formMenu=e.formResult=true;e.formFresh=false;}
         else if(key==KEY_F2&&e.circuitKind()==circuits::Divider){circuits::E24Pair out;if(!e.e24(out)){s.error=Error::Range;return Wait;}e.rememberE24(out);e.formMenu=e.formResult=true;e.formFocus=0;}
+        else if(key==KEY_F3&&e.circuitKind()==circuits::Rlc) {
+            circuits::Result out;if(!e.bandResult(out)){s.error=Error::Input;return Wait;}
+            e.formResult=true;e.formFocus=e.rlcBandBase;
+        }
         else if(key==KEY_F5){
             circuits::Result out;
             if(e.impedanceForm()) {
@@ -1422,7 +1451,7 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
             } else {
                 char (&raw)[16]=v.probeFocus?v.probeTime:v.probeGain;
                 char before[16];strcpy(before,raw);s.error=engineeringDecimal(raw,v.probeFresh,key);
-                if(strcmp(before,raw)){if(v.probeFocus)v.probeManual=true;v.evaluateProbe();}
+                if(strcmp(before,raw)){if(v.probeFocus)v.probeManual=true;v.evaluateProbe(!v.probeFocus);}
             }
         } else if(v.view==Tune) {
             if(key==KEY_F1){if(v.linked())linkedSourceFields(s);else {v.view=Coefficients;v.fresh=true;}}
@@ -1447,6 +1476,7 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
             }
         } else {
             if(key==KEY_F1||key==KEY_F2)v.prepare(analysis::Mode(cycle(v.mode,key==KEY_F1?-1:1,Count)),v.tuned);
+            else if(v.mode==PoleZero&&(key==KEY_PLOT||key==KEY_VIEWS)){v.pzPlane=!v.pzPlane;v.overlay.valid=false;}
             else if(key==KEY_F3){v.view=Menu;v.menu=v.mode;e.returnSource=false;}
             else if(key==KEY_F4){v.view=Window;v.windowFromResult=true;v.field=v.mode==Step?2:v.mode==Locus?3:0;v.fresh=true;}
             else if(key==KEY_MATH){if(v.mode==Locus){sys::Roots roots;if(sys::locus(v.model,v.abscissa(v.point),roots)&&roots.count)v.rootPick=cycle(v.rootPick,1,roots.count);}else {v.view=Menu;v.menu=v.mode;e.returnSource=false;}}
@@ -1530,7 +1560,7 @@ HP39_WB_FN Act handleDesk(Desk &s,uint32_t key,bool repeat) {
             if(v.view==analysis::Coefficients&&!v.linked()){strcpy(v.text[v.row][v.col],"0");v.fresh=true;v.changedRow(v.row);return Wait;}
             if(v.view==analysis::Window){strcpy(v.window[v.field],"0");v.fresh=true;v.changedWindow();return Wait;}
             if(v.view==analysis::Tune){strcpy(v.gainText,"0");v.gainFresh=true;return Wait;}
-            if(v.view==analysis::Probe){if(v.probeFocus){strcpy(v.probeTime,"0");v.probeManual=true;}else strcpy(v.probeGain,"0");v.probeFresh=true;v.evaluateProbe();return Wait;}
+            if(v.view==analysis::Probe){if(v.probeFocus){strcpy(v.probeTime,"0");v.probeManual=true;}else strcpy(v.probeGain,"0");v.probeFresh=true;v.evaluateProbe(!v.probeFocus);return Wait;}
             if(v.view==analysis::Query){strcpy(v.queryText,"0");v.queryFresh=true;v.evaluateQuery();return Wait;}
         }
         return Wait;
@@ -1565,7 +1595,7 @@ HP39_WB_FN Act handleDesk(Desk &s,uint32_t key,bool repeat) {
         else if(s.page==Analog&&s.sheet.engineering.rc.design){auto &r=s.sheet.engineering.rc;r.design=false;r.focus=0;r.fresh=true;}
         else if (s.page==Analog&&s.sheet.engineering.rc.results) s.sheet.engineering.rc.results=false;
         else if(s.page==EngineeringForm&&s.sheet.engineering.circuitForm()&&(s.sheet.engineering.formResult||s.sheet.engineering.formMenu)) {
-            auto &e=s.sheet.engineering;e.formMenu=e.formResult=false;e.formFocus=0;e.formFresh=true;
+            auto &e=s.sheet.engineering;e.releaseSweep();e.formMenu=e.formResult=false;e.formFocus=0;e.formFresh=true;
         }
         else if (s.page==EngineeringForm||s.page==Analog||s.page==Control) s.page=Engineering;
         else {if(s.page==Engineering)releaseEngineering(s);return Leave;}

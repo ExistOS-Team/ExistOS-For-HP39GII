@@ -91,11 +91,46 @@ void mmu_clean_invalidated_cache_index(uint32_t index)
 #define MMU_PAGE_LINES(op) ((void)0)
 #endif
 
+#if defined(HP39_MMU_LINES)
+/* The overwhelmingly frequent call is one aligned 1-KiB pager page.
+ * Keep all 32 CP15 operations verbatim, using a single two-pass unroll.
+ * No extra translation, cache state assumption, or omitted maintenance
+ * occurs. The clipped/unaligned path below remains unchanged. */
+#define MMU_ALIGNED_1K(op) do { \
+    if(size==1024U && !(buffer&1023U)) { \
+        uint32_t p=buffer,end=buffer+1024U; \
+        __asm__ volatile("1:\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          op "\n\t" "add %[p],%[p],#32\n\t" \
+          "cmp %[p],%[end]\n\t" "bne 1b" \
+          : [p] "+&r"(p) : [end] "r"(end) : "cc","memory"); \
+        return; \
+    } \
+} while(0)
+#else
+#define MMU_ALIGNED_1K(op) ((void)0)
+#endif
 void mmu_clean_invalidated_dcache(uint32_t buffer, uint32_t size)
 {
     if (size == 0U) {
         return;
     }
+
+    MMU_ALIGNED_1K("mcr p15, 0, %0, c7, c14, 1");
 
     uint32_t ptr = buffer & ~(CACHE_LINE_SIZE - 1U);
     uint32_t last = ((size - 1U) > (0xFFFFFFFFU - buffer)) ? 0xFFFFFFFFU : (buffer + (size - 1U));
@@ -141,6 +176,8 @@ void mmu_invalidate_dcache(uint32_t buffer, uint32_t size)
     if (size == 0U) {
         return;
     }
+
+    MMU_ALIGNED_1K("mcr p15, 0, %0, c7, c6, 1");
 
     uint32_t ptr = buffer & ~(CACHE_LINE_SIZE - 1U);
     uint32_t last = ((size - 1U) > (0xFFFFFFFFU - buffer)) ? 0xFFFFFFFFU : (buffer + (size - 1U));
@@ -204,6 +241,8 @@ void mmu_invalidate_icache_range(uint32_t buffer, uint32_t size)
     if (size == 0U) {
         return;
     }
+
+    MMU_ALIGNED_1K("mcr p15, 0, %0, c7, c5, 1");
 
     uint32_t ptr = buffer & ~(CACHE_LINE_SIZE - 1U);
     uint32_t last = ((size - 1U) > (0xFFFFFFFFU - buffer)) ? 0xFFFFFFFFU : (buffer + (size - 1U));

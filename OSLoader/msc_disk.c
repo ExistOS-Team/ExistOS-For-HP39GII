@@ -222,10 +222,11 @@ void msc_stop_data_io(void) {
     msc_data_accepting = false;
     taskEXIT_CRITICAL();
 
-    tud_disconnect();
+    if (usb_service_is_active()) tud_disconnect();
     while (msc_data_active) {
         vTaskDelay(1);
     }
+    usb_service_notify_5v(false);
 }
 
 static bool msc_begin_data_io(uint8_t lun) {

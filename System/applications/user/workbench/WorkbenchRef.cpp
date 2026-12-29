@@ -50,20 +50,27 @@ const char *Paint::constantName(unsigned i) {
     return ui_language_zh?zh[i]:constants[i].name;
 }
 
-Error Paint::quantity(const Quantity &q,bool sh,bool tabFocus) const {
+Error Paint::quantity(const Quantity &q,bool sh,bool tabFocus,FormDamage::Bits damage) const {
+    const FormBands bands{d,damage};
     const auto &fam=families[q.group];char out[32],input[32],context[65];
     const Error answer=q.answer(out),source=q.sourceText(input);
+    if(bands.start(FormDamage::band(0),UI_CONTENT_Y,16)){
     const char *dirTag=q.reverseEdit?UI_TR("<- Rev","<- 反向"):UI_TR("-> Fwd","-> 正向");
+    const char *dirText=UIFontLabelStart(dirTag);
+    const char *mark=ui_language_zh?UI_UTF8_MARK:"";
     if(q.fromConstant&&q.fromConstant<=countOf(constants)){
-        snprintf(context,sizeof(context),UI_TR("From %s %s","来自%s %s"),constants[q.fromConstant-1].symbol,dirTag);
+        snprintf(context,sizeof(context),UI_TR("From %s %s","来自%s %s"),constants[q.fromConstant-1].symbol,dirText);
     }else if(q.chained){
-        snprintf(context,sizeof(context),UI_TR("From %s %s","来自%s %s"),fam.units[q.anchorSrc].id,dirTag);
-    }else if(q.group==18)snprintf(context,sizeof(context),"10log10  %s",dirTag);
-    else if(q.group==19)snprintf(context,sizeof(context),"20log10  %s",dirTag);
-    else if(q.group==9&&(q.src>=6||q.dst>=6))snprintf(context,sizeof(context),"dBm 1mW  %s",dirTag);
+        snprintf(context,sizeof(context),UI_TR("From %s %s","来自%s %s"),fam.units[q.anchorSrc].id,dirText);
+    }else if(q.group==18)snprintf(context,sizeof(context),"%s10log10  %s",mark,dirText);
+    else if(q.group==19)snprintf(context,sizeof(context),"%s20log10  %s",mark,dirText);
+    else if(q.group==9&&(q.src>=6||q.dst>=6))snprintf(context,sizeof(context),"%sdBm 1mW  %s",mark,dirText);
     else snprintf(context,sizeof(context),"%s",dirTag);
     UI_Chrome::header(d,3,14,250,familyName(q.group),context);
+    bands.end();
+    }
     for(unsigned i=0;i<2;++i){
+        if(!bands.start(FormDamage::band(1+2*i)))continue;
         const int h=32,y=UI_Chrome::FullRows::at(1+2*i);
         const bool active=q.focus==i&&!tabFocus;
         UI_Chrome::inputField(d,5,y,246,h,active?(q.fresh?2:1):0);
@@ -72,15 +79,25 @@ Error Paint::quantity(const Quantity &q,bool sh,bool tabFocus) const {
         aligned(12,y+16,164,16,n,UI_COL_INK,12);
         d->draw_vline(179,y+4,y+h-5,UI_COL_RULE);
         d->draw_text_centered(183,UI_Chrome::baseline(y,h,12),63,12,UI_COL_INK,-1,fam.units[i?q.dst:q.src].id);
+        bands.end();
     }
+    if(bands.start(FormDamage::Soft)){
     if(tabFocus)softbar("","","","","",UI_TR("Back","返回"));
     else softbar(sh?UI_TR("Tag","单位"):UI_TR("Group","类别"),sh?UI_TR("Val+U","量值"):UI_TR("From","源单位"),
             sh?UI_TR("Paste","粘贴"):UI_TR("To","目标"),sh?UI_TR("Last","上次"):UI_TR("Swap","互换"),
             sh?UI_TR("Copy","复制"):UI_TR("Insert","插入"),UI_TR("Back","返回"),sh);
-    return answer;
+    bands.end();
+    }
+    // Reverse-entry may show a valid-looking raw destination while its
+    // conversion rejects the physical domain (e.g. negative kelvin).
+    // Match what the Insert path actually validates.
+    return answer==Error::None?source:answer;
 }
-void Paint::constant(const Desk &s,bool sh,bool tabFocus) const {
+void Paint::constant(const Desk &s,bool sh,bool tabFocus,FormDamage::Bits damage) const {
+    const FormBands bands{d,damage};
     const auto &v=constants[s.constant];char n[14];
+    const bool body=bands.start(FormDamage::Body&~FormDamage::band(4),UI_CONTENT_Y,UI_CONTENT_H);
+    if(body){
     snprintf(n,sizeof(n),"%u/%u",unsigned(s.constant)+1,countOf(constants));
     UI_Chrome::header(d,3,14,250,constantName(s.constant),n);
     UI_Chrome::group(d,7,35,43,18,UI_COL_CARD);
@@ -88,15 +105,22 @@ void Paint::constant(const Desk &s,bool sh,bool tabFocus) const {
     aligned(57,31,192,25,v.display,UI_COL_INK,16);
     aligned(57,57,193,16,v.units,UI_COL_SECONDARY,12);
     d->draw_hline(8,247,77,UI_COL_RULE);
+    }
+    if(body||bands.start(FormDamage::band(4),78,16)){
     aligned(9,79,132,16,v.origin==Origin::SI?UI_TR("SI defining value","SI定义值"):
             v.origin==Origin::Defined?UI_TR("Defined value","定义值"):"CODATA 2022",UI_COL_SECONDARY);
     aligned(143,79,106,16,!s.const_units?UI_TR("Value only","纯数值"):
             v.giacUnit?UI_TR("With unit","带单位"):
             UI_TR("No CAS unit","无CAS单位"),UI_COL_HELP);
+    bands.end();
+    }
+    if(bands.start(FormDamage::Soft)){
     if(tabFocus)softbar("","","","","",UI_TR("Back","返回"));
     else softbar(UI_TR("List","目录"),UI_TR("Group","分类"),sh?UI_TR("First","首项"):UI_TR("Conv","换算"),
             sh?UI_TR("CpNum","数值"):(s.const_units?UI_TR("Number","数值"):UI_TR("Units","带单位")),
             sh?UI_TR("Copy","复制"):UI_TR("Insert","插入"),UI_TR("Back","返回"),sh);
+    bands.end();
+    }
 }
 const char *Paint::categoryName(unsigned i){
     const char *const names[]={UI_TR("All","全部"),UI_TR("Mechanics","力学"),UI_TR("EM / optics","电磁与光学"),UI_TR("Atomic","原子物理"),UI_TR("Thermal","热学")};
@@ -371,28 +395,40 @@ void Paint::bits(const char *v,int n,int y,int fg) const {
     line[j]=0;
     label(246-6*int(j),y,210,line,fg);
 }
-void Paint::bitField(const Desk &s) const {
+void Paint::bitField(const Desk &s,FormDamage::Bits damage) const {
+    const FormBands bands{d,damage};
     const auto &w=s.reg;
     const char *const fields[]={UI_TR("High bit","高位"),UI_TR("Low bit","低位"),UI_TR("New value","写入值")};
     char v[65];
     for(unsigned i=0;i<3;++i) {
+        if(!bands.start(FormDamage::band(i)))continue;
         const int y=UI_Chrome::FullRows::at(i);
         UI_Chrome::rowFocus(d,5,y,246,16,i==w.field.focus);
         aligned(10,y,93,16,fields[i]);
         if(i<2)snprintf(v,sizeof(v),"%u",unsigned(i?w.field.low:w.field.high));
         else {Word tmp=w;tmp.value=w.fieldValue;tmp.signedView=false;tmp.text(0,v);}
         aligned(106,y,140,16,v,UI_COL_INK,12);
+        bands.end();
     }
     uint64_t n;Word tmp=w;
     const bool valid=w.readField(w.field.high,w.field.low,n);
-    if(valid){tmp.value=n;tmp.signedView=false;tmp.text(0,v);}else strcpy(v,"--");
-    aligned(10,UI_Chrome::FullRows::at(3),93,16,UI_TR("Current field","当前位段"),UI_COL_HELP);
-    aligned(106,UI_Chrome::FullRows::at(3),140,16,v,UI_COL_INK,12);
-    char range[40];snprintf(range,sizeof(range),"[%u:%u] / %u bit",unsigned(w.field.high),unsigned(w.field.low),unsigned(w.width));
-    aligned(10,UI_Chrome::FullRows::at(4),240,16,range,UI_COL_HELP);
+    if(bands.start(FormDamage::band(3)|FormDamage::band(4),UI_Chrome::FullRows::at(3),32)){
+        if(valid){tmp.value=n;tmp.signedView=false;tmp.text(0,v);}else strcpy(v,"--");
+        aligned(10,UI_Chrome::FullRows::at(3),93,16,UI_TR("Current field","当前位段"),UI_COL_HELP);
+        aligned(106,UI_Chrome::FullRows::at(3),140,16,v,UI_COL_INK,12);
+        char range[40];snprintf(range,sizeof(range),"[%u:%u] / %u bit",unsigned(w.field.high),unsigned(w.field.low),unsigned(w.width));
+        aligned(10,UI_Chrome::FullRows::at(4),240,16,range,UI_COL_HELP);
+        bands.end();
+    }
+    if(bands.start(FormDamage::band(5),UI_Chrome::descriptionRule,UI_SOFTKEY_Y-UI_Chrome::descriptionRule)){
     if(!valid)hint(UI_TR("Low must not exceed high","低位不得大于高位"),true);
     else if(w.fieldValue>Word::fieldMask(w.field.high,w.field.low))hint(UI_TR("New value exceeds selected field","写入值超出位段"),true);
-    softbar(UI_TR("Get","提取"),UI_TR("Load","取值"),"","",UI_TR("Set","写入"),UI_TR("Back","返回"));
+    bands.end();
+    }
+    if(bands.start(FormDamage::Soft)){
+        softbar(UI_TR("Get","提取"),UI_TR("Load","取值"),"","",UI_TR("Set","写入"),UI_TR("Back","返回"));
+        bands.end();
+    }
 }
 void Paint::floatWord(const Desk &s) const {
     using R=UI_Chrome::FullRows;
@@ -470,11 +506,13 @@ static const char *asciiLabel(unsigned v,char (&buf)[16]){
     snprintf(buf,sizeof(buf),"ASCII: '%c'",char(b));
     return buf;
 }
-void Paint::word(const Word &w,bool tabFocus) const {
+void Paint::word(const Word &w,bool tabFocus,FormDamage::Bits damage) const {
+    const FormBands bands{d,damage};
     static const char *const labels[]={"DEC","HEX","OCT","BIN"};
     static const char *const ops[]={"","AND","OR","XOR","+","-","*","/"};
     char v[65],top[42];
     for(int i=0;i<4;++i){
+        if(!bands.start(FormDamage::band(i)))continue;
         const int y=UI_Chrome::FullRows::at(i);
         const bool on=w.row==i&&!tabFocus,longBits=i==3&&w.width==64;
         UI_Chrome::rowFocus(d,5,y,246,longBits?32:16,on,i%2?UI_COL_CARD:UI_COL_WHITE);
@@ -483,7 +521,9 @@ void Paint::word(const Word &w,bool tabFocus) const {
         if(longBits){bits(v,32,y+4,UI_COL_INK);bits(v+32,32,y+20,UI_COL_INK);}
         else if(i==3)bits(v,int(w.width),y+4,UI_COL_INK);
         else label(246-6*int(strlen(v)),UI_Chrome::baseline(y,16,12),197,v,UI_COL_INK,12);
+        bands.end();
     }
+    if(!bands.partial()){
     const unsigned statusRow=w.width==64?5:4;
     if(w.width!=64||w.pending==Op::None){
         snprintf(top,sizeof(top),UI_TR("%u bit  %s","%u位  %s"),unsigned(w.width),UIFontLabelStart(w.signedView?UI_TR("signed","有符号"):UI_TR("unsigned","无符号")));
@@ -503,19 +543,21 @@ void Paint::word(const Word &w,bool tabFocus) const {
         snprintf(top,sizeof(top),"%s%s  %s",ui_language_zh?UI_UTF8_MARK:"",ops[unsigned(w.pending)],UIFontLabelStart(w.rhs?UI_TR("Ready","可求值"):UI_TR("Right operand","输入右操作数")));
         aligned(10,UI_Chrome::FullRows::at(5),240,16,top,UI_COL_HELP);
     }
-    if(tabFocus){softbar("","","","","",UI_TR("Back","返回"));return;}
-    if(w.pad==Pad::Hex)softbar("A","B","C","D","E","F");
+    }
+    if(!bands.start(FormDamage::Soft))return;
+    if(tabFocus)softbar("","","","","",UI_TR("Back","返回"));
+    else if(w.pad==Pad::Hex)softbar("A","B","C","D","E","F");
     else softbar(w.pending==Op::None?UI_TR("Setup","设置"):"",w.pending==Op::None?UI_TR("Bits","位工具"):"",
                 w.pending==Op::None?"UART":"",
                 w.row==1?"A-F":w.pending==Op::None?"IEEE":"",w.pending==Op::None?UI_TR("Insert","插入"):"=",w.pending==Op::None?UI_TR("Back","返回"):UI_TR("Cancel","取消"));
+    bands.end();
 }
 
 // Numeric/formula cells have an explicit viewport, not invisible text
 // truncation. Their full content remains accessible in the active-cell
 // readout, formula editor, or result's F2 detail view.
 
-void Paint::renderRef(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const {
-    d->resetClip(); d->beginFrame();
+void Paint::refHeader(const Desk &s,uint32_t hm,uint32_t dv,bool sh) const {
     char refCaption[64];
     const bool root=s.hasRootTabs();
     if(root) {
@@ -531,6 +573,31 @@ void Paint::renderRef(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *
         }
         UI_Chrome::titleStatus(d,UI_TR("Ref","速查"),referenceTitle(s,refCaption),maxR);
     }
+}
+bool Paint::renderRefDamage(const Desk &s,FormDamage::Bits damage,uint32_t hm,uint32_t dv) const {
+    if(!damage||damage==FormDamage::All)return false;
+    const auto stamp=FormDamage::capture(s);
+    if(stamp.kind!=FormDamage::QuantityForm&&stamp.kind!=FormDamage::Constant&&
+       stamp.kind!=FormDamage::Register&&stamp.kind!=FormDamage::Field)return false;
+    d->resetClip();
+    const FormBands bands{d,damage};
+    if(bands.start(FormDamage::Header)){refHeader(s,hm,dv,false);bands.end();}
+    if(stamp.kind==FormDamage::QuantityForm){
+        Error e=quantity(s.q,false,stamp.tab,damage);
+        if(bands.start(FormDamage::band(5),UI_Chrome::descriptionRule,UI_SOFTKEY_Y-UI_Chrome::descriptionRule)){
+            // Exact same validation renderer used by the full page. It
+            // owns endFrame and leaves nothing from a previous tray.
+            finishFrame(s,e==Error::Input?Error::None:e,nullptr);
+        }
+    }else if(stamp.kind==FormDamage::Constant)constant(s,false,stamp.tab,damage);
+    else if(stamp.kind==FormDamage::Register)word(s.reg,stamp.tab,damage);
+    else bitField(s,damage);
+    return true;
+}
+void Paint::renderRef(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const {
+    d->resetClip(); d->beginFrame();
+    refHeader(s,hm,dv,sh);
+    const bool root=s.hasRootTabs();
     bg(0,14,256,98,UI_COL_WHITE);
     Error e=s.error;
     if(s.pickerOpen())quantityPicker(s);

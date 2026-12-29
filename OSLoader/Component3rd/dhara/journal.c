@@ -215,13 +215,30 @@ void dhara_journal_init(struct dhara_journal *j,
 	reset_journal(j);
 }
 
+/* Resume is a read-only journal inspection. Failed I/O and bad-block
+ * probes are never remembered; a successfully read non-checkpoint page
+ * cannot become a checkpoint during the same serialized resume.
+ * Keep a bounded stack-local history instead of persistent NAND metadata. */
+#define RESUME_MISSES 1024
+struct resume_misses {
+    uint32_t bits[RESUME_MISSES/32];
+};
+static int remembered_blank(const struct resume_misses *m, dhara_block_t blk)
+{
+    return blk < RESUME_MISSES && (m->bits[blk/32] & (1U << (blk%32)));
+}
+static void remember_blank(struct resume_misses *m, dhara_block_t blk)
+{
+    if (blk < RESUME_MISSES) m->bits[blk/32] |= 1U << (blk%32);
+}
+
 /* Find the first checkpoint-containing block. If a block contains any
  * checkpoints at all, then it must contain one in the first checkpoint
  * location -- otherwise, we would have considered the block eraseable.
  */
 static int find_checkblock(struct dhara_journal *j,
 			   dhara_block_t blk, dhara_block_t *where,
-			   dhara_error_t *err)
+			   dhara_error_t *err, struct resume_misses *misses)
 {
 	int i;
 
@@ -231,13 +248,16 @@ static int find_checkblock(struct dhara_journal *j,
 			(blk << j->nand->log2_ppb) |
 			((1 << j->log2_ppc) - 1);
 
-		if (!(dhara_nand_is_bad(j->nand, blk) ||
-		      dhara_nand_read(j->nand, p,
-				      0, 1 << j->nand->log2_page_size,
-				      j->page_buf, err)) &&
-		    hdr_has_magic(j->page_buf)) {
-			*where = blk;
-			return 0;
+		if (!remembered_blank(misses, blk) &&
+		    !dhara_nand_is_bad(j->nand, blk) &&
+		    !dhara_nand_read(j->nand, p, 0,
+				    1 << j->nand->log2_page_size,
+				    j->page_buf, err)) {
+			if (hdr_has_magic(j->page_buf)) {
+				*where = blk;
+				return 0;
+			}
+			remember_blank(misses, blk);
 		}
 
 		blk++;
@@ -248,7 +268,7 @@ static int find_checkblock(struct dhara_journal *j,
 }
 
 static dhara_block_t find_last_checkblock(struct dhara_journal *j,
-					  dhara_block_t first)
+					  dhara_block_t first, struct resume_misses *misses)
 {
 	dhara_block_t low = first;
 	dhara_block_t high = j->nand->num_blocks - 1;
@@ -257,7 +277,7 @@ static dhara_block_t find_last_checkblock(struct dhara_journal *j,
 		const dhara_block_t mid = (low + high) >> 1;
 		dhara_block_t found;
 
-		if ((find_checkblock(j, mid, &found, NULL) < 0) ||
+		if ((find_checkblock(j, mid, &found, NULL, misses) < 0) ||
 		    (hdr_get_epoch(j->page_buf) != j->epoch)) {
 			if (!mid)
 				return first;
@@ -268,7 +288,7 @@ static dhara_block_t find_last_checkblock(struct dhara_journal *j,
 
 			if (((found + 1) >= j->nand->num_blocks) ||
 			    (find_checkblock(j, found + 1,
-					     &nf, NULL) < 0) ||
+					     &nf, NULL, misses) < 0) ||
 			    (hdr_get_epoch(j->page_buf) != j->epoch))
 				return found;
 
@@ -296,20 +316,42 @@ static dhara_block_t find_last_checkblock(struct dhara_journal *j,
  * the group is truly unprogrammed, or if it was partially programmed
  * with some all-0xff user pages (which changes nothing for us).
  */
-static int cp_free(struct dhara_journal *j, dhara_page_t first_user)
+/* Resume performs no writes. Only positively identified erased pages
+ * in the final block are remembered. Never suppress a second observation
+ * of a programmed, ambiguous, or failed page. Other NAND geometries
+ * fall back to the original per-page queries. */
+struct resume_free {
+    dhara_block_t block;
+    uint32_t bits[2];
+};
+static int page_free_during_resume(const struct dhara_journal *j,
+                                   dhara_page_t page, struct resume_free *free)
+{
+    const unsigned index = page & ((1U << j->nand->log2_ppb) - 1U);
+    if (j->nand->log2_ppb <= 6 && (page >> j->nand->log2_ppb) == free->block) {
+        const uint32_t bit = 1U << (index & 31);
+        uint32_t *known = &free->bits[index >> 5];
+        if (*known & bit) return 1;
+        if (!dhara_nand_is_free(j->nand, page)) return 0;
+        *known |= bit;
+        return 1;
+    }
+    return dhara_nand_is_free(j->nand, page);
+}
+static int cp_free(struct dhara_journal *j, dhara_page_t first_user, struct resume_free *free)
 {
 	const int count = 1 << j->log2_ppc;
 	int i;
 
 	for (i = 0; i < count; i++)
-		if (!dhara_nand_is_free(j->nand, first_user + i))
+		if (!page_free_during_resume(j, first_user + i, free))
 			return 0;
 
 	return 1;
 }
 
 static dhara_page_t find_last_group(struct dhara_journal *j,
-				    dhara_block_t blk)
+				    dhara_block_t blk, struct resume_free *free)
 {
 	const int num_groups = 1 << (j->nand->log2_ppb - j->log2_ppc);
 	int low = 0;
@@ -326,10 +368,10 @@ static dhara_page_t find_last_group(struct dhara_journal *j,
 		const dhara_page_t p = (mid << j->log2_ppc) |
 				 (blk << j->nand->log2_ppb);
 
-		if (cp_free(j, p)) {
+		if (cp_free(j, p, free)) {
 			high = mid - 1;
 		} else if (((mid + 1) >= num_groups) ||
-			   cp_free(j, p + (1 << j->log2_ppc))) {
+			   cp_free(j, p + (1 << j->log2_ppc), free)) {
 			return p;
 		} else {
 			low = mid + 1;
@@ -366,7 +408,7 @@ static int find_root(struct dhara_journal *j, dhara_page_t start,
 }
 
 static int find_head(struct dhara_journal *j, dhara_page_t start,
-		     dhara_error_t *err)
+		     dhara_error_t *err, struct resume_free *free)
 {
 	j->head = next_upage(j, start);
 	if (!j->head)
@@ -387,7 +429,7 @@ static int find_head(struct dhara_journal *j, dhara_page_t start,
 		dhara_page_t first = j->head & ~(dhara_page_t)(ppc - 1);
 
 		while (n < ppc &&
-			dhara_nand_is_free(j->nand, first + ppc - n - 1))
+			page_free_during_resume(j, first + ppc - n - 1, free))
 			n++;
 
 		/* If we have some, then we've found our next free
@@ -423,19 +465,21 @@ int dhara_journal_resume(struct dhara_journal *j, dhara_error_t *err)
 {
 	dhara_block_t first, last;
 	dhara_page_t last_group;
+	struct resume_misses misses = {{0}};
 
 	/* Find the first checkpoint-containing block */
-	if (find_checkblock(j, 0, &first, err) < 0) {
+	if (find_checkblock(j, 0, &first, err, &misses) < 0) {
 		reset_journal(j);
 		return -1;
 	}
 
 	/* Find the last checkpoint-containing block in this epoch */
 	j->epoch = hdr_get_epoch(j->page_buf);
-	last = find_last_checkblock(j, first);
+	last = find_last_checkblock(j, first, &misses);
 
 	/* Find the last programmed checkpoint group in the block */
-	last_group = find_last_group(j, last);
+	struct resume_free free = {last, {0, 0}};
+	last_group = find_last_group(j, last, &free);
 
 	/* Perform a linear scan to find the last good checkpoint (and
 	 * therefore the root).
@@ -452,7 +496,7 @@ int dhara_journal_resume(struct dhara_journal *j, dhara_error_t *err)
 	hdr_clear_user(j->page_buf, j->nand->log2_page_size);
 
 	/* Perform another linear scan to find the next free user page */
-	if (find_head(j, last_group, err) < 0) {
+	if (find_head(j, last_group, err, &free) < 0) {
 		reset_journal(j);
 		return -1;
 	}

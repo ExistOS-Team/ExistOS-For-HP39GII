@@ -1,5 +1,5 @@
 #pragma once
-#include "CalcStats.h"
+#include "CalcCenteredMoments.h"
 #include <cmath>
 #include <cfloat>
 #include <cstdint>
@@ -46,11 +46,11 @@ inline void sort(double* a,unsigned n){
 using calc_stats::Sum;
 using calc_stats::midpoint;
 template<bool Scaled> inline double sampleSD(const double *values,unsigned n,double center,double spread){
-    Sum dev,ss;
-    for(unsigned i=0;i<n;++i){double x=values[i]-center;if(Scaled)x/=spread;dev.add(x);}
-    const double m=dev.get()/n;
-    for(unsigned i=0;i<n;++i){double x=values[i]-center;if(Scaled)x/=spread;x-=m;ss.add(x*x);}
-    const double sd=sqrt(ss.get()/(n-1));return Scaled?sd*spread:sd;
+    calc_stats::CenteredMoments moments;
+    for(unsigned i=0;i<n;++i){double x=values[i]-center;if(Scaled)x/=spread;moments.addDeviation(x);}
+    moments.center(n);
+    for(unsigned i=0;i<n;++i){double x=values[i]-center;if(Scaled)x/=spread;moments.addSquare(x);}
+    const double sd=moments.sd(n);return Scaled?sd*spread:sd;
 }
 }
 inline void describe(double* values,ColumnSummary& out){

@@ -7464,7 +7464,7 @@ namespace giac {
     return g;
 #endif
     if (g.type!=_SYMB || g._SYMBptr->sommet==at_program || g._SYMBptr->sommet==at_pnt || g._SYMBptr->sommet==at_animation || g._SYMBptr->sommet==at_unit || g._SYMBptr->sommet==at_integrate || g._SYMBptr->sommet==at_superieur_strict || g._SYMBptr->sommet==at_superieur_egal || g._SYMBptr->sommet==at_inferieur_strict || g._SYMBptr->sommet==at_inferieur_egal || g._SYMBptr->sommet==at_and || g._SYMBptr->sommet==at_ou || g._SYMBptr->sommet==at_et || g._SYMBptr->sommet==at_not || g._SYMBptr->sommet==at_xor || g._SYMBptr->sommet==at_piecewise
-#ifndef FXCG
+#if !defined(FXCG) && !defined(HP39)
 	|| g._SYMBptr->sommet==at_archive
 #endif
 	)
@@ -8060,6 +8060,7 @@ namespace giac {
     gen g=v.front();
     if (g.type==_VECT && v[1].type==_VECT)
       return gen(*g._VECTptr,v[1].subtype);
+#ifndef HP39
     if (f==at_cell && ckmatrix(g,true)){
       matrice m=makefreematrice(*g._VECTptr);
       int lignes,colonnes; mdims(m,lignes,colonnes);
@@ -8116,6 +8117,7 @@ namespace giac {
       }
       return gen(m,_SPREAD__VECT);
     }
+#endif
     if (f.is_symb_of_sommet(at_unit)){
       if (f._SYMBptr->feuille.type==_VECT && f._SYMBptr->feuille._VECTptr->size()==2)
 	f=symbolic(at_unit,makesequence(1,f._SYMBptr->feuille._VECTptr->back()));

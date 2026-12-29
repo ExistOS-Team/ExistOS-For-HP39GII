@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stddef.h>
+#include "FileName.h"
 #include "filesystem/fatfs/ff.h"
 #include <stdlib.h>
 #include <string.h>
@@ -36,14 +37,7 @@ inline Result status(FRESULT r) {
     }
 }
 
-inline bool validName(const char *name) {
-    if (!name || !*name || *name==' ' || !strcmp(name,".") || !strcmp(name,"..")) return false;
-    const size_t n=strlen(name);
-    if (n>255 || name[n-1]==' ' || name[n-1]=='.') return false;
-    for (const unsigned char *p=reinterpret_cast<const unsigned char *>(name);*p;++p)
-        if (*p<32 || *p>126 || strchr("\\/:*?\"<>|",*p)) return false;
-    return true;
-}
+inline bool validName(const char *name) { return filename::validLeaf(name); }
 
 // Folder is the absolute, trailing-slash path held by Files. The leaf may
 // be an existing native FatFs name; user input instead uses validName.

@@ -376,16 +376,23 @@ void portDispClean(void) {
     LCDIF_DAT32(BigEnd16(start_y) | (BigEnd16(end_y) << 16));
     LCDIF_CMD8(0x2C);
 
-    memset(lineBuffer, DISPLAY_INVERSE ? 0xFF : 0x00, 258U);
+    /* Use the same DMA-safe two-row span as the ordinary wide path. */
+#if defined(HP39_LCD_STRIPS) && HP39_LCD_STRIPS == 2
+    uint8_t *const blank = lineMemory.strip;
+    const unsigned span = 516U;
+    _Static_assert(sizeof(lineMemory.strip) >= 516U, "two blank rows");
+#else
+    uint8_t *const blank = lineBuffer;
+    const unsigned span = 258U;
+#endif
+    memset(blank, DISPLAY_INVERSE ? 0xFF : 0x00, span);
 
     uint32_t total = ((uint32_t)(end_x - start_x + 1U) * (uint32_t)(end_y - start_y + 1U)) * 3U;
     uint32_t sent = 0;
     while (sent < total) {
         uint32_t chunk = total - sent;
-        if (chunk > 258U) {
-            chunk = 258U;
-        }
-        LCDIF_WriteDAT(lineBuffer, chunk);
+        if (chunk > span) chunk = span;
+        LCDIF_WriteDAT(blank, chunk);
         sent += chunk;
     }
 }
@@ -551,7 +558,7 @@ void portDispFillArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32
 static void lcdif_bo_pace_if_needed(bool *disp_throttled) {
     const uint32_t bo_mask = BM_POWER_STS_VDDD_BO | BM_POWER_STS_VDDA_BO |
                              BM_POWER_STS_VDDIO_BO | BM_POWER_STS_BATT_BO;
-    if (!portPowerHas5V() && (HW_POWER_STS_RD() & bo_mask) != 0U) {
+    if (!portPowerOn5VSupply() && (HW_POWER_STS_RD() & bo_mask) != 0U) {
         *disp_throttled = true;
         clkctrl_set_display_floor(4U);
         if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
@@ -590,6 +597,19 @@ static void lcd_expand(const uint8_t *row, unsigned x, unsigned end, uint8_t *d)
     __asm__("" : "+r"(mask));
 #endif
     if (!(x & 1U)) {
+        /* Four independent pixel groups per loop. No unaligned word
+         * loads and no table accesses on the display service hot path. */
+        while (stop-r >= 8) {
+#pragma GCC unroll 4
+            for (unsigned i=0; i<8; i+=2) {
+                uint32_t w = r[i] | ((uint32_t)r[i+1] << 16);
+                uint32_t lanes = ((w >> 4) | (w << 8)) & mask;
+                uint32_t word = lanes | (lanes << 4);
+                __builtin_memcpy(__builtin_assume_aligned(d+2*i,4), &word, 4);
+            }
+            d+=16;
+            r+=8;
+        }
         while (r != stop) {
             uint32_t w = r[0] | ((uint32_t)r[1] << 16);
             uint32_t lanes = ((w >> 4) | (w << 8)) & mask;
@@ -598,16 +618,20 @@ static void lcd_expand(const uint8_t *row, unsigned x, unsigned end, uint8_t *d)
             d += 4;
             r += 2;
         }
-    } else {
-        while (r != stop) {
-            uint32_t w = r[0] | ((uint32_t)r[1] << 4) |
-                         ((uint32_t)r[1] << 16) | ((uint32_t)r[2] << 20);
-            uint32_t lanes = w & mask;
-            uint32_t word = lanes | (lanes << 4);
+    } else if (r != stop) {
+        unsigned lead = r[0];
+        do {
+            // In an odd-origin run the final source byte supplies the
+            // first low nibble of the next word. Keep it in a register.
+            const unsigned middle = r[1], next = r[2];
+            const uint32_t w = lead | (middle << 4) | (middle << 16) | (next << 20);
+            const uint32_t lanes = w & mask;
+            const uint32_t word = lanes | (lanes << 4);
             __builtin_memcpy(__builtin_assume_aligned(d,4), &word, 4);
+            lead = next;
             d += 4;
             r += 2;
-        }
+        } while (r != stop);
     }
     x = end - ((end-x)&3U);
     while (x < end) {
@@ -615,6 +639,74 @@ static void lcd_expand(const uint8_t *row, unsigned x, unsigned end, uint8_t *d)
         *d++ = (uint8_t)(((x & 1U) ? (p & 15U) : (p >> 4))*17U);
         ++x;
     }
+}
+
+/* A wide window has aligned source and is proof-clipped to the row.
+ * Check four source words with one load-multiple. A nonuniform group
+ * is rewound: the scalar tail still identifies the exact last flat
+ * word, so background fill never consumes any ink. No extra LUT. */
+typedef uint32_t spanword __attribute__((may_alias));
+static inline const spanword *lcd_flat_edge(const spanword *p,
+                                            const spanword *end,
+                                            uint32_t tone, bool reverse)
+{
+#if defined(__arm__)
+    unsigned n = (unsigned)(reverse ? p-end : end-p) >> 2;
+    if (n) {
+        // All four comparisons use the same tone. A fixed, ascending
+        // register list makes LDM's encoding and the clobbers explicit.
+#define LCD_FLAT(load, rewind) \
+        __asm__ volatile ("1: " load " %[p]!, {r4-r7}\n\t" \
+                          "cmp r4, %[tone]\n\t" \
+                          "cmpeq r5, %[tone]\n\t" \
+                          "cmpeq r6, %[tone]\n\t" \
+                          "cmpeq r7, %[tone]\n\t" \
+                          rewind "ne %[p], %[p], #16\n\t" \
+                          "bne 2f\n\t" \
+                          "subs %[n], %[n], #1\n\t" \
+                          "bne 1b\n2:" \
+                          : [p] "+&r"(p), [n] "+&r"(n) \
+                          : [tone] "r"(tone) : "memory","cc","r4","r5","r6","r7")
+        if (reverse) { LCD_FLAT("ldmdb", "add"); }
+        else         { LCD_FLAT("ldmia", "sub"); }
+#undef LCD_FLAT
+    }
+#endif
+    if (reverse) {
+        while (p != end && p[-1] == tone) --p;
+    } else {
+        while (p != end && *p == tone) ++p;
+    }
+    return p;
+}
+
+/* One dispatch per LCD window. Narrow or oddly aligned windows retain the
+ * shorter mixed-pixel implementation without paying the per-row setup for
+ * long uniform margins. Both paths read only the current row. */
+#if defined(__arm__)
+__attribute__((target("arm"),optimize("Os"),noinline))
+#endif
+static void lcd_expand_wide(const uint8_t *row,unsigned x,unsigned end,uint8_t *d)
+{
+    const spanword *first=(const spanword *)(const void *)(row+x/2);
+    const spanword *last=(const spanword *)(const void *)(row+end/2);
+    uint32_t w=*first;
+    if (w==((w>>4)|(w<<28)) && first[1]==w && first[2]==w && first[3]==w) {
+        const spanword *p=lcd_flat_edge(first+4,last,w,false);
+        unsigned pixels=8U*(unsigned)(p-first);
+        memset(d,(uint8_t)w,pixels);d+=pixels;x+=pixels;first=p;
+        if(first==last)return;
+    }
+    if(last-first>=4) {
+        w=last[-1];
+        if(w==((w>>4)|(w<<28)) && last[-2]==w && last[-3]==w && last[-4]==w) {
+            const spanword *p=lcd_flat_edge(last-4,first,w,true);
+            unsigned pixels=8U*(unsigned)(last-p);
+            end-=pixels;memset(d+(end-x),(uint8_t)w,pixels);
+            if(x==end)return;
+        }
+    }
+    lcd_expand(row,x,end,d);
 }
 
 #if defined(__arm__)
@@ -644,6 +736,9 @@ void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end
     const unsigned begin = 3U*left, bytes = 3U*(right-left+1U);
     const unsigned edge = begin+bytes;
     const unsigned stop = edge<SCREEN_WIDTH ? edge : SCREEN_WIDTH;
+    void (*expand)(const uint8_t *,unsigned,unsigned,uint8_t *)=lcd_expand;
+    if (stop-begin>=64U && !((begin|stop|(uintptr_t)fb4bpp)&7U))
+        expand=lcd_expand_wide;
     LCDIF_CMD8(0x2A);
     _Static_assert(SCREEN_START_Y>=0 && SCREEN_START_Y+SCREEN_HEIGHT<=256U,
                    "byte-valued ST7586S row index");
@@ -660,7 +755,7 @@ void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end
     first[limit] = second[limit] = 0x5AU;
     unsigned n=0;
     for (unsigned y=y_start; y<=y_end; ++y) {
-        lcd_expand(fb4bpp + 128U*y, begin, stop, cur+n);
+        expand(fb4bpp + 128U*y, begin, stop, cur+n);
         n+=bytes;
         if (edge>SCREEN_WIDTH) {
             cur[n-2U]=0xffU;
@@ -961,4 +1056,19 @@ void portDispDeviceInit(void) {
     portDispSetContrast((uint8_t)g_lcd_contrast);
 
     portDispClean();
+}
+
+void portDispDeviceSleep(void) {
+    /* Smoothly turn off ST7586S display & internal 13V boost pump before PWD. */
+    LCDIF_CMD8(0x28); /* Display off */
+    LCDIF_CMD8(0x10); /* Sleep in */
+}
+
+/* PWD was vetoed after SLPIN. Keep the existing GRAM, contrast and mode;
+ * use the conservative pump settling delay, even on a healthy battery. */
+void portDispDeviceWake(void) {
+    vTaskDelay(pdMS_TO_TICKS(130));
+    LCDIF_CMD8(0x11);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    LCDIF_CMD8(0x29);
 }

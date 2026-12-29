@@ -1,3 +1,5 @@
+#include "../sheet/SheetHost.h"
+#include "CalcPyMatrix.h"
 #include "CalcInternal.h"
 #include "CalcWorkbenchSession.h"
 #include "CalcDataPreview.h"
@@ -6,6 +8,7 @@
 #include "CalcReplicateFit.h"
 #include "CalcLabBookPaint.h"
 #include "CalcLabArchive.h"
+#include "CalcLabCsv.h"
 #include <initializer_list>
 
 namespace calc_internal {
@@ -49,21 +52,183 @@ bool showBook(CalcState *st) {
     return showBook(st, ret);
 }
 
+// Keep Files preview outside GridEditor's union: cancel/refuse cannot wipe
+// a pending Data draft or another tool's parked scene. Only a fully parsed
+// stage and an explicit F5/ENTER may move observations into the empty book.
+static bool filesTargetReady(CalcState *st){
+    return st->activeWork==1&&st->popup==POPUP_LIST&&st->grid.role==GridRole::Workbook&&
+           st->book&&st->book->acceptsFreshTable()&&!st->grid.pending&&
+           st->grid.dataModal==DataSubModal::None&&!st->book->drop&&
+           (!st->book->columnState||(!st->book->columnState->preview&&!st->book->columnState->undo));
+}
+// Files may open a previously parked empty Data book after a PC has
+// changed the virtual/physical volume. Verify its on-disk identity again
+// before accepting a RAM stage; never assume an old empty view is current.
+static lab_csv::Status verifyFilesTarget(const lab_book::Book &b){
+    using S=lab_csv::Status;
+    auto *current=new(std::nothrow) lab_book::Book{};
+    if(!current)return S::Memory;
+    const auto status=lab_archive::load(*current);
+    const bool same=status!=CalcLoadStatus::Failed&&!current->n&&
+       b.storedId==current->storedId&&(!b.storedId||
+       (b.storedGeneration==current->storedGeneration&&b.storedCrc==current->storedCrc));
+    delete current;return same?S::OK:S::Protected;
+}
+static const char *filesImportError(lab_csv::Report r,char (&msg)[80]){
+    using S=lab_csv::Status;
+    switch(r.status){
+    case S::NoFile:return UI_TR("File not found","未找到源文件");
+    case S::Io:return UI_TR("File read not confirmed","文件读取未确认");
+    case S::Full:return UI_TR("Limit: 256 rows, 4 columns","上限：256 行，4 列");
+    case S::Memory:return UI_TR("Not enough RAM","内存不足");
+    case S::Protected:return UI_TR("Need a saved, empty Data table","需要已保存的空数据表");
+    case S::Empty:return UI_TR("No numeric observations","没有数值观测");
+    case S::Stopped:return UI_TR("Read stopped; table kept","读取已停止，数据保留");
+    case S::Format:
+        if(r.col)snprintf(msg,sizeof(msg),ui_language_zh?UI_UTF8_MARK "格式或数值错误：第%u行 第%u列":"Format/number: row %u col %u",unsigned(r.row),unsigned(r.col));
+        else if(r.row)snprintf(msg,sizeof(msg),ui_language_zh?UI_UTF8_MARK "格式或数值错误：第%u行":"Format/number: row %u",unsigned(r.row));
+        else return UI_TR("Need .csv or .tsv","需 .csv 或 .tsv 文件");
+        return msg;
+    default:return UI_TR("Import unavailable","无法导入");
+    }
+}
+static void drawFilesImport(UI_Display *d,const lab_book::Book *stage,lab_csv::Report r,
+                            const lab_csv::Preview &info,unsigned column){
+    using S=lab_csv::Status;
+    char line[80],val[32];
+    d->beginFrame();d->fillBand(0,0,256,127,UI_COL_WHITE);UI_Chrome::topBar(d);
+    UI_Chrome::titleStatus(d,UI_TR("Files > Data","文件 > 数据"),UI_TR("Preview","预览"));
+    const bool ready=r.status==S::OK&&stage;
+    if(ready){
+        snprintf(line,sizeof(line),ui_language_zh?UI_UTF8_MARK "%u行 %u列 / %u缺测":"%u rows x %u cols / %u missing",unsigned(stage->n),unsigned(info.width),unsigned(info.missing));
+        d->draw_text_raw(5,16,12,UI_COL_INK,-1,line);
+        snprintf(line,sizeof(line),ui_language_zh?UI_UTF8_MARK "空表 A-%c  当前列 %c (%u/%u)":"Empty Data A-%c   %c (%u/%u)",char('A'+info.width-1),char('A'+column),column+1,unsigned(info.width));
+        d->draw_text_raw(5,30,12,UI_COL_INK,-1,line);
+        unsigned lines=1;
+        if(info.header){
+            // Tagged Unicode label, wrapped on glyph boundaries. At most 64
+            // UTF-8 bytes fits three lines; short titles give remaining space
+            // to actual data, not to a gray placeholder or a clipped title.
+            line[0]=0x1f;strcpy(line+1,info.label[column]);
+            const char *header=*info.label[column]?line:UI_TR("(blank header)","（空标题）");
+            lines=0;UI_Chrome::flowText(nullptr,header,12,UI_COL_INK,8,42,240,12,lines,0,3);
+            if(lines>3)lines=3;if(!lines)lines=1;
+            UI_Chrome::rowFocus(d,4,42,248,12*lines,true);
+            unsigned drawn=0;UI_Chrome::flowText(d,header,12,UI_COL_INK,8,42,240,12,drawn,0,lines);
+        }else{
+            UI_Chrome::rowFocus(d,4,42,248,12,true);
+            d->draw_text_raw(8,42,12,UI_COL_INK,-1,UI_TR("Row 1 = data (no header)","第1行是数据，无标题"));
+        }
+        for(unsigned i=0;i<4-lines&&i<stage->n;++i){
+            const double v=stage->value(i,column);
+            if(std::isnan(v))strcpy(val,"--");else calc_decimal::format(val,v,17);
+            if(!i)snprintf(line,sizeof(line),ui_language_zh?UI_UTF8_MARK "首值: %s":"First: %s",val);
+            else snprintf(line,sizeof(line),ui_language_zh?UI_UTF8_MARK "第%u行: %s":"Row %u: %s",i+1,val);
+            d->draw_text_raw(5,45+12*(lines+i),12,UI_COL_INK,-1,line);
+        }
+        UI_Chrome::descriptionBand(d,info.header?UI_TR("Row 1 labels/units: source only","首行标题、单位仅留源文件"):
+                                      UI_TR("Blank fields remain missing","空字段仍为缺测"),nullptr,false);
+    }else{
+        char why[80];unsigned lines=0;
+        UI_Chrome::flowText(d,filesImportError(r,why),12,UI_COL_INK,8,34,240,13,lines,0,3,true);
+        if(r.status==S::Format)d->draw_text_centered(4,63,248,12,UI_COL_MUTED,-1,
+            UI_TR("Decimals; quotes; fields <=64 bytes","十进制数、引号、字段最多64字节"));
+        if(info.width)d->draw_text_centered(4,78,248,12,UI_COL_MUTED,-1,info.header?
+            UI_TR("Row 1 treated as header","第1行按标题处理"):UI_TR("Row 1 treated as data","第1行按数据处理"));
+        UI_Chrome::descriptionBand(d,UI_TR("Source and current Data kept","源文件与现有数据均保留"),nullptr,true);
+    }
+    const char *keys[]={info.width?UI_TR("Header","标题"):nullptr,
+        ready&&column?UI_TR("Prev","前列"):nullptr,
+        ready&&column+1<info.width?UI_TR("Next","后列"):nullptr,nullptr,
+        ready?UI_TR("Import","导入"):nullptr,UI_TR("Cancel","取消")};
+    UI_SoftBar::paint(d,keys);d->endFrame();
+}
+__attribute__((noinline,section(".ui_cold_text")))
+int importFilesBook(UI_Display *disp,CalcState *st,const char *path){
+    using namespace lab_csv;
+    auto *stage=filesTargetReady(st)?new(std::nothrow) lab_book::Book{}:nullptr;
+    Report report{filesTargetReady(st)?Status::Memory:Status::Protected,0,0};
+    Preview info{};Header mode=Header::Automatic;unsigned column=0;
+    const uint32_t mediaEpoch=UIMediaResumeEpoch;bool stale=false;
+    auto parse=[&](){report=preview(*stage,path,mode,info,[](){SystemUICheckSuspendPoint();return ll_vm_is_key_down(KEY_ON)!=0U;});column=0;};
+    if(stage)parse();
+    bool shifted=false;int result=0;
+    drawFilesImport(disp,stage,report,info,column);
+    for(;;){
+        SystemUICheckSuspendPoint();
+        if(SystemCheckAutoPowerOff()){result=-1;break;}
+        const bool mediaChanged=!stale&&(UIMediaResumeEpoch!=mediaEpoch||!SystemFSIsMounted());
+        if(mediaChanged){
+            // A real lifecycle resume can include a removable-media handoff.
+            // A simple screen refresh must not discard a valid stage.
+            stale=true;if(stage)stage->clear();info=Preview{};report={Status::Io,0,0};column=0;
+        }
+        if(UIForceRefresh||mediaChanged){UIForceRefresh=false;drawFilesImport(disp,stage,report,info,column);}
+        const uint32_t ev=ll_vm_pop_key();
+        if(ev==0xffffffffU){vTaskDelay(pdMS_TO_TICKS(10));continue;}
+        if(!(ev>>16))continue;
+        const unsigned key=ev&0xffffU;SystemNotifyUserActivity();
+        if(key==KEY_SHIFT){shifted=!shifted;continue;}
+        if(key==KEY_ON||key==KEY_F6||key==KEY_APPS||key==KEY_HOME){if(key==KEY_ON&&shifted)result=-1;break;}
+        shifted=false;
+        if(stage&&info.width&&key==KEY_F1){mode=info.header?Header::None:Header::First;parse();}
+        else if(report.status==Status::OK){
+            if((key==KEY_F2||key==KEY_LEFT)&&column)--column;
+            else if((key==KEY_F3||key==KEY_RIGHT)&&column+1<info.width)++column;
+            else if(key==KEY_F5||key==KEY_ENTER){
+                // Apply the identical staged snapshot that was presented;
+                // no second file read, no disk writes, no implicit cell commit.
+                if(!SystemFSIsMounted())report={Status::Io,0,0};
+                else if(!filesTargetReady(st))report={Status::Protected,0,0};
+                else {
+                    report={verifyFilesTarget(*st->book),0,0};
+                    if(report.status==Status::OK&&SystemFSIsMounted()&&UIMediaResumeEpoch==mediaEpoch){
+                        st->book->takeFreshTable(*stage);setToast(st,UI_TR("Imported; unsaved","已导入，未保存"));result=1;break;
+                    }
+                    if(report.status==Status::OK)report={Status::Io,0,0};
+                    // After a target identity mismatch or media change the
+                    // user must return to Files; neither F1 nor F5 can retry
+                    // against the same stale workspace.
+                    stage->clear();info=Preview{};column=0;
+                }
+            }else continue;
+        }else continue;
+        drawFilesImport(disp,stage,report,info,column);
+    }
+    delete stage;
+    while(ll_vm_pop_key()!=0xffffffffU){}
+    return result;
+}
+
 bool importBookColumn(CalcState *st, const double *v, unsigned count) {
-    if (!count || count > lab_book::rows || !ensureBook(st)) return false;
+    const bool fromPicker = st->popup == POPUP_LIST && st->grid.role == GridRole::ImportFromList;
+    // Return from the list picker with the reason for refusal, rather than
+    // replacing every error with "choose empty column".
+    auto refuse = [st,fromPicker](const char *msg) {
+        if (fromPicker) showBook(st);
+        setToast(st,msg);
+        return false;
+    };
+    if (!v || !count || count > lab_book::rows)
+        return refuse(UI_TR("Need numeric list","需要数值列表"));
+    if (!ensureBook(st)) return false;
     auto &b = *st->book;
-    if (!b.commit()) return false;
-    for (unsigned i = 0; i < count; ++i) if (!std::isfinite(v[i])) return false;
-    unsigned c = b.col;
-    for (unsigned i = 0; i < b.n; ++i)
-        if (std::isfinite(b.value(i, c))) { setToast(st, UI_TR("Choose an empty table column","请选择空数据列")); return false; }
-    for (unsigned i = 0; i < count; i += lab_book::blockRows)
-        if (!b.reserve(i)) { setToast(st, UI_TR("No RAM; data unchanged","内存不足，数据未改")); return false; }
-    for (unsigned i = 0; i < count; ++i) b.set(i, c, v[i]);
-    if (count > b.n) b.n = count;
-    b.touch();
-    b.focus(0, c);
-    b.page = 0;
+    if (b.loadBlocked) return refuse(UI_TR("Read failed. Save locked","读取失败，不可保存"));
+    // A parked Data draft is not an observation. In particular, invoking
+    // "Use" on a Calc history card must not perform an implicit cell commit.
+    if (b.dirty || b.editingCell)
+        return refuse(UI_TR("Finish Data cell edit first","请先完成数据格编辑"));
+    // Native lists and complete Calc results contain finite real values.
+    // Keep that source contract although the shared transaction also supports
+    // explicitly missing Python observations.
+    for (unsigned i = 0; i < count; ++i)
+        if (!std::isfinite(v[i])) return refuse(UI_TR("Need numeric list","需要数值列表"));
+    if (!b.emptyColumn(b.col))
+        return refuse(UI_TR("Choose an empty table column","请选择空数据列"));
+    // Same atomic path as Python: never overwrite observations and reset
+    // stale Type-B uncertainty for this new series of measurements only.
+    if (!b.importEmptyColumn(b.col,v,count))
+        return refuse(UI_TR("No RAM; data unchanged","内存不足，数据未改"));
     return showBook(st);
 }
 
@@ -364,8 +529,11 @@ static __attribute__((noinline)) bool drawCardGridSlots(UI_Display *disp, CalcSt
         disp->fillBand(0, UI_CONTENT_Y, LCD_PIX_W, UI_CONTENT_H, UI_COL_WHITE);
         disp->draw_vline(M::col2DivX, M::top + 2, M::top + 5 * M::rowH - 3, UI_COL_GROUP);
     }
+    if(moving) {disp->endFrame();disp->beginFrame();}
+    const int old=st->old_focus,cur=g.slot;
+    const bool far=moving&&old>=0&&old<9&&abs((old>>1)-(cur>>1))+abs((old&1)-(cur&1))>1;
     for (unsigned i = 0; i < 9; ++i) {
-        if (moving && int(i) != st->old_focus && i != g.slot) continue;
+        if (moving && int(i) != old && i != g.slot) continue;
         const int col = int(i & 1), row = int(i >> 1);
         const int x = col ? M::col2RightX : M::col2LeftX;
         const int y = M::rowAt(row);
@@ -378,7 +546,9 @@ static __attribute__((noinline)) bool drawCardGridSlots(UI_Display *disp, CalcSt
         else if (g.matrix) snprintf(right, sizeof(right), "%ux%u", size / 8, size % 8);
         else snprintf(right, sizeof(right), "%u", size);
         datum::StandardMenu::drawRow(disp, x, y, M::col2W, sel, canPick ? char('1' + i) : 0, name, right);
+        if(far&&int(i)==(old<cur?old:cur)){disp->endFrame();disp->beginFrame();}
     }
+    if(moving) {disp->endFrame();disp->beginFrame();}
     const unsigned size = g.sizes[g.slot];
     char desc[48];
     const char *description =
@@ -402,30 +572,76 @@ static __attribute__((noinline)) bool drawCardGridSlots(UI_Display *disp, CalcSt
         }
     }
     UI_Chrome::descriptionBand(disp, description, nullptr, false);
+    if(moving) {disp->endFrame();disp->beginFrame();}
     return false;
 }
 
-static __attribute__((noinline)) void drawCardMatrix(UI_Display *disp, CalcState *st, bool moving) {
-    using R = UI_Chrome::FullRows;
-    const GridEditor &m = st->grid;
-    const auto &g = m.data;
-    if (!moving) disp->draw_rect(0, 14, 256, 98, -1, UI_COL_WHITE);
-    const int cw = 246 / g.cols;
-    const unsigned base = st->toast_until_ms && g.rows == 5 && m.r == 4 ? 1 : 0, limit = st->toast_until_ms ? 4 : 5;
-    for (unsigned r = base; r < g.rows && r-base < limit; ++r)
-        for (unsigned c = 0; c < g.cols; ++c) {
-            const bool sel = int(r) == m.r && int(c) == m.c && !m.confirm && !m.pending && !m.inputError;
-            if (moving && !sel && int(5*r+c) != st->old_focus) continue;
-            const int x = 5 + c*cw, y = R::at(r-base+1);
-            UI_Chrome::rowFocus(disp, x, y, cw-2, 15, sel);
-            const char *v = g.cells[5*r+c][0] ? g.cells[5*r+c] : "0";
-            char shortValue[42];
-            disp->draw_text_clipped(x+3, y+4, cw-6, 8, UI_COL_INK, -1, study::Paint::numberViewport(v, cw-6, shortValue));
+// Matrix focus, exact-value band, and bracket geometry are independent.
+// Restore only the cells whose focus/value changed; neighbouring cells
+// share one damage rectangle, separated cells do not. The value band is
+// drawn first so an independent header update can naturally join it.
+static __attribute__((noinline)) void drawMatrixCell(UI_Display *disp,const GridEditor &m,unsigned r,unsigned c,unsigned base,bool selected) {
+    using R=UI_Chrome::FullRows;
+    constexpr int inner=7,width=242;
+    const CalcGrid &g=m.data;
+    const int x=inner+int(c)*width/g.cols,end=inner+int(c+1)*width/g.cols;
+    const int cw=end-x,y=R::at(r-base+1);
+    UI_Chrome::rowFocus(disp,x,y,cw-1,15,selected);
+    const char *v=g.cells[5*r+c][0]?g.cells[5*r+c]:"0";
+    char shortValue[42];
+    const char *visible=study::Paint::numberViewport(v,cw-6,shortValue);
+    const int len=int(strlen(visible))*6;
+    disp->draw_text_raw(end-3-len,y+4,8,UI_COL_INK,-1,visible);
+}
+
+static __attribute__((noinline)) void drawCardMatrix(UI_Display *disp,CalcState *st,bool moving) {
+    using R=UI_Chrome::FullRows;
+    const GridEditor &m=st->grid;
+    const CalcGrid &g=m.data;
+    const bool blocked=m.confirm||m.pending||m.inputError;
+    const unsigned base=st->toast_until_ms&&g.rows==5&&m.r==4?1:0,limit=st->toast_until_ms?4:5;
+    const unsigned shown=g.rows-base<limit?g.rows-base:limit;
+    constexpr int left=3,right=252;
+    if(st->toast_until_ms||blocked) moving=false;
+    if(!moving) {
+        disp->fillBand(0,14,256,98,UI_COL_WHITE);
+        if(shown) {
+            const int top=R::at(1)+1,bottom=R::at(shown)+13;
+            disp->draw_vline(left,top,bottom,UI_COL_INK);
+            disp->draw_vline(right,top,bottom,UI_COL_INK);
+            disp->draw_hline(left,left+3,top,UI_COL_INK);
+            disp->draw_hline(right-3,right,top,UI_COL_INK);
+            disp->draw_hline(left,left+3,bottom,UI_COL_INK);
+            disp->draw_hline(right-3,right,bottom,UI_COL_INK);
         }
-    disp->draw_rect(0, R::at(0), 256, 15, -1, UI_COL_SURFACE);
-    const char *v = g.cells[5*m.r+m.c];
-    snprintf(st->scratch, sizeof(st->scratch), "R%d C%d: %s", m.r+1, m.c+1, *v ? v : "0");
-    disp->draw_text_clipped(7, R::glyph(0, 8), 242, 8, UI_COL_INK, -1, st->scratch);
+    }
+    // Selected coordinate plus original, unclipped input, not the cell
+    // approximation. No live CAS evaluation on cursor movement.
+    disp->fillBand(0,R::at(0),256,15,UI_COL_SURFACE);
+    const char *v=g.cells[5*m.r+m.c];
+    snprintf(st->scratch,sizeof(st->scratch),"(%d,%d)  %s",m.r+1,m.c+1,*v?v:"0");
+    disp->draw_text_clipped(7,R::glyph(0,8),242,8,UI_COL_INK,-1,st->scratch);
+    if(moving) {
+        disp->endFrame();disp->beginFrame();
+        const int oldr=st->old_focus/5,oldc=st->old_focus%5;
+        if(st->old_focus>=0&&oldr<g.rows&&oldc<g.cols&&
+           (oldr!=m.r||oldc!=m.c)) {
+            drawMatrixCell(disp,m,unsigned(oldr),unsigned(oldc),0,false);
+            // A one-cell gap or diagonal spans at least twice the idle
+            // pixels of a neighbouring pair of cells.
+            if(abs(oldr-m.r)+abs(oldc-m.c)>1) {
+                disp->endFrame();disp->beginFrame();
+            }
+        }
+        drawMatrixCell(disp,m,unsigned(m.r),unsigned(m.c),0,true);
+        // The caller may also be changing the softkey strip (e.g. SHIFT).
+        // Do not stretch the cell damage rectangle across untouched rows.
+        disp->endFrame();disp->beginFrame();
+    } else {
+        for(unsigned r=base;r<base+shown;++r)
+            for(unsigned c=0;c<g.cols;++c)
+                drawMatrixCell(disp,m,r,c,base,int(r)==m.r&&int(c)==m.c&&!blocked);
+    }
 }
 
 static __attribute__((noinline)) void drawCardList(UI_Display *disp, CalcState *st, bool moving) {
@@ -449,7 +665,7 @@ static __attribute__((noinline)) void drawCardList(UI_Display *disp, CalcState *
         snprintf(st->scratch, sizeof(st->scratch), "[%d]  %s", idx+1, *g.cells[idx] ? g.cells[idx] : "_");
         disp->draw_text_clipped(9, y+3, 232, 8, UI_COL_INK, -1, st->scratch);
     }
-    if (g.rows > n && reflow) disp->draw_scrollbar(250, y0, pitch*n, g.rows, n, l.scroll);
+    if (g.rows > n && reflow) disp->drawListScroll( y0, pitch*n, g.rows, n, l.scroll);
 }
 
 void drawDataTopBar(UI_Display *disp, const CalcState *st, int max_left) {
@@ -698,6 +914,53 @@ static lab_book::Book *parkedWorksheet(){
        hotCalc->book->dirty||hotCalc->book->loadBlocked)return nullptr;
     return hotCalc->book;
 }
+int sheet::dataMask(uint8_t (&mask)[32]){
+    const auto *b=parkedWorksheet();
+    if(!b)return -1;
+    static_assert(sizeof(b->excluded)==sizeof(mask),"Data mask width");
+    memcpy(mask,b->excluded,sizeof(mask));
+    return b->n;
+}
+__attribute__((noinline,section(".ui_cold_text")))
+bool sheet::fitLinearBridge(unsigned n,const double (*rows)[4],const uint8_t *excluded,int toggle,
+                            double &slope,double &intercept,uint16_t &count){
+    FitSummary s{};
+    if(!fitModelBridge(n,rows,0,1,excluded,toggle,uint8_t(lab_model::Model::Linear),s)||!s.valid)return false;
+    slope=s.coeff[1];intercept=s.coeff[0];count=s.used;
+    return true;
+}
+static bool sheetFitSummary(lab_model::ObservationView &v,unsigned xc,unsigned yc,
+                            int toggle,uint8_t model,sheet::FitSummary &out) {
+    out={};
+    if(!v.n||v.n>256||xc>=4||yc>=4||xc==yc||model>=lab_model::modelCount)return false;
+    uint8_t mask[32];
+    if(unsigned(toggle)<v.n){
+        memcpy(mask,v.mask,sizeof(mask));mask[unsigned(toggle)>>3]^=uint8_t(1u<<(toggle&7)); v.mask=mask;
+    }
+    const auto f=lab_model::fit(v,xc,yc,lab_model::Model(model));
+    if(!f.valid||!f.originalValid)return false;
+    for(unsigned j=0;j<4;++j)out.coeff[j]=f.coeff[j];
+    out.r2=f.r2;out.rmse=f.rmse;out.used=f.used;out.model=model;out.valid=true;return true;
+}
+__attribute__((noinline,section(".ui_cold_text")))
+bool sheet::fitModelBridge(unsigned n,const double (*rows)[4],unsigned xc,unsigned yc,
+                           const uint8_t *excluded,int toggle,uint8_t model,sheet::FitSummary &out){
+    if(!rows||!excluded||n>256){out={};return false;}
+    lab_model::ObservationView v;v.n=n;v.mask=excluded;
+    for(unsigned i=0;i<n;i+=16)v.block[i/16]=rows+i;
+    return sheetFitSummary(v,xc,yc,toggle,model,out);
+}
+__attribute__((noinline,section(".ui_cold_text")))
+bool sheet::fitBookBridge(const sheet::Book &b,unsigned xc,unsigned yc,int toggle,uint8_t model,sheet::FitSummary &out){
+    static_assert(sheet::BlockRows==16 && sheet::MaxCols==4 && sheet::BlockCount==16 &&
+                  sizeof(sheet::Record)==4*sizeof(double),"raw row layout");
+    static_assert(alignof(sheet::Record)>=alignof(double),"double-aligned rows");
+    if(b.rows>256){out={};return false;}
+    lab_model::ObservationView v;v.n=b.rows;v.mask=b.excluded;
+    for(unsigned i=0;i<(b.rows+15u)/16u;++i)v.block[i]=b.dataBlocks[i]?*b.dataBlocks[i]:nullptr;
+    return sheetFitSummary(v,xc,yc,toggle,model,out);
+}
+
 extern "C" int CalcReadDataColumn(unsigned column,unsigned row,double *out){
     const auto *b=parkedWorksheet();
     if(!b||column>=lab_book::cols)return out?0:-1;
@@ -798,3 +1061,23 @@ static int pythonMatrixWrite(CalcPyMatrix *m,bool preview){
 }
 extern "C" int CalcPyPrepareMatrix(CalcPyMatrix *m){return pythonMatrixWrite(m,true);}
 extern "C" int CalcPyApplyMatrix(CalcPyMatrix *m){return pythonMatrixWrite(m,false);}
+__attribute__((noinline,section(".ui_cold_text")))
+int sheet::matrixSyncRead(uint8_t slot,double (&v)[25],uint8_t &r,uint8_t &c){
+    if(slot<1||slot>9)return PYMAT_UNAVAILABLE;
+    CalcPyMatrix m{};m.slot=uint8_t(slot-1);
+    const int st=CalcPyReadMatrix(&m);
+    if(st!=PYMAT_OK)return st;
+    r=m.rows;c=m.cols;memcpy(v,m.values,sizeof(v));
+    return PYMAT_OK;
+}
+__attribute__((noinline,section(".ui_cold_text")))
+int sheet::matrixSyncWrite(uint8_t slot,const double (&v)[25],uint8_t r,uint8_t c){
+    if(slot<1||slot>9||!r||!c||r>5||c>5)return PYMAT_TYPE;
+    CalcPyMatrix m{};m.slot=uint8_t(slot-1);m.rows=r;m.cols=c;memcpy(m.values,v,sizeof(v));
+    int st=CalcPyPrepareMatrix(&m);
+    if(st!=PYMAT_EMPTY)return st;
+    // The Python UI separately reviews quantized values before applying.
+    // Sheet has no such review: do not silently publish a different matrix.
+    if(m.rounded)return PYMAT_PRECISION;
+    return CalcPyApplyMatrix(&m);
+}

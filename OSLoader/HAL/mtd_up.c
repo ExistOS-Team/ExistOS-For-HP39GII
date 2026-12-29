@@ -175,6 +175,22 @@ retry:
 
             switch (curOpa.opa) {
 
+            case MTD_FTL_BAD_MARKER: {
+                last_read_page = 0xFFFFFFFFU;
+                uint8_t *spare = portMTDGetMetaData();
+                memset(MTD_PageBuffer, 0, mtdinfo.PageSize_B);
+                memset(spare, 0, mtdinfo.MetaSize_B);
+                memcpy(spare, &curOpa.offset, sizeof(curOpa.offset));
+                portMTDWritePageMeta(curOpa.page, MTD_PageBuffer, spare);
+                break;
+            }
+            case MTD_FTL_RELOCATE:
+                /* The service owns this page exclusively until both phases
+                 * finish. A direct normal read may have left an older tag. */
+                last_read_page = 0xFFFFFFFFU;
+                portMTDReadPage(curOpa.page, MTD_PageBuffer);
+                break;
+
             case MTD_PHY_READ:
 
                 MTD_INFO_READ("QUEUE READ, page:%lu, buf:%p, len:%lu, needMove:%d\n",
@@ -225,6 +241,7 @@ retry:
 
                 break;
 
+            case MTD_FTL_PROGRAM:
             case MTD_PHY_WRITE_META: {
                 last_read_page = 0xFFFFFFFFU;
                 uint32_t copyLen = curOpa.len;
@@ -291,6 +308,30 @@ retry:
                 ftl_meta.next = slot + 1U == META_SLOTS ? 0U : slot + 1U;
             }
 #endif
+
+            /* Never program after a failed read. On success, program the
+             * same dedicated DMA page without a second queue wait or heap
+             * allocation. The normal write branch builds clean spare bytes
+             * and handles its own initial attempt and two retries. */
+            if (curOpa.opa == MTD_FTL_RELOCATE) {
+                if (uncorrectable_ecc(eccRes)) {
+                    ++g_mtd_ecc_fatal_cnt;
+                    xTaskNotify(curOpa.task, (uint32_t)-1, eSetValueWithOverwrite);
+                    continue;
+                }
+                if (eccRes == 0x0F0F0F0F)
+                    memset(MTD_PageBuffer, 0xFF, mtdinfo.PageSize_B);
+                else if (eccRes)
+                    ++g_mtd_ecc_cnt;
+                curOpa.opa = MTD_FTL_PROGRAM;
+                curOpa.page = curOpa.copyDstPage;
+                curOpa.buf = MTD_PageBuffer;
+                curOpa.metaDat = (uint8_t *)&curOpa.offset;
+                curOpa.len = sizeof(curOpa.offset);
+                ++g_mtd_write_cnt;
+                retry_cnt = 2;
+                goto retry;
+            }
 
             switch (curOpa.opa) {
             case MTD_PHY_READ_META: {
@@ -369,7 +410,11 @@ retry:
             case MTD_PHY_ERASE:
             case MTD_PHY_WRITE_META:
             case MTD_PHY_WRITE:
-                xTaskNotify(curOpa.task, (eccRes != 0) ? (uint32_t)-1 : 0, eSetValueWithOverwrite);
+            case MTD_FTL_PROGRAM:
+            case MTD_FTL_BAD_MARKER:
+                xTaskNotify(curOpa.task, eccRes == 0 ? 0 :
+                    (curOpa.opa == MTD_FTL_PROGRAM) ?
+                    (uint32_t)-2 : (uint32_t)-1, eSetValueWithOverwrite);
                 break;
 
             default:
@@ -442,17 +487,29 @@ static uint32_t *MTD_GetStatusBuf()
 
 */
 
+/* One synchronous queue contract for normal reads, writes, erase and FTL
+ * housekeeping. Before admission no operation owns the buffer; after
+ * admission the caller must not return until the worker releases it. */
+static __attribute__((noinline)) int mtd_submit(MTD_Operates *q)
+{
+    uint32_t status = (uint32_t)-1;
+    q->task = xTaskGetCurrentTaskHandle();
+    xTaskNotifyStateClear(NULL);
+    if (xQueueSend(MTD_Operates_Queue, q, portMAX_DELAY) != pdPASS) return -1;
+    while (xTaskNotifyWait(0, UINT32_MAX, &status, portMAX_DELAY) != pdTRUE) {}
+    return (int32_t)status;
+}
+
 #if defined(HP39_FTL_META)
-/* Keep the original raw read frame in vmMgr; cache eligibility is
- * a compile-time constant at both entry points. */
-static inline __attribute__((always_inline)) int mtd_read(
+/* Both public read routes share the queue setup, preserving the op that
+ * alone enables metadata-slice caching. */
+static __attribute__((noinline)) int mtd_read(
     uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffer, MTD_OPAS op)
 #else
 int MTD_ReadPhyPage(uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffer)
 #endif
 {
     MTD_Operates newOpa = {0};
-    int retVal = -1;
 
     while (!deviceInited) {
         vTaskDelay(1);
@@ -472,7 +529,6 @@ int MTD_ReadPhyPage(uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffe
     newOpa.buf = buffer;
     newOpa.len = len;
     newOpa.needToMoveData = false;
-    newOpa.task = xTaskGetCurrentTaskHandle();
 
     if ((offset != 0) || (len != mtdinfo.PageSize_B) || (((uint32_t)buffer & 3U) != 0)) {
         newOpa.needToMoveData = true;
@@ -484,16 +540,7 @@ int MTD_ReadPhyPage(uint32_t page, uint32_t offset, uint32_t len, uint8_t *buffe
     MTD_INFO("POST READ CMD, queue num:%lx\n", uxQueueGetQueueNumber(MTD_Operates_Queue));
 
     g_mtd_read_cnt++;
-    xTaskNotifyStateClear(NULL);
-
-    xQueueSend(MTD_Operates_Queue, &newOpa, portMAX_DELAY);
-
-    MTD_INFO("POST READ CMD END:%lx\n", uxQueueGetQueueNumber(MTD_Operates_Queue));
-
-    xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
-
-    MTD_INFO("POST READ RET:%d\n", retVal);
-    return retVal;
+    return mtd_submit(&newOpa);
 }
 
 #if defined(HP39_FTL_META)
@@ -516,26 +563,20 @@ int MTD_VerifyPhyPage(uint32_t page, uint8_t *data, uint32_t meta_len, uint8_t *
         return -1;
     }
 
-    const MTD_Operates request = {
+    MTD_Operates request = {
         .opa = MTD_PHY_VERIFY,
         .page = page,
         .buf = data,
         .metaDat = meta,
         .len = meta_len,
-        .task = xTaskGetCurrentTaskHandle(),
     };
-    uint32_t result = (uint32_t)-1;
     ++g_mtd_read_cnt;
-    xTaskNotifyStateClear(NULL);
-    xQueueSend(MTD_Operates_Queue, &request, portMAX_DELAY);
-    xTaskNotifyWait(0, UINT32_MAX, &result, portMAX_DELAY);
-    return (int32_t)result;
+    return mtd_submit(&request);
 }
 
 int MTD_WritePhyPage(uint32_t page, uint8_t *buffer)
 {
     MTD_Operates newOpa = {0};
-    int retVal = -1;
 
     while (!deviceInited) {
         vTaskDelay(1);
@@ -545,21 +586,14 @@ int MTD_WritePhyPage(uint32_t page, uint8_t *buffer)
     newOpa.page = page;
     newOpa.buf = buffer;
     newOpa.needToMoveData = (buffer != NULL && (((uint32_t)buffer & 3U) != 0));
-    newOpa.task = xTaskGetCurrentTaskHandle();
 
     g_mtd_write_cnt++;
-    xTaskNotifyStateClear(NULL);
-    xQueueSend(MTD_Operates_Queue, &newOpa, portMAX_DELAY);
-
-    xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
-
-    return retVal;
+    return mtd_submit(&newOpa);
 }
 
 int MTD_ErasePhyBlock(uint32_t block)
 {
     MTD_Operates newOpa = {0};
-    int retVal = -1;
 
     while (!deviceInited) {
         vTaskDelay(1);
@@ -567,15 +601,9 @@ int MTD_ErasePhyBlock(uint32_t block)
 
     newOpa.opa = MTD_PHY_ERASE;
     newOpa.page = block;
-    newOpa.task = xTaskGetCurrentTaskHandle();
 
     g_mtd_erase_cnt++;
-    xTaskNotifyStateClear(NULL);
-    xQueueSend(MTD_Operates_Queue, &newOpa, portMAX_DELAY);
-
-    xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
-
-    return retVal;
+    return mtd_submit(&newOpa);
 }
 
 int MTD_EraseAllBLock(void)
@@ -599,7 +627,6 @@ int MTD_EraseAllBLock(void)
 int MTD_ReadPhyPageMeta(uint32_t page, uint32_t len, uint8_t *buffer)
 {
     MTD_Operates newOpa = {0};
-    int retVal = -1;
 
     while (!deviceInited) {
         vTaskDelay(1);
@@ -611,21 +638,14 @@ int MTD_ReadPhyPageMeta(uint32_t page, uint32_t len, uint8_t *buffer)
     newOpa.buf = buffer;
     newOpa.len = (len > mtdinfo.MetaSize_B) ? mtdinfo.MetaSize_B : len;
     newOpa.needToMoveData = false;
-    newOpa.task = xTaskGetCurrentTaskHandle();
 
     g_mtd_read_cnt++;
-    xTaskNotifyStateClear(NULL);
-    xQueueSend(MTD_Operates_Queue, &newOpa, portMAX_DELAY);
-
-    xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
-
-    return retVal;
+    return mtd_submit(&newOpa);
 }
 
 int MTD_WritePhyPageWithMeta(uint32_t page, uint32_t meta_len, uint8_t *buffer, uint8_t *meta)
 {
     MTD_Operates newOpa = {0};
-    int retVal = -1;
 
     while (!deviceInited) {
         vTaskDelay(1);
@@ -637,21 +657,37 @@ int MTD_WritePhyPageWithMeta(uint32_t page, uint32_t meta_len, uint8_t *buffer, 
     newOpa.buf = buffer;
     newOpa.metaDat = meta;
     newOpa.needToMoveData = (buffer != NULL && (((uint32_t)buffer & 3U) != 0));
-    newOpa.task = xTaskGetCurrentTaskHandle();
 
     g_mtd_write_cnt++;
-    xTaskNotifyStateClear(NULL);
-    xQueueSend(MTD_Operates_Queue, &newOpa, portMAX_DELAY);
+    return mtd_submit(&newOpa);
+}
 
-    xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
-
-    return retVal;
+/* Only the MTD worker owns MTD_PageBuffer and its spare during these
+ * compound FTL operations. No borrowed page/metadata pointer crosses
+ * the queue, and no requests are interleaved between read and program. */
+static int mtd_ftl_operation(MTD_OPAS op, uint32_t src, uint32_t dst, uint32_t marker)
+{
+    if (!deviceInited || mtdinfo.PageSize_B != sizeof(MTD_PageBuffer) ||
+        mtdinfo.MetaSize_B < sizeof(marker)) return -1;
+    MTD_Operates req = {.opa = op, .page = src, .copyDstPage = dst,
+        .offset = marker};
+    if (op == MTD_FTL_BAD_MARKER) ++g_mtd_write_cnt;
+    else ++g_mtd_read_cnt;
+    return mtd_submit(&req);
+}
+int MTD_RelocateFtlPage(uint32_t src, uint32_t dst, uint32_t marker)
+{
+    if (src == dst) return -1;
+    return mtd_ftl_operation(MTD_FTL_RELOCATE, src, dst, marker);
+}
+int MTD_WriteFtlBadMarker(uint32_t page, uint32_t marker)
+{
+    return mtd_ftl_operation(MTD_FTL_BAD_MARKER, page, 0, marker);
 }
 
 int MTD_CopyPhyPage(uint32_t srcPage, uint32_t dstPage)
 {
     MTD_Operates newOpa = {0};
-    int retVal = -1;
 
     while (!deviceInited) {
         vTaskDelay(1);
@@ -660,17 +696,10 @@ int MTD_CopyPhyPage(uint32_t srcPage, uint32_t dstPage)
     newOpa.opa = MTD_PHY_COPY;
     newOpa.page = srcPage;
     newOpa.copyDstPage = dstPage;
-    newOpa.task = xTaskGetCurrentTaskHandle();
-
-    xTaskNotifyStateClear(NULL);
-    xQueueSend(MTD_Operates_Queue, &newOpa, portMAX_DELAY);
 
     g_mtd_read_cnt++;
     g_mtd_write_cnt++;
-
-    xTaskNotifyWait(0, 0xFFFFFFFF, (uint32_t *)&retVal, portMAX_DELAY);
-
-    return retVal;
+    return mtd_submit(&newOpa);
 }
 
 void MTD_DeviceInit()

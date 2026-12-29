@@ -11,7 +11,7 @@ struct Chart {
     static constexpr unsigned fill=64;
     uint8_t cols[span];
     uint8_t count;
-    bool bars,clipLeft,clipRight;
+    bool bars:1,clipLeft:1,clipRight:1,exactOne:1;
     double lo,hi,x,y,value;
     int16_t marks[2];
     void mark(int index,double cut) {
@@ -22,12 +22,25 @@ struct Chart {
             marks[index]=int16_t((i*span/count+((i+1)*span/count)-1)/2);
         } else marks[index]=int16_t((cut-lo)/(hi-lo)*(span-1)+.5);
     }
-    bool draw(Distribution &d,Query q,double first,double second) {
+    // Exact support bounds differ for inclusive discrete tails. A rounded
+    // one within an unbounded distribution is not the same as a certain event.
+    static bool unitTail(const Distribution &d,Query q,double x) {
+        if(q!=Query::Left&&q!=Query::Right)return false;
+        const double atom=d.sole();
+        if(atom>=0)return q==Query::Left?x>=atom:x<=atom;
+        if(q==Query::Left)return (d.law==Law::Uniform&&x>=d.b)||
+                                (d.law==Law::Binomial&&x>=d.a);
+        if(d.law==Law::Geometric)return x<=1;
+        if(d.law==Law::Uniform)return x<=d.a;
+        return (d.discrete()||d.positive()||d.law==Law::Exponential)&&x<=0;
+    }
+    bool draw(Distribution &d,Query q,double first,double second,bool retainShape=false) {
         if (!d.ask(q,first,second,value)) return false;
         x=q==Query::Inverse?value:first;
         y=q==Query::Range?second:x;
         bars=d.discrete();
         clipLeft=clipRight=false;marks[0]=marks[1]=-1;
+        exactOne=value==1&&unitTail(d,q,x);
         const double a=d.a,b=d.b;
         auto shaded=[&](double v){
             return q==Query::Range ? x<=v && v<=y : q==Query::Right ? v>=x :
@@ -37,7 +50,16 @@ struct Chart {
             const int h=ratio>=1 ? high:ratio>0?int(high*ratio+.5):0;
             cols[i]=uint8_t(h | (shaded(at)?fill:0));
         };
-        if (bars && d.law==Law::Geometric){
+        if (retainShape) {
+            // Only a tail flip on the already-published chart enters here.
+            // Its parameters and fixed viewport cannot have changed.
+            const double inc=bars?1:(hi-lo)/count;
+            for(unsigned i=0;i<count;++i){
+                if(!(i&15)&&d.interrupted())return false;
+                const double at=lo+inc*(bars?double(i):i+.5);
+                cols[i]=uint8_t((cols[i]&~fill)|(shaded(at)?fill:0));
+            }
+        } else if (bars && d.law==Law::Geometric){
             lo=1;hi=fmin(double(span),ceil(a==1?1:log(.01)/d.base));count=uint8_t(hi);
             for(unsigned i=0;i<count;++i){const double w=a==1?double(i==0):exp(i*d.base);put(i,i+1,w);}
         } else if (bars) {
@@ -89,13 +111,16 @@ struct Chart {
             if (!(hi>lo)) return d.failure();
             const double inc=(hi-lo)/count;
             mode=fmin(fmax(mode,lo+inc*.5),hi-inc*.5);
-            double peak;
-            if (!d.density(mode,peak) || !(peak>0)) return d.failure();
+            double peak=1;
+            const bool flat=d.law==Law::Uniform;
+            // Equal relative heights are known even when the absolute
+            // density exceeds binary64. That does not invalidate a CDF.
+            if (!flat&&(!d.density(mode,peak)||!(peak>0))) return d.failure();
             for (int i=0;i<count;++i) {
                 if (!(i&7) && d.interrupted()) return false;
                 const double at=lo+inc*(i+.5);
-                double p;
-                if (!d.density(at,p)) return false;
+                double p=1;
+                if (!flat&&!d.density(at,p)) return false;
                 put(i,at,p/peak);
             }
         }

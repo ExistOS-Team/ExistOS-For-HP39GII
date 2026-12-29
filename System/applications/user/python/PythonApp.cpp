@@ -14,6 +14,7 @@
 #include "../calc/CalcApp.h"
 #include "../calc/CalcSession.h"
 #include "sys_llapi.h"
+#include "graphics/KeyHold.h"
 #include "hp39_mpy.h"
 #include <new>
 
@@ -490,6 +491,9 @@ struct App {
     Page page, previous;
     int leave;
     bool direct:1, shift:1, redraw:1, hasResult:1, parkRequested:1,columnArmed:1, budgetFrame:1, resultDelta:1;
+    // A parked draft is not the active input for an independently opened
+    // disk script. Results and reruns follow the source actually launched.
+    bool jobDraft;
     uint8_t resultTop; // Output retains at most 64 rows.
     uint8_t helpPage; // Transfer help is paged; editor uses its palette choice.
     // Picker/review are mutually exclusive with Help and partial scroll.
@@ -578,7 +582,9 @@ struct App {
         if (!IsPythonFile(path) || f_open(&file,path,FA_READ)!=FR_OK) return UI_TR("Open failed","打开失败");
         const unsigned size=f_size(&file);
         const char *error=nullptr;
-        if (!size) error=UI_TR("Empty file","空文件");
+        // An empty (newly created) .py is still a valid source document.
+        // Keep it editable as a RAM copy; an unreadable file remains null.
+        if (!size) { src=""; bytes=0; }
         else if (size>SourceMax) error=UI_TR("Script over 8192 bytes","脚本超过 8192 字节");
         else {
             owned=static_cast<char *>(malloc(size+1));
@@ -592,7 +598,6 @@ struct App {
                     unsigned skip=n>=3 && !memcmp(owned,"\xef\xbb\xbf",3) ? 3 : 0;
                     src=owned+skip;
                     bytes=n-skip;
-                    if (!bytes) error=UI_TR("Empty file","空文件");
                 }
             }
         }
@@ -601,7 +606,21 @@ struct App {
         return error;
     }
 
+    void detachDraft() {
+        if (draft && (!draft->dirty || !draft->len)) {
+            draft->~Scratch(); free(draft); draft=nullptr;
+        }
+        if (draft && !draft->library) {
+            // The source snapshot is about to be released. The edited text
+            // remains a standalone RAM draft, resumed from the library.
+            draft->library=true;
+            draft->returnTop=0; draft->returnError=-1; draft->returnLine=0;
+            draft->returnNotice=libraryNotice;
+        }
+    }
+
     void preview(const char *path) {
+        detachDraft();
         hasResult=false;
         free(owned); owned=nullptr;
         src=nullptr; bytes=0;
@@ -613,20 +632,29 @@ struct App {
             title[n]=(ch>=32 && ch<127) ? char(ch) : '?';
         }
         title[n]=0;
-        if (path) notice=load(path);
-        else { src=demo; bytes=sizeof(demo)-1; notice=nullptr; }
+        if (path) {
+            notice=load(path);
+            if(!notice && !bytes) notice=UI_TR("Empty file. F1: RAM draft","空文件，F1 编辑草稿");
+        } else { src=demo; bytes=sizeof(demo)-1; notice=nullptr; }
         page=Source; top=sourceTop=0; errorRow=-1;
         lineCount=index.build(src,bytes);
     }
 
     void openDraft(bool blank) {
+        // Empty drafts own no unsaved text. A clean copy belongs to its
+        // current preview; neither should lock the next file indefinitely.
+        if (draft && (!draft->dirty || !draft->len) && draft->library != blank) {
+            // Release just the editor, not the newly selected preview.
+            draft->~Scratch(); free(draft); draft=nullptr;
+        }
         if (draft) {
             if (draft->library == blank || blank) {
                 page=Editor;
                 hasResult=false;
                 draft->warn=nullptr;
                 notice=nullptr;
-            }
+            } else notice=direct ? UI_TR("Other draft: APPS 2","原草稿：应用2") :
+                                   UI_TR("Other draft: F6, SYMB","原草稿：F6，SYMB");
             return;
         }
         if (!blank && !src) return;
@@ -695,11 +723,23 @@ struct App {
         else quit(action);
     }
     void editKey(int k,bool sh,bool single) {
+        if (draft->palette==3 && (k==KEY_F1 || k==KEY_F2 || k==KEY_1 || k==KEY_2)) {
+            draft->choice=(k==KEY_F1 || k==KEY_1)?0:1;
+            refresh();return;
+        }
+        // SHIFT+F6 explicitly ends a draft. Plain F6 always preserves
+        // non-empty edits, and does not ask on an ordinary return.
+        if (k==KEY_F6 && sh && !draft->palette) {
+            if (draft->dirty && draft->len) draft->ask(Scratch::Drop);
+            else closeDraft();
+            refresh();
+            return;
+        }
         const auto action=draft->edit(k,sh,InputLine::number(k));
         if (action==Scratch::Back) {
             // Datum R9 F6 hot-preserve contract: never discard or prompt on F6.
             // Keep dirty draft alive on App so SYMB / reopen restores it pixel-identically.
-            if (draft->dirty) {
+            if (draft->dirty && draft->len) {
                 hasResult=false;
                 page=draft->library ? Library : Source;
                 top=draft->returnTop;
@@ -714,19 +754,21 @@ struct App {
 
     void run() {
         if (job.task) return;
-        const char *program=draft ? draft->text : src;
-        const int size=draft ? draft->len : bytes;
+        const bool fromDraft=page==Editor || ((page==Result || page==Data) && jobDraft);
+        const char *program=fromDraft&&draft ? draft->text : src;
+        const int size=fromDraft&&draft ? draft->len : bytes;
         if (!program || size<=0) {
-            if (draft) draft->warn=UI_TR("Empty. F4: insert print()","草稿为空，可用 F4 插入 print()");
+            if (fromDraft&&draft) draft->warn=UI_TR("Empty. F4: insert print()","草稿为空，可用 F4 插入 print()");
             return;
         }
         if (page==Source) sourceTop=top;
         errorRow=-1;
         job.errorLine=0;
         hasResult=false;
+        jobDraft=fromDraft;
         notice=job.begin(program,size);
         if (!notice) { page=Running; lastTick=job.start; }
-        else if (draft) { page=Editor; draft->warn=notice; }
+        else if (fromDraft&&draft) { page=Editor; draft->warn=notice; }
         else { page=Source; top=sourceTop; }
     }
     void quit(int where) {
@@ -774,11 +816,19 @@ struct App {
             if(draft){draft->pending=Scratch::None;draft->armed=false;}
             parkRequested=true;quit(k==KEY_HOME?PY_CALC:PY_HOME);return;
         }
+        if(k==KEY_ON&&sh){
+            columnArmed=false;
+            if(draft){draft->pending=Scratch::None;draft->armed=false;}
+            parkRequested=true;quit(PY_SHUTDOWN);return;
+        }
         if(k==KEY_VIEWS&&!sh){
             if(!haveViews())return; // ignore from a palette, bridge review, library or VM input
-            if(page==Result){resultTop=top;page=draft?Editor:Source;top=sourceTop;}
+            if(page==Result){resultTop=top;page=jobDraft?Editor:Source;top=sourceTop;}
             else {if(page==Source)sourceTop=top;page=Result;top=resultTop;}
             refresh();return;
+        }
+        if(k==KEY_SHIFT && ((draft && draft->pending!=Scratch::None) || page==MatrixPick || page==MatrixReview || page==ColumnReview)){
+            shift=!sh; refresh(); return;
         }
         if (draft && draft->pending!=Scratch::None) { confirm(k); return; }
         if(page==MatrixPick){
@@ -796,7 +846,6 @@ struct App {
             refresh();return;
         }
         if(page==MatrixReview||page==ColumnReview){
-            if(k==KEY_ON&&sh){parkRequested=true;quit(PY_SHUTDOWN);return;}
             if(!columnArmed)return;
             if(k==KEY_ON||k==KEY_F6){
                 if(page==MatrixReview)job.clearMatrix();else job.clearColumn();
@@ -943,10 +992,6 @@ struct App {
             if (single && page==Editor) draftPaint=Scratch::Row;
             return;
         }
-        if (k==KEY_ON && sh) {
-            if(draft){draft->pending=Scratch::None;draft->armed=false;}
-            parkRequested=true;quit(PY_SHUTDOWN);return;
-        }
         if (page==Editor) { editKey(k,sh,single); return; }
         if ((page==Library || page==Source) &&
             (k==KEY_SYMB || (page==Source && k==KEY_ENTER) ||
@@ -967,7 +1012,7 @@ struct App {
             }
             return;
         }
-        if (page==Result && draft && (k==KEY_F1 || k==KEY_ENTER || k==KEY_F6 || k==KEY_ON)) {
+        if (page==Result && jobDraft && draft && (k==KEY_F1 || k==KEY_ENTER || k==KEY_F6 || k==KEY_ON)) {
             job.clearData();
             page=Editor;
             draft->warn=nullptr;
@@ -985,7 +1030,11 @@ struct App {
         if (page==Library) {
             if (k==KEY_F6) { parkRequested=true; quit(PY_HOME); }
             else if(k==KEY_ON) {notice=libraryNotice;return;}
-            else if (k==KEY_F2) quit(PY_FILES);
+            else if (k==KEY_F2) {
+                // Files is a navigation destination, not discard. Preserve
+                // the parked scratch even when it is hidden behind Library.
+                parkRequested=draft&&draft->dirty;quit(PY_FILES);
+            }
             else if (k==KEY_F3) scan();
             else if (k==KEY_F1 || k==KEY_ENTER || k==KEY_F5) {
                 wanted[0]=0;
@@ -1004,9 +1053,12 @@ struct App {
             notice=nullptr;
         } else if (k==KEY_F6 || k==KEY_ON) {
             if (page==Result) { job.clearData(); page=Source; top=sourceTop; notice=nullptr; }
-            else if (direct && k==KEY_F6) quit(PY_BACK);
+            else if (direct && k==KEY_F6) {
+                if(draft && draft->dirty) parkRequested=true;
+                quit(PY_BACK);
+            }
             else if(direct) {notice=nullptr;return;}
-            else { page=Library; free(owned); owned=nullptr; src=nullptr; notice=libraryNotice; }
+            else { detachDraft(); page=Library; free(owned); owned=nullptr; src=nullptr; notice=libraryNotice; }
         } else if (k==KEY_F5) run();
         else if (page==Result && (k==KEY_F1 || k==KEY_ENTER)) {
             job.clearData(); page=Source; top=sourceTop; notice=nullptr;
@@ -1017,26 +1069,35 @@ struct App {
     static uint8_t replyBit(int k) {
         return k==KEY_ENTER ? Send : k==KEY_F5 ? SoftSend : k==KEY_F4 ? Eof : 0;
     }
-    void readKeys(uint32_t &held,uint32_t &next) {
+    bool repeatable(unsigned k) const {
+        if(draft&&draft->pending!=Scratch::None)return false;
+        if(asking)return key_hold::arrow(k)||k==KEY_BACKSPACE;
+        if(page==Help||page==Running||page==ColumnReview)return false;
+        return key_hold::arrow(k)||(k==KEY_BACKSPACE&&page==Editor);
+    }
+    unsigned keyOwner() const{return unsigned(page)*2u+unsigned(asking);}
+    void readKeys(key_hold::Hold &hold) {
         uint32_t ev;
         while (leave<0 && (ev=ll_vm_pop_key())!=~0U) {
             uint32_t k=ev&0xffff;
             if (promptKeys && staleChoice(k,ev>>16)) continue;
             if (!(ev>>16)) {
-                if (held==k) held=~0U;
+                hold.release(k);
                 if (asking && replyKeys) replyKeys&=~replyBit(k);
                 continue;
             }
             SystemNotifyUserActivity();
+            const unsigned owner=keyOwner();
+            const bool arm=!shift&&repeatable(k);
             key(k);
-            held=(k==KEY_UP || k==KEY_DOWN || k==KEY_LEFT || k==KEY_RIGHT) ? k : ~0U;
-            next=ll_get_time_ms()+280;
+            hold.clear();
+            if(arm&&owner==keyOwner()&&repeatable(k))hold.arm(k);
         }
     }
-    void armInput(uint32_t &held,uint32_t &next) {
+    void armInput(key_hold::Hold &hold) {
         // First full input() frame has passed endFrame. Keep edits and
         // STOP, but no in-flight Send/EOF can answer this question.
-        readKeys(held,next);
+        readKeys(hold);
         if (!asking) return;
         replyKeys=0;
         if (ll_vm_is_key_down(KEY_ENTER)) replyKeys|=Send;
@@ -1051,7 +1112,7 @@ struct App {
             const bool fromBudget=budgetFrame&&!redraw&&!asking&&!UIForceRefresh;
             if (job.status<0) job.out.append("VM startup failed",17);
             page=Result; hasResult=true;
-            if (!draft && job.status==1) errorRow=index.findError(src,bytes,job.errorLine);
+            if (!jobDraft && job.status==1) errorRow=index.findError(src,bytes,job.errorLine);
             top=resultTop=job.out.used()>Rows ? job.out.used()-Rows : 0;
             notice=job.column()?UI_TR("F3: review staged column","F3 查看待写入列"):
                 job.matrix()?UI_TR("F3: review matrix","F3 查看矩阵"):nullptr;
@@ -1088,13 +1149,13 @@ struct App {
             const bool more=(page==Result ? job.out.used() : lineCount)>Rows;
             const bool data=page==Result && job.data();
             const char *f1=errorRow>=0 ? (page==Source && shift ? UI_TR("Edit","编辑") : UI_TR("Locate","定位")) :
-                           draft && job.status==1 && job.errorLine ? UI_TR("Fix","修正") :
-                           page==Result && !draft ? UI_TR("Source","源码") : (src || draft) ? UI_TR("Edit","编辑") : "";
+                           page==Result && jobDraft && job.status==1 && job.errorLine ? UI_TR("Fix","修正") :
+                           page==Result && !jobDraft ? UI_TR("Source","源码") : (src || (page==Result&&jobDraft)) ? UI_TR("Edit","编辑") : "";
             keys(d,f1,
                  page==Result&&job.column()&&job.matrix()&&!shift?UI_TR("To M","存矩阵"):more ? UI_TR("Top","页首") : "",
                  page==Result&&!shift&&job.column()?UI_TR("Write","写列"):page==Result&&!shift&&job.matrix()?UI_TR("To M","存矩阵"):more?UI_TR("End","末尾"):"",
                  data?UI_TR("Data","数据"):page==Source?UI_TR("Matrix","矩阵"):UI_TR("Help","帮助"),
-                 (src || draft) ? (page==Result ? UI_TR("Again","重跑") : UI_TR("Run","运行")) : "", UI_TR("Back","返回"),
+                 ((src && bytes>0) || (page==Result&&jobDraft)) ? (page==Result ? UI_TR("Again","重跑") : UI_TR("Run","运行")) : "", UI_TR("Back","返回"),
                  -1,shift && page==Source && errorRow>=0);
         }
     }
@@ -1138,8 +1199,8 @@ struct App {
         }
         if(window && count+1>visible){
             const int height=pitch*visible;
-            if (partial)d->draw_rect(250,top,3,height,-1,UI_COL_WHITE);
-            d->draw_scrollbar(250,top,height,count+1,visible,start);
+            if (partial)d->draw_rect(UI_Display::scrollX,top,3,height,-1,UI_COL_WHITE);
+            d->drawListScroll(top,height,count+1,visible,start);
         }
         if(!compact || partial)return;
         UI_Chrome::descriptionBand(d,notice,nullptr,true);
@@ -1159,7 +1220,7 @@ struct App {
         }
         if (delta) {
             d->draw_rect(0,29+lo*8,256,(hi-lo)*8,-1,UI_COL_WHITE);
-            d->draw_rect(250,27,3,83,-1,UI_COL_WHITE);
+            d->draw_rect(UI_Display::scrollX,27,3,83,-1,UI_COL_WHITE);
         }
         char buf[Cols+1];
         int pos=page==Source ? index.seek(src,bytes,top+lo) : 0;
@@ -1171,7 +1232,7 @@ struct App {
             if (error) UI_Chrome::rowFocus(d,1,29+8*i,245,8,true);
             d->draw_text_raw(5,29+8*i,8,UI_COL_TEXT,-1,row);
         }
-        if (total>Rows) d->draw_scrollbar(250,27,83,total,Rows,top);
+        if (total>Rows) d->drawListScroll(27,83,total,Rows,top);
     }
     // Scratch's ASCII messages are control data, not interpreter output.
     // Translate only these exact built-ins (all other bytes stay untouched).
@@ -1251,9 +1312,14 @@ struct App {
     static void numberCell(UI_Display *d,int y,int line,bool active) {
         Caption value;value.count(unsigned(line));
         const int fg=active ? UI_COL_TEXT : UI_COL_MUTED;
-        d->draw_rect(0,y,28,8,-1,UI_COL_WHITE);
+        // Shade only the narrow line-number gutter. The editor keeps all
+        // ten code rows and the ASCII delta/caret paint on unchanged paper.
+        d->draw_rect(0,y,28,8,-1,active?UI_COL_FOCUS_BG:UI_COL_ALT_ROW);
+        d->draw_vline(27,y,y+7,UI_COL_RULE);
         if (active) d->draw_vline(2,y+1,y+6,UI_COL_FOCUS_FG);
-        d->draw_text_raw(26-6*value.len,y,8,fg,-1,value.text);
+        // A 1024-byte all-newline draft can reach 1025 physical rows.
+        // Keep four-digit numbers clear of the active rail and gutter rule.
+        d->draw_text_raw(value.len==4?4:26-6*value.len,y,8,fg,-1,value.text);
     }
     static void draftCard(UI_Display *d,const char *title,const char *aside="") {
         d->fillBand(0,14,256,98,UI_COL_WHITE);
@@ -1476,7 +1542,8 @@ struct App {
                 "\x1f" "NUM 行号，SHIFT+NUM 跳行",
                 "\x1f" "PLOT 跳至配对括号",
                 "\x1f" "SHIFT+BS 清空，F5 运行，F6 返回",
-                "\x1f" "草稿不存盘，断电丢失"};
+                "\x1f" "SHIFT+F6 丢弃草稿",
+                "\x1f" "正常关机恢复；异常断电可能丢失"};
             static const char *const en[]={"F1 / ALPHA: abc, ABC, numbers",
                 "F2: space   SH+F2: four spaces",
                 "F3: symbols  F4: code  SH+F4: starters",
@@ -1486,16 +1553,15 @@ struct App {
                 "NUM: line numbers    SH+NUM: go to",
                 "PLOT: jump to matching bracket",
                 "SH+BS: clear   F5: run   F6: back",
-                "No saving. Power-off drops the draft."};
-            helpRows(d,ui_language_zh?zh:en,10,unsigned(a.choice));
+                "SH+F6: discard draft",
+                "Normal off saves; sudden loss may not."};
+            helpRows(d,ui_language_zh?zh:en,11,unsigned(a.choice));
             return;
         }
         if (a.palette) { drawPalette(d,a); navShift(d);return; }
         // Only a single event after a clean paint takes this path. Merged
         // FIFO edits, prompts, help, newlines and force-refresh repaint.
         const bool erased=partial && (a.firstTint || a.lastTint);
-        if (erased) {tintCell(d,a.firstTint,false);tintCell(d,a.lastTint,false);}
-        a.firstTint=a.lastTint=0;
         const bool same=partial && !delta;
         const int line=partial ? int(a.oldLine)+delta : a.line();
         const int begin=same ? int(a.oldStart) : a.start(a.pos);
@@ -1504,8 +1570,37 @@ struct App {
         const int col=a.scroll(line,begin,stop);
         const int active=line-a.top;
         const int slide=a.top-top;
+        // Two bracket glyphs can be on distant rows. On a fixed window
+        // keep them as individual cells, never one enclosing code block.
+        const bool cellPaint=partial && !slide;
+        if (erased) {
+            tintCell(d,a.firstTint,false);
+            if(cellPaint && a.firstTint){d->endFrame();d->beginFrame();}
+            tintCell(d,a.lastTint,false);
+            if(cellPaint && a.lastTint){d->endFrame();d->beginFrame();}
+        }
+        a.firstTint=a.lastTint=0;
         if (same) {
             draftLine(d,active,begin,stop,a.left,col,true);
+        } else if (cellPaint && !a.left && !(a.oldArrows&1)) {
+            // Unchanged source and fixed viewport: both numbered and plain
+            // rows only change two caret cells, plus the numbered focus rail.
+            // Horizontal panning still uses the ordinary row reconstruction.
+            const int x=a.numbered ? int(lens::Origin) : 8;
+            const int prevY=17+8*(int(a.oldLine)-a.top),nextY=17+8*active;
+            if(a.numbered){
+                numberCell(d,prevY,int(a.oldLine)+1,false);
+                numberCell(d,nextY,line+1,true);
+                d->endFrame();d->beginFrame();
+            }
+            if(a.oldCaret)
+                d->draw_char_ascii(x+6*(a.oldCaret-1),prevY,a.oldText[a.oldCaret-1],8,UI_COL_INK,UI_COL_WHITE);
+            else d->draw_vline(x-1,prevY,prevY+7,UI_COL_WHITE);
+            d->endFrame();d->beginFrame();
+            d->draw_vline(x-1+6*col,nextY,nextY+7,UI_COL_BLACK);
+            const int n=stop-begin,take=n>a.width()?a.width():n;
+            a.oldCaret=col;a.oldArrows=take<n?2:0;
+            memcpy(a.oldText,a.text+begin,take);a.oldText[take]=0;
         } else if (partial && (!slide ||
                    d->moveScanlines(17+(slide>0 ? 8 : 0),17+(slide<0 ? 8 : 0),
                                     (Scratch::Height-1)*8))) {
@@ -1530,7 +1625,11 @@ struct App {
             if (pair.live()) {
                 a.firstTint=mark(a,pair.at,begin,stop,active);
                 a.lastTint=mark(a,pair.mate,begin,stop,active);
-                tintCell(d,a.firstTint,true);tintCell(d,a.lastTint,true);
+                if(cellPaint){d->endFrame();d->beginFrame();}
+                tintCell(d,a.firstTint,true);
+                if(cellPaint && a.firstTint){d->endFrame();d->beginFrame();}
+                tintCell(d,a.lastTint,true);
+                if(cellPaint && a.lastTint){d->endFrame();d->beginFrame();}
             }
             if (erased || pair.live()) {
                 const int y=17+8*active;
@@ -1683,8 +1782,8 @@ struct App {
         if(resultStrip)d->resetClip();
         if (page==Library || page==Source || page==Result) navShift(d);
         if(page==MatrixPick){
-            // Draw all 9 rounded badges (1-9) + x=127 divider even when hp==0 ("None"),
-            // using non-inverted crisp active badge (255 fill + 1px INK border + INK digit).
+            // Draw nine common numeric badges, including when hp==0 ("None").
+            // Focus is the row rail; it must not change the badge's meaning.
             const uint8_t hp=helpPage;
             d->draw_vline(datum::MenuMetrics::col2DivX,datum::MenuMetrics::top+2,
                           datum::MenuMetrics::top+5*datum::MenuMetrics::rowH-3,UI_COL_GROUP);
@@ -1699,10 +1798,6 @@ struct App {
                 const char *hint=dim==0?UI_TR("Empty","空"):dim==253?UI_TR("Draft","编辑中"):dim==254?"?":dim==255?UI_TR("Other","其他"):shape;
                 if(hint==shape)snprintf(shape,sizeof(shape),"%ux%u",dim/8,dim%8);
                 datum::StandardMenu::drawRow(d,x,y,w,sel,char('1'+i),name,hint);
-                if(sel){
-                    d->draw_round_rect(x+5,y+3,11,11,UI_COL_INK,UI_COL_WHITE);
-                    d->draw_char_ascii(x+8,y+5,char('1'+i),8,UI_COL_INK,-1);
-                }
             }
             char desc[48];
             if(!hp) strcpy(desc,UI_TR("No source selected (press 1-9)","未选择矩阵来源（按 1-9 选择）"));
@@ -1789,7 +1884,7 @@ struct App {
             d->draw_hline(0,255,26,UI_COL_RULE);
             const char *subtitle=notice ? notice : (page==Result && job.out.dropped ?
                 UI_TR("Earlier output omitted (last 64 rows)","仅显示最后 64 行") :
-                draft ? UI_TR("Scratch / RAM only","草稿仅存内存") :
+                page!=Source && jobDraft ? UI_TR("Scratch / RAM only","草稿仅存内存") :
                 src==demo ? UI_TR("Demo: math.py","内置示例：math.py") : title);
             int edge=249;
             if(page==Result){
@@ -1827,9 +1922,13 @@ bool PythonHotHasUnsaved(){return false;}
 static bool captureParkedPython(datum_session::Writer &w) {
     if (!parkedPython) return false;
     const auto *a = parkedPython;
-    const bool hasDraft = a->draft != nullptr && a->draft->len > 0;
-    if (!hasDraft && a->selected == 0) return false;
-    uint8_t flags = 0;
+    // Clean disk copies are not independent user documents. Never
+    // publish them as a replacement for the user's unsaved work.
+    const bool hasDraft = a->draft && a->draft->dirty && a->draft->len > 0;
+    const char *name=(a->selected>0 && a->selected<=a->count) ? a->nameAt(a->selected-1) : a->wanted;
+    const bool hasName=name[0]!=0;
+    if (!hasDraft && !hasName) return false;
+    uint8_t flags = hasName ? 16u : 0u;
     if (hasDraft) {
         flags |= 1u;
         if (a->draft->dirty) flags |= 2u;
@@ -1843,6 +1942,9 @@ static bool captureParkedPython(datum_session::Writer &w) {
         !w.putU16(hasDraft ? uint16_t(a->draft->top) : 0u) ||
         !w.putU8(uint8_t(a->selected))) return false;
     if (hasDraft && !w.putStr16(a->draft->text, pyapp::Scratch::Capacity)) return false;
+    // Append optional fixed-bounded library identity after the legacy
+    // payload, so R5 can still read the exact old draft text.
+    if (hasName && !w.putStr8(name,pyapp::NameBytes-1)) return false;
     return w.endTag(lenOff);
 }
 
@@ -1851,19 +1953,31 @@ static bool applyRestoredPython(datum_session::Reader &r, void *ctx) {
     uint8_t flags = 0, sel = 0;
     uint16_t pos = 0, top = 0;
     if (!r.getU8(flags) || !r.getU16(pos) || !r.getU16(top) || !r.getU8(sel)) return false;
-    a->selected = sel;
-    if (!(flags & 1u)) return true;
-    void *mem = malloc(sizeof(pyapp::Scratch));
-    if (!mem) return false;
-    auto *d = new (mem) pyapp::Scratch();
-    if (!r.getStr16(d->text, pyapp::Scratch::Capacity + 1)) {
-        d->~Scratch(); free(mem); return false;
+    // Legacy files lack a stable path identity. Their old row number is
+    // not safe to apply after a PC directory change.
+    (void)sel;
+    pyapp::Scratch *d=nullptr;
+    if (flags & 1u) {
+        void *mem=malloc(sizeof(pyapp::Scratch));
+        if(!mem) return false;
+        d=new (mem) pyapp::Scratch();
+        if(!r.getStr16(d->text,pyapp::Scratch::Capacity+1)) {
+            d->~Scratch();free(mem);return false;
+        }
     }
+    if ((flags&16u) && !r.getStr8(a->wanted,sizeof(a->wanted))) {
+        if(d){d->~Scratch();free(d);}
+        return false;
+    }
+    if(!d) return true;
+    if(!(flags&2u)) { d->~Scratch();free(d);return true; }
     d->len = int(strlen(d->text));
     d->pos = pos <= d->len ? int(pos) : d->len;
     d->top = int(top);
     d->dirty = (flags & 2u) != 0;
-    d->library = (flags & 4u) != 0;
+    // Restored tags carry draft text, not the disk preview/path. Never
+    // attribute it to a source selected after the restart.
+    d->library = true;
     d->numbered = (flags & 8u) != 0;
     a->draft = d;
     if (d->dirty) {
@@ -1877,7 +1991,7 @@ static bool applyRestoredPython(datum_session::Reader &r, void *ctx) {
 int RunPythonApp(UI_Display *display,const char *path) {
     if (!display || !display->hasBuffer()) return PY_BACK;
     datum_session::registerCapture(datum_session::kSlotPython, captureParkedPython);
-    const bool resume=parkedPython && (!path || (parkedPython->draft&&parkedPython->draft->dirty));
+    const bool resume=parkedPython && (!path || (parkedPython->draft&&parkedPython->draft->dirty&&parkedPython->draft->len));
     if(parkedPython&&!resume){
         parkedPython->job.clearData();parkedPython->closeDraft();free(parkedPython->owned);
         parkedPython->~App();free(parkedPython);parkedPython=nullptr;
@@ -1891,42 +2005,78 @@ int RunPythonApp(UI_Display *display,const char *path) {
     }
     auto *a=resume?parkedPython:new (raw) pyapp::App();
     parkedPython=nullptr;a->leave=-1;a->parkRequested=false;
+    // Back follows this invocation's physical origin, never a stale
+    // direct-file flag remembered across APPS / Files navigation.
+    const bool wasDirect=a->direct;
+    a->direct=path!=nullptr;
     if(!resume){
-        a->direct=path!=nullptr;
-        if(path)a->preview(path);
-        else {
-            a->scan();
-            if (datum_session::takePendingTag(datum_session::Tag::PythonState, applyRestoredPython, a)) {
-                if (a->draft && datum_session::takeRestoredNotice())
-                    a->draft->warn = UI_TR("Session restored","已恢复上次工作现场");
+        // There is exactly one draft owner. Files and APPS must first
+        // claim the same deferred boot record, before creating any copy.
+        if (datum_session::hasPendingPython()) {
+            if (!datum_session::takePendingTag(datum_session::Tag::PythonState, applyRestoredPython, a)) {
+                // Neither an allocation failure nor a malformed record
+                // gives permission to replace the still-pending document.
+                a->~App(); free(raw);
+                UI_Modal::drawCard(display,"Python",UI_TR("Cannot restore draft","无法恢复草稿"),
+                                   UI_TR("Old session kept. Try again.","旧工作现场已保留，请重试"));
+                vTaskDelay(pdMS_TO_TICKS(1600));
+                return PY_BACK;
             }
+            if (a->draft && datum_session::takeRestoredNotice())
+                a->draft->warn = UI_TR("Session restored","已恢复上次工作现场");
+        }
+        if(path) a->preview(path);
+        else {
+            const char *shown=a->notice;
+            a->scan();
+            if(a->page!=pyapp::Library)a->notice=shown;
         }
     }
-    else if(path&&a->draft)a->draft->warn=UI_TR("Finish current draft first","请先完成当前草稿");
+    else if(path){
+        // Open the file the user actually selected while preserving the
+        // detached RAM draft. Never show another program's edit under
+        // this disk file's name. The retained draft is reachable in the
+        // Python library with SYMB.
+        a->preview(path);
+        if(a->draft)a->draft->palette=0;
+    } else if(wasDirect){
+        // A File-origin App had no reason to scan its script library.
+        // Once launched from APPS the library is a legal return target.
+        const char *shown=a->notice;
+        a->scan();
+        // A File-origin preview is independent of the parked edit. APP 2
+        // resumes the owned draft directly rather than leaving it hidden.
+        if(a->draft&&a->draft->library&&a->draft->dirty&&a->draft->len){
+            a->page=pyapp::Editor;a->hasResult=false;a->notice=nullptr;
+        } else if(a->page!=pyapp::Library)a->notice=shown;
+    }
     a->refresh();
-    uint32_t held=~0U, next=0;
+    key_hold::Hold hold;
     while (a->leave<0 || a->job.task) {
         SystemUICheckSuspendPoint();
         if (UIForceRefresh) {
-            UIForceRefresh=false; a->refresh(); held=~0U;
+            UIForceRefresh=false; a->refresh(); hold.clear();
             if (a->draft) a->draft->armed=false;
             a->shown=false;
         }
         a->tick();
-        a->readKeys(held,next);
+        a->readKeys(hold);
         if (a->leave>=0 && !a->job.task) break;
-        if (held!=~0U) {
-            if (!ll_vm_is_key_down(held)) held=~0U;
-            else if (int32_t(ll_get_time_ms()-next)>=0) {
-                SystemNotifyUserActivity();
-                a->key(held); next=ll_get_time_ms()+80;
-            }
+        const unsigned repeat=hold.poll(key_hold::vertical(hold.key)&&!
+            a->asking&&(a->page==pyapp::Library||a->page==pyapp::Source||a->page==pyapp::Result));
+        if(repeat!=key_hold::None&&a->page==pyapp::Library&&
+            key_hold::listEdge(a->selected,a->count+1,a->libraryRows(),repeat))hold.clear();
+        else if(repeat!=key_hold::None&&a->repeatable(repeat)) {
+            SystemNotifyUserActivity();
+            const unsigned before=a->keyOwner();
+            a->key(repeat);
+            if(before!=a->keyOwner()||!a->repeatable(repeat))hold.clear();
         }
         if (a->redraw) {
             a->draw(display);
             if (a->asking && !a->shown && display->hasBuffer() &&
                 (!a->draft || a->draft->pending==pyapp::Scratch::None))
-                a->armInput(held,next);
+                a->armInput(hold);
             if (display->hasBuffer()) a->afterPaint();
         }
         if (SystemCheckAutoPowerOff()) {

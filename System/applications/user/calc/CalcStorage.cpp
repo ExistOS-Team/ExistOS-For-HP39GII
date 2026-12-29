@@ -45,16 +45,33 @@ struct CrcBytes {
     }
 };
 
+#if defined(__arm__)
+// ARM926 can combine table indexing and the reflected shift with its
+// ordinary ARM addressing/ALU operations. Only this checksum kernel uses
+// ARM state; all callers and the table remain unchanged.
+__attribute__((target("arm"),optimize("O2"),noinline))
+#endif
 uint32_t checksum(uint32_t hash, const char *data, size_t size) {
     static constexpr CrcBytes bytes{};
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    // Reflect each byte of an aligned LE word through the same single
+    // 1 KiB table. This uses a restartable word load, not LDM.
+    while (size && (reinterpret_cast<uintptr_t>(data) & 3U)) {
+        hash = bytes.step(hash, *data++);
+        --size;
+    }
     while (size >= 4) {
-        hash = bytes.step(hash, data[0]);
-        hash = bytes.step(hash, data[1]);
-        hash = bytes.step(hash, data[2]);
-        hash = bytes.step(hash, data[3]);
+        uint32_t word;
+        __builtin_memcpy(&word, __builtin_assume_aligned(data, 4), sizeof word);
+        hash ^= word;
+        hash = bytes.step(hash, 0);
+        hash = bytes.step(hash, 0);
+        hash = bytes.step(hash, 0);
+        hash = bytes.step(hash, 0);
         data += 4;
         size -= 4;
     }
+#endif
     while (size--) hash = bytes.step(hash, *data++);
     return hash;
 }
@@ -146,7 +163,7 @@ void verify(Slot &slot, const char *compare, size_t compare_size, char **data,
         UINT limit = reader ? reader->capacity : sizeof(chunk);
         const UINT count = data || remaining < limit ? static_cast<UINT>(remaining) : limit;
         char *dst = data ? *data : reader ? reader->chunk : chunk;
-        if (!readAll(slot.file, dst, count)) {
+        if (!count || !dst || !readAll(slot.file, dst, count)) {
             slot.state = SlotState::IoError;
             return;
         }
@@ -341,7 +358,7 @@ bool writeSnapshot(FIL *file, const CalcStoragePaths &paths, const Slot &selecte
 } // namespace
 
 static bool saveSnapshot(FIL *file, const CalcStoragePaths &paths, const char *data,
-                     size_t size, size_t max_payload, char *scratch, UINT capacity,bool force) {
+                     size_t size, size_t max_payload, char *scratch, UINT capacity,bool force,bool readback = false) {
     if (size > max_payload || (size && !data)) return false;
     FIL other{};
     Snapshots slots{inspect(file, paths.primary, max_payload, paths.allowLegacy()),
@@ -352,7 +369,21 @@ static bool saveSnapshot(FIL *file, const CalcStoragePaths &paths, const char *d
     if (!slots.alternate.close() || !primary_closed || slots.ioError()) return false;
     if (selected.matches&&!force) return true;
 
-    return writeSnapshot(file, paths, selected, &selected == &slots.primary, data, size);
+    const bool primary = &selected == &slots.primary;
+    if (!writeSnapshot(file, paths, selected, primary, data, size)) return false;
+    if (!readback) return true;
+    const bool complete = selected.state == SlotState::Complete;
+    const bool keep = primary && (complete || selected.state == SlotState::Legacy);
+    Slot check = inspect(file, keep ? paths.alternate : paths.primary, max_payload, false);
+    verify(check, data, size, nullptr, &verifier);
+    return check.close() && check.matches &&
+           check.generation == (complete ? selected.generation + 1U : 1U);
+}
+
+bool calcStorageSaveVerified(FIL *file, const CalcStoragePaths &paths, const char *data,
+                             size_t size, size_t limit, char *scratch, UINT capacity) {
+    return data && scratch && capacity &&
+           saveSnapshot(file, paths, data, size, limit, scratch, capacity, false, true);
 }
 
 bool calcStorageSave(FIL *file,const CalcStoragePaths &paths,const char *data,

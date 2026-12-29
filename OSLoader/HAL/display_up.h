@@ -30,6 +30,7 @@ void portDispReadBackVRAM(uint32_t x_start, uint32_t y_start, uint32_t x_end, ui
 void portDispSetIndicate(int indicateBit, int batteryBit);
 void portDispClean(void);
 void portDispSetContrast(uint8_t contrast);
+void portDispDeviceSleep(void);
 
 bool DisplayOperatesFin();
 void DisplayPrepareBatchIn(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1);
@@ -49,6 +50,9 @@ void DisplayFillBoxBlock(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uin
 //void DisplayCircle(uint32_t x0, uint32_t y0, uint32_t r, uint8_t c, bool isFill);
 void DisplaySetIndicate(int Indicate, int batInd);
 void DisplayClean(void);
+void DisplayPowerOff(void);
+void DisplayCancelPowerOff(void);
+void portDispDeviceWake(void);
 
 void Display_InterfaceInit(void);
 void DisplayQueueInit(void);

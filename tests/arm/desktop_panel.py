@@ -8,11 +8,21 @@ from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_SP
 from calc import Calc, SP, RETURN, word
 from keypad import KEYS
-from fatfs import FatFs
+from fatfs import FatFs, filinfo_bytes
 
 
-def string(u, p, limit=256):
-    return bytes(u.mem_read(p, limit)).split(b'\0', 1)[0]
+def string(u, p, limit=766):
+    # A valid NUL-terminated path may live near a mapped page boundary.
+    # Stop fetching after the terminator instead of reading max bytes
+    # irrespective of the linked object's actual placement.
+    out=bytearray()
+    while len(out)<limit:
+        at=p+len(out); n=min(limit-len(out),64,4096-(at&4095))
+        block=bytes(u.mem_read(at,n)); end=block.find(b'\0')
+        if end>=0: return bytes(out)+block[:end]
+        out+=block
+    return bytes(out)
+
 
 
 class Volume(FatFs):
@@ -26,7 +36,7 @@ class Volume(FatFs):
 
     def install(self, c):
         super().install(c)
-        for op in ('f_opendir', 'f_readdir', 'f_closedir'):
+        for op in ('f_opendir', 'f_readdir', 'f_closedir', 'f_stat'):
             a = c.sym[op]
             c.u.mem_write(a & ~1, bytes.fromhex('7047' if a & 1 else '1eff2fe1'))
             self.functions[a & ~1] = op
@@ -51,15 +61,24 @@ class Volume(FatFs):
                 err = 1
             else:
                 name, length, folder = items[pos] if pos < len(items) else (b'', 0, False)
-                assert len(name) < 256
-                # FILINFO.fattrib at 8; fname after the 13-byte short name.
-                u.mem_write(ptr, struct.pack('<I4xB13x256s2x', length, 16 if folder else 0, name))
+                u.mem_write(ptr, filinfo_bytes(self.calc, name, length, 16 if folder else 0))
                 self.dirs[handle][1] += 1
         elif op == 'f_closedir':
             path, pos = self.dirs.pop(handle)
             self.calls.append(('end', path, pos))
             if self.fail == 'close':
                 err = 1
+        elif op == 'f_stat':
+            path = string(u, handle, 2048)
+            parent, name = path.rsplit(b'/',1)
+            rows = self.folders.get(parent+b'/', [])
+            self.calls.append(('stat', path))
+            hit = next((r for r in rows if r[0]==name), None)
+            if hit is None:
+                err = 4
+            elif ptr:
+                name,length,folder = hit
+                u.mem_write(ptr,filinfo_bytes(self.calc,name,length,16 if folder else 0))
         elif op == 'f_open' and count == 1 and not string(u, ptr).startswith(b'/existos_config.'):
             path = string(u, ptr, 2048)
             self.calls.append(('file', path))
@@ -178,7 +197,17 @@ class Desktop:
         self.stopped = False
         self.u.emu_start(pc, RETURN, timeout=15_000_000)
         assert self.stopped and not self.events
-        assert not self.volume.handles and not self.volume.dirs
+        assert not self.volume.handles
+        if self.volume.dirs:
+            # Only cooperative full-directory Finder may own a live DIR
+            # across ticks; the ordinary cached list and every other legacy
+            # route retain the original no-open-handles invariant.
+            assert getattr(self.volume,'allow_stream',False)
+            assert self.num('curPage')==1 and self.u.mem_read(self.sym['_ZL11viewer_name'],1)==b'\1'
+            path=self.num('fm_path_buf')
+            stream=self.c.read32(path-8) # ARM FilePath: actions, stream, finderFocus, path
+            assert stream and self.u.mem_read(stream,1)==b'\1' and self.u.mem_read(stream+2,1)==b'\1'
+            assert set(self.volume.dirs)=={stream+4} # live DIR member (short enums in production ARM ABI)
         assert self.panel == self.u.mem_read(self.framebuffer, len(self.panel)), self.boxes
         self.stack = len(self.u.mem_read(SP - 128 - 4096, 4096).lstrip(b'\xa5'))
         assert 0 < self.stack < 3500, self.stack

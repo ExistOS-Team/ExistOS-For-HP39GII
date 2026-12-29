@@ -67,10 +67,11 @@ def matrix(elf):
             assert b.analog == b.get(P0) == final,(p0,dest,b.writes)
             assert b.swi(0xef30) == dest | (final & 0x3ffff)
             assert b.swi(0xef2e) == b.seconds == b.get(SEC)
-            assert b.swi(0xef07) == (0xfffffffe+b.msec//1000) & U32
+            b.put(b.sym['xTickCount'],0xabc123)
+            assert b.swi(0xef07)==0xabc123
             assert b.ops()[0]==(CTRL+4,FORCE)
             writes_ok(b)
-    print('PASS async 32 warm/cold/source/strap combinations; unrelated P0 preserved, separate 24 MHz milliseconds and 1 Hz seconds')
+    print('PASS async 32 warm/cold/source/strap combinations; unrelated P0 preserved, separate scheduler milliseconds and 1 Hz seconds')
 
 def negative(elf):
     cases=[

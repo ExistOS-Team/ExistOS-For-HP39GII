@@ -133,7 +133,7 @@ def main():
             '// Derived bitmap font: ExistOS Datum 12. See tools/ui-font/OFL.txt.',
             'static constexpr '+typ+' ui_font_codepoints[] = {',
             '    '+', '.join(hex(cp) for cp in table), '};',
-            'static const uint8_t ui_font_rows[][18] = {']
+            'static constexpr uint8_t ui_font_rows[][18] = {']
     entries=[]
     for cp in table:
         flag,fn=paths[cp]

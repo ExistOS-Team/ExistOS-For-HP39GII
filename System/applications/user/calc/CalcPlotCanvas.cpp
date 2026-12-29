@@ -106,8 +106,9 @@ static void drawOverlayLegend(UI_Display *d,const CalcState *st,const char *ylbl
     struct Chip {uint16_t id;uint8_t color,w;char status;};
     Chip chips[calc_mixed::maxCount+1]{};
     unsigned n=0,total=0;int active=-1;
-    auto caption=[](char (&tag)[12],unsigned id,char status){
-        if(id)snprintf(tag,sizeof(tag),"G%u%c",id,status?status:char(0));
+    const auto *m=st->mixed;
+    auto caption=[m](char (&tag)[12],unsigned id,char status){
+        if(id)snprintf(tag,sizeof(tag),"G%u%c",m?m->displayNumber(id):id,status?status:char(0));
         else snprintf(tag,sizeof(tag),"D%c",status?status:char(0));
     };
     auto add=[&](unsigned id,uint8_t color,char status,bool traced){
@@ -116,7 +117,6 @@ static void drawOverlayLegend(UI_Display *d,const CalcState *st,const char *ylbl
         if(traced)active=int(n);
         chips[n++]={uint16_t(id),color,uint8_t(w),status};total+=w;
     };
-    const auto *m=st->mixed;
     if(m)for(unsigned r=0;r<m->orderN;++r){
         if(const int i=m->mixedAtRow(r);i>=0&&m->at(i).enabled){
             const auto &l=m->at(i);
@@ -183,8 +183,10 @@ void markerPixels(UI_Display *disp, CalcState *st, bool save) {
 
 void drawTraceMarker(UI_Display *disp, CalcState *st, double y, bool restore) {
     disp->setClip(PLOT_X0, PLOT_Y0, PLOT_X1, PLOT_Y1);
-    if (restore && st->marker_x >= 0) markerPixels(disp, st, false);
-    if (restore && st->marker_slot != st->plot_trace_fn && activePlotCount(st) > 1) {
+    const bool object=st->plot_trace_mode&&st->mixed&&st->mixed->trace!=-1;
+    const int oldX=st->marker_x,oldY=st->marker_y;
+    if (restore && oldX >= 0) markerPixels(disp, st, false);
+    if (restore && !object && st->marker_slot != st->plot_trace_fn && activePlotCount(st) > 1) {
         // The old marker can cover the old tag and the new marker can
         // overlap the new one. Restore first, then update tags, then cache.
         // Separate small LCD regions instead of spanning the whole graph.
@@ -199,11 +201,20 @@ void drawTraceMarker(UI_Display *disp, CalcState *st, double y, bool restore) {
     st->marker_slot = st->plot_trace_fn;
     st->marker_x = -1;
     int py;
-    if(st->plot_trace_mode&&st->mixed&&st->mixed->trace!=-1){
+    if(object){
         track::Point p;double t;
         if(objectTracePoint(st,st->mixed->point,p,t)&&p.x>=st->plot_x_min&&p.x<=st->plot_x_max&&p.y>=st->plot_y_min&&p.y<=st->plot_y_max){
             calc_data::Bounds v{st->plot_x_min,st->plot_x_max,st->plot_y_min,st->plot_y_max};
             int x=calc_data::pixelX(v,p.x,PLOT_W),y=PLOT_Y0+calc_data::pixelY(v,p.y,PLOT_H);
+            // The native marker's existing 37-byte mask contains the
+            // entire 5x5 object marker. Restore before capturing new ink,
+            // including overlapping markers and underlying curves/captions.
+            if(restore&&oldX>=0&&(abs(oldX-x)>12||abs(oldY-y)>12)){
+                disp->endFrame();disp->beginFrame();
+                disp->setClip(PLOT_X0,PLOT_Y0,PLOT_X1,PLOT_Y1);
+            }
+            st->marker_x=x;st->marker_y=y;
+            markerPixels(disp,st,true);
             disp->draw_rect(x-2,y-2,5,5,UI_COL_INK,UI_COL_WHITE);disp->draw_point(x,y,UI_COL_INK);
         }
         disp->resetClip();return;
@@ -464,9 +475,7 @@ static __attribute__((noinline)) CALC_DRAW_FAST void paintPaperGrid(UI_Display *
             if (gx > x_max + 1e-9 * x_step) break;
             int px = plot_paper::nearest((gx - x_min) * x_scale);
             if (px >= PLOT_X0 && px <= PLOT_X1) {
-                for (int py = PLOT_Y0 + 1; py <= PLOT_Y1 - 1; py += 3) {
-                    ink.point(px, py, UI_COL_RULE);
-                }
+                ink.dots3(px, PLOT_Y0 + 1, PLOT_Y1 - 1, true, UI_COL_RULE);
             }
         }
 
@@ -476,9 +485,7 @@ static __attribute__((noinline)) CALC_DRAW_FAST void paintPaperGrid(UI_Display *
             if (gy > y_max + 1e-9 * y_step) break;
             int py = PLOT_Y0 + plot_paper::nearest((y_max - gy) * y_scale);
             if (py >= PLOT_Y0 && py <= PLOT_Y1) {
-                for (int px = PLOT_X0 + 1; px <= PLOT_X1 - 1; px += 3) {
-                    ink.point(px, py, UI_COL_RULE);
-                }
+                ink.dots3(py, PLOT_X0 + 1, PLOT_X1 - 1, false, UI_COL_RULE);
             }
         }
 

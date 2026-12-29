@@ -129,6 +129,7 @@ void switchSymbToPlot(CalcState *st) {
 
 void commitScalarDraft(CalcState *st,const char *s,bool plot){
     const int slot=st->plot_edit_slot;auto &m=*st->mixed;
+    m.keep(m.scalarIds[slot]);
     const bool wasLocal=m.local[slot].enabled;
     m.local[slot].enabled=m.form.localA;
     st->plot_editing_fx=false;
@@ -360,11 +361,9 @@ void handleTableKey(CalcState *st, uint32_t key) {
         if (n > 2 && st->table_detail) {
             tableChoose(st, nextActivePlotSlot(st, st->table_fn, 1));
         } else if (n > 2) {
-            st->table_col_offset = (st->table_col_offset + 1) % (n - 1);
-            int slot = firstActivePlotSlot(st);
-            for (int i = 0; i < st->table_col_offset; ++i)
-                slot = nextActivePlotSlot(st, slot, 1);
-            tableChoose(st, slot);
+            int slots[CALC_PLOT_SLOTS];const int count=activePlotSlots(st,slots);
+            const int offset=(st->table_col_offset+1)%(count-1);
+            tableChoose(st,slots[offset]);
         } else tableToPlot(st);
         break;
     }
@@ -467,8 +466,7 @@ static __attribute__((noinline)) void updateParamTrack(CalcState *st){
     calc_local::Point pt{};
     const unsigned mode=unsigned(m.paramTrackMode-1);
     auto evalFn=[st,slot](double x,double &y)->bool{return plotEvalAtX(st,slot,x,&y);};
-    auto stopFn=[]()->bool{return false;};
-    if(calc_local::find(st->plot_x_min,st->plot_x_max,mode,evalFn,stopFn,pt,64)&&isfinite(pt.x)&&isfinite(pt.y)){
+    if(calc_local::find(st->plot_x_min,st->plot_x_max,mode,evalFn,pathStop,pt,64,&m.crossings)&&isfinite(pt.x)&&isfinite(pt.y)){
         m.paramTrackValid=true;m.paramTrackX=pt.x;m.paramTrackY=pt.y;
         plotJumpTraceToX(st,pt.x);
     }
@@ -554,7 +552,7 @@ void handlePlotKey(CalcState *st, uint32_t key, bool is_repeat) {
         }
         if(key==KEY_F5&&!is_repeat&&(!st->mixed||st->mixed->trace==-1)&&plotTraceCopyAvailable(st)){executeTraceCopy(st,KEY_F3);return;}
         if((key==KEY_F1||key==KEY_F3||key==KEY_MATH)&&firstActivePlotSlot(st)<0&&!overlayActive(st))return;
-        if(key==KEY_F2&&!is_repeat){openMixed(st);return;}
+        if(key==KEY_F2&&!is_repeat){openMixed(st,false,true);return;}
         if(key==KEY_F4&&!is_repeat){openMixed(st,true);return;}
         if(key==KEY_F1&&!is_repeat){
             if(!st->plot_trace_mode&&((st->mixed&&st->mixed->trace>=0&&!objectTraceLimit(st))||(!plotSlotEnabled(st,st->plot_trace_fn)&&!objectTraceLimit(st)))){
@@ -575,7 +573,17 @@ void handlePlotKey(CalcState *st, uint32_t key, bool is_repeat) {
             if(st->plot_trace_mode&&(key==KEY_LEFT||key==KEY_RIGHT)){
                 unsigned n=objectTraceLimit(st);if(n){
                     int i=int(m.point)+(key==KEY_LEFT?-1:1);
-                    m.point=uint16_t(i<0?0:i>=int(n)?n-1:i);st->dirty_mask=CALC_DIRTY_FULL;return;}
+                    const auto next=uint16_t(i<0?0:i>=int(n)?n-1:i);
+                    // Stable layer, viewport and legends: this changes only
+                    // the readout and the small marker, never the curve.
+                    const bool settled=!st->dirty_mask&&!st->toast_until_ms&&
+                        !st->plot_motion&&!st->mixed_motion&&!st->plot_pending&&
+                        !st->plot_compile_queue&&!st->reset_pending&&!st->engine.isBusy()&&
+                        !m.overflowResult&&!st->plot_autofit_pending&&!st->plot_autocenter_pending;
+                    if(next==m.point&&settled)return;
+                    m.point=next;
+                    st->dirty_mask=settled?(CALC_DIRTY_TRACE|CALC_DIRTY_TOP):CALC_DIRTY_FULL;
+                    return;}
             }
             if(key==KEY_NUM){enterObjectTable(st);return;}
             if(key==KEY_F3||key==KEY_MATH){
@@ -623,6 +631,9 @@ void handlePlotKey(CalcState *st, uint32_t key, bool is_repeat) {
             st->plot_trace_mode = true;
             st->toast_until_ms = 0;
         } else st->dirty_mask |= CALC_DIRTY_TOP;
+        // F5 changes between CopyXY and Line with the derivative mode.
+        // Publish the action label in the same key frame as the new readout.
+        st->dirty_mask |= CALC_DIRTY_SOFT;
         return;
     }
 

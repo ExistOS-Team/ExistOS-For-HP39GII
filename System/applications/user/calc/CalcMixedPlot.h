@@ -497,7 +497,7 @@ struct Layer {
 struct Layers {
     Layer *extra[maxCount-count]{};
     Kind kinds[maxCount]{};
-    uint16_t ids[maxCount]{}, nextId=1;
+    uint16_t ids[maxCount]{}, nextId=1, quickId=0;
     // Optional session registry. Stable IDs for all backends; order is
     // independent from the internal sampler slots and dynamic array.
     uint16_t order[maxCount]{}, scalarIds[4]{}, dataId=0;
@@ -516,12 +516,17 @@ struct Layers {
         return orderN;
     }
     uint16_t currentId() const{return row<orderN?order[row]:0;}
+    // Stable IDs are private identities used by navigation, tickets and
+    // session links. Human labels describe the current compact list order.
+    unsigned displayNumber(uint16_t id) const {const unsigned r=rowOf(id);return r<orderN?r+1:0;}
+    void keep(uint16_t id){if(quickId==id)quickId=0;}
     uint16_t newId(){
         if(!nextId||orderN>=maxCount)return 0;
         const uint16_t id=nextId++;order[orderN++]=id;return id;
     }
     void eraseId(uint16_t id) {
         const unsigned at=rowOf(id);if(at>=orderN)return;
+        keep(id);
         for(unsigned j=at+1;j<orderN;++j)order[j-1]=order[j];
         order[--orderN]=0;
         if(row>at)--row;

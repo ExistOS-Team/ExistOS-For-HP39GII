@@ -156,21 +156,44 @@ struct FormulaDraft {
         for(int i=0;i<c.len;++i)if(program.op[i]==OP_FLOOR||program.op[i]==OP_CEIL||program.op[i]==OP_SIGN)return Issue::Parse;
         program.n=c.len;program.deg=degrees;
         if(!autoRange)return searchX(program,q[0],q[1],q[2],out,stop);
-        // Smart auto-bracketing around seed: zero manual lo/hi friction.
+        // A numerical search cannot certify all roots. Cover both signs
+        // at progressively wider scales, retain finer-window discoveries,
+        // and never let a successful positive-only window hide a negative
+        // root. The selected seed also receives a local window.
         const double seed=q[2];
-        const struct { double lo,hi,s; } windows[]={
-            {seed-10.,seed+10.,seed},
-            {0.,100.,seed>=0.&&seed<=100.?seed:1.},
-            {1e-6,1e6,seed>=1e-6&&seed<=1e6?seed:1.},
-            {-1e4,1e4,seed>=-1e4&&seed<=1e4?seed:0.},
-            {-1e8,1e8,seed>=-1e8&&seed<=1e8?seed:0.}
+        if(!isfinite(seed)||fabs(seed)>1e8)return Issue::Interval;
+        const struct {double lo,hi;} windows[]={
+            {fmax(-1e8,seed-10),fmin(1e8,seed+10)},
+            {-10,10},{-100,100},{-1e4,1e4},{-1e6,1e6},{-1e8,1e8}
         };
-        Issue last=Issue::NoRoot;
+        out.reset();
         for(const auto &w:windows){
-            last=searchX(program,w.lo,w.hi,w.s,out,stop);
-            if(last==Issue::OK||last==Issue::Stopped)return last;
+            Answers stage;
+            const double start=seed>=w.lo&&seed<=w.hi?seed:0.;
+            const Issue status=searchX(program,w.lo,w.hi,start,stage,stop);
+            if(status==Issue::Stopped){out.reset();return status;}
+            if(status!=Issue::OK)continue;
+            out.limited=out.limited||stage.limited;
+            for(unsigned k=0;k<stage.n;++k) {
+                const double x=stage.x[k],err=stage.error[k];
+                unsigned pos=0;
+                while(pos<out.n&&out.x[pos]<x)++pos;
+                int match=-1;
+                if(pos<out.n&&fabs(x-out.x[pos])<=1e-9*(1+fabs(x)))match=pos;
+                else if(pos&&fabs(x-out.x[pos-1])<=1e-9*(1+fabs(x)))match=pos-1;
+                if(match>=0){
+                    if(err<out.error[match]){out.x[match]=x;out.error[match]=err;}
+                    continue;
+                }
+                if(!out.append(x,err)){out.limited=true;continue;}
+                for(unsigned j=out.n-1;j>pos;--j) {
+                    out.x[j]=out.x[j-1];out.im[j]=out.im[j-1];out.error[j]=out.error[j-1];
+                }
+                out.x[pos]=x;out.im[pos]=0;out.error[pos]=err;
+            }
         }
-        return last;
+        return out.n?Issue::OK:Issue::NoRoot;
+
     }
 };
 }

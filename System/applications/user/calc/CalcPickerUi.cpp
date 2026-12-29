@@ -38,51 +38,42 @@ static void refreshCatalogFilter(CalcState *st) {
     st->cat_scroll = 0;
 }
 
-// Preserve the painted sheet and untouched result rows. Pending
-// refinements union their damage; an interleaved navigation, toast or
-// full redraw invalidates that reuse.
-enum { CAT_DAMAGE_ROWS=(1u<<CATALOG_ROWS)-1, CAT_DAMAGE_RAIL=1u<<CATALOG_ROWS,
-       CAT_DAMAGE_DETAIL=1u<<(CATALOG_ROWS+1), CAT_DAMAGE_SOFT=1u<<(CATALOG_ROWS+2) };
-static_assert((CAT_DAMAGE_ROWS|CAT_DAMAGE_RAIL|CAT_DAMAGE_DETAIL|CAT_DAMAGE_SOFT)<=UINT8_MAX);
+// Input and presentation use the same controls. In abc, a bare digit key
+// may type its alphabet legend. SHIFT exposes the matching numbered rows
+// for one action; ALPHA keeps the same numbered scope latched.
+struct CatalogControls {
+    enum : uint8_t { Numbered=1, Shifted=2, Insert=1, Page=2, Reset=4, Backwards=8, Info=16 };
+    uint8_t mode,soft;
+    int count,first,visible;
+    explicit CatalogControls(const CalcState *st):
+        mode(uint8_t((st->cat_numbered||st->shift ? Numbered : 0)|(st->shift ? Shifted : 0))),
+        soft(uint8_t((st->cat_match_count ? Insert : 0)|
+             (st->cat_match_count>CATALOG_ROWS ? Page : 0)|
+             (st->shift && (st->cat_query_len||st->popup_sel||st->cat_scroll) ? Reset : 0)|
+             (st->shift && st->cat_match_count>CATALOG_ROWS ? Backwards : 0)|
+             (!st->shift && st->cat_match_count ? Info : 0))),
+        count(st->cat_match_count),first(st->cat_scroll),
+        visible(count-first<CATALOG_ROWS ? count-first : CATALOG_ROWS) {}
+    bool numbered() const { return mode&Numbered; }
+    int slot(unsigned i) const {
+        return int(i)<visible ? first+int(i) : -1;
+    }
+};
+
 static void changeCatalogFilter(CalcState *st) {
-    const bool clean=(!st->dirty_mask || st->dirty_mask==CALC_DIRTY_QUERY) &&
-                     !st->popup_sel && !st->cat_scroll && !st->toast_until_ms;
-    const int count=st->cat_match_count;
-    uint16_t ids[CATALOG_ROWS];
-    if (clean) {
-        for (int i=0;i<CATALOG_ROWS;++i)
-            ids[i]=i<count ? st->cat_matches[i] : UINT16_MAX;
-    }
     refreshCatalogFilter(st);
-    const int n=st->cat_match_count;
-    if (!clean) {
-        st->dirty_mask|=CALC_DIRTY_HIST;
-        // Nonfirst-row navigation and coalesced keystrokes can bypass the
-        // query-only painter. Still replace disappearing action captions.
-        if ((!count)!=(!n)) st->dirty_mask|=CALC_DIRTY_SOFT;
-        return;
-    }
-    unsigned damage=st->dirty_mask ? st->cat_damage : 0;
-    // Info and Insert actions are present only for a nonempty result set.
-    if ((!count)!=(!n)) damage|=CAT_DAMAGE_ROWS|CAT_DAMAGE_DETAIL|CAT_DAMAGE_SOFT;
-    else for (int i=0;i<CATALOG_ROWS;++i) {
-        const unsigned id=i<n ? st->cat_matches[i] : UINT16_MAX;
-        if (id!=ids[i]) {
-            damage|=1u<<i;
-            if (!i) damage|=CAT_DAMAGE_DETAIL;
-        }
-    }
-    if (n!=count && (n>CATALOG_ROWS || count>CATALOG_ROWS)) damage|=CAT_DAMAGE_RAIL;
-    st->cat_damage=damage;
-    st->dirty_mask=CALC_DIRTY_QUERY;
+    // Paint consumes the final visible model, even if a category or query
+    // change and navigation arrived in the same FIFO burst.
+    st->dirty_mask|=CALC_DIRTY_QUERY;
 }
 
 void openCatalogPopup(CalcState *st) {
     if (st == NULL) return;
     st->shift = 0;
+    st->toast_until_ms = 0; // the previous view must not cover the new description
     st->popup = POPUP_CATALOG;
     st->help_page=0;
-    st->cat_id=CAT_ALL;st->cat_numbered=0;
+    st->cat_id=CAT_ALL;st->cat_numbered=0;st->cat_ink.valid=false;
     st->cat_query[0] = '\0';
     st->cat_query_len = 0;
     refreshCatalogFilter(st);
@@ -92,21 +83,26 @@ void openCatalogPopup(CalcState *st) {
 void movePicker(CalcState *st,int next,int scroll) {
     const bool catalog=st->popup==POPUP_CATALOG;
     if (next==st->popup_sel && (!catalog || scroll==st->cat_scroll)) return;
+    if (catalog) {
+        st->popup_sel=next;
+        st->cat_scroll=scroll;
+        st->dirty_mask|=CALC_DIRTY_POPUP;
+        return;
+    }
     if (st->toast_until_ms || (st->dirty_mask & ~(CALC_DIRTY_POPUP|CALC_DIRTY_TOP)))
         st->dirty_mask=CALC_DIRTY_FULL;
-    else markPopupMove(st,st->popup_sel,catalog ? st->cat_scroll : 0);
+    else markPopupMove(st,st->popup_sel);
     st->popup_sel=next;
-    if (catalog) st->cat_scroll=scroll;
 }
 
 // The sheet can return a stable catalogue ID, never an editor or a transient string.
 int catalogKey(CalcState *st,uint32_t key) {
-    const int vis = CATALOG_ROWS;
+    const CatalogControls controls(st);
     const int digit=keyToDigitIndex(key);
-    if((st->shift || st->cat_numbered) && digit>=0){
-        if(digit<vis && st->cat_scroll+digit<st->cat_match_count)
-            movePicker(st,st->cat_scroll+digit,st->cat_scroll);
-        return -1; // a short last page must never select a hidden command
+    if(controls.numbered() && digit>=0){
+        const int next=controls.slot(unsigned(digit));
+        if (next>=0)movePicker(st,next,controls.first);
+        return -1; // digits outside the visible slots never change the focus
     }
     if (key == KEY_F1) {
         st->cat_id = (uint8_t)((st->cat_id + CAT_COUNT - 1) % CAT_COUNT);
@@ -118,20 +114,21 @@ int catalogKey(CalcState *st,uint32_t key) {
         changeCatalogFilter(st);
         return -1;
     }
-    if(key==KEY_F3&&!st->shift){
-        if(st->cat_match_count){st->help_page=1;st->dirty_mask=CALC_DIRTY_FULL;}
+    if(key==KEY_F3||(key==KEY_BACKSPACE&&st->shift)){
+        if(controls.soft&CatalogControls::Info){st->help_page=1;st->dirty_mask=CALC_DIRTY_FULL;}
+        else if(controls.soft&CatalogControls::Reset){
+            st->cat_query[0]='\0';st->cat_query_len=0;changeCatalogFilter(st);
+        }
         return -1;
     }
-    if((key==KEY_F3||key==KEY_BACKSPACE)&&st->shift){
-        if(!st->cat_query_len&&!st->popup_sel&&!st->cat_scroll)return -1;
-        st->cat_query[0]='\0';st->cat_query_len=0;changeCatalogFilter(st);return -1;
-    }
     if(key==KEY_UP||key==KEY_DOWN||key==KEY_LEFT||key==KEY_RIGHT||key==KEY_F4){
-        const unsigned n=st->cat_match_count;if(!n)return -1;
-        const int dir=key==KEY_UP?-2:key==KEY_DOWN?2:(key==KEY_LEFT||(key==KEY_F4&&st->shift))?-1:1;
-        const unsigned next=st->shift&&(key==KEY_UP||key==KEY_DOWN)?(key==KEY_UP?0:n-1):
-            datum::PageCursor::movePaged(st->popup_sel,n,1,vis,dir).index;
-        movePicker(st,int(next),int(next/vis*vis));return -1;
+        const bool sh=st->shift!=0;
+        const unsigned n=controls.count;
+        if (!n || (key==KEY_F4 && !(controls.soft&CatalogControls::Page)))return -1;
+        const int dir=key==KEY_UP?-2:key==KEY_DOWN?2:(key==KEY_LEFT||(key==KEY_F4&&sh))?-1:1;
+        const unsigned next=sh&&(key==KEY_UP||key==KEY_DOWN)?(key==KEY_UP?0:n-1):
+            datum::PageCursor::movePaged(st->popup_sel,n,1,CATALOG_ROWS,dir).index;
+        movePicker(st,int(next),int(next/CATALOG_ROWS*CATALOG_ROWS));return -1;
     }
     if (key==KEY_ENTER || key==KEY_F5)
         return (st->popup_sel>=0 && st->popup_sel<st->cat_match_count) ? st->cat_matches[st->popup_sel] : -1;
@@ -142,7 +139,7 @@ int catalogKey(CalcState *st,uint32_t key) {
         }
         return -1;
     }
-    if(st->cat_numbered)return -1;
+    if(controls.numbered())return -1;
     /* Direct A-Z input is local to the picker, independent of editor ALPHA. */
     char ch = mapAlphaChar(key, false);
     if (ch >= 'a' && ch <= 'z' && st->cat_query_len + 1 < (int)sizeof(st->cat_query)) {
@@ -153,7 +150,7 @@ int catalogKey(CalcState *st,uint32_t key) {
     return -1;
 }
 
-void drawCatalogQuery(UI_Display *disp,CalcState *st) {
+static void drawCatalogQuery(UI_Display *disp,CalcState *st,const CatalogControls &controls) {
     static const char *const cats[]={"全部","微积分","代数","求解","矩阵","三角","数值","统计"};
     static_assert(sizeof(cats)/sizeof(*cats)==CAT_COUNT,"catalog category count");
     const bool zh=ui_language_zh;
@@ -164,7 +161,7 @@ void drawCatalogQuery(UI_Display *disp,CalcState *st) {
     UI_Chrome::topBar(disp);
     const int maxRight=UI_Chrome::pagePill(disp,unsigned(st->cat_scroll)/CATALOG_ROWS+1,
         (st->cat_match_count+CATALOG_ROWS-1)/CATALOG_ROWS,st->shift?227:251);
-    const char *input=st->cat_numbered?"123":"abc";
+    const char *input=controls.numbered()?"123":"abc";
     UI_Chrome::topBadge(disp,maxRight-23,22,input);
     const int textRight=maxRight-26,room=textRight-36;
     if(disp->measure_text_px(st->scratch,zh?12:8)>room)
@@ -179,7 +176,7 @@ static void drawCatalogRow(UI_Display *disp,int entry,int ry,bool sel,bool numbe
     using C=CalcDirectoryCard;
     C::resultFocus(disp,ry,sel);
     if(numbered)UI_Chrome::indexStyled(disp,C::left+4,ry+3,char('1'+(ry-C::resultTop)/C::resultPitch),sel);
-    C::caption(disp,entry,ry,C::left+(numbered?20:4),C::x+C::w-10);
+    C::caption(disp,entry,ry,C::left+(numbered?20:4),C::right-8);
 }
 
 static void drawCatalogEmpty(UI_Display *disp) {
@@ -188,94 +185,166 @@ static void drawCatalogEmpty(UI_Display *disp) {
                             UI_TR("No matching commands","没有匹配命令"));
 }
 
-static const char *catalogDetail(const CalcState *st,bool zh,CalcCatalogDetailBuffer &buffer) {
-    if (!st->cat_match_count)
-        return UI_TR("Name or pinyin initials (part or all)","函数名或部分首字母（如 jf）");
-    const int id=st->cat_matches[st->popup_sel];
-    return zh ? calcCatalogDetailZh(id,buffer) : calcCatalogDetailEn(id,buffer);
+using CatalogCard=CalcDirectoryCard;
+static constexpr int rowWidth=CatalogCard::right-CatalogCard::left-4;
+
+static const char *catalogDetail(int id,CalcCatalogDetailBuffer &buffer) {
+    if(id<0)return UI_TR("Name or pinyin initials (part or all)","函数名或部分首字母（如 jf）");
+    return ui_language_zh ? calcCatalogDetailZh(id,buffer) : calcCatalogDetailEn(id,buffer);
 }
 
-bool paintCatalogFilter(UI_Display *disp,CalcState *st) {
-    using C=CalcDirectoryCard;
-    const int n=st->cat_match_count;
-    const unsigned damage=st->cat_damage;
-    const bool zh=ui_language_zh;
-    CalcCatalogDetailBuffer detailBuffer;
-    // One LCD submission per refilter: skip untouched raster work without
-    // imposing multiple callback/transfer setups on the physical bus.
-    drawCatalogQuery(disp,st);
-    if (damage&CAT_DAMAGE_ROWS) {
-        const auto clear=[](UI_Display *d,int y,int h) {
-            d->fillBand(C::left,y,C::right-C::left-4,h,UI_COL_WHITE);
-        };
-        if (!n) {
-            clear(disp,C::resultTop,C::resultHeight);
-            drawCatalogEmpty(disp);
-        } else {
-            for (int r=0;r<CATALOG_ROWS;++r) {
-                if (!(damage&(1u<<r))) continue;
-                const int y=C::Results::at(r);
-                if (r<n) drawCatalogRow(disp,st->cat_matches[r],y,r==0,st->cat_numbered);
-                else clear(disp,y,C::resultPitch);
-            }
-        }
-    }
-    if (damage&CAT_DAMAGE_RAIL) {
-        constexpr int x=C::x+C::w-6, h=C::resultHeight;
-        disp->fillBand(x,C::resultTop,3,h,UI_COL_WHITE);
-        if (n>CATALOG_ROWS) disp->draw_scrollbar(x,C::resultTop,h,n,CATALOG_ROWS,0);
-    }
-    if (damage&CAT_DAMAGE_DETAIL) C::summary(disp,catalogDetail(st,zh,detailBuffer));
-    return damage&CAT_DAMAGE_SOFT;
+static void paintCatalogSoft(UI_Display *d,uint8_t soft,bool help) {
+    using C=CatalogControls;
+    const char *labels[6]={
+        help?"":UI_TR("<Cat","前类"),help?"":UI_TR("Cat>","后类"),
+        (soft&C::Reset)?UI_TR("Clr","清空"):(soft&C::Info)?UI_TR("Info","说明"):"",
+        (soft&C::Backwards)?UI_TR("<Page","前页"):(soft&C::Page)?UI_TR("Page","翻页"):"",
+        (soft&C::Insert)?UI_TR("Insert","插入"):"",UI_TR("Back","返回")
+    };
+    UI_SoftBar::paint(d,labels);
 }
 
-void drawCardCatalogList(UI_Display *disp,CalcState *st,bool moving) {
-    using C=CalcDirectoryCard;
-    if(st->help_page&&st->cat_match_count&&st->popup_sel<st->cat_match_count){
-        C::showHelp(disp,st->cat_matches[st->popup_sel],unsigned(st->help_page-1));return;
-    }
-
-    constexpr int mx=C::x, mw=C::w, body=C::resultTop;
-    const int vis = CATALOG_ROWS;
-    const bool zh=ui_language_zh;
-    CalcCatalogDetailBuffer detailBuffer;
-    // Neither the rule nor the detail band is part of the scrollable body.
-    constexpr int rows_h=C::resultHeight;
-
-    // Fixed five-row pages keep ordinals on the *current* page. A short
-    // last page must clear every old row; no shifting entire viewports.
-    const bool scrolled=moving && st->cat_scroll!=st->old_scroll;
-    if(!moving || scrolled){
-        C::detailFrame(disp);
-        drawCatalogQuery(disp,st);
-    }
-    const bool reuse=moving&&!scrolled;
-    if (st->cat_match_count <= 0) {
-        drawCatalogEmpty(disp);
-        C::summary(disp,catalogDetail(st,zh,detailBuffer));
-    } else {
-        for (int r = 0; r < vis; r++) {
-            int idx = st->cat_scroll + r;
-            if (idx >= st->cat_match_count) break;
-            int ry = C::Results::at(r);
-            bool sel = (idx == st->popup_sel);
-            if(reuse){
-                if(sel==(idx==st->old_focus))continue;
-                if(disp->togglePickerRow(C::left,ry,C::right-C::left-4,C::resultPitch,sel)){
-                    if(st->cat_numbered)UI_Chrome::indexStyled(disp,C::left+4,ry+3,char('1'+r),sel);
-                    continue;
-                }
-            }
-            drawCatalogRow(disp,st->cat_matches[idx],ry,sel,st->cat_numbered);
+static void paintCatalogRows(UI_Display *d,const CalcState::CatalogInk &now,
+                             const CalcState::CatalogInk *past) {
+    using C=CatalogCard;
+    if (!now.count) {
+        if(!past || past->count) {
+            d->beginFrame();
+            if (past)d->fillBand(C::left,C::resultTop,rowWidth,C::resultHeight,UI_COL_WHITE);
+            drawCatalogEmpty(d);
+            d->endFrame();
         }
-        if ((!moving || scrolled) && st->cat_match_count > vis) {
-            disp->draw_scrollbar(mx + mw - 6, body, rows_h,
-                                 (uint32_t)st->cat_match_count, (uint32_t)vis, (uint32_t)st->cat_scroll);
-        }
-        // Footer damage stays out of the moving row band.
-        if (moving && !scrolled) { disp->endFrame(); disp->beginFrame(); }
-        C::summary(disp,catalogDetail(st,zh,detailBuffer));
+        return;
     }
+    if (past && !past->count) {
+        // The no-results caption is not a row and may outlive a short result page.
+        d->fillBand(C::left,C::resultTop,rowWidth,C::resultHeight,UI_COL_WHITE);
+    }
+    const bool numbered=now.mode&CatalogControls::Numbered;
+    const bool sameMode=past && (past->mode&CatalogControls::Numbered)==numbered;
+    bool group=false;
+    for(int r=0;r<CATALOG_ROWS;++r) {
+        const int id=now.ids[r],y=C::Results::at(r);
+        const bool sel=r==now.focus;
+        const bool same=sameMode && id==past->ids[r];
+        if ((id<0 && (!past || past->ids[r]<0)) ||
+            (same && sel==(r==past->focus))) {
+            // Keep adjacent changed rows together, but don't submit the
+            // intervening unchanged rows during jumps or partial refilters.
+            if(group){d->endFrame();group=false;}
+            continue;
+        }
+        if(!group){d->beginFrame();group=true;}
+        if(id<0)d->fillBand(C::left,y,rowWidth,C::resultPitch,UI_COL_WHITE);
+        else if(!same || !d->togglePickerRow(C::left,y,rowWidth,C::resultPitch,sel))
+            drawCatalogRow(d,id,y,sel,numbered);
+    }
+    if(group)d->endFrame();
+}
+
+static void paintCatalogRail(UI_Display *d,const CalcState::CatalogInk &now,
+                             const CalcState::CatalogInk *past) {
+    using C=CatalogCard;
+    if (past && past->count==now.count && past->first==now.first)return;
+    const bool hasRail=now.count>CATALOG_ROWS;
+    const bool hadRail=past && past->count>CATALOG_ROWS;
+    if(!hasRail && !hadRail)return;
+    d->beginFrame();
+    if(hadRail)d->fillBand(UI_Display::scrollX,C::resultTop,3,C::resultHeight,UI_COL_WHITE);
+    if(hasRail)d->drawListScroll(C::resultTop,C::resultHeight,now.count,CATALOG_ROWS,now.first);
+    d->endFrame();
+}
+
+static void paintCatalogDetail(UI_Display *d,CalcState::CatalogInk &now,const CalcState::CatalogInk *past) {
+    using C=CatalogCard;
+    const int id=now.ids[now.focus],prev=past?past->ids[past->focus]:-2;
+    if(id==prev){
+        now.summaryWidth=past->summaryWidth;
+        now.summaryWide=past->summaryWide;
+        now.summaryFallback=past->summaryFallback;
+        return;
+    }
+    CalcCatalogDetailBuffer buffer;
+    const char *desc=catalogDetail(id,buffer);
+    const char *text=C::summaryLabel(desc);
+    const bool wide=UIFontIsLabel(text);
+    const int face=wide?12:8;
+    const int w=d->measure_text_px(text,face);
+    now.summaryWidth=w;
+    now.summaryWide=wide;
+    now.summaryFallback=text!=desc;
+    if(!past){UI_Chrome::descriptionBand(d,text);return;}
+    // No write when different commands share the same F3 affordance.
+    // Decode the old label only when equal shapes might contain equal text.
+    const int oldW=past->summaryWidth;
+    const bool oldWide=past->summaryWide;
+    if(now.summaryFallback&&past->summaryFallback)return;
+    if(w==oldW && wide==oldWide && !past->summaryFallback) {
+        CalcCatalogDetailBuffer before;
+        if(!strcmp(catalogDetail(prev,before),text))return;
+    }
+    const int y=wide?97:100,oldY=oldWide?97:100,oldFace=oldWide?12:8;
+    const int top=y<oldY?y:oldY,bottom=y+face>oldY+oldFace?y+face:oldY+oldFace;
+    d->beginFrame();
+    d->fillBand(C::summaryX,top,w>oldW?w:oldW,bottom-top,UI_COL_ALT_ROW);
+    d->draw_text_clipped(C::summaryX,y,C::summaryWidth,face,UI_COL_SECONDARY,-1,text);
+    d->endFrame();
+}
+
+void paintCatalogScreen(UI_Display *d,CalcState *st,uint8_t damage) {
+    using C=CatalogCard;
+    using A=CatalogControls;
+    auto &old=st->cat_ink;
+    if(st->help_page && st->cat_match_count && st->popup_sel<st->cat_match_count){
+        old.valid=false;
+        d->beginFrame();
+        const auto pages=C::showHelp(d,st->cat_matches[st->popup_sel],unsigned(st->help_page-1),nullptr,st->shift);
+        paintCatalogSoft(d,A::Insert|(pages>1?A::Page:0),true);
+        d->endFrame();
+        return;
+    }
+    const A controls(st);
+    CalcState::CatalogInk now{};
+    now.count=controls.count;now.first=controls.first;now.mode=controls.mode;now.soft=controls.soft;
+    const int focus=st->popup_sel-controls.first;
+    now.focus=focus>=0 && focus<controls.visible?focus:0;
+    for(unsigned r=0;r<CATALOG_ROWS;++r) {
+        const int item=controls.slot(r);
+        now.ids[r]=item>=0?st->cat_matches[item]:-1;
+    }
+    const bool full=!old.valid || st->toast_until_ms ||
+        (damage&~(CALC_DIRTY_SOFT|CALC_DIRTY_TOP|CALC_DIRTY_QUERY|CALC_DIRTY_POPUP));
+    const auto *past=full?nullptr:&old;
+    const bool title=full || (damage&(CALC_DIRTY_TOP|CALC_DIRTY_QUERY)) ||
+        old.mode!=now.mode || old.first!=now.first || old.count!=now.count;
+    // The existing Loader has a whole-word wide-packer, but a narrow
+    // window on odd three-pixel groups falls back to the scalar path.
+    // A dense title+list edit thus travels as one wide update. Sparse
+    // results and navigation still submit their disjoint changed bands.
+    bool paired=full;
+    if (!full && title) {
+        const bool numbered=(old.mode^now.mode)&A::Numbered;
+        int changed=0;
+        for(unsigned r=0;r<CATALOG_ROWS;++r)
+            changed+=old.ids[r]!=now.ids[r] || (numbered&&now.ids[r]>=0);
+        paired=changed>=4 || bool(old.count)!=bool(now.count);
+    }
+    if(paired)d->beginFrame();
+    if(title) {
+        d->beginFrame();
+        drawCatalogQuery(d,st,controls);
+        d->endFrame();
+    }
+    if(full)C::detailFrame(d);
+    // Zero <-> nonzero uses the paired path above: never submit a
+    // deliberately blank row while clearing the old center caption.
+    paintCatalogRows(d,now,past);
+    paintCatalogRail(d,now,past);
+    paintCatalogDetail(d,now,past);
+    if(full || old.soft!=now.soft)paintCatalogSoft(d,now.soft,false);
+    if(paired)d->endFrame();
+    now.valid=!st->toast_until_ms;
+    old=now;
 }
 
 void drawCardChars(UI_Display *disp,CalcState *st,bool moving) {

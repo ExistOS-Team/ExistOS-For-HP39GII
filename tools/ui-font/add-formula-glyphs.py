@@ -11,7 +11,7 @@ assert g.sha(g.NOTO)==g.NOTO_SHA
 font=g.ImageFont.truetype(g.NOTO,48,index=2)
 out=p.parents[2]/'System/graphics/UIFontData.inc'
 src=out.read_text()
-header,table=src.split('static const uint8_t ui_font_rows[][18] = {\n')
+header,table=src.split('static constexpr uint8_t ui_font_rows[][18] = {\n')
 start=header.index('    0x')
 end=header.index('\n};',start)
 keys=[int(v,16) for v in re.findall(r'0x([0-9a-f]+)',header[start:end])]
@@ -23,5 +23,5 @@ for cp in map(ord,'勾股球'):
         rows[cp]='    {'+', '.join(f'0x{b:02X}' for b in packed)+f'}}, // U+{cp:04X} Noto'
 keys=sorted(rows)
 header=header[:start]+'    '+', '.join(hex(cp) for cp in keys)+header[end:]
-out.write_text(header+'static const uint8_t ui_font_rows[][18] = {\n'+'\n'.join(rows[cp] for cp in keys)+'\n};\n')
+out.write_text(header+'static constexpr uint8_t ui_font_rows[][18] = {\n'+'\n'.join(rows[cp] for cp in keys)+'\n};\n')
 print('PASS pinned Noto source SHA; 3 glyphs, 60 B payload including codepoints')

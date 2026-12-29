@@ -5,6 +5,17 @@ import zlib
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0
 
+def filinfo_bytes(calc, name, length=0, attr=0):
+    """The exact linked FILINFO primary-name layout (R6 and R7)."""
+    # FatFs' internal get_fileinfo routine is retained in the linked ELF.
+    # The UTF-8-specific name distinguishes the enlarged API structure.
+    utf8 = any(n.startswith('get_fileinfo_utf8') for n in calc.sym)
+    off, cap = (46, 766) if utf8 else (22, 256)
+    if isinstance(name, str): name = name.encode('utf8')
+    assert len(name) < cap, ('FILINFO name exceeds linked capacity', len(name), cap)
+    return struct.pack('<I4xB', length, attr) + bytes(off-9) + name + b'\0'
+
+
 PRIMARY, ALTERNATE, TEMP = ('/calc_vars.' + ext for ext in ('txt', 'bak', 'tmp'))
 
 

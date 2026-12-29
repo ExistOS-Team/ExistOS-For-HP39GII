@@ -8,10 +8,9 @@ static constexpr int CATALOG_ROWS=CalcDirectoryCard::resultRows;
 void movePicker(CalcState *,int next,int scroll=0);
 // Return a stable ID on ENTER/F5; all other picker keys are handled locally.
 int catalogKey(CalcState *,uint32_t key);
-void drawCatalogQuery(UI_Display *, CalcState *);
-void drawCardCatalogList(UI_Display *, CalcState *, bool moving);
-// Painted inside one caller-owned LCD frame. True if softkeys also changed.
-bool paintCatalogFilter(UI_Display *,CalcState *);
+// This opaque panel alone owns title, five rows, explanation and action bar.
+// The caller may append a modal overlay, which invalidates reusable ink.
+void paintCatalogScreen(UI_Display *, CalcState *, uint8_t damage);
 // Stable token remains in ROM after closing the sheet.
 const char *paletteToken(bool unit,unsigned index);
 void drawCardChars(UI_Display *,CalcState *,bool moving);

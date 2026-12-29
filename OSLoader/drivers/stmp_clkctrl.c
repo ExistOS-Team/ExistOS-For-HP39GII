@@ -420,7 +420,7 @@ void portCLKCtrlInit(void)
      * LCD charge pump + FTL + System init complete and portPowerCompleteBoot() runs. */
     setCPUDivider(CPU_DIVIDE_NORMAL);
 
-    enableUSBClock(portPowerHas5V());
+    enableUSBClock(portPowerOn5VSupply());
 }
 
 void portGetCoreFreqDIV(uint32_t *CPU_DIV, uint32_t *CPU_Frac, uint32_t *HCLK_DIV)

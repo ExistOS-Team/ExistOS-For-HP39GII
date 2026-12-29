@@ -72,6 +72,11 @@ bool calcStorageSave(FIL *file, const CalcStoragePaths &paths, const char *data,
                      size_t size, size_t max_payload, char *scratch = nullptr,
                      UINT capacity = 0);
 
+// Require a complete checksummed byte-for-byte readback. For an unchanged
+// slot, latest() already performed that comparison on its open handle.
+bool calcStorageSaveVerified(FIL *file, const CalcStoragePaths &paths, const char *data,
+                             size_t size, size_t max_payload, char *scratch, UINT capacity);
+
 // Explicitly advance an otherwise identical base snapshot to invalidate an
 // optional matching metadata record. Same inactive-slot rules/read guards.
 bool calcStorageSaveNext(FIL *file,const CalcStoragePaths &paths,const char *data,

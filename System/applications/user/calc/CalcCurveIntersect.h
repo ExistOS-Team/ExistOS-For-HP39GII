@@ -30,11 +30,24 @@ __attribute__((noinline)) inline S sampleAt(const EvalCtx &c,double t){
  p.ok=c.eval(t,p.x,p.y,p.z,c.evalCtx)&&std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z);
  if(p.ok){p.r=p.y-p.z;p.ok=std::isfinite(p.r);}return p;
 }
-__attribute__((noinline)) inline void acceptCandidate(const EvalCtx &c,S p,double atlasScale){
+__attribute__((noinline)) inline void acceptCandidate(const EvalCtx &c,S p,double tolerance){
  if(!p.ok||c.out->cancelled)return;
  const S v=sampleAt(c,p.t);if(!v.ok)return;
- const double mag=std::fmax(scale(v.y,v.z),atlasScale);
- if(std::fabs(v.r)>64.*DBL_EPSILON*mag)return;
+ const double mag=scale(v.y,v.z);
+ if(std::fabs(v.r)>tolerance)return;
+ // Equal rounded values on a patch do not resolve an isolated crossing.
+ // A nearby probe on each available side must distinguish an exact zero
+ // at the advertised numerical x/t resolution. This is not an analytic
+ // proof, and near-tangent large offsets may remain unresolved.
+ if(v.r==0.) {
+   const double h=std::fmax(c.width*1e-8,8.*DBL_EPSILON*std::fabs(v.t));
+   const double l=v.t-h,r=v.t+h;
+   bool resolved=false,flat=false;
+   if(l>=c.lo&&l<v.t){const S q=sampleAt(c,l);resolved|=q.ok&&q.r!=0.;flat|=q.ok&&q.r==0.;}
+   if(r<=c.hi&&r>v.t){const S q=sampleAt(c,r);resolved|=q.ok&&q.r!=0.;flat|=q.ok&&q.r==0.;}
+   if(!resolved||flat){c.out->overlap=true;return;}
+ }
+ if(c.out->cancelled)return;
  for(unsigned i=0;i<c.out->count;++i){
    Point &q=c.out->points[i];
    if(near(q.t,v.t,c.width)||
@@ -54,17 +67,23 @@ __attribute__((noinline)) inline void findCore(double lo,double hi,bool (*eval)(
  if(!std::isfinite(lo)||!std::isfinite(hi)||!std::isfinite(width)||!(width>0)||!(mid(lo,hi)>lo&&mid(lo,hi)<hi)){out.invalidRange=true;return;}
  const EvalCtx ec{eval,evalCtx,stop,stopCtx,&out,lo,hi,width};
  const unsigned segments=128;
- S older,prev;unsigned exactRun=0;S oneZero;double zeroScale=0;
+ S older,prev;unsigned exactRun=0;S oneZero;
  for(unsigned i=0;i<=segments&&!out.cancelled;++i){
    const double t=i==segments?hi:lo+width*(double(i)/segments);
    const S cur=sampleAt(ec,t);
    if(cur.ok&&cur.r==0.){
-     if(!exactRun){oneZero=cur;zeroScale=scale(cur.y,cur.z);}
+     if(!exactRun)oneZero=cur;
      ++exactRun;if(exactRun>1)out.overlap=true; // potentially nonisolated; don't list a string of fake crossings
-   } else if(exactRun){if(exactRun==1)acceptCandidate(ec,oneZero,zeroScale);exactRun=0;}
+   } else if(exactRun){if(exactRun==1)acceptCandidate(ec,oneZero,0.);exactRun=0;}
    if(prev.ok&&cur.ok&&opposite(prev.r,cur.r)){
      S a=prev,b=cur,best=std::fabs(a.r)<std::fabs(b.r)?a:b;
      const double local=std::fmax(scale(a.y,a.z),scale(b.y,b.z));
+     // A large common y offset is not evidence that two distinct values
+     // intersect. Demand improvement on the smaller, not the larger,
+     // endpoint residual as well as the numerical y-scale tolerance. A
+     // discontinuous jump with a small value on just one side fails this.
+     const double tolerance=std::fmin(64.*DBL_EPSILON*local,
+                          .01*std::fmin(std::fabs(a.r),std::fabs(b.r)));
      bool valid=true;
      for(unsigned it=0;it<58&&!out.cancelled;++it){
        const double t0=mid(a.t,b.t);if(t0==a.t||t0==b.t)break;
@@ -73,25 +92,43 @@ __attribute__((noinline)) inline void findCore(double lo,double hi,bool (*eval)(
        if(!m.r)break;
        if(opposite(a.r,m.r))b=m;else a=m;
      }
-     if(valid)acceptCandidate(ec,best,local);
+     if(valid)acceptCandidate(ec,best,tolerance);
    }
    if(older.ok&&prev.ok&&cur.ok&&older.r&&prev.r&&cur.r&&
       !opposite(older.r,prev.r)&&!opposite(prev.r,cur.r)&&
       std::fabs(prev.r)<=std::fabs(older.r)&&std::fabs(prev.r)<=std::fabs(cur.r)&&
       (std::fabs(prev.r)<std::fabs(older.r)||std::fabs(prev.r)<std::fabs(cur.r))){
-     double a=older.t,b=cur.t;S best=prev;bool valid=true;
-     for(unsigned it=0;it<52&&!out.cancelled;++it){
-       const double ta=a+(b-a)/3.,tb=b-(b-a)/3.;if(!(a<ta&&ta<tb&&tb<b))break;
-       const S u=sampleAt(ec,ta),v=sampleAt(ec,tb);if(!u.ok||!v.ok){valid=false;break;}
+     double a=older.t,b=cur.t;S best=prev;
+     // Reuse one sample per contraction instead of evaluating two fresh
+     // thirds. Refine to representable x/t, not a magic residual scale.
+     constexpr double golden=0.3819660112501051;
+     S u=sampleAt(ec,a+(b-a)*golden),v=sampleAt(ec,b-(b-a)*golden);
+     bool valid=u.ok&&v.ok;
+     for(unsigned it=0;valid&&it<96&&best.r!=0.&&!out.cancelled;++it){
        if(std::fabs(u.r)<std::fabs(best.r))best=u;
        if(std::fabs(v.r)<std::fabs(best.r))best=v;
-       if(std::fabs(u.r)<=std::fabs(v.r))b=tb;else a=ta;
+       if(best.r==0.)break;
+       if(std::fabs(u.r)<=std::fabs(v.r)){
+         b=v.t;v=u;const double t=a+(b-a)*golden;
+         if(!(a<t&&t<v.t))break;
+         u=sampleAt(ec,t);valid=u.ok;
+       }else{
+         a=u.t;u=v;const double t=b-(b-a)*golden;
+         if(!(u.t<t&&t<b))break;
+         v=sampleAt(ec,t);valid=v.ok;
+       }
      }
-     if(valid)acceptCandidate(ec,best,std::fmax(scale(older.y,older.z),scale(cur.y,cur.z)));
+     if(valid&&best.r!=0.){
+       const S m=sampleAt(ec,mid(a,b));if(m.ok&&m.r==0.)best=m;
+     }
+     // A same-sign contact has no bracket. Only an evaluated zero and
+     // a resolved isolated neighbourhood qualify; residual magnitude on
+     // either y scale cannot distinguish a true tangent from a near miss.
+     if(valid&&best.r==0.)acceptCandidate(ec,best,0.);
    }
    older=prev;prev=cur;
  }
- if(exactRun==1&&!out.cancelled)acceptCandidate(ec,oneZero,zeroScale);
+ if(exactRun==1&&!out.cancelled)acceptCandidate(ec,oneZero,0.);
  if(out.cancelled){out.count=0;out.more=out.overlap=false;}
  for(unsigned i=1;i<out.count;++i){const Point p=out.points[i];unsigned j=i;
    while(j&&out.points[j-1].t>p.t){out.points[j]=out.points[j-1];--j;}out.points[j]=p;}

@@ -3,7 +3,7 @@
 
 // A deliberately small proof about a whole Calc input, not a Giac lexer.
 // No whitespace, prefixes, identifiers, implied multiplication, decimals,
-// powers, commands or bindings. Fail without producing a partial value.
+// chained powers, commands or bindings. Fail without producing a partial value.
 // beginEval already owns a NUL-terminated buffer shorter than CALC_EXPR_MAX.
 namespace CalcArithmetic {
 static_assert(INT_MAX==2147483647, "32-bit signed coefficient domain");
@@ -27,6 +27,23 @@ struct Parser {
             if (n>INT_MAX/10 || (n==INT_MAX/10 && d>INT_MAX%10)) return false;
             n=10*n+d;
         } while (digit(*++s));
+        return true;
+    }
+    // A single unsigned exponent binds to the most recent atom. Preserve
+    // unary sign precedence (-2^2 vs (-2)^2). Decline chains, 0^0, fractions
+    // and overflows before the ordinary parser or any context is touched.
+    static bool raiseInteger(Ratio &v,const char *&s) {
+        int exponent;
+        if (v.d!=1 || !integer(++s,exponent) || *s=='^' || exponent>31 ||
+            (!exponent && !v.n)) return false;
+        int base=v.n, result=1;
+        while (exponent) {
+            if ((exponent&1) && (__builtin_mul_overflow(result,base,&result) ||
+                                 result==INT_MIN)) return false;
+            exponent>>=1;
+            if (exponent && __builtin_mul_overflow(base,base,&base)) return false;
+        }
+        v.n=result;
         return true;
     }
     bool reduce() {
@@ -86,6 +103,10 @@ struct Parser {
                     continue;
                 }
             } else {
+                if (c=='^') {
+                    if (!size || !raiseInteger(values[size-1],s)) return false;
+                    continue;
+                }
                 const unsigned p=priority(c);
                 if (!p && c && c!=')') return false;
                 while (top && ops[top-1]!='(' && priority(ops[top-1])>=p)

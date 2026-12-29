@@ -5213,10 +5213,12 @@ case 32:
 #line 329 "input_parser.yy"
     {
 	(yyval) = symbolic(*(yyvsp[(1) - (3)])._FUNCptr,gen(vecteur(0),_SEQ__VECT));
+#ifndef HP39
 	if (*(yyvsp[(1) - (3)])._FUNCptr==at_rpn)
           rpn_mode(giac_yyget_extra(scanner))=1;
 	if (*(yyvsp[(1) - (3)])._FUNCptr==at_alg)
           rpn_mode(giac_yyget_extra(scanner))=0;
+#endif
 	}
     break;
 
@@ -5818,7 +5820,11 @@ case 128:
 
 /* Line 1806 of yacc.c  */
 #line 576 "input_parser.yy"
+#ifdef HP39
+    { (yyval)=gensizeerr(giac_yyget_extra(scanner)); }
+#else
     { (yyval)=symb_rpn_prog((yyvsp[(2) - (3)])); }
+#endif
     break;
 
   

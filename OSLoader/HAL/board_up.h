@@ -35,6 +35,7 @@ void portPowerGetBrownoutCounts(uint32_t *vddd, uint32_t *vddio,
                                 uint32_t *vdda, uint32_t *batt);
 void portPowerCompleteBoot(void);
 bool portPowerHas5V(void);
+bool portPowerOn5VSupply(void);
 bool portVbusLow(void);
 bool portPowerService100ms(void);
 bool portPowerUpdateForBattery(uint32_t batt_mv);
@@ -57,6 +58,7 @@ bool board_safe_ftl_sync(void);
 void portBoardPowerOff(void);
 int portBoardPowerOffUser(void);
 int portBoardPowerOffClockless(void);
+int portBoardPowerOffForce(void);
 void portBoardReset(void);
 int portBoardResetUser(void);
 void portBoardRTCInit(void);

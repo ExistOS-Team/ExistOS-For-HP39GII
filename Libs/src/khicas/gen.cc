@@ -2111,8 +2111,10 @@ namespace giac {
     }
 #endif
     if (g.subtype==_SPREAD__VECT){
+#ifndef HP39
       makespreadsheetmatrice(*g._VECTptr,contextptr);
       spread_eval(*g._VECTptr,contextptr);
+#endif
       return false;
     }
     if (g.subtype==_TABLE__VECT){

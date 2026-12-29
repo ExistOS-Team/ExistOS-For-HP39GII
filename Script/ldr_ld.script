@@ -77,7 +77,9 @@ SECTIONS
 		 * uncached gap, without moving the aligned page pool or heap. */
 		*(.usb_work_bss .rtc_boot_bss .key_scan_bss)
 		. = ALIGN(4096);
-		*(.vm_nocache_bss .vm_nocache_bss.*)
+        __vm_pool_start = .;
+        *(.vm_nocache_bss .vm_nocache_bss.*)
+        __vm_pool_end = .;
 		/* Pack the pager and display/NAND DMA buffers into the uncached gap
 		 * after the L2 tables, before the first cacheable Seg-0 page. */
 		*(.vm_dma_bss .vm_dma_bss.*)
@@ -93,7 +95,9 @@ SECTIONS
 	} >SRAM :ram
 
 	. = ALIGN(8);
-	__HEAP_START = .;
+    ASSERT(__bss_start <= __vm_pool_start && __vm_pool_end <= __bss_end,
+           "cold reset must clear VM frames")
+    __HEAP_START = .;
 
 	/* Reserve room for mode stacks (0x7F140..0x80000) + RTOS tasks + runtime heap inside 512 KB SRAM */
 	ASSERT(__HEAP_START < (ORIGIN(SRAM) + LENGTH(SRAM) - 32K), "OSLoader static image exceeds safe SRAM budget")

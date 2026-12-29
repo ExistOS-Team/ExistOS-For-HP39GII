@@ -33,7 +33,7 @@ def menu(path, old=False):
             assert bool(found) == (formula not in (QUAD, PAIR))
         else:
             assert found and rx == x and ry == 0, (formula, rx, ry)
-            assert m.messages[-1].startswith(b'Root x=') and m.messages[-1].endswith(b'y=0')
+            assert m.messages[-1].startswith(b'Root~ x=') and m.messages[-1].endswith(b'y=0')
             assert m.ticks[-2][2] == 0  # no deferred worker pass
         blocks.append(sum(t[1] for t in m.ticks[-4:-1]))
         calls.append(sum(t[2] for t in m.ticks[-4:-1]))
@@ -50,7 +50,7 @@ def immediate(path):
     for formula in (QUAD+' PLUS 0 DOT 0 0 0 0 0 1', '1 SLASH LP '+LINE+' RP'):
         m = play(path, formula, 'MATH 1 .')
         assert m.results[-1][:3] == (0, 0, 0)
-        assert m.messages[-1] == b'No root found'
+        assert m.messages[-1] == b'No root found in view'
 
 
 def solve(c, near, pair=False, rev=False, pause=False):

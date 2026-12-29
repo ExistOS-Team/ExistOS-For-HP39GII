@@ -256,6 +256,11 @@ __attribute__((noinline)) static bool slotOperationKey(CalcState *st,uint32_t ke
     char text[32];
     if(!p.emit(g.matrix,g.slot,text)){setToast(st,UI_TR("Check slots","请检查各项输入"));return false;}
     if(key==KEY_F4){
+        // pinv is a workspace command, not a reserved CAS identifier. A
+        // formula inserted inside an existing expression would silently
+        // become an unevaluated symbolic call. Evaluate first; the result
+        // page can insert the actual matrix or save it into a slot.
+        if(g.matrix&&p.item==17){setToast(st,UI_TR("Eval then insert result","求值后插入结果"));return false;}
         if(insertStudyText(st,text,0,strchr(text,'+')||strchr(text,'-'))==study::Error::None)returnToCalc(st);
         else setToast(st,UI_TR("Editor full","编辑区已满"));
     }else{p.pane=0;p.savable=false;if(startEval(st,text,st->approx_mode))p.view=View::Pending;}
@@ -320,9 +325,9 @@ bool finishGrid(CalcState *st) {
                 double v[24];
                 unsigned n = ed.report.n;
                 for (unsigned i = 0; i < n; ++i) v[i] = ed.report.pair[i][0];
-                if (!importBookColumn(st, v, n)) {
-                    if (showBook(st)) setToast(st, UI_TR("Import refused; use empty column","未导入，请选空列"));
-                }
+                // The shared transfer owns both the transaction and the
+                // return to the worksheet, including a precise refusal.
+                (void)importBookColumn(st, v, n);
                 return false;
             }
             st->toast_until_ms = 0;
@@ -432,17 +437,30 @@ __attribute__((noinline)) static void listTransferKey(CalcState *st,uint32_t key
         }return;
     }
     {
-        if(st->shift)return;
+        const int d=keyToDigitIndex(key);
+        const bool pick=d>=0&&d<9;
+        // Imported slot badges do not change under SHIFT. A displayed
+        // digit remains a source selection; non-numeric modifier actions
+        // retain their existing handling.
+        if(st->shift&&!pick)return;
         const bool move=key==KEY_LEFT||key==KEY_RIGHT||key==KEY_UP||key==KEY_DOWN;
         if(move&&!st->toast_until_ms&&!(st->dirty_mask&~CALC_DIRTY_POPUP))
             markPopupMove(st,g.slot);
         else st->dirty_mask=CALC_DIRTY_FULL;
         st->toast_until_ms=0;
-        const int d=keyToDigitIndex(key);
-        const bool pick=d>=0&&d<9;
         if(pick)g.slot=uint8_t(d);
         else if(moveSlot2x5(g.slot,key)){}
         if(pick||key==KEY_F5||key==KEY_ENTER||key==KEY_NUM){
+            // Refuse before issuing a CAS statistics job when the known
+            // destination cannot accept any source. The common transaction
+            // rechecks both constraints after reading a valid list.
+            auto &b=*st->book;
+            if(b.loadBlocked||b.dirty||b.editingCell||!b.emptyColumn(b.col)){
+                const char *msg=b.loadBlocked?UI_TR("Read failed. Save locked","读取失败，不可保存"):
+                    (b.dirty||b.editingCell)?UI_TR("Finish Data cell edit first","请先完成数据格编辑"):
+                    UI_TR("Choose an empty table column","请选择空数据列");
+                showBook(st);setToast(st,msg);return;
+            }
             if(g.sizes[g.slot]<1||g.sizes[g.slot]>24)
                 setToast(st,UI_TR("Need list of 1-24 numbers","需含1-24个数的列表"));
             else {st->last_slot[0]=g.slot;g.cols=0;requestGrid(st,GRID_STATS);}
@@ -532,9 +550,9 @@ void gridKey(CalcState *st, uint32_t key) {
     if(ed.historyStage==1) {
         const int digit=keyToDigitIndex(key);
         if(key==KEY_F6||key==KEY_ON){closePopup(st);refreshIndicators(st,false);return;}
-        if(!st->shift){
-            if(digit>=0&&digit<9)g.slot=uint8_t(digit);
-            else if(moveSlot2x5(g.slot,key)){}
+        if(digit>=0&&digit<9)g.slot=uint8_t(digit);
+        else if(!st->shift){
+            if(moveSlot2x5(g.slot,key)){}
             else if(key==KEY_F5||key==KEY_ENTER){
                 g.rows=uint8_t(ed.r);g.cols=uint8_t(ed.c);ed.r=ed.c=ed.scroll=0;
                 ed.historyStage=2;ed.editing=ed.dirty=true;
@@ -552,8 +570,14 @@ void gridKey(CalcState *st, uint32_t key) {
         key=KEY_F1; // existing slot editor incl. read, save and confirmation
     }
     if(key==KEY_ON&&!ed.confirm){
-        if(ed.editing){char *cell=g.cell(ed.r,ed.c);if(*cell){cell[0]=0;ed.dirty=true;}}
-        st->dirty_mask=CALC_DIRTY_FULL;return;
+        // ON clears a selected editable field (as in Calc). A slot
+        // directory has no field to clear: return through its actual owner
+        // just like F6, rather than trapping the user until Back is pressed.
+        if(ed.editing){
+            char *cell=g.cell(ed.r,ed.c);if(*cell){cell[0]=0;ed.dirty=true;st->dirty_mask=CALC_DIRTY_FULL;}
+            return;
+        }
+        key=KEY_F6;
     }
     const bool advance = ed.editing && key == KEY_ENTER && (g.matrix || ed.r + 1 < g.rows);
     const bool move = advance || key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN;

@@ -22,6 +22,7 @@ enum class AppId : uint8_t {
     Prob    = 8,
     Ref     = 9,
     Plot2D  = 10,
+    Sheet   = 11,
 };
 
 enum class Tag : uint8_t {
@@ -32,12 +33,18 @@ enum class Tag : uint8_t {
     WorkbenchMin = 0x05,
     DataMeta     = 0x06,
     GraphRegistry= 0x07,
+    SheetRef     = 0x08,
 };
 
 // Maximum serialized payload bytes (excludes #Calc1 26-byte header).
 static constexpr size_t kBasePayloadBytes = 6144U;
 static constexpr size_t kMaxPayloadBytes = 16384U; // upper bound only: graph extensions use sparse staging
 bool hasPendingGraph();
+bool hasPendingPython();
+// Optional quick-plot role in the four previously zero/ignored S9V1
+// header bytes. It is bound to the accompanying native and graph records;
+// old readers ignore it and their next save naturally clears the role.
+uint16_t pendingGraphQuickId();
 
 // Domain capture/restore callback interface.
 // Each app (3D Plot, Python, Calc/Plot2D/Data/Workbench) registers a tiny
@@ -91,6 +98,17 @@ struct Plot3DState {
     uint8_t row;
     char    expr[96];
     char    savedUser[96];
+    // An optional, versioned tail after the original compatible fields.
+    // Older readers see only the committed surface. A draft may be empty.
+    uint8_t editFlags;  // bit0=editing, bit1=replace selection
+    uint8_t caret;
+    char    draft[96];
+    uint8_t generated[12];  // one bit per draft byte
+    // Alternate tail for an explicit, unfinished non-editor range/demo
+    // job. Uses draft[] as the pending expression; editor and job tails
+    // are mutually exclusive. The earlier compatible prefix stays valid.
+    uint8_t pendingSpan;
+    int8_t pendingDemo;
 };
 
 // Boot route returned by CalcSessionTryBootRestore().
@@ -115,6 +133,7 @@ void registerCapture(unsigned slot, CaptureFn cap, FlushFn flush = nullptr);
 static constexpr unsigned kSlotCalc   = 0;
 static constexpr unsigned kSlotPlot3D = 1;
 static constexpr unsigned kSlotPython = 2;
+static constexpr unsigned kSlotSheet = 3;
 
 // Track active app & sub-page (called by UICore / apps on launch/return).
 void setActiveApp(AppId app, uint8_t sub = 0);
@@ -129,15 +148,16 @@ uint8_t activeSub();
 bool saveBeforePowerOff(bool isAutoOff);
 
 // Load newest CRC32-valid /session{1,2}.dat at boot (skipped if safeBypass=true).
-// Stores parsed raw TLV buffer for lazy per-app consumption on first open.
+// Streams independent TLV allocations for lazy per-app consumption after CRC.
 bool tryBootRestore(BootRoute &out, bool safeBypass);
 
 // True if a boot restore occurred and the toast has not been consumed yet.
 bool takeRestoredNotice();
 
-// Consume a specific TLV tag from the pending boot restore buffer.
+// Consume a specific TLV tag from the pending boot restore records.
 // Copies raw tag bytes (or invokes callback with Reader over tag payload) and
-// marks that tag consumed. Automatically frees the pending buffer once empty.
+// marks that tag consumed. Releases each successfully consumed record, except
+// the native graph companion still needed to validate a pending quick role.
 bool takePendingTag(Tag tag, bool (*apply)(Reader &r, void *ctx), void *ctx);
 
 // Versioned 0x05 subrecords are consumed only when the workspace actually opens.
@@ -145,7 +165,7 @@ bool takePendingTag(Tag tag, bool (*apply)(Reader &r, void *ctx), void *ctx);
 bool pendingWorkbenchPart(unsigned route, Reader &out);
 void usedWorkbenchPart(unsigned route);
 
-// Discard any unconsumed pending restore buffer.
+// Discard any unconsumed pending restore records.
 void clearPendingRestore();
 
 // Helper encoders/decoders for Plot3DState (also host-unit-testable).

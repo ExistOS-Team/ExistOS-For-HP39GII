@@ -62,10 +62,29 @@ CALC_DEC_ARM inline void format(char (&buf)[32],double value,int digits) {
     const int shift=__builtin_ctzll(m);
     exp+=shift-1075;
     m>>=shift;
-    Integer a;
-    a.keep=8;
     if (digits<1) digits=1;
     if (digits>17) digits=17;
+    // An integral value with no significant-digit cutoff never needs
+    // rounding or an exponent. Negative zero was handled above.
+    if (exp >= 0 && exp < 32 && m <= (UINT32_MAX >> exp)) {
+        unsigned v = unsigned(m) << exp;
+        char *q = p;
+        do {
+            *q++ = char('0' + v % 10);
+            v /= 10;
+        } while (v);
+        if (q - p <= digits) {
+            *q = 0;
+            while (p < --q) {
+                char t = *p;
+                *p++ = *q;
+                *q = t;
+            }
+            return;
+        }
+    }
+    Integer a;
+    a.keep=8;
 
     // Eight high limbs are at least 29 significant digits. Each step
     // discards < 1e-28 of the nonnegative input, always downwards. With at

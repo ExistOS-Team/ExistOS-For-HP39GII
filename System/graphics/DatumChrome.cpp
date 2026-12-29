@@ -6,6 +6,29 @@
 // Shared Datum R9 raster chrome: one native implementation across calculator,
 // workspaces, desktop, Python and 3D. Layout constants remain in UICore.h.
 
+// Narrow lists dominate. Keep exact integer positioning for very large
+// text files too, without paying two software 64-bit divisions per list.
+static unsigned scrollRatio(unsigned scale, unsigned value, unsigned total) {
+    if (value <= UINT32_MAX / 128U && scale <= 128U) return scale*value/total;
+    return unsigned(uint64_t(scale)*value/total);
+}
+void UI_Display::draw_scrollbar(int x,int y,int h,uint32_t total,uint32_t visible,uint32_t first) {
+    if (!disp_buf || h<6 || !visible || total<=visible) return;
+    const unsigned last = total-visible;
+    if (first>last) first=last;
+    int thumb = int(scrollRatio(h,visible,total));
+    if (thumb<6) thumb=6;
+    int start=y+int(scrollRatio(h-thumb,first,last));
+    beginFrame();
+    vline_raw(x+1,y,y+h-1,UI_COL_PILL_BG);
+    draw_rect(x,start,3,thumb,-1,UI_COL_MUTED);
+    mark_dirty(x,y,x+2,y+h-1);
+    endFrame();
+}
+void UI_Display::drawListScroll(int y,int height,uint32_t total,uint32_t visible,uint32_t first) {
+    draw_scrollbar(scrollX,y+1,height-2,total,visible,first);
+}
+
 void UI_Chrome::browseFocus(UI_Display *d,int x,int y,int w,int h,bool selected,int base) {
     d->draw_rect(x,y,w,h,-1,selected ? UI_COL_FOCUS_BG : base);
     if (selected) d->draw_rect(x,y+2,2,h-4,-1,UI_COL_FOCUS_FG);
@@ -28,15 +51,10 @@ void UI_Chrome::index(UI_Display *d,int x,int y,char digit) {
 }
 
 void UI_Chrome::indexStyled(UI_Display *d,int x,int y,char digit,bool active,bool quiet) {
-    if(active) {
-        d->draw_round_rect(x,y,11,11,UI_COL_INK,UI_COL_WHITE);
-        d->draw_char_ascii(x+3,y+2,digit,8,UI_COL_INK,-1);
-    } else {
-        const uint8_t bg=quiet ? UI_COL_ALT_ROW : UI_COL_INDEX;
-        const uint8_t fg=quiet ? UI_COL_MUTED : UI_COL_INK;
-        d->draw_round_rect(x,y,11,11,-1,bg);
-        d->draw_char_ascii(x+3,y+2,digit,8,fg,-1);
-    }
+    // The badge means an available direct action, not selection. A single
+    // gray chip works on both white and focused rows; focus has its own rail.
+    (void)active; (void)quiet;
+    index(d,x,y,digit);
 }
 
 void UI_Chrome::gridDivider(UI_Display *d,int x,int y,int h) {
@@ -66,13 +84,128 @@ void UI_Chrome::modifier(UI_Display *d,int x,bool shift) {
     if (shift) topBadge(d,x,16,"SH");
 }
 
+// One allocation-free line breaker for message cards and catalogue Info.
+// Decode through the same font API that paints. Preserve each original byte
+// within its glyph, including ASCII delimiters, and honor explicit newlines.
+void UI_Chrome::flowText(UI_Display *d,const char *text,int face,int ink,int x,int y,int width,
+                         int pitch,unsigned &row,unsigned first,unsigned count,bool centered) {
+    if(!text||!*text||width<12)return;
+    const bool tagged=UIFontIsLabel(text);
+    const char *p=tagged?UIFontLabelStart(text):text;
+    while(*p){
+        char line[96];unsigned n=0;
+        if(tagged)line[n++]=0x1f;
+        const unsigned begin=n;
+        const char *q=p,*breakAt=p;unsigned lastBreak=n;
+        int used=0;
+        while(*q&&*q!='\n'){
+            const char *next=q;
+            uint32_t cp;
+#ifdef EXISTOS_UI_ZH
+            if(tagged)cp=UIFontNext(next);else
+#endif
+            cp=uint8_t(*next++);
+            const int advance=cp<128?6:12;
+            if(used+advance>width||n+unsigned(next-q)>=sizeof(line))break;
+            while(q<next)line[n++]=*q++;
+            used+=advance;
+            if(cp==' '||cp==','||cp==';'||cp==0x3001||cp==0x3002||
+               cp==0xff0c||cp==0xff1b||cp==0xff1a||cp==0xff01||cp==0xff1f){lastBreak=n;breakAt=q;}
+        }
+        // A line break cannot eat a delimiter or half of a UTF-8 atom.
+        if(*q&&*q!='\n'&&lastBreak>begin+(n-begin)/2){n=lastBreak;q=breakAt;}
+        line[n]=0;
+        if(d&&row>=first&&row-first<count&&n>begin){
+            const int yy=y+pitch*int(row-first)+(pitch-face)/2;
+            if(centered)d->draw_text_centered(x,yy,width,face,ink,-1,line);
+            else d->draw_text_raw(x,yy,face,ink,-1,line);
+        }
+        ++row;
+        if(*q=='\n')++q;
+        if(q==p)break;
+        p=q;
+    }
+}
+
+static unsigned flowRows(const char *text,int face,int width) {
+    unsigned rows=0;UI_Chrome::flowText(nullptr,text,face,0,0,0,width,face,rows,0,0);return rows;
+}
+
+// Alerts used to touch the page edges and draw only a left rail and one
+// horizontal line. On the native LCD that reads as a clipped box, especially
+// above the history canvas. Keep all four edges inside the band, with a modest
+// outline and the familiar dark short rail reserved for the actual notice.
+static void alertPaper(UI_Display *d,int y,int h) {
+    d->fillBand(0,y,256,h,UI_COL_WHITE);
+    d->draw_round_rect(2,y+1,252,h-2,UI_COL_MUTED,UI_COL_ALT_ROW);
+    d->draw_rect(3,y+4,2,h-8,-1,UI_COL_INK);
+}
+
+void UI_Chrome::alertBand(UI_Display *d,const char *text,bool atTop) {
+    if(!d||!d->hasBuffer()||!text||!*text)return;
+    constexpr int width=244,pitch=13;
+    const int face=atTop||UIFontIsLabel(text)?12:8;
+    const unsigned rows=flowRows(text,face,width);
+    const unsigned visible=rows>4?4:rows;
+    if(!visible)return;
+    // Keep ink away from both separators, including the first and last
+    // rows of a Han glyph. Match the ordinary 18 px description tray.
+    const int height=visible==1?18:int(visible)*pitch+5;
+    const int y=atTop?UI_CONTENT_Y:bottom-height;
+    // A transient alert owns this complete page band, not a previous
+    // history, graph, formula or editor clipping rectangle.
+    d->resetClip();
+    d->beginFrame();
+    alertPaper(d,y,height);
+    unsigned row=0;
+    flowText(d,text,face,UI_COL_INK,6,y+(height-int(visible)*pitch+1)/2,width,pitch,row,0,visible,atTop);
+    d->endFrame();
+}
+
+void UI_Modal::drawCard(UI_Display *d,const char *title,const char *body,const char *hint) {
+    if(!d||!d->hasBuffer())return;
+    const int bodyFace=12,hintFace=UIFontIsLabel(hint)?12:8;
+    int mx=x,my=y,mw=w,mh=h;
+    unsigned bn=flowRows(body,bodyFace,mw-12),hn=flowRows(hint,hintFace,mw-12);
+    if(bn>2||hn>1){
+        mx=6;my=UI_CONTENT_Y;mw=244;mh=UI_CONTENT_H;
+        bn=flowRows(body,bodyFace,mw-12);hn=flowRows(hint,hintFace,mw-12);
+    }
+    const int hintPitch=hintFace==12?13:10;
+    const unsigned maxHints=unsigned((mh-17-(bn?13:0)-6)/hintPitch);
+    if(hn>maxHints) hn=maxHints;
+    const int hintH=hn?int(hn)*hintPitch+6:0;
+    const int bodyTop=my+15,bodyBottom=my+mh-2-hintH;
+    const unsigned bodyFit=bodyBottom>bodyTop?unsigned((bodyBottom-bodyTop)/13):0;
+    const unsigned visible=bn<bodyFit?bn:bodyFit;
+    // Modal cards own their content region; inherited direct-row clips
+    // must not cut a border or the final line of the confirmation.
+    d->resetClip();
+    d->beginFrame();
+    UI_Chrome::sheet(d,mx,my,mw,mh);
+    UI_Chrome::sheetTitle(d,mx,my,mw,title);
+    unsigned row=0;
+    UI_Chrome::flowText(d,body,bodyFace,UI_COL_TEXT,mx+6,bodyTop+(bodyBottom-bodyTop-int(visible)*13)/2,
+             mw-12,13,row,0,visible,true);
+    if(hn){
+        d->draw_hline(mx+6,mx+mw-7,bodyBottom,UI_COL_RULE);
+        row=0;UI_Chrome::flowText(d,hint,hintFace,UI_COL_SECONDARY,mx+6,bodyBottom+3,mw-12,hintPitch,row,0,hn,true);
+    }
+    d->endFrame();
+}
+
 // Unified Datum R9 18px bottom dynamic description band (y=94..111):
 // 1px crisp separator at y=94 + 17px recessed tray (y=95..111), Han12 at y=97
 // (3px top & 3px bottom breathing room, zero clipping), Ascii8 at y=100.
 void UI_Chrome::descriptionBand(UI_Display *d,const char *left,const char *right,bool alert) {
-    d->draw_hline(0,255,descriptionRule,alert ? UI_COL_INK : UI_COL_BORDER);
-    d->draw_rect(0,descriptionY,256,bottom-descriptionY,-1,UI_COL_ALT_ROW);
-    if(alert) d->draw_rect(0,descriptionY,2,bottom-descriptionY,-1,UI_COL_INK);
+    if(alert&&left&&*left&&(!right||!*right)){alertBand(d,left,false);return;}
+    if(alert){
+        d->resetClip();d->beginFrame();
+        alertPaper(d,descriptionRule,bottom-descriptionRule);
+    } else {
+        d->draw_hline(0,255,descriptionRule,UI_COL_BORDER);
+        d->draw_rect(0,descriptionY,256,bottom-descriptionY,-1,UI_COL_ALT_ROW);
+    }
     int rightRoom=0;
     if(right && *right) {
 #ifdef EXISTOS_UI_ZH
@@ -100,6 +233,7 @@ void UI_Chrome::descriptionBand(UI_Display *d,const char *left,const char *right
             d->draw_text_clipped(6,lWide ? 97 : 100,maxW,lFace,fg,-1,left);
         }
     }
+    if(alert)d->endFrame();
 }
 
 // Unified Datum R9 rounded input field (retiring raw black rectangular boxes).
@@ -179,8 +313,8 @@ void UI_SoftBar::paint(UI_Display *d,const char *const labels[count],int /*curre
 //    (y=12..13) + crisp WHITE/INK [VIEWS] keycap (zero heavy black slab!).
 int UI_Chrome::segmentedHeader(UI_Display *d,const char *identity,const char *const *names,
                                 unsigned count,unsigned active,bool focus,int maxRight) {
-    if(!count||count>3)return margin;
-    int widths[3]{}, total=0;
+    if(!count||count>4)return margin;
+    int widths[4]{}, total=0;
     for(unsigned i=0;i<count;++i){ widths[i]=d->measure_text_px(names[i],12);total+=widths[i]; }
     const int idW=(identity && *identity) ? d->measure_text_px(identity,12) : 0;
     constexpr int cueW=36; // "VIEWS" (5*6=30) + 6px keycap padding
@@ -205,7 +339,7 @@ int UI_Chrome::segmentedHeader(UI_Display *d,const char *identity,const char *co
         x+=5;
     }
 
-    int rx[3]{}, rw[3]{};
+    int rx[4]{}, rw[4]{};
     int tx=x;
     for(unsigned i=0;i<count;++i) {
         rx[i]=tx;

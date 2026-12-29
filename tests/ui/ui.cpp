@@ -3810,21 +3810,27 @@ static void chrome(UI_Display &d) {
 // Run each former monolithic fixture independently. This also makes every
 // still-live assertion identifiable when a public screen contract changes.
 static void packedStamp(UI_Display &d) {
-    // An independent scalar readback of the opaque two-bit art format,
-    // all four codes, rightmost 4 pixels and bottom 2 scanlines.
+    // Independent readback of the packed 4bpp sprite format at even & odd x,
+    // plus clip rejection when the sprite extends outside the active clip box.
     memset(framebuffer,0x77,sizeof framebuffer);
-    const uint8_t stamp[]={0x1b,0xe4};
+    const uint8_t stamp[]={0xe1,0x5b,0x15,0xbe};
+    const uint8_t shades[]={238,17,85,187,17,85,187,238};
     frames=area=0;
-    d.stamp2(252,125,4,2,stamp,238,17,85);
-    const uint8_t shades[]={238,17,85,187}; // icon code 3 is the group rule, not paper
+    d.stamp4(252,125,4,2,stamp);
     for(int r=0;r<2;++r) for(int c=0;c<4;++c)
-        assert(d.pixelAt(252+c,125+r)==shades[(stamp[r]>>(6-2*c))&3]);
+        assert(d.pixelAt(252+c,125+r)==shades[r*4+c]);
     assert(d.pixelAt(251,126)==119 && d.pixelAt(255,124)==119);
     assert(frames==1 && area==8);
     d.setClip(253,125,255,126);
-    d.stamp2(252,125,4,2,stamp,255,0,0);
+    d.stamp4(252,125,4,2,stamp);
     assert(frames==1 && d.pixelAt(253,125)==17);
     d.resetClip();
+    // Odd-x nibble-shifted write path.
+    frames=area=0;
+    d.stamp4(251,125,4,2,stamp);
+    for(int r=0;r<2;++r) for(int c=0;c<4;++c)
+        assert(d.pixelAt(251+c,125+r)==shades[r*4+c]);
+    assert(frames==1 && area==12); // x0=251 snaps down to multiple of 3 (249..254 = 6x2)
 }
 
 int main(int argc,char **argv) {

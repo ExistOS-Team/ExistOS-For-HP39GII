@@ -39,7 +39,7 @@ template<class B> __attribute__((noinline)) bool precise(const B&b,const Extent&
   if(!(i&31)&&stop&&stop())return false;if(lab_model::rowExcluded(b,i,false))continue;
   const double x=b.value(i,b.xcol),y=b.value(i,b.ycol);if(!std::isfinite(x)||!std::isfinite(y))continue;
   const double v=y/w.ys[0],z=w.f[0].log||w.f[1].log?log(y)/w.ys[1]:0;
-  double c=0,s=0;if(w.f[0].outputs||w.f[1].outputs){const double h=hypot(diag,1.);
+  double c=0,s=0;if(w.f[0].outputs||w.f[1].outputs){const double h=hypot(diag,1.0);
    c=diag/h;s=1./h;diag=c*diag+s;}
   for(unsigned g=0;g<3;++g){auto&f=w.f[g];if(!f.outputs)continue;
    const double t=g==2?x/w.span[2]:((g?log(x):x)-w.mid[g])/w.span[g];

@@ -51,7 +51,7 @@ struct Fields {
             case Law::Student:case Law::Chi2:return "df";
             case Law::Fisher:return i?"df denominator":"df numerator";
             case Law::Binomial:return i?"Success p":"Trials n";
-            case Law::Poisson:case Law::Exponential:return "Rate";
+            case Law::Poisson:return "Mean per interval";case Law::Exponential:return "Rate (1/time)";
             case Law::Uniform:return i?"Upper b":"Lower a";
             case Law::Geometric:return "Success p";
             }
@@ -71,7 +71,7 @@ struct Fields {
         return "";
     }
     void step(int k) {focus=uint8_t(study::cycle(focus,k,fields()));fresh=true;}
-    void calculate(Chart &chart,bool (*stop)()) {
+    void calculate(Chart &chart,bool (*stop)(),bool retainShape=false) {
         fresh=true;result=details=false;
         double v[4]={};
         for (unsigned i=0;i<fields();++i)
@@ -86,7 +86,7 @@ struct Fields {
                       (why==Status::Df && validShape(v[0]))) ? 1:0;
             return;
         }
-        if (!chart.draw(d,query,v[count()],v[count()+1]) || d.interrupted()) {
+        if (!chart.draw(d,query,v[count()],v[count()+1],retainShape) || d.interrupted()) {
             why=d.status;
             if (why!=Status::Interrupted) {
                 unsigned i=count();

@@ -1,0 +1,8 @@
+402308b182e13cf1e0c6954fdb161bbc337ad4750cef24ca3ee55d947a6c4a20  build-both-gcc10/System/ExistOS.sys
+49e83b842f9c7e666e88430e0dcd0dc211a022df4f06986a71f253580c9c73ed  build-both-gcc10/System/sys.elf
+bf62f96c715b0fc1e665e54ec1e552cfdff5ef3965eddb76c903748524d97805  build-both-gcc10/OSLoader/rom.bin
+f4672d96b7f20052bf17b9230e03e7c98ea60a624ebe55af5415d63f0f586ba0  build-both-gcc10/OSLoader/rom.elf
+10373b95f827158c81936b88786290488bf09583056d975013d73edbe71b74dd  build-both-gcc14/System/ExistOS.sys
+2bcb1ec425b46c6d1d443e3f1f5932964b2a0e3788c8f5639b636be337932901  build-both-gcc14/System/sys.elf
+1ae9ca0e78a5ad8f41146f35b3849f1b256fc1c339bcd3eb7142feccef489131  build-both-gcc14/OSLoader/rom.bin
+23aaa5c26223e13960dccf2dcdef250e7dab579903760b738f71d212865bf584  build-both-gcc14/OSLoader/rom.elf

@@ -156,9 +156,11 @@ bool SystemAcquireCasStack(StackType_t **out_stack, uint32_t *out_words, StaticT
 // been synchronously deleted. Python and Calc use this same lease.
 // No TCB or suspended task may coexist with a successful borrow.
 void *SystemTryBorrowCasBuffer(size_t bytes) {
-    if (!bytes || bytes > sizeof(g_cas_stack) ||
+    if (!bytes) return NULL;
+    const size_t aligned = (bytes + 7U) & ~(size_t)7U;
+    if (aligned < bytes || aligned > sizeof(g_cas_stack) ||
         !SystemAcquireCasStack(NULL, NULL, NULL)) return NULL;
-    return (uint8_t *)g_cas_stack + sizeof(g_cas_stack) - bytes;
+    return (uint8_t *)g_cas_stack + sizeof(g_cas_stack) - aligned;
 }
 
 void SystemReleaseCasStack(void) {

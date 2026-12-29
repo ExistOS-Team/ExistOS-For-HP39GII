@@ -1,4 +1,5 @@
 #include "CalcInternal.h"
+#include "graphics/KeyHold.h"
 #include "CalcFrozenGraph.h"
 #include "../workbench/PlotMeasure.h"
 #include "CalcPlotRender.h"
@@ -82,7 +83,8 @@ bool returnMixedScalar(CalcState *st,bool cancel) {
 }
 bool pathStop() {return ll_vm_is_key_down(KEY_ON)!=0;}
 
-void openMixed(CalcState *st,bool windows) {
+void openMixed(CalcState *st,bool windows) {openMixed(st,windows,false);}
+void openMixed(CalcState *st,bool windows,bool inspect) {
     const bool background=st->mixed&&st->mixed->overflowResult&&!st->mixed->overflowDraftActive;
     if(background)cancelOverflow(st,false);
     if (st->eval_pending || st->vars_pending || st->purge_pending || st->reset_pending ||
@@ -96,7 +98,7 @@ void openMixed(CalcState *st,bool windows) {
         st->mixed->returnHistory=st->hist_focus;st->mixed->returnScroll=st->hist_hscroll;st->mixed->historyEditorDirect=false;
     }
     // A mixed-object numeric table uses the plot renderer, but is a NUM source.
-    if(!windows)graphEnter(st,calc_graph::Page::Symb);
+    if(!windows)graphEnter(st,calc_graph::Page::Symb,inspect);
     st->mixed->syncAngle(st->deg_mode);
     st->mixed->scalarEdit=false;
     st->mixed->leaveEdit();
@@ -441,7 +443,7 @@ static void runMixedLocal(CalcState *st,int action){
     m.overflowResult=r;m.overflowTicket=t;m.overflowRequestView=v;m.overflowDraftActive=false;m.overflowCancelled=false;m.overflowPhase=2;
     m.notice=calc_mixed::Status::Pending;refreshIndicators(st,false);
 }
-void graphEnter(CalcState *st,calc_graph::Page target){
+void graphEnter(CalcState *st,calc_graph::Page target,bool inspect){
     using P=calc_graph::Page;
     calc_graph::Frame f{};
     const bool objectTable=st->popup==POPUP_MIXED&&st->mixed&&st->mixed->table;
@@ -457,8 +459,9 @@ void graphEnter(CalcState *st,calc_graph::Page target){
     }
     f.tableRow=st->table_row;f.tableFn=st->table_fn;f.tableCol=st->table_col_offset;
     f.tracePx=st->trace_px;f.branch=st->plot_trace_branch;
-    f.flags=(st->plot_trace_mode?1:0)|(st->table_detail?2:0)|(objectTable?4:0);
-    st->graphNav.enter(f,target);
+    f.flags=(st->plot_trace_mode?1:0)|(st->table_detail?2:0)|(objectTable?4:0)|
+        (st->plot_trace_slope?8:0);
+    st->graphNav.enter(f,target,inspect);
 }
 bool graphBack(CalcState *st,bool returnToDesktop){
     using P=calc_graph::Page;
@@ -474,6 +477,7 @@ bool graphBack(CalcState *st,bool returnToDesktop){
     }
     else if(f.page==P::Plot||(f.page==P::Num&&(f.flags&4))){
         st->mode=MODE_PLOT;st->plot_trace_mode=f.flags&1;st->trace_px=f.tracePx;st->plot_trace_branch=f.branch;
+        st->plot_trace_slope=f.flags&8;
         if(st->mixed){
             auto &m=*st->mixed;const auto r=m.rowOf(f.traceId);
             m.trace=m.dataAtRow(r)&&selectDataset(st,m.order[r])?-2:m.mixedAtRow(r);
@@ -518,7 +522,7 @@ void openBookFromGraph(CalcState *st,DataReturnTarget nav){
 // provenance: moving the cursor must not resize page two under the user.
 unsigned objectListRows(const CalcState *st) {
     const auto &m=*st->mixed;
-    if(m.deleting||m.notice!=calc_mixed::Status::None||st->toast_until_ms||
+    if(m.notice!=calc_mixed::Status::None||st->toast_until_ms||
        st->dataOverlay)return calc_graph_menu::detailRows;
     for(unsigned i=0;i<CALC_PLOT_SLOTS;++i)
         if(st->plot_expr[i][0]&&m.local[i].enabled)return calc_graph_menu::detailRows;
@@ -605,6 +609,21 @@ static __attribute__((noinline)) void mixedAnalysisRun(CalcState *st) {
     }
     if(!m.result&&m.analysisChoice!=3)setToast(st,UI_TR("Unresolved or undefined","未收敛或无定义"));
 }
+static void deleteGraphObject(CalcState *st){
+    auto &m=*st->mixed;
+    if(!m.orderN||m.row>=m.orderN)return;
+    if(dataObject(st,m.row)){
+        selectDataset(st,m.order[m.row]);
+        st->dataOverlay->~Overlay();free(st->dataOverlay);st->dataOverlay=nullptr;free(m.frozen);m.frozen=nullptr;
+        m.eraseId(m.dataId);m.dataId=0;
+        if(m.savedData){auto *p=m.savedData;m.savedData=p->next;
+            st->dataOverlay=p->o;m.dataId=p->id;m.frozen=p->frozen;free(p);}
+        if(m.trace==-2)m.trace=-1;
+    }else if(const int slot=scalarObject(st,m.row);slot>=0)clearPlotSlot(st,slot);
+    else if(const int obj=mixedObject(st,m.row);obj>=0)m.remove(unsigned(obj));
+    syncObjectRegistry(st);
+    const unsigned n=objectCount(st);if(m.row>=n)m.row=n?n-1:0;
+}
 void mixedKey(CalcState *st,uint32_t key,bool repeat) {
     using calc_mixed::Kind;using calc_mixed::Status;
     auto &m=*st->mixed;const bool sh=st->shift!=0;
@@ -660,7 +679,15 @@ void mixedKey(CalcState *st,uint32_t key,bool repeat) {
         }
         if(key==KEY_F5&&m.result&&(local>=0||m.analysisChoice==3)&&m.crossings.count){
             const auto &p=m.crossings.points[m.crossingRow];
-            snprintf(st->clipboard,sizeof(st->clipboard),m.trace>=0&&m.at(m.trace).slow?"[%.7g,%.7g]":"[%.14g,%.14g]",p.x,p.y);setToast(st,m.trace>=0&&m.at(m.trace).slow?UI_TR("Approx point copied","已复制近似坐标"):UI_TR("Point copied","坐标已复制"));
+            // Copy the complete finite numerical candidate rather than
+            // rounding it to the screen text (or to 14 significant digits).
+            // This is still a bounded numerical measurement, not a proof.
+            if(sampled)snprintf(st->clipboard,sizeof(st->clipboard),"[%.7g,%.7g]",p.x,p.y);
+            else {
+                char sx[32],sy[32];calc_decimal::format(sx,p.x,17);calc_decimal::format(sy,p.y,17);
+                snprintf(st->clipboard,sizeof(st->clipboard),"[%s,%s]",sx,sy);
+            }
+            setToast(st,UI_TR("Approx point copied","已复制近似坐标"));
             return;
         }
         if(key==KEY_F5&&m.result&&isfinite(m.measured)){
@@ -753,25 +780,10 @@ void mixedKey(CalcState *st,uint32_t key,bool repeat) {
             }else if(m.add(m.chooser==5?Kind::Region:Kind(m.chooser-2),st->deg_mode)){m.choosing=false;m.adding=true;m.beginEdit();beginMixedField(st);return;}
             else {m.choosing=false;m.notice=Status::Memory;}
         }
-    } else if(m.deleting) {
-        if(key==KEY_ENTER||key==KEY_F5){
-            if(dataObject(st,m.row)){
-                selectDataset(st,m.order[m.row]);
-                st->dataOverlay->~Overlay();free(st->dataOverlay);st->dataOverlay=nullptr;free(m.frozen);m.frozen=nullptr;
-                m.eraseId(m.dataId);m.dataId=0;
-                if(m.savedData){auto *p=m.savedData;m.savedData=p->next;
-                    st->dataOverlay=p->o;m.dataId=p->id;m.frozen=p->frozen;free(p);}
-                if(m.trace==-2)m.trace=-1;
-            } else if(const int slot=scalarObject(st,m.row);slot>=0)clearPlotSlot(st,slot);
-            else if(const int obj=mixedObject(st,m.row);obj>=0)m.remove(unsigned(obj));
-            syncObjectRegistry(st);
-            unsigned n=objectCount(st);if(m.row>=n)m.row=n?n-1:0;
-        }
-        if(key==KEY_ENTER||key==KEY_F5||key==KEY_F6||key==KEY_ON){m.deleting=false;m.manage=false;}
     } else if(m.manage) {
-        if(key==KEY_F1||key==KEY_UP)m.moveRow(-1);
-        else if(key==KEY_F2||key==KEY_DOWN)m.moveRow(1);
-        else if(key==KEY_F3)m.deleting=true;
+        if(key==KEY_F1||key==KEY_UP){m.keep(m.currentId());m.moveRow(-1);}
+        else if(key==KEY_F2||key==KEY_DOWN){m.keep(m.currentId());m.moveRow(1);}
+        else if(key==KEY_F3||key==KEY_BACKSPACE){if(!repeat)deleteGraphObject(st);m.manage=false;}
         else if(key==KEY_F6||key==KEY_ON||key==KEY_F5||key==KEY_ENTER)m.manage=false;
     } else if(!m.editing) {
         m.notice=Status::None;
@@ -784,14 +796,16 @@ void mixedKey(CalcState *st,uint32_t key,bool repeat) {
         const int slot=scalarObject(st,m.row);
         const int obj=mixedObject(st,m.row);
         if((key==KEY_LEFT||key==KEY_RIGHT||key==KEY_UP||key==KEY_DOWN)&&total){
+            if(repeat&&key_hold::listEdge(m.row,total,listRows,key))return;
             const int dir=key==KEY_LEFT?-1:key==KEY_RIGHT?1:key==KEY_UP?-2:2;
             const auto nav=datum::PageCursor::movePaged(m.row,total,1,listRows,dir,false,false);
             if(nav.moved)m.row=uint8_t(nav.index);
         }
         else if(key==KEY_F1||(!total&&key==KEY_ENTER)){m.chooser=0;m.priorSelected=m.row;m.choosing=true;}
         else if(total&&sh&&key==KEY_F2){
-            selectGraphLayer(st,m.order[m.row],true);
+            m.keep(m.currentId());selectGraphLayer(st,m.order[m.row],true);
         }else if(total&&(key==KEY_ENTER||key==KEY_F5||key==KEY_F2)) {
+            if(key==KEY_F2)m.keep(m.currentId());
             if(data) {
                 auto &o=*st->dataOverlay;
                 if(key==KEY_F2)o.enabled=!o.enabled;
@@ -807,13 +821,14 @@ void mixedKey(CalcState *st,uint32_t key,bool repeat) {
                 if(key==KEY_F2)m.toggle(st->deg_mode);else{m.beginEdit();beginMixedField(st);return;}
             }
         } else if(key==KEY_F3&&total)m.manage=true;
+        else if(key==KEY_BACKSPACE&&total){if(!repeat)deleteGraphObject(st);}
         else if(key==KEY_F4){
             if(data){
                 auto &o=*st->dataOverlay;
                 if(sh&&o.liveBook())freezeLiveBookOverlay(st);
                 else o.toggleFit();
             }
-            else if(total)m.deleting=true;
+            else if(total)deleteGraphObject(st);
         }else if(key==KEY_PLOT||key==KEY_NUM){
             m.trace=data&&st->dataOverlay->enabled?-2:obj>=0&&m.at(obj).enabled?obj:-1;
             if(slot>=0&&st->plot_enabled[slot])st->plot_trace_fn=slot;

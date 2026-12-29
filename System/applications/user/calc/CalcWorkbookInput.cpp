@@ -151,12 +151,12 @@ void workbookKey(CalcState *st, uint32_t key) {
         }
     }
 
-    if(key==KEY_ON){
+    // StandardMenu already treats ON and Back equally, including correct
+    // return to the parent slot (e.g. CSV import -> File -> Table). Do not
+    // swallow ON before it reaches that menu. Actual editors retain Clear.
+    if(key==KEY_ON&&!lab_book::isDatumMenuPage(b.page)){
         if(b.page==8&&b.columnState){b.columnState->formula[0]=0;b.columnState->failed=0;return;}
         if(b.page==4){b.raw[0]=0;b.fresh=true;return;}
-        if(b.page==16){b.page=3;b.menuSel=6;return;}
-        if(b.page==22){b.page=3;b.menuSel=8;return;}
-        if(b.page==20||b.page==21){b.page=0;return;}
         if(b.page==17){b.columnState->failed=0;return;}
         if(!b.page){
             if(b.editingCell||b.dirty){

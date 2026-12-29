@@ -2,6 +2,7 @@
 #include "DeskPaint.h"
 #include "EngineeringPaint.h"
 #include "AnalysisPaint.h"
+#include "../sheet/SheetHost.h"
 
 namespace study {
 
@@ -29,6 +30,7 @@ bool Paint::moveStudioMenu(const Desk &s,int previous) const {
     return false;
 }
 bool Paint::moveSystemCursor(const Desk &s,unsigned prior) const {
+    if(s.page==EngineeringForm)return engpaint::moveRlcCursor(*this,s.sheet.engineering,prior);
     return s.page==Systems && s.sheet.engineering.system &&
         analysispaint::moveCursor(*this,*s.sheet.engineering.system,prior);
 }
@@ -47,7 +49,7 @@ const char *Paint::probField(const chance::Fields &f,unsigned i) {
         case Law::Student:case Law::Chi2:return "自由度";
         case Law::Fisher:return i?"分母自由度":"分子自由度";
         case Law::Binomial:return i?"成功概率 p":"试验次数 n";
-        case Law::Poisson:case Law::Exponential:return "发生率";
+        case Law::Poisson:return "区间平均次数";case Law::Exponential:return "发生率 1/时间";
         case Law::Uniform:return i?"上限 b":"下限 a";
         case Law::Geometric:return "成功概率 p";
         }
@@ -66,20 +68,24 @@ const char *Paint::probTask(const chance::Fields &f) {
     // full P(a<=X<=b) expression is shown in the result before the graph.
     return UI_TR("P[a,b]","P(a≤X≤b)");
 }
-void Paint::chanceForm(const chance::Fields &f,bool sh) const {
+void Paint::chanceForm(const chance::Fields &f,bool sh,bool tabFocus,FormDamage::Bits damage) const {
+    const FormBands bands{d,damage};
     // Six-row form: parameter names and editable values share a baseline;
     // every active field gets the full width, no decorative oversized pads.
     for(unsigned i=0;i<f.fields();++i){
+        if(!bands.start(FormDamage::band(i)))continue;
         const int y=UI_Chrome::FullRows::at(i);
         const char *field=probField(f,i),*v=f.read(i);
         const int face=UIFontIsLabel(field)?12:8;
-        UI_Chrome::rowFocus(d,5,y,246,16,i==f.focus);
+        UI_Chrome::rowFocus(d,5,y,246,16,i==f.focus&&!tabFocus);
         d->draw_text_clipped(10,UI_Chrome::baseline(y,16,face),111,face,UI_COL_SECONDARY,-1,field);
         d->draw_text_clipped(127,UI_Chrome::baseline(y,16,12),121,12,UI_COL_INK,-1,*v?v:"_");
+        bands.end();
     }
+    if(!bands.partial()) {
     const char *const issues[]={"",UI_TR("Check the input range","检查输入范围"),UI_TR("Std dev: 0.0001 to 1000000","标准差：0.0001 至 1000000"),
         UI_TR("Degrees of freedom: integer 1..1000","自由度：1 至 1000 的整数"),UI_TR("Trials: integer 1..2000","试验次数：整数 1 至 2000"),
-        UI_TR("Rate: 0 to 1000","发生率：0 至 1000"),UI_TR("Success p must be in [0,1]","成功概率 p 须在 [0,1]"),UI_TR("Integer k: -10000 to 10000","k 须为 -10000 至 10000 的整数"),
+        UI_TR("Mean count: 0 to 1000","平均次数：0 至 1000"),UI_TR("Success p must be in [0,1]","成功概率 p 须在 [0,1]"),UI_TR("Integer k: -10000 to 10000","k 须为 -10000 至 10000 的整数"),
         UI_TR("Lower cannot exceed upper","下限不得大于上限"),UI_TR("Target p: 1e-9 to 0.999999999","p：1e-9 至 0.999999999"),
         UI_TR("No convergence. Check parameters.","未收敛，请检查参数"),UI_TR("Beyond numeric precision","超过数值精度"),
         UI_TR("Infinite density at zero","零点密度为无穷大"),UI_TR("Stopped. Inputs kept.","已停止，保留输入"),UI_TR("Complete the highlighted field","请填完高亮项")};
@@ -102,7 +108,14 @@ void Paint::chanceForm(const chance::Fields &f,bool sh) const {
         const int y=UI_Chrome::FullRows::at(f.fields()<6?f.fields():5);
         d->draw_text_clipped(10,UI_Chrome::baseline(y,16,ui_language_zh?12:8),236,ui_language_zh?12:8,UI_COL_TEXT,-1,activeBuf);
     }
-    softbar(sh?"<Law":UI_TR("Law","分布"),UI_TR("Query","计算项"),sh?UI_TR("Paste","粘贴"):UI_TR("Clear","清空"),sh?UI_TR("Last","上次"):UI_TR("Infer","检验"),UI_TR("Run","运行"),UI_TR("Back","返回"),sh);
+    }
+    if(bands.start(FormDamage::Soft)){
+        // VIEWS/root tab focus consumes all body actions. Don't leave a
+        // second row rail or promise a Run key that cannot execute.
+        if(tabFocus)softbar("","","","","",UI_TR("Back","返回"));
+        else softbar(sh?"<Law":UI_TR("Law","分布"),UI_TR("Query","计算项"),sh?UI_TR("Paste","粘贴"):UI_TR("Clear","清空"),sh?UI_TR("Last","上次"):UI_TR("Infer","检验"),UI_TR("Run","运行"),UI_TR("Back","返回"),sh);
+        bands.end();
+    }
 }
 void Paint::chart(const chance::Chart &a,bool alert) const {
     constexpr int left=14,w=chance::Chart::span;const int base=alert?84:97;
@@ -177,10 +190,11 @@ void Paint::chanceAnswer(const chance::Fields &f,const chance::Chart &a) const {
             d->draw_text_clipped(127,UI_Chrome::baseline(pos,16,12),121,12,UI_COL_INK,-1,f.read(i));
         }
     } else {
-        const bool warn=a.clipLeft||a.clipRight||(tail&&a.value==1)||!shortCaption;
+        const bool roundedOne=tail&&!strcmp(v,"1")&&!a.exactOne;
+        const bool warn=a.clipLeft||a.clipRight||roundedOne||!shortCaption;
         chart(a,warn);
         if(a.clipLeft||a.clipRight)hint(UI_TR("Outside view; result includes tails","图形出界，结果包含尾部"));
-        else if(tail&&a.value==1)hint(UI_TR("Near 1; inspect the other tail","结果接近 1，可看另一侧尾部"));
+        else if(roundedOne)hint(UI_TR("Rounds to 1 at this precision","此精度下舍入为 1"));
         else if(!shortCaption)hint(UI_TR("See Data for numeric inputs","数据页显示完整数值"));
     }
     softbar(UI_TR("Edit","编辑"),tail?UI_TR("Tail","尾部"):UI_TR("Query","计算项"),f.details?UI_TR("Graph","图形"):UI_TR("Data","数据"),UI_TR("Copy","复制"),UI_TR("Insert","插入"),UI_TR("Back","返回"));
@@ -205,7 +219,7 @@ static const char *probMenuDesc(void *vp,unsigned i,char *,size_t){
     static constexpr const char *const lawHelp[]={
         "Mean and standard deviation\0\x1f" "均值与标准差","Continuous, degrees of freedom\0\x1f" "连续，自由度",
         "Nonnegative, degrees of freedom\0\x1f" "非负，自由度","Ratio of sample variances\0\x1f" "样本方差比",
-        "Successes in fixed trials\0\x1f" "固定试验次数的成功数","Event count at fixed rate\0\x1f" "固定发生率的事件数",
+        "Successes in fixed trials\0\x1f" "固定试验次数的成功数","Count in fixed interval\0\x1f" "固定区间内的事件数",
         "Constant density on [a,b]\0\x1f" "区间内密度恒定","Waiting time, rate > 0\0\x1f" "等待时间，发生率为正",
         "Trials until first success (1+)\0\x1f" "首次成功的试验次数（从1起）"};
     static constexpr const char *const taskHelp[]={
@@ -235,10 +249,10 @@ void Paint::probabilityMenu(const Desk &s) const {
 unsigned Paint::inferenceRows(const chance::MeanInference &m) {
     // A linked Welch form has actual source provenance to show. It uses
     // five rows plus the source/missing ribbon; manual forms keep six.
-    return m.why==chance::Status::OK&&!(m.kind==chance::MeanInference::Welch&&m.linked)?UI_Chrome::FullRows::count:UI_Chrome::MenuRows::count;
+    return FormDamage::inferenceRows(m);
 }
 unsigned Paint::inferenceFirst(const chance::MeanInference &m,unsigned rows) {
-    return m.focus>=rows?m.focus-rows+1:0;
+    return FormDamage::inferenceFirst(m,rows);
 }
 void Paint::inferenceSource(const chance::MeanInference &m,char (&note)[48]){
     char cols[6]{};unsigned n=0;
@@ -250,7 +264,8 @@ void Paint::inferenceSource(const chance::MeanInference &m,char (&note)[48]){
     }
     snprintf(note,sizeof(note),UI_TR("Data %s; missing %u","数据%s，缺失%u"),cols,unsigned(m.missing));
 }
-void Paint::inference(const chance::MeanInference &m) const {
+void Paint::inference(const chance::MeanInference &m,FormDamage::Bits damage) const {
+    const FormBands bands{d,damage};
     using M=chance::MeanInference;
     if(m.picking){
         for(unsigned i=0;i<4;++i) {
@@ -289,6 +304,7 @@ void Paint::inference(const chance::MeanInference &m) const {
         const bool alert=m.why!=chance::Status::OK;
         const unsigned count=inferenceRows(m),start=inferenceFirst(m,count);
         for(unsigned row=0;row<count&&row+start<m.count();++row){
+            if(!bands.start(FormDamage::band(row)))continue;
             const unsigned i=row+start;
             const int y=count==UI_Chrome::MenuRows::count?UI_Chrome::MenuRows::at(row):UI_Chrome::FullRows::at(row);
             const char *lbl=ui_tr_pick(input[i]);
@@ -296,22 +312,39 @@ void Paint::inference(const chance::MeanInference &m) const {
             UI_Chrome::rowFocus(d,5,y,246,16,m.focus==i);
             d->draw_text_clipped(10,UI_Chrome::baseline(y,16,face),111,face,UI_COL_SECONDARY,-1,lbl);
             d->draw_text_clipped(127,UI_Chrome::baseline(y,16,12),121,12,m.locked(i)?UI_COL_MUTED:UI_COL_INK,-1,*m.raw[i]?m.raw[i]:"_");
+            bands.end();
         }
-        if(alert)hint(UI_TR("Check sample, n, p, precision","检查样本、数量、概率和精度"),true);
+        if(bands.partial())return;
+        if(alert){
+            using S=chance::Status;
+            const char *reason=m.why==S::Df?UI_TR("n: integer 2 to 1001","样本数：2 到 1001 的整数"):
+                m.why==S::Spread?m.kind==M::Welch?UI_TR("Need at least one nonzero SD","至少一组标准差须非零"):
+                      UI_TR("SD: 1e-12 to 1e12","标准差：1e-12 至 1e12"):
+                m.why==S::Domain?UI_TR("Absolute mean or null <= 1e12","均值或假设值绝对值须≤1e12"):
+                m.why==S::Target?UI_TR("Check confidence and its tails","检查置信水平及尾概率"):
+                m.why==S::Precision?UI_TR("Result beyond numeric precision","结果超出数值精度"):
+                m.why==S::Convergence?UI_TR("No convergence. Check inputs.","未收敛，请检查输入"):
+                m.why==S::Interrupted?UI_TR("Stopped. Inputs kept.","已停止，保留输入"):
+                UI_TR("Complete the highlighted field","请填完高亮项");
+            hint(reason,true);
+        }
         else if(m.linked){char note[48];inferenceSource(m,note);hint(note);}
         softbar(UI_TR("Dist","分布"),tailLabel(m.side),UI_TR("Data","数据"),UI_TR("Tests","检验"),UI_TR("Run","计算"),UI_TR("Back","返回"));
     } else {
         for(unsigned i=0;i<5;++i){
+            if(!bands.start(FormDamage::band(i)))continue;
             const int y=UI_Chrome::FullRows::at(i);char v[32];calc_decimal::format(v,m.values[i],14);
             const int face=UIFontIsLabel(output[i])?12:8;
             UI_Chrome::rowFocus(d,5,y,246,16,m.focus==i);
             d->draw_text_clipped(10,UI_Chrome::baseline(y,16,face),111,face,UI_COL_SECONDARY,-1,output[i]);
             d->draw_text_clipped(127,UI_Chrome::baseline(y,16,8),121,8,UI_COL_INK,-1,v);
+            bands.end();
         }
+        if(bands.partial())return;
         // Confidence intervals remain central even for a one-sided p-value.
         if(m.linked){
             char note[48];inferenceSource(m,note);
-            if(m.kind!=M::Anova){const unsigned len=strlen(note);snprintf(note+len,sizeof(note)-len,ui_language_zh?"；双侧CI":"; 2-sided CI");}
+            if(m.kind!=M::Anova){const unsigned len=strlen(note);snprintf(note+len,sizeof(note)-len,m.kind==M::Variance?(ui_language_zh?"；方差CI":"; variance CI"):(ui_language_zh?"；双侧CI":"; 2-sided CI"));}
             hint(note);
         }else if(m.kind!=M::Anova)hint(m.kind==M::Variance?UI_TR("CI for variance; p chosen tail","方差区间；p按所选尾部"):UI_TR("Central CI; p follows selected tail","双侧区间；p 按所选尾部"));
         softbar(UI_TR("Dist","分布"),UI_TR("Next","下项"),UI_TR("Edit","编辑"),UI_TR("Copy","复制"),UI_TR("Insert","插入"),UI_TR("Back","返回"));
@@ -353,15 +386,14 @@ void Paint::probabilityTop(const Desk &s,bool sh,uint32_t hm,uint32_t dv) const 
     title(UI_TR("Probability","概率"),hm,dv,sh,status);
 }
 void Paint::probability(const Desk &s,bool sh,uint32_t hm,uint32_t dv) const {
-    if(!s.hasRootTabs())probabilityTop(s,sh,hm,dv);
+    (void)hm; (void)dv;
     if(s.stats.menu) probabilityMenu(s);
     else if(s.stats.inference) inference(s.sheet.inference);
     else if (s.stats.result) chanceAnswer(s.stats,s.sheet.chart);
-    else chanceForm(s.stats,sh);
+    else chanceForm(s.stats,sh,s.hasRootTabs()&&s.tabs.focused);
 }
 
-void Paint::renderProbSys(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const {
-    d->resetClip(); d->beginFrame();
+void Paint::probSysHeader(const Desk &s,uint32_t hm,uint32_t dv,bool sh) const {
     const bool engPage=s.page==Engineering||s.page==EngineeringForm||s.page==Analog||s.page==Control||s.page==Systems;
     const char *identity=engPage?UI_TR("Sys","系统"):
         s.page==Probability?UI_TR("Prob","概率"):"";
@@ -389,6 +421,25 @@ void Paint::renderProbSys(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const ch
             UI_Chrome::segmentedHeader(d,UI_TR("Sys","系统"),engineering,2,s.rootTab(),s.tabs.focused,headerStatus(hm,dv,sh));
         }
     }else if(s.page!=Probability) title(identity,hm,dv,sh,context);
+    else probabilityTop(s,sh,hm,dv);
+}
+bool Paint::renderProbDamage(const Desk &s,FormDamage::Bits damage,uint32_t hm,uint32_t dv) const {
+    if(!damage||damage==FormDamage::All)return false;
+    const auto stamp=FormDamage::capture(s);
+    if(stamp.kind!=FormDamage::Chance&&stamp.kind!=FormDamage::InferenceInput&&stamp.kind!=FormDamage::InferenceResult)return false;
+    d->resetClip();
+    const FormBands bands{d,damage};
+    if(bands.start(FormDamage::Header)){probSysHeader(s,hm,dv,false);bands.end();}
+    if(stamp.kind==FormDamage::Chance)chanceForm(s.stats,false,stamp.tab,damage);
+    else inference(s.sheet.inference,damage);
+    return true;
+}
+
+void Paint::renderProbSys(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const {
+    d->resetClip(); d->beginFrame();
+    probSysHeader(s,hm,dv,sh);
+    const bool root=s.hasRootTabs();
+    const bool engPage=s.page==Engineering||s.page==EngineeringForm||s.page==Analog||s.page==Control||s.page==Systems;
     bg(0,14,256,98,UI_COL_WHITE);
     switch (s.page) {
     case Probability:probability(s,sh,hm,dv);break;
@@ -408,3 +459,34 @@ void Paint::renderProbSys(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const ch
 }
 
 } // namespace study
+namespace {
+struct SheetProbAdapter {
+    unsigned n;
+    const double (*rows)[4];
+    const uint8_t *excluded;
+    bool dirty;
+    double value(unsigned r, unsigned c) const {
+        return (r < n && c < 4 && !((excluded[r >> 3] >> (r & 7)) & 1)) ? rows[r][c] : NAN;
+    }
+};
+} // namespace
+__attribute__((noinline,section(".ui_cold_text")))
+bool sheet::probTestBridge(unsigned n,const double (*rows)[4],const uint8_t *excluded,uint8_t kind,
+                           unsigned c1,unsigned c2,double mu0,double &stat,double &pval,double &df){
+    stat=pval=df=NAN;
+    if(!n||n>256||!rows||!excluded||kind>4||c1>=4)return false;
+    auto *inf=static_cast<chance::MeanInference*>(calloc(1,sizeof(chance::MeanInference)));
+    if(!inf)return false;
+    inf->init(chance::MeanInference::Kind(kind));
+    inf->pick(c1);
+    if(kind==1||kind==2||kind==4){if(c2>=4||c2==c1){free(inf);return false;}inf->pick(c2);}
+    SheetProbAdapter pb{n,rows,excluded,false};
+    bool ok=inf->importFrom(pb,nullptr);
+    if(ok&&kind==4){stat=inf->values[0];pval=inf->values[1];df=inf->values[2];}
+    else if(ok){
+        ok=inf->run(nullptr,&mu0);
+        if(ok){stat=inf->values[0];pval=inf->values[1];df=inf->values[4];}
+    }
+    free(inf);
+    return ok;
+}

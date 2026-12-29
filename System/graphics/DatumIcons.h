@@ -1,15 +1,15 @@
 #pragma once
 #include "UICore.h"
 
-// Approved R9 desktop Option A ("Precision Instrument"): nine native 24x16
-// four-role duotone pixel artworks. Packed 2-bit masks use 864 ROM bytes and
-// zero framebuffer/heap storage. Role 0 tracks the local card paper; Role 3
-// deepens from PILL_BG (204) to GROUP (187) on the 221 focus wash so washes
-// remain crisp on a reflective 4bpp monochrome LCD.
+// Datum Ten: keep exact authored 2-bit roles as source. Pack the normal
+// palette at compile time, then reuse those same native rows for focus
+// and busy colors. Desktop boot copies nine normal sprites directly.
 namespace datum_icons {
-static constexpr int width=24,height=16;
+static constexpr int width=24,height=20;
+struct Stamp {uint8_t x,y,w,h;uint16_t offset;};
+static_assert(sizeof(Stamp)==6,"bounded constant sprite metadata");
 #include "DatumIconData.inc"
-static_assert(sizeof(artwork)==9*width*height/4,"nine native icon stamps");
+static_assert(sizeof(stamps)/sizeof(stamps[0])==10 && sizeof(artwork)==960,"ten exact native masks");
 static_assert((width&3)==0,"stamp2 consumes complete four-pixel role groups");
 struct Palette {
     uint8_t pairs[16]{};
@@ -21,9 +21,27 @@ struct Palette {
 static constexpr Palette normal{UI_COL_WHITE,UI_COL_INK,UI_COL_MUTED,UI_COL_PILL_BG},
     focus{UI_COL_FOCUS_BG,UI_COL_INK,UI_COL_MUTED,UI_COL_GROUP},
     disabled{UI_COL_WHITE,UI_COL_MUTED,UI_COL_BORDER,UI_COL_ALT_ROW};
+struct NativeSprites {
+    uint8_t rows[2*sizeof artwork]{};
+    constexpr NativeSprites() {
+        for(unsigned i=0;i<sizeof artwork;++i) {
+            rows[2*i]=normal.pairs[artwork[i]>>4];
+            rows[2*i+1]=normal.pairs[artwork[i]&15];
+        }
+    }
+};
+struct BytePalette {
+    uint8_t slots[256]{};
+    constexpr explicit BytePalette(const Palette &to) {
+        for(unsigned i=0;i<16;++i)slots[normal.pairs[i]]=to.pairs[i];
+    }
+};
+alignas(4) static constexpr NativeSprites native;
+static constexpr BytePalette focused(focus),inactive(disabled);
 inline void draw(UI_Display *d,unsigned i,int x,int y,bool enabled,uint8_t paper) {
-    if(i>=9)return;
-    const auto &palette=!enabled?disabled:paper==UI_COL_FOCUS_BG?focus:normal;
-    d->stamp2Palette(x,y,width,height,artwork[i],palette.pairs);
+    if(i>=10)return;
+    const auto &box=stamps[i];
+    const auto *palette=!enabled?inactive.slots:paper==UI_COL_FOCUS_BG?focused.slots:nullptr;
+    d->stamp4(x+box.x,y+box.y,box.w,box.h,native.rows+2*box.offset,palette);
 }
 }

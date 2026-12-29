@@ -13,7 +13,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0,
                                UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP)
 from calc import Calc, ENGINE, SP, TEXT, RETURN, word
-from fatfs import FatFs
+from fatfs import FatFs, filinfo_bytes
 from keypad import KEYS
 
 
@@ -44,9 +44,7 @@ class Programs(FatFs):
             self.dirs[f] = iter(entries.items())
         elif op == 'f_readdir':
             name, (length, attr) = next(self.dirs[f], ('', (0, 0)))
-            u.mem_write(ptr, word(length))
-            u.mem_write(ptr+8, bytes([attr]))
-            u.mem_write(ptr+22, name.encode() + b'\0')
+            u.mem_write(ptr, filinfo_bytes(self.calc, name, length, attr))
         elif op == 'f_closedir':
             del self.dirs[f]
         elif op == 'f_open':

@@ -6,7 +6,7 @@
 
 #include "../debug.h"
 #include "display_up.h"
-#include "font_ascii.h"
+#include "font_ascii_rows.inc"
 
 #define DISP_SCREEN_WIDTH  (256U)
 #define DISP_SCREEN_HEIGHT (127U)
@@ -28,7 +28,8 @@ typedef enum {
     DISPOPA_FILL_BOX,
     DISPOPA_SET_INDICATE,
     DISPOPA_SET_CONTRAST,
-    DISPOPA_READ_VRAM
+    DISPOPA_READ_VRAM,
+    DISPOPA_POWER_OFF
 } DispOpa;
 
 typedef struct DisplayOpaQueue_t {
@@ -58,6 +59,43 @@ void DisplayClean(void) {
     opa.opa = DISPOPA_CLEAN;
     opa.parNum = 0;
     (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
+}
+
+/* Only the display service sends panel commands. A queued request may
+ * outlive the bounded power-off wait. Keep the desired state separate
+ * from the wakeup message so that late work cannot blank a live UI.
+ * The PMU serializes callers. Do not consume the caller's FTL notifications. */
+static volatile bool sleepRequested;
+static volatile bool panelAsleep;
+
+static void reconcileSleep(void) {
+    const bool requested = sleepRequested;
+    if (requested == panelAsleep) return;
+    if (requested) {
+        portDispDeviceSleep();
+        panelAsleep = true;
+    } else {
+        portDispDeviceWake();
+        panelAsleep = false;
+    }
+}
+
+void DisplayPowerOff(void) {
+    if (!DisplayOpaQueue || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) return;
+    DisplayOpaQueue_t opa = {.opa = DISPOPA_POWER_OFF};
+    sleepRequested = true;
+    if (xQueueSend(DisplayOpaQueue, &opa, pdMS_TO_TICKS(15)) == pdTRUE) {
+        for (unsigned n = 0; n < 40 && !panelAsleep; ++n)
+            vTaskDelay(1);
+    }
+}
+
+void DisplayCancelPowerOff(void) {
+    if (!sleepRequested) return;
+    sleepRequested = false;
+    DisplayOpaQueue_t opa = {.opa = DISPOPA_POWER_OFF};
+    /* If full, the next dequeue already guarantees a state check. */
+    (void)xQueueSend(DisplayOpaQueue, &opa, 0);
 }
 
 void DisplayReadArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32_t y_end, uint8_t *buf, bool *fin) {
@@ -351,16 +389,31 @@ static void innerDispVLine(uint32_t y0, uint32_t y1, uint32_t x, uint8_t c) {
 }
 
 static void render_glyph_stack(uint32_t x, uint32_t y, char c, uint8_t fg, uint8_t bg) {
-    uint8_t glyph_buf[DISP_FONT_WIDTH * DISP_FONT_HEIGHT];
-    uint32_t n = disp_glyph_index(c);
-    const uint8_t *p = &Ascii1608[DISP_FONT_HEIGHT * n];
-    for (uint32_t py = 0U; py < DISP_FONT_HEIGHT; py++) {
-        uint8_t bits = p[py];
-        for (uint32_t px = 0U; px < DISP_FONT_WIDTH; px++) {
-            glyph_buf[DISP_FONT_WIDTH * py + px] = ((bits >> (7U - px)) & 1U) ? fg : bg;
+    /* Two native words hold the eight panel samples. Repeat unchanged
+     * rows without unpacking them again; the final change is always blank. */
+    static const uint32_t rowMask[16] = {
+        0x0U, 0xff000000U, 0xff0000U, 0xffff0000U, 0xff00U, 0xff00ff00U, 0xffff00U, 0xffffff00U, 0xffU, 0xff0000ffU, 0xff00ffU, 0xffff00ffU, 0xffffU, 0xff00ffffU, 0xffffffU, 0xffffffffU
+    };
+    uint32_t pixels[DISP_FONT_HEIGHT * 2];
+    const unsigned n = disp_glyph_index(c);
+    const unsigned offset = glyphStartLow[n] |
+        (((glyphStartHigh[n >> 3] >> (n & 7U)) & 1U) << 8);
+    const uint8_t *next = glyphRows + offset;
+    unsigned changes = glyphChange[n];
+    const uint32_t paper = (uint32_t)bg * UINT32_C(0x01010101);
+    const uint32_t delta = (uint32_t)(fg ^ bg) * UINT32_C(0x01010101);
+    uint32_t left = paper, right = paper;
+    for (unsigned yrow=0; yrow<DISP_FONT_HEIGHT; ++yrow, changes>>=1U) {
+        if (changes & 1U) {
+            unsigned bits = changes == 1U ? 0U : *next++;
+            left = paper ^ (rowMask[bits >> 4] & delta);
+            right = paper ^ (rowMask[bits & 15U] & delta);
         }
+        pixels[2*yrow] = left;
+        pixels[2*yrow+1] = right;
     }
-    portDispFlushAreaBuf(x, y, x + (DISP_FONT_WIDTH - 1U), y + (DISP_FONT_HEIGHT - 1U), glyph_buf);
+    portDispFlushAreaBuf(x, y, x + (DISP_FONT_WIDTH - 1U), y + (DISP_FONT_HEIGHT - 1U),
+                         (uint8_t *)(void *)pixels);
 }
 
 void Display_InterfaceInit(void) {
@@ -380,6 +433,7 @@ void DisplayTask(void) {
         }
 
         if (xQueueReceive(DisplayOpaQueue, &curOpa, portMAX_DELAY) == pdTRUE) {
+            if (panelAsleep && !sleepRequested) reconcileSleep();
             switch (curOpa.opa) {
             case DISPOPA_CLEAN:
                 portDispClean();
@@ -543,6 +597,10 @@ void DisplayTask(void) {
                     *fin = true;
                 }
             } break;
+
+            case DISPOPA_POWER_OFF:
+                reconcileSleep();
+                break;
 
             default:
                 break;

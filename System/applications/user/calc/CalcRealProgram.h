@@ -518,7 +518,7 @@ evalRpnBody(const uint8_t *ops, const uint8_t *args, const double *consts, int l
             } else if (expo == -1.0) {
                 if (base == 0.0) return false;
                 r = 1.0 / base;
-            } else if (expo >= -8.0 && expo <= 8.0 && floor(expo) == expo) {
+            } else if (expo >= -8.0 && expo <= 8.0 && (double)(int)expo == expo) {
                 int ie = (int)expo;
                 int ae = (ie < 0) ? -ie : ie;
                 // Invert first: (1e155)^-2 is representable even though its square overflows.

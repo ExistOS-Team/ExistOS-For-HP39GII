@@ -117,8 +117,8 @@ static void testStandardMenu(UI_Display &d) {
     assert(px(127, 88) == UI_COL_GROUP);
     for(int x=0;x<256;++x)assert(px(x,94)==UI_COL_BORDER);
     assert(px(250, 96) == UI_COL_ALT_ROW);
-    assert(px(10, 18) == UI_COL_WHITE); // non-inverted white-filled active badge
-    assert(px(9, 17) == UI_COL_INK || px(10, 17) == UI_COL_INK); // 1px INK border
+    assert(px(10, 18) == UI_COL_INDEX); // uniform gray chip on focused row (focus uses left rail)
+    assert(px(5, 19) == UI_COL_INK);     // left focus rail on focused item 0
     assert(px(136, 18) == UI_COL_INDEX); // idle gray badge on unfocused item 1
 
     // Direct digit 0 activates slot 9 (10th item on page 0)
@@ -186,18 +186,18 @@ static void testChromeAndForms(UI_Display &d) {
     datum::FormView::drawForm(&d, fs, 6, 0, 0, 40, "Range hint", false);
     for(int x=0;x<256;++x)assert(px(x,94)==UI_COL_BORDER); // Row 6 reserved for real hint!
 
-    // 4. Option A Icons sanity: all 9 icons clear row 0 and row 15, non-empty ink
-    for (unsigned i = 0; i < 9; ++i) {
+    // 4. Datum Ten icons sanity: all 10 trimmed stamps fit in 24x20 box & artwork, non-empty ink
+    for (unsigned i = 0; i < 10; ++i) {
+        const auto &s = datum_icons::stamps[i];
+        const unsigned bytes = (unsigned(s.w) * unsigned(s.h)) / 4U;
+        assert(s.x + s.w <= datum_icons::width && s.y + s.h <= datum_icons::height);
+        assert((s.w & 3U) == 0 && s.offset + bytes <= sizeof(datum_icons::artwork));
         int ink = 0;
-        for (int b = 0; b < 6; ++b) {
-            assert(datum_icons::artwork[i][b] == 0);       // row 0 clear
-            assert(datum_icons::artwork[i][90 + b] == 0);  // row 15 clear
-        }
-        for (int b = 0; b < 96; ++b) {
-            const uint8_t v = datum_icons::artwork[i][b];
+        for (unsigned b = 0; b < bytes; ++b) {
+            const uint8_t v = datum_icons::artwork[s.offset + b];
             for (int k = 0; k < 4; ++k) if (((v >> (6 - 2 * k)) & 3U) == 1U) ++ink;
         }
-        assert(ink >= 30 && ink <= 90);
+        assert(ink >= 20 && ink <= 220);
     }
 }
 

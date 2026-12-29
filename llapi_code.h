@@ -43,6 +43,8 @@
 #define LL_FAST_SWI_CHECK_KEY          (LL_FAST_SWI_BASE + 31)
 #define LL_FAST_SWI_POP_KEY            (LL_FAST_SWI_BASE + 32)
 #define LL_FAST_SWI_IS_KEY_DOWN        (LL_FAST_SWI_BASE + 33)
+/* One-shot boot query; older Loaders reject this out-of-range key value. */
+#define LL_KEY_BOOT_RESTORE_BYPASS      UINT32_C(0xFFFFFFFE)
 
 
 #define LL_SWI_PWR_POWEROFF            (LL_SWI_BASE + 40)
@@ -65,6 +67,10 @@
 #define LL_RTC_PRE_CHANGED             (1U << 20)
 #define LL_RTC_PRE_COLD                (1U << 21)
 #define LL_RTC_PRE_BO_SHIFT            22U
+/* R18: early POWER_STS levels, not wake reasons. R17 reserved these
+ * upper bits as zero. Bit 31 is reserved for legacy diagnostic loaders. */
+#define LL_RTC_PRE_USB_SHIFT           26U
+#define LL_RTC_PRE_PSW_SHIFT           29U
 #define LL_SWI_SET_SERIALPORT          (LL_SWI_BASE + 50)
 #define LL_SWI_SERIAL_GETCH            (LL_SWI_BASE + 51)
 #define LL_SWI_SERIAL_RX_COUNT         (LL_SWI_BASE + 52)
@@ -74,6 +80,7 @@
 #define LL_PWR_OFF_PENDING             0xfffffff7U
 #define LL_PWR_CLOCKLESS_AVAILABLE     0xfffffffcU /* -4; offered by normal shutdown only */
 #define LL_PWR_CLOCKLESS_FTL_ERROR     0xfffffffbU /* -5; manual shutdown storage sync failed; do not cut */
+#define LL_PWR_FORCE_SYNC_BYPASS       0x464F5243U /* 'FORC': allow PWD after best-effort FTL sync failure */
 
 #define LL_SWI_CLKCTL_GET_DIV          (LL_SWI_BASE + 60)
 #define LL_SWI_CLKCTL_SET_DIV          (LL_SWI_BASE + 61)

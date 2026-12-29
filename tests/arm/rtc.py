@@ -40,6 +40,7 @@ class Board:
         u.ctl_set_cpu_model(UC_CPU_ARM_926)
         u.mem_map(0, 0x80000)
         u.mem_map(0x80000000, 0x60000)
+        u.mem_map(0x8007c000, 0x1000)
         with loader.open('rb') as src:
             elf = ELFFile(src)
             for seg in elf.iter_segments():
@@ -49,6 +50,7 @@ class Board:
         u.hook_add(UC_HOOK_MEM_READ, self.read, begin=US, end=US)
         u.hook_add(UC_HOOK_MEM_READ, self.read, begin=BASE, end=BASE+255)
         u.hook_add(UC_HOOK_MEM_WRITE, self.write, begin=0x80040000, end=BASE+255)
+        u.hook_add(UC_HOOK_MEM_WRITE, self.write, begin=0x8007c000, end=0x8007c0ff)
 
     def get(self, addr):
         return int.from_bytes(self.u.mem_read(addr, 4), 'little')
@@ -117,17 +119,40 @@ class Board:
 
     def write(self, u, access, addr, size, val, data):
         assert size == 4
-        if addr == CHARGE:
-            assert val == 1 << 16
+        if 0x8007c000 <= addr < 0x8007c100:
+            reg, alias = addr & ~15, addr & 15
+            cur = self.get(reg)
+            nxt = val if alias == 0 else cur | val if alias == 4 else cur & ~val if alias == 8 else cur ^ val
+            self.put(reg, nxt)
+            return
+        if addr in (0x80040000, 0x80040004, 0x80040008, 0x8004000c):
+            cur = self.get(0x80040000)
+            nxt = val if addr == 0x80040000 else cur | val if addr == 0x80040004 else cur & ~val if addr == 0x80040008 else cur ^ val
+            self.put(0x80040000, nxt)
+            return
+        if addr in (0x80044030, 0x80044034, 0x80044038, 0x8004403c):
+            cur = self.get(0x80044030)
+            nxt = val if addr == 0x80044030 else cur | val if addr == 0x80044034 else cur & ~val if addr == 0x80044038 else cur ^ val
+            self.put(0x80044030, nxt)
+            return
+        if addr in (0x80044000, 0x80044004, 0x80044008, 0x8004400c):
+            cur = self.get(0x80044000)
+            nxt = val if addr == 0x80044000 else cur | val if addr == 0x80044004 else cur & ~val if addr == 0x80044008 else cur ^ val
+            self.put(0x80044000, nxt)
+            return
+        if addr in (0x80044010, 0x80044014, 0x80044018, 0x8004401c):
+            cur = self.get(0x80044010)
+            nxt = val if addr == 0x80044010 else cur | val if addr == 0x80044014 else cur & ~val if addr == 0x80044018 else cur ^ val
+            self.put(0x80044010, nxt)
+            return
+        if addr in (0x80044040, 0x80044050, 0x80044060):
+            self.put(addr, val)
             return
         if addr in (0x80040020, 0x80040024, 0x80040028, 0x8004002c):
             assert addr != 0x80040020, ('non-atomic write to HW_CLKCTRL_CPU', hex(addr), hex(val))
             cur = self.get(0x80040020)
             nxt = (cur | val) if addr == 0x80040024 else (cur & ~val) if addr == 0x80040028 else (cur ^ val)
             self.put(0x80040020, nxt)
-            return
-        if addr == 0x80044008 and val == 0x40000000:
-            self.put(0x80044000, self.get(0x80044000) & ~val)
             return
         if addr in (PWD, RESET):
             assert val == (0x3e770001 if addr == PWD else 2)
@@ -145,7 +170,7 @@ class Board:
             self.msec = 0
             return
         if addr == CTRL+8:
-            assert val in (0x10, 1 << 30, 1 << 31)
+            assert not (val & ~((1 << 30) | (1 << 31) | 0x1F))
             if val == GATE and self.resets and self.reset_ack:
                 self.put(STATUS, self.get(STATUS) | 0xff0000)
                 if self.reset_copy_delay:
@@ -563,14 +588,14 @@ def snapshots(loader):
 def reboot_chord(loader, key=11):
     b = Board(loader)
     b.setup(GOOD)
-    # Distinguish an F6 release, ON held, and both up for two scans.
+    # Distinguish an F6 release, ON held, and both up for two scans (F6) or 15 scans (F3).
     # A separate F3 hold stays in place for maintenance on the next boot.
     seq = [(True, False, [(80,True)]),
            (True, True, [(key,True)]),
            (True, False, [(key,False)]),
            (True, False, []),
-           (False, False, [(80,False)]),
-           (False, False, [])]
+           (False, False, [(80,False)])] + [(False, False, [])] * (1 if key == 11 else 14)
+    want_pos = len(seq) - 1
     pos, events = -1, []
     def scan(_):
         nonlocal pos
@@ -580,7 +605,7 @@ def reboot_chord(loader, key=11):
     def down(k):
         return int(seq[pos][0] if k==80 else seq[pos][1] if k==key else k==1)
     def stop(_):
-        assert pos == 5 and down(1) == (key==11) and not down(80) and not down(key)
+        assert pos == want_pos and down(1) == (key==11) and not down(80) and not down(key)
         b.cut = 'chord'
         b.u.emu_stop()
     stub(b,'vTaskDelay',lambda t: None)
@@ -588,7 +613,7 @@ def reboot_chord(loader, key=11):
     stub(b,'portGetChangedKey',lambda _: events.pop(0) if events else 255)
     stub(b,'portIsKeyDown',down)
     stub(b,'portOnKeyPressed',lambda _: down(80))
-    stub(b,'portBoardResetUser' if key == 11 else 'portBoardPowerOffUser',stop)
+    stub(b,'portBoardResetUser' if key == 11 else 'portBoardPowerOffForce',stop)
     b.call('key_task')
     assert b.cut == 'chord'
     print('PASS linked power chord',key,'waits for both releases; F6 allows F3 hold')
@@ -607,7 +632,7 @@ def keys(loader):
     stub(b, 'portOnKeyPressed', on_key)
     stub(b, 'vTaskDelay', lambda t: waited.append(t))
     for seq, expected, n in (((0,0,0,0,0,0,0), PWD, 5),
-                             ((1,0,1,0,0,0,0,0,0,0), PWD, 8),
+                             ((1,0,1) + (0,)*31, PWD, 32),
                              ((0,0,0,0,0,0,1), None, 5),
                              ((), None, 100)):
         waited.clear()
@@ -674,7 +699,7 @@ def boot_keys(loader):
         b.u.mem_map(0x100000,0x1000)
         b.put(0x100000,0xef5ae0ef)
         b.put(0x100004,0xfecdafde)
-        stub(b,'tud_connect',lambda _: stop('f2-msc'))
+        stub(b,'usb_service_notify_5v',lambda _: stop('f2-msc'))
         stub(b,'vTaskSuspend',lambda _: stop('f3-edb'))
         def system(u, pc, size, arg):
             assert u.reg_read(UC_ARM_REG_CPSR) & 31 == 0x10

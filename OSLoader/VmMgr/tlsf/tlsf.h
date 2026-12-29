@@ -33,7 +33,7 @@ extern void *calloc_ex(size_t, size_t, void *);
 
 #if HP39_VROM_BORROW_KIB
 /* Single locked, fixed pool, caller revalidates prior to each allocation. */
-extern void *tlsf_page_scratch(void *pool);
+extern void *tlsf_page_scratch(void *pool, unsigned *pages);
 #endif
 extern void *tlsf_malloc(size_t size);
 extern void tlsf_free(void *ptr);

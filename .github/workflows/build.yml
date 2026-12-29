@@ -55,19 +55,24 @@ jobs:
 
       - name: Set build stamp
         run: |
-          STAMP="${GITHUB_REF_NAME}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            STAMP="GPT+Gemini v4.5 b${GITHUB_RUN_NUMBER}"
+          STAMP="ExistOS v5.0"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            STAMP="${GITHUB_REF_NAME}"
           fi
           {
             echo "#pragma once"
             echo "#define BUILD_STAMP \"${STAMP}\""
-            echo "#define DATUM_SOURCE_REVIEW_DATE \"2026-12-26\""
+            echo "#define DATUM_REFINEMENT_TAG \"+R9\""
+            echo "#define DATUM_PLATFORM_BASE \"ExistOS R17-SAFE\""
+            echo "#define DATUM_SOURCE_REVIEW_DATE \"2026-12-29\""
           } > System/graphics/UI_build_stamp.h
 
-      - name: Configure and build firmware (v4.5 GCC 10.3.1 release, USB charging OFF)
+      - name: Configure and build firmware (v5.0 GCC 10.3.1 release, USB charging OFF)
+        env:
+          SOURCE_DATE_EPOCH: "1797849488"
         run: |
-          cmake -S . -B build \
+          cmake -S . -B build -G "Unix Makefiles" \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/toolchain.cmake" \
             -DEXISTOS_ENABLE_USB_CHARGING=OFF \
             -DEXISTOS_FAST_SYSTEM_MEMSET=ON \
             -DHP39_ABT_ENABLE_BYTE=1 \
@@ -77,7 +82,7 @@ jobs:
             -DHP39_FAST_PARSE=ON \
             -DHP39_FAST_VM=ON \
             -DHP39_FTL_META=ON \
-            -DHP39_IDLE_PTE_KIB=32 \
+            -DHP39_IDLE_PTE_KIB=16 \
             -DHP39_LCD_STRIPS=WIDE \
             -DHP39_LOCAL_TOKENS=ON \
             -DHP39_MMU_LINES=ON \
@@ -93,15 +98,19 @@ jobs:
             -DHP39_TIMING_CARD=OFF \
             -DHP39_VROM_ARM_COPY=ON \
             -DHP39_VROM_ARM_SWAP=OFF \
-            -DHP39_VROM_BORROW_KIB=64 \
+            -DHP39_VROM_BORROW_KIB=96 \
             -DHP39_VROM_INDEXED=OFF \
             -DHP39_VROM_PTE=SHADOW \
             -DHP39_ZRAM_BURST=ALL \
             -DHP39_ZRAM_CLEAN_RETRY=ON \
             -DHP39_NANO_THUMB_RUNTIME=ON \
             -DHP39_NATIVE_SERVICE_LTO=ON \
-            -DHP39_GIAC_COLD_PROFILE=SECTIONS
-          cmake --build build -j"$(nproc)"
+            -DHP39_GIAC_COLD_PROFILE=SECTIONS \
+            -DHP39_PROFILE_LOCALITY=ON \
+            -DHP39_LEGACY_RASTER_DISPATCH=ON \
+            -DHP39_SPARSE_TRACE_WORKSPACE=ON
+          cmake --build build --target rom.bin giac_cas calc_engine micropython_hp39 --parallel "$(nproc)"
+          cmake --build build --target OSLoader.sb ExistOS.sys --parallel 1
 
       - name: Verify firmware outputs
         run: |
@@ -122,17 +131,23 @@ jobs:
             tools/sbtools/sbloader
             99-hp39gii.rules
             RELEASE_NOTES.md
+            RELEASE_NOTES_en.md
             USER_GUIDE.md
             USER_GUIDE_en.md
-            docs/NATURAL_INPUT.zh.md
-            docs/NATURAL_INPUT.en.md
+            docs/SHEET_GUIDE.zh.md
+            docs/SHEET_GUIDE.en.md
+            docs/INSTALL.zh.md
+            docs/INSTALL.en.md
+            tools/DatumSheet-Studio.html
+            examples/sheet/sensor_cal.dnb.md
+            examples/sheet/sensor_cal-data.csv
 
       - name: Create GitHub Release
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v4.5-build.{0}', github.run_number) }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ExistOS HP 39gII (GPT+Gemini Refactored) {0}', github.ref_name) || format('ExistOS HP 39gII (GPT+Gemini Refactored) v4.5-b{0}', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v5.0-build.{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ExistOS HP 39gII (GPT+Gemini Refactored) {0}', github.ref_name) || format('ExistOS HP 39gII (GPT+Gemini Refactored) v5.0-b{0}', github.run_number) }}
           body_path: RELEASE_NOTES.md
           files: |
             build/OSLoader/OSLoader.sb
@@ -142,7 +157,13 @@ jobs:
             tools/sbtools/sbloader
             99-hp39gii.rules
             RELEASE_NOTES.md
+            RELEASE_NOTES_en.md
             USER_GUIDE.md
             USER_GUIDE_en.md
-            docs/NATURAL_INPUT.zh.md
-            docs/NATURAL_INPUT.en.md
+            docs/SHEET_GUIDE.zh.md
+            docs/SHEET_GUIDE.en.md
+            docs/INSTALL.zh.md
+            docs/INSTALL.en.md
+            tools/DatumSheet-Studio.html
+            examples/sheet/sensor_cal.dnb.md
+            examples/sheet/sensor_cal-data.csv

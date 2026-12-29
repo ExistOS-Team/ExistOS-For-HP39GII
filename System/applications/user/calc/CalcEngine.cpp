@@ -1435,8 +1435,14 @@ static bool snapshotAppend(const giac::gen &v, giac::context *ctx,
     if (depth >= 24) return false;
     if (v.type == giac::_DOUBLE_ && std::isfinite(v._DOUBLE_val))
         return add(decimalText(v));
-    if (v.type == giac::_VECT && (!v.subtype || v.subtype == giac::_SET__VECT)) {
-        if (!add(v.subtype ? "set[" : "[")) return false;
+    // Numeric CAS matrix results are tagged _MATRIX__VECT, not the plain
+    // list-of-rows used by the slot editor. Preserve the top-level subtype
+    // for ordinary variables; slot snapshots normalize it below to the
+    // existing packed numeric array grammar, including old readers.
+    if (v.type == giac::_VECT && (!v.subtype || v.subtype == giac::_SET__VECT ||
+                                 (depth==0 && v.subtype==giac::_MATRIX__VECT))) {
+        const char *prefix=v.subtype==giac::_MATRIX__VECT?"matrix[":v.subtype?"set[":"[";
+        if (!add(prefix)) return false;
         bool first = true;
         for (const auto &item : *v._VECTptr) {
             if ((!first && !add(",")) ||
@@ -1461,6 +1467,11 @@ static std::string snapshotText(const giac::gen &v, giac::context *ctx, bool slo
     if (!precise) return formatGiacSafe(v, ctx);
     std::string out;
     out.reserve(96);
+    if (slot && v.type==giac::_VECT && v.subtype==giac::_MATRIX__VECT) {
+        giac::gen rows=v;
+        rows.subtype=0; // shallow wrapper only; retain each exact packed cell
+        return snapshotAppend(rows,ctx,out,GRID_TEXT_MAX-1U,0,true)?out:"";
+    }
     return snapshotAppend(v, ctx, out, slot ? GRID_TEXT_MAX - 1U : 96U, 0, true) ? out : "";
 }
 
@@ -1848,7 +1859,8 @@ static bool restoreVariables(giac::context *ctx, char *buf, size_t bytes,
         giac::gen value;
         // Ordinary plain vectors use the same grammar as saved M/L slots.
         // Never reinterpret a slot with the wrong shape as a different slot.
-        const bool matrix = slot ? name[0] == 'M' : expr[1] == '[';
+        const bool taggedMatrix=!strncmp(expr,"matrix[",7);
+        const bool matrix = slot ? name[0] == 'M' : taggedMatrix || expr[1] == '[';
         // Only restore from the fresh, default numeric context. The grid
         // editor still sends decimal input to its existing validation path.
 #if defined(HAVE_LIBMPFR) || defined(__FAST_MATH__)
@@ -1859,7 +1871,10 @@ static bool restoreVariables(giac::context *ctx, char *buf, size_t bytes,
 #endif
         GridDecode decoded = GridDecode::Generic;
         if (*expr == '[') decoded = parseNumberGrid(expr, matrix, value, real);
-        else if (real && !slot) {
+        else if (taggedMatrix && matrix) {
+            decoded=parseNumberGrid(expr+6,true,value,real);
+            if(decoded==GridDecode::Ready)value.subtype=giac::_MATRIX__VECT;
+        } else if (real && !slot) {
             const char *end = expr;
             bool hasDecimal = false;
             if (snapshotNumber(end, true, hasDecimal) && !*end) {
@@ -2323,7 +2338,6 @@ static bool canConvertNumber(const giac::gen &g, unsigned depth) {
         return false;
     }
 }
-
 // A decimal expansion that provably cannot fit need not allocate a string
 // and run multi-limb radix division just to discard it. Count at most the
 // *hexadecimal* digit floor: even the current low-memory hex fallback is
@@ -2397,7 +2411,6 @@ static bool lostDecimal(const giac::gen &exact, const giac::gen &number) {
            (exact.is_symb_of_sommet(giac::at_inv) &&
             exact._SYMBptr->feuille.is_symb_of_sommet(giac::at_exp));
 }
-
 static bool smallInteger(const giac::gen &x) {
     return (x.type==giac::_INT_ && !x.subtype) ||
            (x.type==giac::_ZINT && mpz_sizeinbase(*x._ZINTptr,2)<=2048);
@@ -3421,6 +3434,23 @@ CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
     // every column. Re-evaluate once per request, including angle changes.
     const bool constant = std::find(ops, ops + len, OP_VAR_X) == ops + len;
     const int columns = constant ? 1 : samples;
+    // Decode short graph programs once per sweep. Keep the generic
+    // evaluator for every other opcode and for edge refinement. No
+    // finite differencing or reassociation: use the identical x and op.
+    uint8_t simple=0;
+    double factor=0;
+    bool reversed=false;
+    if (len==1 && ops[0]==OP_VAR_X) simple=OP_VAR_X;
+    if (len==2 && ops[0]==OP_VAR_X &&
+        (ops[1]==OP_NEG || ops[1]==OP_SQUARE || ops[1]==OP_CUBE)) simple=ops[1];
+    if (len==3 && ops[0]==OP_VAR_X && ops[1]==OP_VAR_X && ops[2]==OP_MUL)
+        simple=OP_SQUARE;
+    if (len==3 && ((ops[0]==OP_CONST && ops[1]==OP_VAR_X) ||
+                   (ops[1]==OP_CONST && ops[0]==OP_VAR_X))) {
+        reversed=ops[0]==OP_CONST;
+        factor=consts[args[reversed?0:1]];
+        if (ops[2]==OP_ADD || ops[2]==OP_SUB || ops[2]==OP_MUL) simple=ops[2];
+    }
     CalcLocalOrdinate local;
     for (int i = 0; i < columns; i++) {
         if (out == &m_plot_res && (m_aborted || m_stop_requested)) {
@@ -3431,7 +3461,20 @@ CalcEngine::evalPlotFast(double x_min, double x_max, int samples, bool deg_mode,
         }
         double xv = x_min + dx * (double)i;
         double yv = 0.0;
-        bool ok = evalRpnProgram(ops, args, consts, len, xv, 0.0, deg_mode, &yv) && fabs(yv) < 1e30;
+        bool ok=true;
+        switch (simple) {
+        case OP_VAR_X: yv=xv; break;
+        case OP_NEG: yv=-xv; break;
+        case OP_SQUARE: yv=xv*xv; break;
+        case OP_CUBE: yv=xv*xv*xv; break;
+        case OP_ADD: yv=xv+factor; break;
+        case OP_SUB: yv=reversed ? factor-xv : xv-factor; break;
+        case OP_MUL: yv=xv*factor; break;
+        default: ok=evalRpnProgram(ops,args,consts,len,xv,0.0,deg_mode,&yv); break;
+        }
+        // Binary64 magnitude bits compare in the same order for finite
+        // numbers and put infinities and NaNs above this positive limit.
+        ok = ok && (plotDoubleBits(yv) & (UINT64_MAX >> 1)) < plotDoubleBits(1e30);
         local.store(*out, i, yv, ok ? float(yv) : NAN);
         finite_cnt += ok;
         if (i > 0 && ok != prev_ok) {
@@ -3644,6 +3687,63 @@ void CalcEngine::runPlotValidateJob(){
     r.aborted=m_aborted||m_stop_requested||giac::ctrl_c||giac::interrupted;
     if(r.aborted)r.valid=false;
 }
+// Translate only the real scalar subset accepted by the native bytecode.
+// Giac has already bound user variables, so a DOUBLE leaf is the actual
+// packed binary value, not the rounded display string. Unsupported trees
+// retain the original Giac evaluator; never approximate by printing them.
+static bool emitBoundPlot(RpnCompiler &c, const giac::gen &v, unsigned depth = 0) {
+    if (depth >= 24 || c.err) return false;
+    switch (v.type) {
+    case giac::_INT_:
+        return !v.subtype && c.emitConst(v.val);
+    case giac::_DOUBLE_:
+        return std::isfinite(v._DOUBLE_val) && c.emitConst(v._DOUBLE_val);
+    case giac::_ZINT: {
+        const int bits = mp_count_bits(v._ZINTptr);
+        if (bits > 53 && (bits > 1024 || mp_cnt_lsb(v._ZINTptr)<bits-53)) return false;
+        const double d=mpz_get_d(*v._ZINTptr);
+        return std::isfinite(d) && c.emitConst(d);
+    }
+    case giac::_FRAC:
+        return emitBoundPlot(c,v._FRACptr->num,depth+1) &&
+               emitBoundPlot(c,v._FRACptr->den,depth+1) && c.emit(OP_DIV);
+    case giac::_IDNT:
+        if (v == giac::cst_pi) return c.emitConst(M_PI);
+        if (!strcmp(v._IDNTptr->id_name,"x")) return c.emit(OP_VAR_X);
+        if (c.allow_y && !strcmp(v._IDNTptr->id_name,"y")) return c.emit(OP_VAR_Y);
+        return false;
+    case giac::_SYMB:
+        break;
+    default:
+        return false;
+    }
+    const auto &op=v._SYMBptr->sommet;
+    const auto &f=v._SYMBptr->feuille;
+    if (op == giac::at_plus || op == giac::at_prod || op == giac::at_pow ||
+        op == giac::at_minus || op == giac::at_division) {
+        if (f.type!=giac::_VECT) return false;
+        const auto &args=*f._VECTptr;
+        const bool list=op==giac::at_plus||op==giac::at_prod;
+        if (args.empty() || (!list && args.size()!=2)) return false;
+        const uint8_t code=op==giac::at_plus?OP_ADD:op==giac::at_prod?OP_MUL:
+                           op==giac::at_minus?OP_SUB:op==giac::at_division?OP_DIV:OP_POW;
+        if(!emitBoundPlot(c,args.front(),depth+1)) return false;
+        for(unsigned i=1;i<args.size();++i)
+            if(!emitBoundPlot(c,args[i],depth+1)||!c.emit(code))return false;
+        return true;
+    }
+    if (op==giac::at_inv)
+        return c.emitConst(1.)&&emitBoundPlot(c,f,depth+1)&&c.emit(OP_DIV);
+    const uint8_t code =
+        op==giac::at_neg?OP_NEG:op==giac::at_sin?OP_SIN:op==giac::at_cos?OP_COS:
+        op==giac::at_tan?OP_TAN:op==giac::at_asin?OP_ASIN:op==giac::at_acos?OP_ACOS:
+        op==giac::at_atan?OP_ATAN:op==giac::at_sinh?OP_SINH:op==giac::at_cosh?OP_COSH:
+        op==giac::at_tanh?OP_TANH:op==giac::at_exp?OP_EXP:op==giac::at_ln?OP_LN:
+        op==giac::at_log10?OP_LOG10:op==giac::at_sqrt?OP_SQRT:op==giac::at_abs?OP_ABS:
+        op==giac::at_floor?OP_FLOOR:op==giac::at_ceil?OP_CEIL:op==giac::at_sign?OP_SIGN:0;
+    return code && emitBoundPlot(c,f,depth+1) && c.emit(code);
+}
+
 void CalcEngine::runPlotJob(giac::gen &expression) {
     expression = giac::undef;
     giac::context *ctx = static_cast<giac::context *>(m_ctx);
@@ -3727,26 +3827,33 @@ void CalcEngine::runPlotJob(giac::gen &expression) {
     }
 
     expression = ge;
-    std::string simp_str = (!giac::is_undef(ge)) ? ge.print(ctx) : std::string(work_expr);
-    bool norm_trunc = false;
-    calcNormalizeMathUtf8(simp_str.c_str(), work_expr, sizeof(work_expr), &norm_trunc);
-
-    if (!is_implicit && containsIdentY(simp_str.c_str(), simp_str.size())) {
-        is_implicit = true;
-        m_plot_res.is_implicit = true;
-        m_rpn_is_implicit[slot] = true;
-    }
-    if (!norm_trunc) {
-        /* Retry fast RPN compile after Giac resolved symbolic commands / user variables */
-        if (compileRpn(slot, work_expr, is_implicit)) {
-            if (is_implicit) {
-                evalImplicitPlotFast(m_req_xmin, m_req_xmax, m_req_ymin, m_req_ymax,
-                                     m_req_deg, &m_plot_res, slot);
-            } else {
-                evalPlotFast(m_req_xmin, m_req_xmax, m_req_samples, m_req_deg, &m_plot_res, slot);
-            }
-            return;
+    // Retain the established implicit-classification fallback; printed text
+    // is used only to discover the variable, not as numeric program input.
+    if (!is_implicit && !giac::is_undef(ge)) {
+        const std::string shape=ge.print(ctx);
+        if (containsIdentY(shape.c_str(),shape.size())) {
+            is_implicit = true;
+            m_plot_res.is_implicit = true;
+            m_rpn_is_implicit[slot] = true;
         }
+    }
+    RpnCompiler bound{};
+    bound.out_op=m_rpn_op[slot];bound.out_arg=m_rpn_arg[slot];
+    bound.out_consts=m_rpn_consts[slot];bound.max_ops=RPN_MAX_OPS;
+    bound.max_consts=RPN_MAX_CONSTS;bound.allow_y=is_implicit;
+    if (emitBoundPlot(bound,ge) && !bound.err && bound.stackSize==1) {
+        foldPlotLiterals(bound);
+        m_rpn_const_cnt[slot]=(uint8_t)bound.const_cnt;
+        m_rpn_len[slot]=bound.len;
+        __asm volatile("" ::: "memory");
+        m_rpn_valid[slot]=true;
+        if (is_implicit) {
+            evalImplicitPlotFast(m_req_xmin,m_req_xmax,m_req_ymin,m_req_ymax,
+                                 m_req_deg,&m_plot_res,slot);
+        } else {
+            evalPlotFast(m_req_xmin,m_req_xmax,m_req_samples,m_req_deg,&m_plot_res,slot);
+        }
+        return;
     }
 
     giac::identificateur x_id("x");

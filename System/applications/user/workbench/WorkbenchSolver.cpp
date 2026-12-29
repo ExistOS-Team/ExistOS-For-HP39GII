@@ -147,9 +147,9 @@ void Paint::answer(const Sheet &e) const {
     if(e.mode==Mode::Ode&&e.formula)
         snprintf(line,sizeof(line),"x = %s",e.formula->extra.param[3]);
     else if(e.mode==Mode::Formula&&e.formula&&e.formula->unknown<e.formula->n)
-        snprintf(line,sizeof(line),UI_TR("Roots: %s","根：%s"),e.formula->names[e.formula->unknown]);
+        snprintf(line,sizeof(line),UI_TR("Found roots: %s","已找到的根：%s"),e.formula->names[e.formula->unknown]);
     else if(e.rowAnswers())strcpy(line,UI_TR("Numerical solution","数值解"));
-    else if(e.mode==Mode::Single)strcpy(line,r.limited?UI_TR("Partial roots","部分根"):UI_TR("Real roots","实根"));
+    else if(e.mode==Mode::Single)strcpy(line,UI_TR("Found real roots","已找到的实根"));
     else strcpy(line,r.limited?UI_TR("Partial roots","部分根"):r.im[i]?UI_TR("Complex root","复根"):UI_TR("Real root","实根"));
     label(8,UI_Chrome::FullRows::glyph(0),240,line,UI_COL_SECONDARY,12);
     const int w=246/r.n;
@@ -177,7 +177,15 @@ void Paint::answer(const Sheet &e) const {
         snprintf(line,sizeof(line),UI_UTF8_MARK "%s: %s",e.mode==Mode::Ode?"步长减半差":e.rowAnswers()?"最大残差":"残差",b);
     else snprintf(line,sizeof(line),"%s: %s (internal)",e.mode==Mode::Ode?"Halving diff":e.rowAnswers()?"Max residual":"Residual",b);
     center(5,85,246,line,UI_COL_SECONDARY);
-    if(r.limited)hint(UI_TR("Incomplete; use CAS","部分结果；可用 CAS"),true);
+    if(e.mode==Mode::Formula&&e.formula) {
+        const auto &f=*e.formula;
+        snprintf(line,sizeof(line),UI_TR("[%s,%s] bounded search","[%s,%s] 部分根"),
+                 f.autoRange?"-1e8":f.limits[0],f.autoRange?"1e8":f.limits[1]);
+        hint(line,r.limited);
+    } else if(e.mode==Mode::Single) {
+        snprintf(line,sizeof(line),UI_TR("[%s,%s] bounded search","[%s,%s] 部分根"),e.parm[0],e.parm[1]);
+        hint(line,r.limited);
+    } else if(r.limited)hint(UI_TR("Incomplete; use CAS","部分结果；可用 CAS"),true);
     softbar(UI_TR("Edit","编辑"),UI_TR("Prev","上项"),UI_TR("Next","下项"),e.mode==Mode::Ode&&e.formula&&e.formula->extra.rows?UI_TR("Table","数表"):UI_TR("Copy","复制"),UI_TR("Insert","插入"),UI_TR("Back","返回"));
 }
 static const char *solverModeLabel(void *,unsigned i,char *,size_t){
@@ -515,10 +523,8 @@ const char *Paint::slotName(bool grid,unsigned item,char (&buf)[48])const{
     if(!ui_language_zh)return grid?workbook::matrices[item].name:workbook::vectors[item].name;
     snprintf(buf,sizeof(buf),UI_UTF8_MARK "%s",grid?matZh[item]:vecZh[item]);return buf;
 }
-void Paint::slotTools(const CalcGrid &g,const workbook::Picker &p,uint32_t hm,uint32_t dv,
-               bool sh,const char *toast,const char *result,int rr,int cc,int scroll) const {
+void Paint::slotHeader(const CalcGrid &g,const workbook::Picker &p,uint32_t hm,uint32_t dv,bool sh) const {
     using View=workbook::View;
-    d->resetClip();d->beginFrame();
     const char *identity=g.matrix?UI_TR("Matrix","矩阵"):UI_TR("List","列表");
     char titleText[64];const char *context;
     int maxR=headerStatus(hm,dv,sh);
@@ -539,6 +545,12 @@ void Paint::slotTools(const CalcGrid &g,const workbook::Picker &p,uint32_t hm,ui
         context=titleText;
     }
     UI_Chrome::titleStatus(d,identity,context,maxR);
+}
+void Paint::slotTools(const CalcGrid &g,const workbook::Picker &p,uint32_t hm,uint32_t dv,
+               bool sh,const char *toast,const char *result,int rr,int cc,int scroll) const {
+    using View=workbook::View;
+    d->resetClip();d->beginFrame();
+    slotHeader(g,p,hm,dv,sh);
     bg(0,14,256,98,UI_COL_WHITE);
     using R=UI_Chrome::FullRows;
     constexpr int menuY=UI_Chrome::MenuRows::top,menuPitch=UI_Chrome::MenuRows::pitch,menuH=16;
@@ -672,18 +684,21 @@ void Paint::slotTools(const CalcGrid &g,const workbook::Picker &p,uint32_t hm,ui
         else if(g.matrix&&p.item==13)hint(UI_TR("Thin SVD: U, s, V","经济型SVD：U,s,V"));
         else if(power)hint(UI_TR("Integer exponent -99..99","整数指数 -99..99"));
         else if(item.rule==workbook::Rule::Solve)hint(UI_TR("Check A*X=B; use exact values","核验A*X=B；建议精确值"));
-        else if(g.matrix&&p.item==17)hint(UI_TR("Approximate, finite real matrices","有限实数矩阵的数值近似"));
+        else if(g.matrix&&p.item==17)hint(UI_TR("Approx. Eval then insert result","数值近似；求值后插入结果"));
         const bool linear=item.rule==workbook::Rule::Augmented;
-        if(p.view==View::Pending)softbar("","","","","","");else softbar(power?UI_TR("A/n","A/n"):item.two()?"A / B":"",UI_TR("Ops","运算"),UI_TR("Edit","编辑"),linear?"":UI_TR("Insert","插入"),linear?UI_TR("Solve","求解"):UI_TR("Eval","求值"),UI_TR("Back","返回"));
+        if(p.view==View::Pending)softbar("","","","","","");else softbar(power?UI_TR("A/n","A/n"):item.two()?"A / B":"",UI_TR("Ops","运算"),UI_TR("Edit","编辑"),(linear||(g.matrix&&p.item==17))?"":UI_TR("Insert","插入"),linear?UI_TR("Solve","求解"):UI_TR("Eval","求值"),UI_TR("Back","返回"));
     }
     d->resetClip();d->endFrame();
 }
 
-void Paint::renderSolver(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const {
-    d->resetClip(); d->beginFrame();
+void Paint::solverHeader(const Desk &s,uint32_t hm,uint32_t dv,bool sh) const {
     char solverCaption[64];
     if (s.page==Solver) title(UI_TR("Solver","求解"),hm,dv,sh,solverContext(s.sheet,solverCaption));
     else title(UI_TR("Complex","复数"),hm,dv,sh,uiAngleLabel(s.sheet.degrees));
+}
+void Paint::renderSolver(const Desk &s,uint32_t hm,uint32_t dv,bool sh,const char *toast) const {
+    d->resetClip(); d->beginFrame();
+    solverHeader(s,hm,dv,sh);
     bg(0,14,256,98,UI_COL_WHITE);
     if (s.page==Solver) solver(s.sheet,sh);
     else if (s.phasor) complexPhasor(s.sheet.cpx);

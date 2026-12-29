@@ -11,6 +11,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0
 
 from calc import Calc, ENGINE, TEXT, word
+from fatfs import filinfo_bytes
 from keypad import KEYS
 
 CONFIG = b'/existos_config.json'
@@ -47,11 +48,8 @@ class Volume:
             assert bytes(u.mem_read(ptr, 2)) == b'/\0'
             self.listed = False
         elif op == 'f_readdir':
-            # ARM FILINFO: DWORD size, WORD date/time, BYTE attr, 13-char altname.
-            fname_offset = 22
             name = b'' if self.listed else FILENAME
-            u.mem_write(ptr, word(len(self.files[b'/' + FILENAME])) + b'\0' * (fname_offset - 4)
-                        + name + b'\0')
+            u.mem_write(ptr, filinfo_bytes(self.calc, name, len(self.files[b'/' + FILENAME])))
             self.listed = True
         elif op == 'f_closedir':
             pass

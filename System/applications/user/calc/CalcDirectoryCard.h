@@ -6,7 +6,7 @@
 // Datum shell for Calc command pickers. Half-open geometry, bounded by
 // the top bar and softkeys. List rows leave enough space for the Han face.
 struct CalcDirectoryCard {
-    static constexpr int x=6,y=UI_CONTENT_Y,w=244,h=UI_CONTENT_H,left=x+4,right=x+w-4;
+    static constexpr int x=6,y=UI_CONTENT_Y,w=244,h=UI_CONTENT_H,left=4,right=252;
     // Five complete result rows and a context line; no inner window, title or
     // focus geometry is inherited from unrelated modal input forms.
     using Results=UI_Chrome::MenuRows;
@@ -24,10 +24,14 @@ struct CalcDirectoryCard {
     }
     // Never crop the end of a command explanation: the separate Info page
     // remains lossless. The separator and its paper belong to the same frame.
+    static constexpr int summaryX=6,summaryWidth=244;
+    static const char *summaryLabel(const char *text,const char *more=nullptr) {
+        if(text && UI_Display::measure_text_px(text,UIFontIsLabel(text)?12:8)>summaryWidth)
+            return more?more:UI_TR("F3: full explanation","F3 查看完整说明");
+        return text;
+    }
     static void summary(UI_Display *d,const char *text,const char *more=nullptr) {
-        if(text && d->measure_text_px(text,UIFontIsLabel(text)?12:8)>244)
-            text=more?more:UI_TR("F3: full explanation","F3 查看完整说明");
-        UI_Chrome::descriptionBand(d,text);
+        UI_Chrome::descriptionBand(d,summaryLabel(text,more));
     }
     // The primary command always has priority over any secondary caption.
     // Never render a substring or an ellipsis of a semantic explanation.
@@ -48,58 +52,69 @@ struct CalcDirectoryCard {
     // Full detail is a small page model, independent of the search state.
     // UTF-8 glyph boundaries, never byte slices in the middle of Han text.
     static void helpWrap(UI_Display *d,const char *text,int face,int ink,unsigned &row,unsigned page){
-        if(!text||!*text)return;
-        const bool label=UIFontIsLabel(text);const char *p=label?UIFontLabelStart(text):text;
-        while(*p){
-            char buf[96];unsigned n=0;int width=0;
-            if(label)buf[n++]=0x1f;
-            const char *q=p;unsigned lastBreak=n;const char *breakAt=p;
-            while(*q){
-                const unsigned char c=uint8_t(*q);
-                const unsigned bytes=c<0x80?1:c<0xe0?2:c<0xf0?3:4;
-                const int px=c<0x80?6:12;
-                if(width+px>240||n+bytes>=sizeof(buf))break;
-                for(unsigned k=0;k<bytes&&*q;++k)buf[n++]=*q++;
-                width+=px;
-                if(c==' '||c==','||c==';'){lastBreak=n;breakAt=q;}
-            }
-            // Prefer a meaningful word/argument boundary when one is near.
-            // Do not discard any text, including delimiter characters.
-            if(*q&&lastBreak>(label?1:0)+n/2){n=lastBreak;q=breakAt;}
-            buf[n]=0;
-            if(n==(label?1u:0u))break;
-            if(d&&row/6==page)
-                d->draw_text_raw(8,UI_Chrome::FullRows::glyph(row%6,face),face,ink,-1,buf);
-            ++row;p=q;
+        UI_Chrome::flowText(d,text,face,ink,8,resultTop,240,resultPitch,row,
+                            page*resultRows,resultRows);
+    }
+    // Visual placeholders only. The actual insert action still uses the
+    // original catalogue bytes and its original cursor-back distance.
+    static bool markInputs(CalcCatalogRecipeBuffer &s, int back) {
+        if (!back) return false;
+        unsigned n=strlen(s), extra=0;
+        auto empty=[](char a,char b){
+            return (a=='(' || a==',' || a=='[' || a=='=') && (b==',' || b==')' || b==']');
+        };
+        for(unsigned i=1;i<n;++i)extra+=empty(s[i-1],s[i]);
+        if (!extra || n+extra>=sizeof s) return false;
+        unsigned dst=n+extra;
+        s[dst]=0;
+        while(n) {
+            char ch=s[--n];
+            s[--dst]=ch;
+            if(n && empty(s[n-1],ch)) s[--dst]='?';
         }
+        return true;
     }
     static unsigned helpRows(UI_Display *d,int id,unsigned page,const char *recipe=nullptr) {
         const auto *e=calcCatalogGet(id);if(!e)return 0;
         CalcCatalogDetailBuffer buffer;unsigned row=0;
         const bool zh=ui_language_zh;
         const char *hint=calcCatalogShort(id,zh,buffer);CalcCatalogRecipeBuffer storage;
-        helpWrap(d,hint,zh?12:8,UI_COL_SECONDARY,row,page);
-        helpWrap(d,recipe?recipe:calcCatalogRecipe(id,storage),8,UI_COL_INK,row,page);
+        helpWrap(d,hint,12,UI_COL_TEXT,row,page);
+        if(!recipe) recipe=calcCatalogRecipe(id,storage);
+        const bool slots=recipe==storage && markInputs(storage,e->cursor_back);
+        const unsigned first=page*resultRows;
+        if(d) {
+            unsigned finish=row;
+            helpWrap(nullptr,recipe,12,UI_COL_INK,finish,page);
+            const unsigned lo=row>first?row:first;
+            const unsigned hi=finish<first+resultRows?finish:first+resultRows;
+            if(hi>lo)d->fillBand(4,Results::at(lo-first),248,(hi-lo)*resultPitch,UI_COL_ALT_ROW);
+        }
+        helpWrap(d,recipe,12,UI_COL_INK,row,page);
         const char *desc=zh?calcCatalogDetailZh(id,buffer):calcCatalogDetailEn(id,buffer);
-        helpWrap(d,desc,zh?12:8,UI_COL_TEXT,row,page);
+        helpWrap(d,desc,12,UI_COL_TEXT,row,page);
+        if(d && slots) UI_Chrome::descriptionBand(d,UI_TR("? = input slot","? 表示待填参数"));
         return row;
     }
     static unsigned helpPages(int id,const char *recipe=nullptr) {
         const unsigned n=helpRows(nullptr,id,0,recipe);
-        return n?(n+5)/6:1;
+        return n?(n+resultRows-1)/resultRows:1;
     }
-    static void helpTitle(UI_Display *d,int id,unsigned page,unsigned pages=0) {
+    static void helpTitle(UI_Display *d,int id,unsigned page,unsigned pages=0,bool shift=false) {
         const auto *e=calcCatalogGet(id);if(!e)return;
-        char right[44];if(!pages)pages=helpPages(id);
-        if(pages>1)snprintf(right,sizeof(right),"%s %u/%u",e->name,page+1,pages);
-        else snprintf(right,sizeof(right),"%s",e->name);
-        char context[64];snprintf(context,sizeof(context),UI_TR("Info %s","说明 %s"),right);
-        resultTitle(d,"MATH",d->measure_text_px(context,UIFontIsLabel(context)?12:8)<=215?context:right);
+        if(!pages)pages=helpPages(id);
+        UI_Chrome::topBar(d);
+        const int maxRight=UI_Chrome::pagePill(d,page+1,pages,shift?227:251);
+        if(shift)UI_Chrome::modifier(d,235,true);
+        char context[64];snprintf(context,sizeof(context),UI_TR("Info %s","说明 %s"),e->name);
+        const int room=maxRight-UI_Chrome::margin-31;
+        UI_Chrome::titleStatus(d,"MATH",d->measure_text_px(context,UIFontIsLabel(context)?12:8)<=room?context:e->name,maxRight);
     }
-    static unsigned showHelp(UI_Display *d,int id,unsigned page,const char *recipe=nullptr) {
+    static unsigned showHelp(UI_Display *d,int id,unsigned page,const char *recipe=nullptr,bool shift=false) {
         d->fillBand(0,UI_CONTENT_Y,256,UI_CONTENT_H,UI_COL_WHITE);
-        const unsigned rows=helpRows(d,id,page,recipe),pages=rows?(rows+5)/6:1;
-        helpTitle(d,id,page,pages);return pages;
+        const unsigned rows=helpRows(d,id,page,recipe);
+        const unsigned pages=rows?(rows+resultRows-1)/resultRows:1;
+        helpTitle(d,id,page,pages,shift);return pages;
     }
     static constexpr int textAt(int at,int face) { return at+(resultPitch-face)/2; }
     static void resultFocus(UI_Display *d,int at,bool selected) {

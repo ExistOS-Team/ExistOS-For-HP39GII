@@ -227,7 +227,7 @@ inline bool stepRange(const Model &m,double T,double *samples,unsigned count,dou
     const double dt=T/double(count-1);
     if(dt==0||!isfinite(dt))return false;
     for(unsigned i=0;i<p.count;++i)
-        if(fabs(p.value[i].r)*dt>.75 || fabs(p.value[i].i)*dt>.4 ||
+        if((samples&&(fabs(p.value[i].r)*dt>.75 || fabs(p.value[i].i)*dt>.4)) ||
            p.value[i].r*T>200) return false;
     double a[4]={},C[3]={},Cerr[3]={},scale;
     if(!dyn::normalize(m.a,n,scale,a))return false;
@@ -265,7 +265,11 @@ inline bool stepRange(const Model &m,double T,double *samples,unsigned count,dou
             y+=component;components+=fabs(component);
             uncertainty+=Cerr[j]*fabs(next[j]);
         }
-        uncertainty+=32*2.2204460492503131e-16*i*components;
+        // Point-only matrix advancement may span a much larger horizon
+        // than chart sampling. Screen accumulated squaring/argument error
+        // with an additional conservative norm-proportional allowance.
+        const double pointScale=samples?1.:fmax(1.,fabs(h));
+        uncertainty+=32*2.2204460492503131e-16*i*pointScale*components;
         if(!isfinite(y)||!isfinite(uncertainty)||
            uncertainty>1e-8*fmax(1.,fabs(y))){free(mats);return false;}
         for(int j=0;j<n;++j)x[j]=next[j];
@@ -278,10 +282,32 @@ inline bool stepRange(const Model &m,double T,double *samples,unsigned count,dou
 inline bool stepSamples(const Model &m,double T,double *samples,unsigned count) {
     return samples&&stepRange(m,T,samples,count,nullptr);
 }
-// Same bounded ZOH recurrence as the graph, but no 61-value array on stack.
+// A point has no plot-sampling constraint. Use the exact first-order
+// expression (expm1 prevents early-time cancellation), otherwise the same
+// normalized augmented matrix exponential over the full time interval.
+// The chart still rejects undersampling; both paths reject unresolved
+// conditioning and severe unstable growth.
 inline bool stepPoint(const Model &m,double T,double &y) {
+    if(T<0||!isfinite(T)||!valid(m))return false;
+    const int n=dyn::degree(m.a);
+    if(n==1&&dyn::degree(m.b)<=1){
+        const double direct=m.b[1]/m.a[1],rate=m.a[0]/m.a[1],forced=m.b[0]/m.a[1];
+        const double t=rate*T;
+        if(!isfinite(direct)||!isfinite(rate)||!isfinite(forced)||!isfinite(t)||t<-200)return false;
+        if(T==0){y=direct;return true;}
+        const double response=t==0?T:-expm1(-t)/rate;
+        // Separate the two physical contributions. A high-pass step
+        // should decay to its tiny positive value, not lose it when
+        // subtracting two rounded numbers near one.
+        const double feed=direct*exp(-t), driven=forced*response;
+        const double candidate=feed+driven;
+        const double uncertainty=16*2.2204460492503131e-16*
+            (fabs(feed)+fabs(driven));
+        if(!isfinite(candidate)||!isfinite(uncertainty)||uncertainty>1e-8*fmax(1.,fabs(candidate)))return false;
+        y=candidate;return true;
+    }
     double candidate;
-    if(!stepRange(m,T,nullptr,61,&candidate))return false;
+    if(!stepRange(m,T,nullptr,2,&candidate))return false;
     y=candidate;return true;
 }
 } }

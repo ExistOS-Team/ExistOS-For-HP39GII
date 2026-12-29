@@ -5,6 +5,7 @@
 #include <cstring>
 #include <cfloat>
 #include <utility>
+namespace lab_book { struct Book; }
 // Numerical routines are independent of LCD, FatFs and CAS slots.
 namespace lab_model {
 template<class B, class = void> struct MaskCheck {
@@ -244,14 +245,20 @@ __attribute__((noinline)) inline bool qrSolve(const double r[4][6],unsigned p,un
 template<class B> Fit fit(const B &b, unsigned xc,unsigned yc,Model m,bool details=true,bool ignoreMask=false){
  Fit f{};f.model=m;double lo=HUGE_VAL,hi=-HUGE_VAL,ys=0,originalScale=0;
  const bool origin=throughOrigin(m);const unsigned p=parameterCount(m);
+ const bool lx=logX(m),ly=logY(m);
+ const size_t cacheN=(lx||ly)&&b.n>=16?(size_t(lx?b.n:0)+size_t(ly?b.n:0)):0;
+ double *logBuf=cacheN?static_cast<double*>(malloc(cacheN*sizeof(double))):nullptr;
+ struct FreeBuf{double *p;~FreeBuf(){free(p);}} ownLog{logBuf};
+ double *lxBuf=(logBuf&&lx)?logBuf:nullptr;
+ double *lyBuf=(logBuf&&ly)?(logBuf+(lx?b.n:0)):nullptr;
  for(unsigned i=0;i<b.n;++i){
   if(rowExcluded(b,i,ignoreMask))continue;
   double x=b.value(i,xc),y=b.value(i,yc);
   if(!std::isfinite(x)||!std::isfinite(y)){++f.missing;continue;}
-  if(!admissible(x)||!admissible(y)||(logX(m)&&x<=0)||(logY(m)&&y<=0))return f;
+  if(!admissible(x)||!admissible(y)||(lx&&x<=0)||(ly&&y<=0))return f;
   originalScale=fmax(originalScale,fabs(y));
-  if(logX(m))x=log(x);
-  if(logY(m))y=log(y);
+  if(lx){x=log(x);if(lxBuf)lxBuf[i]=x;}
+  if(ly){y=log(y);if(lyBuf)lyBuf[i]=y;}
   lo=fmin(lo,x);hi=fmax(hi,x);ys=fmax(ys,fabs(y));++f.used;
  }
  if(f.used<p||(!origin&&!(hi>lo)))return f;
@@ -262,8 +269,8 @@ template<class B> Fit fit(const B &b, unsigned xc,unsigned yc,Model m,bool detai
   if(rowExcluded(b,i,ignoreMask))continue;
   double x=b.value(i,xc),y=b.value(i,yc);
   if(!std::isfinite(x)||!std::isfinite(y))continue;
-  if(logX(m))x=log(x);
-  if(logY(m))y=log(y);
+  if(lx)x=lxBuf?lxBuf[i]:log(x);
+  if(ly)y=lyBuf?lyBuf[i]:log(y);
   double row[5]={1,0,0,0,0},t=(x-f.center)/f.scale;
   if(origin)row[0]=t;else for(unsigned j=1;j<p;++j)row[j]=row[j-1]*t;
   row[p]=y/f.yScale;
@@ -277,20 +284,36 @@ template<class B> Fit fit(const B &b, unsigned xc,unsigned yc,Model m,bool detai
   // All accepted X domain checks happened before QR. Predict once
   // from this normalized coordinate and reuse that *same* Horner value
   // for coefficient variance. A summary-only comparison has no such SE.
-  const double tx=((logX(m)?log(x):x)-f.center)/f.scale;
+  const double tx=((lx?(lxBuf?lxBuf[i]:log(x)):x)-f.center)/f.scale;
   double yf=f.beta[p-1];if(origin)yf*=tx;else for(int j=int(p)-2;j>=0;--j)yf=yf*tx+f.beta[j];
-  double pred=yf*f.yScale;if(logY(m))pred=exp(pred);
+  double pred=yf*f.yScale;if(ly)pred=exp(pred);
   if(!admissible(pred)){f.valid=false;return f;}double d=y-pred;
   // One comparison inside the existing, original-Y prediction pass. Equal
   // magnitudes keep the earliest physical row; +0/-0 is still an observation.
   const double mag=fabs(d);if(mag>largest){largest=mag;f.worstRow=i;}
   err=hypot(err,d);if(origin)zeroNorm=hypot(zeroNorm,y);else mv.add(y);
-  if(details)errFit=hypot(errFit,(logY(m)?log(y):y)/f.yScale-yf);
+  if(details)errFit=hypot(errFit,(ly?(lyBuf?lyBuf[i]:log(y)):y)/f.yScale-yf);
  }
+ free(ownLog.p);ownLog.p=nullptr;
  f.sse=err*err;f.rmse=err/sqrt(double(f.used));
  // R^2(0) for the constrained model: denominator sum(y^2), not centered SST.
  const double totalNorm=origin?zeroNorm:mv.residualNorm();if(totalNorm>0){const double ratio=err/totalNorm;f.r2=1-ratio*ratio;}
  if(details)fitDetails(b,xc,yc,m,r,errFit,originalScale,err,f,ignoreMask);
  return f;
 }
+// Borrow only the observation blocks and mask during the synchronous fit.
+// Native Data, Sheet, and materialized formula columns now run ONE instantiation
+// on the original double values. No ownership, mutation, filtering or renumbering.
+struct ObservationView {
+ const double (*block[16])[4];
+ const uint8_t *mask;
+ unsigned n;
+ bool isExcluded(unsigned r) const { return ((mask[r>>3]>>(r&7))&1u)!=0; }
+ double value(unsigned r,unsigned c) const {
+  if(r>=n||c>=4||!block[r>>4])return NAN;
+  return block[r>>4][r&15u][c];
+ }
+};
+inline Fit fit(const lab_book::Book &b,unsigned x,unsigned y,Model m,bool details=true,bool ignoreMask=false);
+
 }

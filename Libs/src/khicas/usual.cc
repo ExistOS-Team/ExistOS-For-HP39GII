@@ -3363,6 +3363,7 @@ namespace giac {
     return true;
   }
 
+#if !defined(HP39) || defined(GIAC_HAS_STO_38)
 #ifdef GIAC_HAS_STO_38
   bool do_storcl_38(gen & value,const char * name_space,const char * idname,gen indice,bool at_of,GIAC_CONTEXT, gen const *sto,bool OnlyLocal);
   bool (*storcl_38)(gen & value,const char * name_space,const char * idname,gen indice,bool at_of,GIAC_CONTEXT, gen const *sto,bool OnlyLocal)=do_storcl_38;
@@ -3372,6 +3373,7 @@ namespace giac {
   gen_op_context * interactive_op_tab = 0;
   int (*is_known_name_38)(const char * name_space,const char * idname)=0; // Not used anymore!
   gen (*of_pointer_38)(const void * appptr,const void * varptr,const gen & args)=0;
+#endif
 
   // store a in b
 #ifdef HAVE_SIGNAL_H_OLD

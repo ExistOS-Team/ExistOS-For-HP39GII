@@ -132,11 +132,36 @@ _boot:
     /* 7. Zero .bss (__bss_start .. __bss_end) */
     ldr     r0, =__bss_start
     ldr     r1, =__bss_end
+    /* The reset entry has no caller. Clear backwards from the page-aligned
+     * end in 32-byte bursts. The head may be only word aligned. */
     mov     r2, #0
+    mov     r3, #0
+    mov     r4, #0
+    mov     r5, #0
+    mov     r6, #0
+    mov     r7, #0
+    mov     r8, #0
+    mov     r9, #0
+    /* Preserve the cold scrub, including EDB scratch. Amortize branch
+     * overhead over eight stores while SRAM is still uncached. */
+    add     r10, r0, #256
+1:
+    cmp     r1, r10
+    blo     3f
+    .rept 8
+    stmdb   r1!, {r2-r9}
+    .endr
+    b       1b
+3:
+    add     r10, r0, #32
 2:
+    cmp     r1, r10
+    stmdbhs r1!, {r2-r9}
+    bhs     2b
+4:
     cmp     r0, r1
     strlo   r2, [r0], #4
-    blo     2b
+    blo     4b
 
     /* 8. Increment persistent boot counter */
     ldr     r0, =bootTimes

@@ -4442,11 +4442,34 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	  s="Parse_string_too_large";
 #endif
 	// change for Numworks built-in calculation app replacement
+#if defined(HP39) && !defined(NUMWORKS) && !defined(NSPIRE) && !defined(FXCG) && defined(__GNUC__) && __GNUC__ == 14
+        // Remember whether the final lexical rewrite is inactive while
+        // already scanning the original bytes. The bracket/quote pass may
+        // trim the end, replace a doubled sign or append closers, but
+        // cannot turn this proof false.
+        bool plain=(xcas_mode(contextptr)==0 || xcas_mode(contextptr)==3);
+#endif
 	for (size_t i=0;i<s.size();++i){
-	  if (s[i]==18) 
+	  const unsigned char ch=s[i];
+	  if (ch==18)
 	    s[i]='(';
-	  if (s[i]==19)
+	  else if (ch==19)
 	    s[i]=')';
+#if defined(HP39) && !defined(NUMWORKS) && !defined(NSPIRE) && !defined(FXCG)
+	  // The remaining first-pass rewrites all start with non-ASCII
+	  // bytes. Keep the original normalization and allocation path.
+	  if (ch<128) {
+#if defined(__GNUC__) && __GNUC__ == 14
+            if ((ch=='.' || ch=='\\') && i+1<s.size() &&
+                s[i+1]==(ch=='.'?'.':'\n'))
+              plain=false;
+#endif
+            continue;
+          }
+#if defined(__GNUC__) && __GNUC__ == 14
+          plain=false;
+#endif
+#endif
 	  if (i+2<s.size() && (unsigned char)s[i]==226 && (unsigned char)s[i+1]==134 && (unsigned char)s[i+2]==146){
 	    s[i]=' ';
 	    s[i+1]='=';
@@ -4469,7 +4492,7 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	int i=0;
 	if (lexer_close_parenthesis(contextptr)){
 	  for (;i<l;++i){
-	    if (!instring && i && s[i]=='/' && s[i-1]=='/'){
+	    if (s[i]=='/' && !instring && i && s[i-1]=='/'){
 	      // skip comment until end of line
 	      for (;i<l;++i){
 		if (s[i]==13)
@@ -4477,11 +4500,12 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	      }
 	      continue;
 	    }
-	    if (!instring && i>=2 && ( (s[i-2]=='-' && s[i-1]=='-') || (s[i-2]=='+' && s[i-1]=='+') ) && (s[i]=='.'|| (s[i]>='0' && s[i]<='9')) ){
+	    if ((s[i]=='.'|| (s[i]>='0' && s[i]<='9')) && !instring && i>=2 &&
+                ((s[i-2]=='-' && s[i-1]=='-') || (s[i-2]=='+' && s[i-1]=='+'))) {
 	      s[i-2]='+';
 	      s[i-1]=' ';
 	    }
-	    if (!instring && i && s[i]=='*' && s[i-1]=='/'){
+	    if (s[i]=='*' && !instring && i && s[i-1]=='/'){
 	      // skip comment 
 	      for (;i<l;++i){
 		if (s[i]=='/' && s[i-1]=='*')
@@ -4493,7 +4517,7 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	      }
 	      continue;
 	    }
-	    if (!instring && s[i]==92){
+	    if (s[i]==92 && !instring){
 	      i += 2;
 	      if (i>=l)
 		break;
@@ -4578,7 +4602,10 @@ void giac_yyfree (void * ptr , yyscan_t yyscanner)
 	/* if (l && ( (s[l-1]==';') || (s[l-1]==':')))
 	   l--; */
 	string ss;
-#if defined(HP39) && defined(__GNUC__) && __GNUC__ == 10
+#if defined(HP39) && !defined(NUMWORKS) && !defined(NSPIRE) && !defined(FXCG) && defined(__GNUC__) && __GNUC__ == 14
+        if (plain) ss.swap(s);
+        else
+#elif defined(HP39) && defined(__GNUC__) && __GNUC__ == 10
         // Native ASCII expressions with no special rewrite can keep the
         // already normalized string rather than copy it through the loop.
         bool plain=(xcas_mode(contextptr)==0 || xcas_mode(contextptr)==3);

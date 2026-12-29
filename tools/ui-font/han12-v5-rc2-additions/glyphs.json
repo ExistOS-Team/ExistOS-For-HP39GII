@@ -1,0 +1,44 @@
+{
+  "font_sha256": "75efd919bb454375651e2e6dbe6fb231cd40b78b129f56e20a274717b2cc5ea9",
+  "glyphs": [
+    {
+      "cp": "4E59",
+      "path": "U+4E59.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000ff80100200400801002004008028027fe",
+      "review": "RC1 actual long-title user text: native Fusion Han12 contact sheet reviewed; keep source bitmap unchanged.",
+      "png_sha256": "af7b7e897b968c0549db3498147179f5a5f35ddf6c4e831a674f7fca206d39ff",
+      "bitmap_hex": "000ff80100200400801002004008028027fe"
+    },
+    {
+      "cp": "507F",
+      "path": "U+507F.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "0002922544fe482c7c4004fe4204244444fa",
+      "review": "RC1 actual long-title user text: native Fusion Han12 contact sheet reviewed; keep source bitmap unchanged.",
+      "png_sha256": "64430b38e0bb9ff1d8833b7f95d789085e1d29a26a25a3771088671fa29910f5",
+      "bitmap_hex": "0002922544fe482c7c4004fe4204244444fa"
+    },
+    {
+      "cp": "7532",
+      "path": "U+7532.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "000ffe842842ffe842842ffe040040040040",
+      "review": "RC1 actual long-title user text: native Fusion Han12 contact sheet reviewed; keep source bitmap unchanged.",
+      "png_sha256": "058c154dd82a37e441a77295652ba9982571a5d62437ad6b5ed38f8cb45529cc",
+      "bitmap_hex": "000ffe842842ffe842842ffe040040040040"
+    }
+  ]
+}

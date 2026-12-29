@@ -199,17 +199,20 @@ static mp_obj_t hp39_write_col(mp_obj_t column,mp_obj_t sequence) {
     mp_obj_get_array(sequence,&n,&items);
     if(!n||n>HP39_MPY_COLUMN_ROWS)mp_raise_ValueError(MP_ERROR_TEXT("expected 1..256 rows"));
     if(!runner.stage_column)mp_raise_msg(&mp_type_RuntimeError,MP_ERROR_TEXT("worksheet transfer disabled"));
-    // Use GC scratch, never a large C recursion frame. A raised exception
-    // drops this temporary allocation; no native draft changes until all
-    // values have been validated.
-    double *v=m_new(double,n);bool any=false;
+    // Pre-validate every element before allocating GC scratch so exceptions
+    // never leave temporary blocks stranded in the 16-24 KiB GC heap.
+    bool any=false;
     for(size_t i=0;i<n;++i){
         if(!(i&31))hp39_mpy_checkpoint();
-        if(items[i]==mp_const_none){v[i]=NAN;continue;}
-        v[i]=transfer_number(items[i]);any=true;
+        if(items[i]==mp_const_none)continue;
+        (void)transfer_number(items[i]);any=true;
     }
     if(!any)mp_raise_ValueError(MP_ERROR_TEXT("need a finite observation"));
-    if(!runner.stage_column(runner.ctx,c,v,n))mp_raise_msg(&mp_type_MemoryError,MP_ERROR_TEXT("column staging allocation"));
+    double *v=m_new(double,n);
+    for(size_t i=0;i<n;++i){
+        v[i]=(items[i]==mp_const_none)?NAN:mp_obj_get_float(items[i]);
+    }
+    if(!runner.stage_column(runner.ctx,c,v,n)){m_del(double,v,n);mp_raise_msg(&mp_type_MemoryError,MP_ERROR_TEXT("column staging allocation"));}
     m_del(double,v,n);
     return mp_const_none;
 }
@@ -260,14 +263,15 @@ static mp_obj_t hp39_matrix_set(mp_obj_t name,mp_obj_t sequence){
 }
 MP_DEFINE_CONST_FUN_OBJ_2(hp39_matrix_set_obj,hp39_matrix_set);
 
-__attribute__((weak)) int hp39_sci_native_fit(const double *xs, const double *ys, size_t n, int model_id,
-                                              double out_coeff[4], unsigned *out_ncoeff,
-                                              double *out_r2, double *out_rmse) {
-    (void)xs; (void)ys; (void)n; (void)model_id; (void)out_coeff; (void)out_ncoeff; (void)out_r2; (void)out_rmse;
+__attribute__((weak)) int hp39_sci_native_fit_w(const double *xs, const double *ys, const double *ws,
+                                                size_t n, int model_id,
+                                                double out_coeff[4], unsigned *out_ncoeff,
+                                                double *out_r2, double *out_rmse) {
+    (void)xs; (void)ys; (void)ws; (void)n; (void)model_id; (void)out_coeff; (void)out_ncoeff; (void)out_r2; (void)out_rmse;
     return -3;
 }
-__attribute__((weak)) int hp39_sci_native_fft(const double *xs, size_t n, double *out_mag) {
-    (void)xs; (void)n; (void)out_mag;
+__attribute__((weak)) int hp39_sci_native_fft_w(const double *xs, size_t n, int win_id, double *out_mag) {
+    (void)xs; (void)n; (void)win_id; (void)out_mag;
     return -3;
 }
 __attribute__((weak)) int hp39_sci_poly_roots(const double *coeffs, size_t n,
@@ -296,25 +300,58 @@ static int parse_fit_model(mp_obj_t obj) {
     mp_raise_ValueError(MP_ERROR_TEXT("unknown fit model"));
 }
 
+static int parse_fft_window(mp_obj_t obj) {
+    if (mp_obj_is_int(obj)) {
+        mp_int_t v = mp_obj_get_int(obj);
+        if (v >= 0 && v <= 2) return (int)v;
+        mp_raise_ValueError(MP_ERROR_TEXT("window must be 0..2"));
+    }
+    if (!mp_obj_is_str(obj)) mp_raise_TypeError(MP_ERROR_TEXT("window must be str or int"));
+    size_t len = 0;
+    const char *s = mp_obj_str_get_data(obj, &len);
+    static const char *const names[3] = {"rect", "hann", "hamming"};
+    for (int i = 0; i < 3; ++i) {
+        if (strlen(names[i]) == len && memcmp(s, names[i], len) == 0) return i;
+    }
+    mp_raise_ValueError(MP_ERROR_TEXT("unknown fft window"));
+}
+
 static mp_obj_t hp39_native_fit(size_t argc, const mp_obj_t *argv) {
     hp39_mpy_checkpoint();
-    size_t nx = 0, ny = 0;
-    mp_obj_t *ix = NULL, *iy = NULL;
+    size_t nx = 0, ny = 0, nw = 0;
+    mp_obj_t *ix = NULL, *iy = NULL, *iw = NULL;
     mp_obj_get_array(argv[0], &nx, &ix);
     mp_obj_get_array(argv[1], &ny, &iy);
     if (nx != ny || nx < 1 || nx > 256) {
         mp_raise_ValueError(MP_ERROR_TEXT("need 1..256 matching points"));
     }
-    int model = (argc >= 3) ? parse_fit_model(argv[2]) : 0;
+    int model = (argc >= 3 && argv[2] != mp_const_none) ? parse_fit_model(argv[2]) : 0;
+    bool has_w = (argc >= 4 && argv[3] != mp_const_none);
+    if (has_w) {
+        mp_obj_get_array(argv[3], &nw, &iw);
+        if (nw != nx) mp_raise_ValueError(MP_ERROR_TEXT("weights length mismatch"));
+    }
+    // Pre-validate all inputs before allocating temporary GC buffers.
+    for (size_t i = 0; i < nx; ++i) {
+        (void)transfer_number(ix[i]);
+        (void)transfer_number(iy[i]);
+        if (has_w) {
+            double wv = transfer_number(iw[i]);
+            if (!(wv > 0.0)) mp_raise_ValueError(MP_ERROR_TEXT("weights must be positive"));
+        }
+    }
     double *xs = m_new(double, nx);
     double *ys = m_new(double, nx);
+    double *ws = has_w ? m_new(double, nx) : NULL;
     for (size_t i = 0; i < nx; ++i) {
-        xs[i] = transfer_number(ix[i]);
-        ys[i] = transfer_number(iy[i]);
+        xs[i] = mp_obj_get_float(ix[i]);
+        ys[i] = mp_obj_get_float(iy[i]);
+        if (ws) ws[i] = mp_obj_get_float(iw[i]);
     }
     double coeff[4] = {0}, r2 = 0.0, rmse = 0.0;
     unsigned ncoeff = 0;
-    int rc = hp39_sci_native_fit(xs, ys, nx, model, coeff, &ncoeff, &r2, &rmse);
+    int rc = hp39_sci_native_fit_w(xs, ys, ws, nx, model, coeff, &ncoeff, &r2, &rmse);
+    if (ws) m_del(double, ws, nx);
     m_del(double, ys, nx);
     m_del(double, xs, nx);
     if (rc == -3) mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("native_fit unavailable"));
@@ -326,21 +363,24 @@ static mp_obj_t hp39_native_fit(size_t argc, const mp_obj_t *argv) {
     mp_obj_t tup[3] = {clist, mp_obj_new_float_from_d(r2), mp_obj_new_float_from_d(rmse)};
     return mp_obj_new_tuple(3, tup);
 }
-MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hp39_native_fit_obj, 2, 3, hp39_native_fit);
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hp39_native_fit_obj, 2, 4, hp39_native_fit);
 
-static mp_obj_t hp39_native_fft(mp_obj_t seq) {
+static mp_obj_t hp39_native_fft(size_t argc, const mp_obj_t *argv) {
     hp39_mpy_checkpoint();
     size_t n = 0;
     mp_obj_t *items = NULL;
-    mp_obj_get_array(seq, &n, &items);
+    mp_obj_get_array(argv[0], &n, &items);
     if (n < 8 || n > 256 || (n & (n - 1))) {
         mp_raise_ValueError(MP_ERROR_TEXT("need power-of-2 length 8..256"));
     }
+    int win = (argc >= 2 && argv[1] != mp_const_none) ? parse_fft_window(argv[1]) : 0;
+    // Pre-validate all inputs before allocating temporary GC buffers.
+    for (size_t i = 0; i < n; ++i) (void)transfer_number(items[i]);
     double *xs = m_new(double, n);
-    for (size_t i = 0; i < n; ++i) xs[i] = transfer_number(items[i]);
+    for (size_t i = 0; i < n; ++i) xs[i] = mp_obj_get_float(items[i]);
     size_t bins = n / 2 + 1;
     double *mag = m_new(double, bins);
-    int rc = hp39_sci_native_fft(xs, n, mag);
+    int rc = hp39_sci_native_fft_w(xs, n, win, mag);
     m_del(double, xs, n);
     if (rc == -3) { m_del(double, mag, bins); mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("native_fft unavailable")); }
     if (rc == -2) { m_del(double, mag, bins); mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("fft memory")); }
@@ -352,7 +392,7 @@ static mp_obj_t hp39_native_fft(mp_obj_t seq) {
     m_del(double, mag, bins);
     return out;
 }
-MP_DEFINE_CONST_FUN_OBJ_1(hp39_native_fft_obj, hp39_native_fft);
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hp39_native_fft_obj, 1, 2, hp39_native_fft);
 
 static mp_obj_t hp39_poly_roots(mp_obj_t seq) {
     hp39_mpy_checkpoint();

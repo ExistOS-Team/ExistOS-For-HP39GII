@@ -2583,6 +2583,11 @@ static FRESULT dir_remove (	/* FR_OK:Succeeded, FR_DISK_ERR:A disk error */
 /* Get file information from directory entry                             */
 /*-----------------------------------------------------------------------*/
 
+/* Distinct internal name lets linked ARM fixtures detect the FILINFO ABI,
+ * while retaining the same public FatFs functions and on-disk format. */
+#if FF_LFN_UNICODE == 2
+#define get_fileinfo get_fileinfo_utf8
+#endif
 static void get_fileinfo (
 	DIR* dp,			/* Pointer to the directory object */
 	FILINFO* fno		/* Pointer to the file information to be filled */

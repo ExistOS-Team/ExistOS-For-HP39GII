@@ -243,7 +243,7 @@ static __attribute__((noinline)) void drawEquationPopup(UI_Display *d,CalcState 
         const int y=UI_Chrome::MenuRows::at(i-first);
         UI_Chrome::listRow(d,4,y,244,16,sel,char('1'+i-first),label);
     }
-    if (!moving && n>vis) d->draw_scrollbar(250,UI_Chrome::MenuRows::top,UI_Chrome::MenuRows::pitch*vis,n,vis,first);
+    if (!moving && n>vis) d->drawListScroll(UI_Chrome::MenuRows::top,UI_Chrome::MenuRows::pitch*vis,n,vis,first);
     const unsigned selIdx=unsigned(st->popup_sel);
     const char *desc=selIdx<count?UI_TR("Solve equation for selected variable","按选定主元符号求解方程"):
         selIdx==count?UI_TR("Evaluate input without solving","不求解方程，直接按原式求值"):
@@ -345,7 +345,7 @@ static __attribute__((noinline)) void drawCardMenu(UI_Display *d,CalcState *st,b
 
 static __attribute__((noinline)) void drawCardVariableList(UI_Display *disp,CalcState *st,bool moving) {
     using C=CalcDirectoryCard;
-    using Rows=UI_Chrome::MenuRows;
+    using Rows=UI_Chrome::FullRows;
     constexpr int vis=Rows::count, rowH=Rows::pitch-1;
     constexpr int x=C::left,w=C::right-C::left-4,nameX=x+21,end=x+w-3;
     const int font=ui_language_zh?12:8;
@@ -370,7 +370,7 @@ static __attribute__((noinline)) void drawCardVariableList(UI_Display *disp,Calc
             st->vars_kind==VAR_ALL?UI_TR("No user variables","没有自定义变量"):UI_TR("No variables of this type","此分类没有变量"));
         disp->draw_text_centered(x,60,w,font,UI_COL_MUTED,-1,
             st->vars_kind==VAR_ALL?UI_TR("Use a:=5 or f(x):=x^2","例如 a:=5 或 f(x):=x^2"):UI_TR("F1: choose another type","F1 选择其他分类"));
-        UI_Chrome::descriptionBand(disp,UI_TR("F1 type  L/R cycle category","F1 选择其他分类，左右键切换"));
+        UI_Chrome::descriptionBand(disp,UI_TR("Left / right changes category","左右键切换分类"));
         return;
     }
     if(st->vars_panel==1){
@@ -379,13 +379,15 @@ static __attribute__((noinline)) void drawCardVariableList(UI_Display *disp,Calc
         disp->draw_text_raw(x+80,Rows::glyph(0,8),8,UI_COL_INK,-1,item.name);
         disp->draw_text_raw(x+4,Rows::glyph(1,font),font,UI_COL_HELP,-1,UI_TR("Type","分类"));
         disp->draw_text_raw(x+80,Rows::glyph(1,font),font,UI_COL_INK,-1,varKindName(item.kind));
-        disp->draw_text_raw(x+4,Rows::glyph(2,font),font,UI_COL_HELP,-1,UI_TR("Preview","预览"));
-        unsigned row=3;
-        C::helpWrap(disp,item.preview,8,UI_COL_INK,row,0);
-        UI_Chrome::descriptionBand(disp,
-            item.truncated_name?UI_TR("Name too long for actions","名称过长，无法操作"):
-            item.session_only?UI_TR("Session only  F4 delete","仅本次会话  F4 删除"):
-                              UI_TR("F3 list  F4 delete  F5 insert","F3 列表  F4 删除  F5 插入"));
+        // The title already identifies Preview. Use the full width for
+        // the value and keep the name and type visible above it.
+        disp->draw_hline(x,x+w-1,Rows::at(2),UI_COL_RULE);
+        unsigned row=2;
+        const bool warning=item.truncated_name||item.session_only;
+        UI_Chrome::flowText(disp,item.preview,8,UI_COL_INK,8,Rows::top,240,Rows::pitch,
+                           row,0,warning?UI_Chrome::MenuRows::count:Rows::count);
+        if(warning) UI_Chrome::descriptionBand(disp,item.truncated_name?
+            UI_TR("Name too long for actions","名称过长，无法操作"):UI_TR("Session only","仅本次会话"));
         return;
     }
     bool painted=false;
@@ -409,7 +411,8 @@ static __attribute__((noinline)) void drawCardVariableList(UI_Display *disp,Calc
         disp->draw_text_raw(nameX,baseline,8,UI_COL_INK,-1,item.name);
         const int nw=disp->measure_text_px(item.name,8);
         char preview[sizeof(item.preview)];calcFormatPlainDisplay(item.preview,preview,sizeof(preview));
-        const char *kind=st->vars_kind==VAR_ALL?varKindName(item.kind):"";
+        const char *kind=item.truncated_name ? UI_TR("Too long","过长") :
+                         st->vars_kind==VAR_ALL?varKindName(item.kind):"";
         const int kw=disp->measure_text_px(kind,font);
         if(kw)disp->draw_text_raw(end-kw,Rows::glyph(i,font),font,UI_COL_HELP,-1,kind);
         const int finish=end-(kw?kw+5:0),pv=disp->measure_text_px(preview,8);
@@ -417,30 +420,30 @@ static __attribute__((noinline)) void drawCardVariableList(UI_Display *disp,Calc
         else if(finish-nameX-nw>=20)disp->draw_text_raw(finish-12,baseline,8,UI_COL_HELP,-1,"F3");
     }
     if(!moving&&st->vars_list.count>vis)
-        disp->draw_scrollbar(250,Rows::top,Rows::pitch*vis,st->vars_list.count,vis,st->vars_scroll);
-    if(st->popup_sel>=0&&st->popup_sel<st->vars_list.count){
-        const auto &it=st->vars_list.items[st->popup_sel];
-        UI_Chrome::descriptionBand(disp,it.truncated_name?UI_TR("Name too long","名称过长"):varKindName(it.kind),
-                                   UI_TR("F3 view  F4 del","F3 查看  F4 删除"));
-    }
+        disp->drawListScroll(Rows::top,Rows::pitch*vis,st->vars_list.count,vis,st->vars_scroll);
+
 }
 
 static void drawInspectPicker(UI_Display *d,CalcState *st){
-    static const datum::MenuItem kEn[3]={
+    static const datum::MenuItem kEn[5]={
         {"Unit conversion","Convert between compatible units",nullptr},
         {"Base & bits","Exact integer, up to 64 bits",nullptr},
         {"IEEE-754 float","Inspect sign, exponent, mantissa",nullptr},
+        {"To Sheet","Pick a single number as input",nullptr},
+        {"Repeat","Compare with previous calculation",nullptr},
     };
-    static const datum::MenuItem kZh[3]={
+    static const datum::MenuItem kZh[5]={
         {UI_UTF8_MARK "单位换算",UI_UTF8_MARK "进行长度、质量、时间、压力等换算",nullptr},
         {UI_UTF8_MARK "进制与位分析",UI_UTF8_MARK "查看整数原值、二进制与位运算",nullptr},
         {UI_UTF8_MARK "IEEE-754 浮点",UI_UTF8_MARK "解析浮点数符号、指数与尾数",nullptr},
+        {UI_UTF8_MARK "收进活页",UI_UTF8_MARK "选一个数作为输入",nullptr},
+        {UI_UTF8_MARK "同题连算",UI_UTF8_MARK "对比上一式，确认后建表",nullptr},
     };
     datum::MenuSource src{};
     src.items=ui_language_zh?kZh:kEn;
-    src.count=3;
+    src.count=5;
     src.layout=datum::MenuLayout::TwoCol;
-    datum::StandardMenu::draw(d,src,unsigned(st->popup_sel>=0&&st->popup_sel<3?st->popup_sel:0));
+    datum::StandardMenu::draw(d,src,unsigned(st->popup_sel>=0&&st->popup_sel<5?st->popup_sel:0));
 }
 
 static __attribute__((noinline)) void drawCardPrettyResult(UI_Display *disp,CalcState *st) {
@@ -521,7 +524,7 @@ extern "C" __attribute__((noinline)) void DrawCalcKeymapCard(UI_Display *disp,un
     static const Entry entries[3][5][2]={
         {
             {{"HOME","Calc",UI_UTF8_MARK "计算"},{"APPS","Apps",UI_UTF8_MARK "应用"}},
-            {{"SYMB","Objects",UI_UTF8_MARK "对象"},{"PLOT","Graph",UI_UTF8_MARK "图形"}},
+            {{"SYMB","Objects",UI_UTF8_MARK "对象"},{"PLOT","Quick plot",UI_UTF8_MARK "快速绘图"}},
             {{"NUM","Table",UI_UTF8_MARK "数表"},{"SH+HOME","Settings",UI_UTF8_MARK "设置"}},
             {{"VIEWS","Next tab",UI_UTF8_MARK "下一视图"},{"SH+VIEWS","Key help",UI_UTF8_MARK "按键帮助"}},
             {{"MATH","Catalog",UI_UTF8_MARK "目录"},{"SH+F6","Complete",UI_UTF8_MARK "补全"}},
@@ -532,7 +535,7 @@ extern "C" __attribute__((noinline)) void DrawCalcKeymapCard(UI_Display *disp,un
             {{"ALPHA x2","Uppercase",UI_UTF8_MARK "大写"},{"SH+ALPHA","Lock",UI_UTF8_MARK "锁定"}},
             {{"VIEWS","Draft A/B",UI_UTF8_MARK "草稿A/B"},{"SH+0","Keymap",UI_UTF8_MARK "按键帮助"}},
         },{
-            {{"SH+PLOT","Overlay",UI_UTF8_MARK "叠加"},{"SH+NUM","Tbl setup",UI_UTF8_MARK "数表设置"}},
+            {{"SH+PLOT","Keep+Add",UI_UTF8_MARK "保留叠加"},{"SH+NUM","Tbl setup",UI_UTF8_MARK "数表设置"}},
             {{"SYMB F1","New obj",UI_UTF8_MARK "新增"},{"PLOT F2","Objects",UI_UTF8_MARK "对象"}},
             {{"PLOT F1","Trace/Pan",UI_UTF8_MARK "追踪平移"},{"UP/DOWN","Curve",UI_UTF8_MARK "换曲线"}},
             {{"+/-","Zoom",UI_UTF8_MARK "缩放"},{"PLOT F3","Analysis",UI_UTF8_MARK "分析"}},
@@ -571,22 +574,12 @@ void drawCalcPopup(UI_Display *disp, CalcState *st, bool moving) {
     } else if(st->popup==POPUP_INSPECT){
         drawInspectPicker(disp,st);
     } else if (st->popup == POPUP_CONFIRM) {
-        if(st->popup_sel<0){
-            UI_Modal::drawCard(disp,UI_TR("Delete selected entry?","删除所选历史？"),
-                UI_TR("Other entries are kept","保留其他历史"),nullptr);
-            return;
-        }
-        const bool clear=st->popup_sel==7;
-        UI_Modal::drawCard(disp,clear ? UI_TR("Clear history?","清空历史？") : UI_TR("Reset CAS?","重启 CAS？"),
-            clear ? UI_TR("All history entries will be lost.","全部计算历史将被清空")
-                  : UI_TR("Variables and M1-L9 will be erased","变量及 M1-L9 将被清空"),
-            nullptr);
+        UI_Modal::drawCard(disp,UI_TR("Reset CAS?","重启 CAS？"),
+            UI_TR("Variables and M1-L9 will be erased","变量及 M1-L9 将被清空"),nullptr);
     } else if (st->popup == POPUP_CAS || st->popup == POPUP_FUNC) {
         drawCardTemplates(disp,st,moving);
     } else if (st->popup == POPUP_MENU) {
         drawCardMenu(disp,st,moving);
-    } else if (st->popup == POPUP_CATALOG) {
-        drawCardCatalogList(disp,st,moving);
     } else if (st->popup == POPUP_VARS) {
         drawCardVariableList(disp,st,moving);
     } else if (st->popup == POPUP_RESULT_ROWS) {

@@ -127,11 +127,9 @@ void arm_do_swi(uint32_t *pRegFram)
             break;
 
         case LL_FAST_SWI_GET_TIME_MS:
-            /* This is the independent 24 MHz digital counter, not a shadow. */
-            if (HW_RTC_CTRL_RD() & (BM_RTC_CTRL_SFTRST | BM_RTC_CTRL_CLKGATE))
-                pRegFram[0 + 2] = xTaskGetTickCountFromISR() * portTICK_PERIOD_MS;
-            else
-                pRegFram[0 + 2] = HW_RTC_MILLISECONDS_RD();
+            /* System timeouts must advance even if the RTC block froze
+             * without asserting CLKGATE. System only runs after scheduling. */
+            pRegFram[0 + 2] = xTaskGetTickCountFromISR() * portTICK_PERIOD_MS;
             break;
 
         case LL_FAST_SWI_VM_SLEEP_MS:

@@ -129,7 +129,45 @@ def policy(path):
     b.stall_frac = False
     assert b.call('portPowerUpdateForBattery',1200,count=2000000) == 1
     assert not b.get(SEQ)&128 and state(b) == (1,30,23)
-    print('PASS frequency-only modes, adaptive VDDD ordering, clock fault aborts and same-tier retry')
+
+    # False-07H (VDD5V_GT_VDDIO=1, LINREG_OK=0) on battery must still step down DVFS,
+    # while real USB (LINREG_OK=1) restores HIGH and LINREG_OK 1->0 hands back to battery.
+    b = high_board(path)
+    b.put(STS, 0x10)
+    assert b.call('portPowerUpdateForBattery', 1080) == 1
+    assert state(b) == (1, 30, 23)
+    assert b.call('portPowerUpdateForBattery', 1024) == 1
+    assert state(b) == (2, 30, 20)
+    b.put(STS, 0x210)
+    assert b.call('portPowerUpdateForBattery', 1200) == 1
+    assert state(b) == (1, 20, 27)
+
+    b = high_board(path)
+    b.put(b.sym['g_pwr_profile'], 0)
+    b.put(b.sym['g_pwr_vddd_target_mv'], 1300)
+    b.put(VDDD, 20)
+    b.put(FRAC, 30)
+    b.put(CPU, 2 | (1 << 16))
+    b.put(BAT, (1080 // 8) << 16)
+    b.put(0x80044010, 1)  # ENABLE_DCDC=1
+    b.u.mem_write(b.sym['g_pwr_bo_locked_on_batt'], b'\x01')
+    b.u.mem_write(b.sym['g_pwr_5v_change_pending'], b'\x01')
+    usb_notifies = []
+    stub(b, 'portLRADCConvCh', lambda _: 1)
+    stub(b, 'usb_service_notify_5v', lambda v: usb_notifies.append(v))
+    b.u.ctl_flush_tb()
+    b.put(STS, 0x210)  # Real USB plug-in (LINREG_OK=1)
+    b.call('portPowerService100ms')
+    assert (b.get(VDDD) & (1 << 20)) != 0 and (b.get(0x80044010) & 1) == 0
+    assert b.u.mem_read(b.sym['g_pwr_using_5v_rail'], 1)[0] == 1
+    assert b.u.mem_read(b.sym['g_pwr_bo_locked_on_batt'], 1)[0] == 0
+    assert state(b) == (1, 20, 27) and usb_notifies == [1]
+    b.put(STS, 0x10)  # Unplug with stuck VDD5V_GT_VDDIO=1, LINREG_OK=0
+    b.call('portPowerService100ms')
+    assert (b.get(VDDD) & (1 << 20)) == 0 and (b.get(0x80044010) & 1) != 0
+    assert b.u.mem_read(b.sym['g_pwr_using_5v_rail'], 1)[0] == 0
+    assert state(b) == (1, 30, 23) and usb_notifies == [1, 0]
+    print('PASS frequency-only modes, adaptive VDDD ordering, clock fault aborts, false-07H DVFS & LINREG_OK handover')
 
 
 def same_shutdown(path):

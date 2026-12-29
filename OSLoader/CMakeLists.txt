@@ -59,10 +59,11 @@ add_subdirectory(HAL)
 add_subdirectory(Scheduler)
 add_subdirectory(VmMgr)
 
-add_executable(rom.elf ${LOADER_SRCS} ./boot/core/boot_asm.S)
-target_link_options(rom.elf PRIVATE "LINKER:-T,${LINKER_SCRIPT}" "LINKER:--gc-sections")
+add_executable(rom.elf ${LOADER_SRCS} ./boot/core/boot_asm.S ./runtime_memory.S)
+target_link_options(rom.elf PRIVATE "LINKER:-T,${LINKER_SCRIPT}" "LINKER:--gc-sections" "LINKER:--use-blx")
 set_property(TARGET rom.elf APPEND PROPERTY LINK_DEPENDS "${LINKER_SCRIPT}")
 set_source_files_properties(./boot/core/boot_asm.S PROPERTIES COMPILE_OPTIONS "-marm")
+set_source_files_properties(./loader_print.c PROPERTIES COMPILE_OPTIONS "-mthumb;-Os;-fno-builtin")
 set_source_files_properties(
     ./msc_disk.c
     ./start.c
@@ -91,7 +92,7 @@ target_compile_options(dhara PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle
 target_compile_options(vmmgr PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -O2)
 target_compile_options(vmmgr_mmu PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -O2)
 #target_compile_options(quicklz PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -O3)
-target_compile_options(minilzo PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -O3)
+target_compile_options(minilzo PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -O2)
 target_compile_options(tlsf PRIVATE -mtune=arm926ej-s -mcpu=arm926ej-s -mlittle-endian -mfloat-abi=soft -marm -mthumb-interwork -ffunction-sections -fdata-sections -O2)
 
 target_link_libraries(

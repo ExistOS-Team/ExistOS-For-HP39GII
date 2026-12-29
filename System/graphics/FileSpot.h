@@ -71,6 +71,10 @@ public:
         }
         return nullptr;
     }
+    bool accepts(const char *name,bool directory) const {
+        return name && (filter()!=Folders || directory) &&
+               (filter()!=Scripts || (!directory && py(name))) && match(name);
+    }
     template<class Entry>
     void index(const Entry *entries,unsigned n,unsigned anchor=0) {
         if(!entries || n>Capacity)n=0;
@@ -78,8 +82,7 @@ public:
         unsigned hits=0,selected=0;
         for(unsigned i=0;i<n;++i) {
             const Entry &e=entries[i];
-            if(!e.name || (filter()==Folders && !e.is_dir) ||
-               (filter()==Scripts && (e.is_dir || !py(e.name))) || !match(e.name))continue;
+            if(!accepts(e.name,e.is_dir))continue;
             if(i==anchor)selected=hits;
             p[Matches+i/8]|=uint8_t(1U<<(i%8));
             ++hits;

@@ -132,6 +132,7 @@ struct State {
     struct ImpedanceCache {plane::XY pair[2];};
     union {circuits::E24Pair suggested;ImpedanceCache impCanonical;};
     uint8_t impMask,impApprox;
+    circuits::SweepChart *rlcChart;
     void rememberE24(const circuits::E24Pair &value){
         impMask=impApprox=0;new(&suggested) circuits::E24Pair(value);
     }
@@ -151,7 +152,7 @@ struct State {
     bool specialCircuit()const{return formMenu&&formResult;} // sweep or E24 recommendation
     void init(Resume *saved=nullptr) {
         menu=saved&&saved->engineeringMenu<11?saved->engineeringMenu:0;
-        lastControl=electronic(menu)?0:menu;lastCircuit=electronic(menu)?menu:1;returnSource=false;impMask=impApprox=0;
+        lastControl=electronic(menu)?0:menu;lastCircuit=electronic(menu)?menu:1;returnSource=false;impMask=impApprox=0;rlcChart=nullptr;
         formKind=formFocus=0;formFresh=true;formResult=formMenu=false;rc.init();response.init();system=nullptr;resume=saved;
         if(resume&&resume->physical) {
             const auto &p=*resume->physical;
@@ -192,6 +193,17 @@ struct State {
     unsigned circuitFields()const{return complexResult()?4:circuitKind()==circuits::Levels?2:3;}
     unsigned circuitModes()const{return circuitKind()==circuits::Rlc?2:circuitKind()==circuits::Levels?4:3;}
     unsigned circuitResults()const{return circuitKind()==circuits::Rlc?6:impedanceForm()?4:circuitKind()==circuits::Levels?5:2;}
+    // Reuse the existing result selection byte; no persistent flags, heap
+    // state or resume-format changes. Ordinary RLC results use indices 0..5.
+    static constexpr unsigned rlcBandBase=6, rlcBandCount=5;
+    bool rlcBandPage()const{return circuitForm()&&circuitKind()==circuits::Rlc&&
+        formResult&&!formMenu&&formFocus>=rlcBandBase;}
+    unsigned rlcBandFocus()const{return formFocus-rlcBandBase;}
+    bool bandResult(circuits::Result &out)const {
+        double p[3];
+        for(unsigned i=0;i<3;++i)if(!parseDecimal(circuit().raw[i],p[i]))return false;
+        return circuits::rlcBand(p[0],p[1],p[2],circuit().mode!=0,out);
+    }
     bool readImpedance(unsigned operand,plane::XY &z)const {
         if(impMask&(1u<<operand)){z=impCanonical.pair[operand];return true;}
         const unsigned first=operand*2;double x,y;
@@ -244,13 +256,44 @@ struct State {
     unsigned formFields()const{return formKind==sources::Zpk?7:formKind==sources::Cascade?4:pidSecond()?6:5;}
     unsigned formIndex(unsigned i)const{return pidSecond()&&i>=4?i+1:i;}
     char (&formField(unsigned i)const)[16]{return form().field[formIndex(i)];}
-    bool sweep(unsigned point,circuits::Result &out,double &f)const {
+    bool sweepPlan(circuits::SweepPlan &plan) const {
         double p[3];for(unsigned i=0;i<3;++i)if(!parseDecimal(circuit().raw[i],p[i]))return false;
-        return circuits::sweep(p[0],p[1],p[2],circuit().mode!=0,point,out,f);
+        return plan.prepare(p[0],p[1],p[2],circuit().mode!=0);
+    }
+    void releaseSweep(){free(rlcChart);rlcChart=nullptr;}
+    bool beginSweep(){
+        releaseSweep();
+        circuits::SweepPlan plan;
+        if(!sweepPlan(plan))return false;
+        // Ordinary operation keeps only compact chart geometry. On a low
+        // memory path the same deterministic chart is rendered on demand.
+        if(void *mem=malloc(sizeof(circuits::SweepChart))) {
+            rlcChart=new(mem) circuits::SweepChart{};
+            rlcChart->plan=plan;
+        }
+        formFocus=uint8_t(plan.resonance);
+        return true;
+    }
+    bool sweep(unsigned point,circuits::Result &out,double &f)const {
+        if(rlcChart)return rlcChart->plan.at(point,out,f);
+        circuits::SweepPlan plan;return sweepPlan(plan)&&plan.at(point,out,f);
     }
     unsigned resonancePoint()const {
-        circuits::Result a,b;double lo,hi;if(!sweep(0,a,lo)||!sweep(40,b,hi)||!(lo<hi))return 20;
-        double pos=40*log(a.v[4]/lo)/log(hi/lo);return unsigned(fmax(0,fmin(40,floor(pos+.5))));
+        if(rlcChart)return rlcChart->plan.resonance;
+        circuits::SweepPlan plan;return sweepPlan(plan)?plan.resonance:20;
+    }
+    bool rlcSweep()const{return circuitForm()&&specialCircuit()&&circuitKind()==circuits::Rlc;}
+    bool sweepOverlayMatches(unsigned previous,bool zh)const {
+        return rlcSweep()&&rlcChart&&rlcChart->valid&&rlcChart->phase==formFresh&&
+            rlcChart->marker.valid&&rlcChart->marker.point==previous&&rlcChart->marker.zh==zh;
+    }
+    const circuits::SweepChart *chart(circuits::SweepChart &fallback)const{
+        circuits::SweepChart *cache=rlcChart;
+        if(!cache){
+            cache=&fallback;
+            if(!sweepPlan(cache->plan))return nullptr;
+        }
+        return cache->render(formFresh)?cache:nullptr;
     }
     bool e24(circuits::E24Pair &out)const {
         double r1,r2;return parseDecimal(circuit().raw[1],r1)&&parseDecimal(circuit().raw[2],r2)&&circuits::recommend(r1,r2,circuit().mode,out);
@@ -317,6 +360,7 @@ struct State {
         return true;
     }
     void releaseSystem() {
+        releaseSweep();
         if(resume)resume->engineeringMenu=menu;
         savePhysical();saveLink();
         if(system){

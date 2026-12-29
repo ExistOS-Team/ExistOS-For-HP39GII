@@ -60,7 +60,7 @@
 #define UI_SET_AUTOOFF           UI_TR("Auto Off","自动关机")
 #define UI_SET_SWAP              UI_TR("Memory Swap","内存交换")
 #define UI_SET_SWAP_REBOOT       UI_TR("Reboot","重启生效")
-#define UI_SET_AUTO_CAS          UI_TR("Auto Start","开机启动")
+#define UI_SET_AUTO_CAS          UI_TR("Startup screen","开机界面")
 #define UI_SET_CLOCK             UI_TR("Clock","时钟")
 #define UI_SET_CHARGE            UI_TR("USB Charge","USB 充电")
 #define UI_SET_LOCKED_OFF        UI_TR("Locked OFF","锁定关闭")

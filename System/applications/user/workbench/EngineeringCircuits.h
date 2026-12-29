@@ -87,6 +87,31 @@ inline bool rlc(double r,double lh,double cu,double f,bool parallel,Result &o) {
     o.put(4,w0/(2*pi));o.put(5,parallel?r/ratio:ratio/r);
     return o.valid(0)&&o.valid(1)&&o.valid(2)&&o.valid(4)&&o.valid(5);
 }
+// Ideal resonant -3 dB bandwidth. A series circuit with constant voltage
+// excitation has I/I_peak=1/sqrt(2) at |wL-1/(wC)|=R; a parallel circuit
+// with constant current excitation has V/V_peak=1/sqrt(2) at
+// |wC-1/(wL)|=1/R. These are not loaded-circuit measurements.
+// Frequency outputs are in Hz, R in ohms, L in mH and C in uF, as above.
+// Keep BW independent of subtraction: the two cutoffs can coincide after
+// floating-point/display rounding even though the ideal BW is nonzero.
+inline bool rlcBand(double r,double lh,double cu,bool parallel,Result &o) {
+    o=Result{};
+    if(!positive(r)||!positive(lh)||!positive(cu))return false;
+    const double l=lh*1e-3,c=cu*1e-6;
+    const double f0=1/(2*pi*sqrt(l*c));
+    const double bw=parallel?1/(2*pi*r*c):r/(2*pi*l);
+    const double high=.5*(hypot(bw,2*f0)+bw);
+    const double low=f0*(f0/high); // product of roots is f0^2
+    o.put(0,f0);o.put(3,bw);o.put(4,f0/bw);
+    // Fourteen significant digits fit the dedicated result page. Do not
+    // present/copy essentially coincident absolute cutoffs at extreme Q.
+    // The separately computed bandwidth and Q remain valid.
+    if(bw>1e-12*f0&&low<f0&&high>f0&&low>0){
+        o.put(1,low);o.put(2,high);
+    }
+    return o.valid(0)&&o.valid(3)&&o.valid(4)&&f0>0&&bw>0;
+}
+
 // Sine amplitude conversions. Power assumes purely real resistive load R.
 // dBV is voltage relative to 1 Vrms; dBm is power relative to 1 mW.
 inline bool levels(double x,double r,unsigned mode,Result &o) {
@@ -111,39 +136,141 @@ inline bool divider(double vin,double r1,double r2,unsigned mode,Result &o) {
     o.put(0,gain);o.put(1,vin*gain);
     return o.valid(0)&&o.valid(1);
 }
-// Frequency sweep is centered on the actual LC resonance, +/-2 decades,
-// clipped to the same positive finite frequency domain as the point query.
+// Frequency sweep spans +/-2 decades about the actual LC resonance,
+// clipped to the point-query domain. Anchor the selectable resonance at its
+// true ideal value instead of evaluating subtraction of nearly equal terms
+// at a rounded logarithmic approximation (very high Q can amplify the error).
+struct SweepPlan {
+    static constexpr unsigned last=40;
+    double r,lh,cu,center,lo,hi;
+    bool parallel;
+    unsigned resonance;
+    bool prepare(double rv,double lv,double cv,bool par) {
+        if(!positive(rv)||!positive(lv)||!positive(cv))return false;
+        r=rv;lh=lv;cu=cv;parallel=par;
+        center=1/(2*pi*sqrt(lh*1e-3*cu*1e-6));
+        const double logCenter=log10(center);
+        lo=fmax(-12.,logCenter-2);hi=fmin(12.,logCenter+2);
+        if(!(lo<hi))return false;
+        resonance=unsigned(fmax(0.,fmin(double(last),floor(last*(logCenter-lo)/(hi-lo)+.5))));
+        if(logCenter>lo&&logCenter<hi)
+            resonance=unsigned(fmax(1.,fmin(double(last-1),resonance)));
+        return true;
+    }
+    bool at(unsigned point,Result &out,double &f)const {
+        if(point>last)return false;
+        if(point==resonance&&positive(center)){
+            f=center;out=Result{};
+            out.put(0,r);out.put(1,0);out.put(2,r);out.put(3,0);
+            out.put(4,f);const double ratio=sqrt(lh*1e-3/(cu*1e-6));
+            out.put(5,parallel?r/ratio:ratio/r);
+            return true;
+        }
+        f=fmax(1e-12,fmin(1e12,pow(10.,lo+(hi-lo)*point/last)));
+        return rlc(r,lh,cu,f,parallel,out);
+    }
+    int plotX(unsigned point,int width)const{
+        if(point==resonance&&positive(center))
+            return int(fmax(0.,fmin(double(width),floor(.5+width*(log10(center)-lo)/(hi-lo)))));
+        return int(point*unsigned(width)/last);
+    }
+};
 inline bool sweep(double r,double lh,double cu,bool parallel,unsigned point,Result &out,double &f) {
-    if(point>40||!positive(r)||!positive(lh)||!positive(cu))return false;
-    const double center=1/(2*pi*sqrt(lh*1e-3*cu*1e-6));
-    const double lo=fmax(-12.,log10(center)-2),hi=fmin(12.,log10(center)+2);
-    if(!(lo<hi))return false;
-    f=pow(10.,lo+(hi-lo)*point/40.);f=fmax(1e-12,fmin(1e12,f));
-    return rlc(r,lh,cu,f,parallel,out);
+    SweepPlan p;
+    return p.prepare(r,lh,cu,parallel)&&p.at(point,out,f);
 }
+// Cached chart geometry, not a framebuffer or persistent sample archive.
+// Binary64 ordinates are temporary during projection so nearly flat and
+// high-Q curves cannot render outside the graph because of float rounding.
+struct SweepChart {
+    SweepPlan plan;
+    double lo,hi,flo,fhi;
+    uint8_t y[SweepPlan::last+1],x[SweepPlan::last+1];
+    bool phase,valid;
+    struct Marker {uint8_t x,y,point,pixels[25];bool valid,zh;};
+    mutable Marker marker;
+    bool render(bool nextPhase) {
+        if(valid&&phase==nextPhase)return true;
+        phase=nextPhase;valid=false;marker.valid=false;
+        double values[SweepPlan::last+1];lo=INFINITY;hi=-INFINITY;
+        for(unsigned i=0;i<=SweepPlan::last;++i){
+            Result sample;double f;
+            if(!plan.at(i,sample,f))return false;
+            if(i==0)flo=f;
+            if(i==SweepPlan::last)fhi=f;
+            const double v=phase?sample.v[3]:log10(sample.v[2]);
+            if(!isfinite(v))return false;
+            values[i]=v;lo=fmin(lo,v);hi=fmax(hi,v);
+            x[i]=uint8_t(plan.plotX(i,190));
+        }
+        if(hi==lo){hi+=1;lo-=1;}
+        for(unsigned i=0;i<=SweepPlan::last;++i)
+            y[i]=uint8_t(fmin(60.,fmax(0.,floor(.5+60*(values[i]-lo)/(hi-lo)))));
+        valid=true;return true;
+    }
+    int yAt(double value)const{return int(fmin(60.,fmax(0.,floor(.5+60*(value-lo)/(hi-lo)))));}
+};
 struct E24Pair {double r1,r2,target,actual,error;};
 inline double gainFor(double ratio,unsigned mode){return mode==0?ratio/(1+ratio):mode==1?-ratio:1+ratio;}
-// Nominal E24 pairs, 1 ohm to 10 Mohm (form units kOhm). Optimize
-// relative gain error; equal scores prefer the original resistance scale.
+// Nominal E24 resistors represented by exact integer tenths of ohms, 1 .. 10 M.
+// The 7 complete decades contain 24 values each; the last is 10 M.
+// For fixed R1, each of the three gain functions is monotonic in R2;
+// therefore only the predecessor and successor of the ideal R2 can
+// minimize gain error. Likewise series and parallel are monotonic.
 static constexpr unsigned e24Series[]={10,11,12,13,15,16,18,20,22,24,27,30,33,36,39,43,47,51,56,62,68,75,82,91};
+struct E24Grid {
+    static constexpr unsigned count=169;
+    static double resistance(unsigned i){
+        static constexpr unsigned scale[]={1,10,100,1000,10000,100000};
+        if(i==count-1)return 1e7;
+        if(i<24)return e24Series[i]/10.;
+        return e24Series[i%24]*scale[i/24-1];
+    }
+    static unsigned lower(double target,unsigned first=0){
+        unsigned end=count;
+        while(first<end){
+            unsigned mid=first+(end-first)/2;
+            if(resistance(mid)<target)first=mid+1;else end=mid;
+        }
+        return first;
+    }
+    static void neighbors(unsigned hi,unsigned first,unsigned (&choices)[2]){
+        if(hi<first)hi=first;
+        choices[0]=hi>first?hi-1:first;
+        choices[1]=hi<count?hi:count-1;
+    }
+    static void bracket(double target,unsigned first,unsigned (&choices)[2]){
+        neighbors(lower(target,first),first,choices);
+    }
+    // Targets move monotonically with the enumerated outer resistor.
+    // Advance/retreat the lower-bound cursor rather than binary-searching
+    // the same decade repeatedly.
+    static void increasing(double target,unsigned &cursor,unsigned (&choices)[2]){
+        while(cursor<count&&resistance(cursor)<target)++cursor;
+        neighbors(cursor,0,choices);
+    }
+    static void decreasing(double target,unsigned first,unsigned &cursor,unsigned (&choices)[2]){
+        while(cursor&&resistance(cursor-1)>=target)--cursor;
+        neighbors(cursor,first,choices);
+    }
+};
+// Minimize actual relative gain error; ties prefer the original resistance
+// scale. Only two candidates per R1, independent of the target's decade.
 inline bool recommend(double r1,double r2,unsigned mode,E24Pair &o) {
     if(!positive(r1)||!positive(r2)||mode>2||r1<.001||r1>10000||r2<.001||r2>10000)return false;
-    double ratio=r2/r1,target=gainFor(ratio,mode),best=INFINITY,tie=INFINITY;
+    const double ratio=r2/r1,target=gainFor(ratio,mode);
+    double best=INFINITY,tie=INFINITY;
     if(!isfinite(target)||target==0)return false;
-    double scale=.0001;
-    for(int decade=0;decade<=7;++decade,scale*=10)for(unsigned a:e24Series) {
-        double x=a*scale;if(x>10000.000001)continue;
-        const double desired=x*ratio;
-        if(desired<.001/10||desired>100000)continue;
-        double dscale=pow(10.,floor(log10(desired))-1);
-        for(int step=-1;step<=1;++step) {
-            double ys=dscale*(step<0?.1:step>0?10.:1.);
-            for(unsigned b:e24Series){double y=b*ys;if(y<.001-1e-15||y>10000.000001)continue;
-                double actual=gainFor(y/x,mode),error=(actual-target)/target,score=fabs(error);
-                if(score>best+1e-13)continue;
-                double distance=fabs(log(x/r1))+fabs(log(y/r2));
-                if(score<best-1e-13||distance<tie){best=score;tie=distance;o={x,y,target,actual,100*error};}
-            }
+    unsigned lower=0;
+    for(unsigned i=0;i<E24Grid::count;++i){
+        const double ohm=E24Grid::resistance(i),x=ohm*.001;
+        unsigned choices[2];E24Grid::increasing(ohm*ratio,lower,choices);
+        for(unsigned j:choices){
+            const double y=E24Grid::resistance(j)*.001;
+            const double actual=gainFor(y/x,mode),error=(actual-target)/target,score=fabs(error);
+            if(score>best+1e-13)continue;
+            const double distance=fabs(log(x/r1))+fabs(log(y/r2));
+            if(score<best-1e-13||distance<tie){best=score;tie=distance;o={x,y,target,actual,100*error};}
         }
     }
     return isfinite(best);
@@ -154,52 +281,33 @@ struct E24Match {
     double pA,pB,pVal,pErr;
     bool hasSingle,hasSeries,hasParallel;
 };
-// Find nearest single E24 value, best 2-R series pair, and best 2-R parallel pair
-// inside [1 ohm, 10 Mohm] using O(192) log-indexed neighbor search.
+// True closest achievable values, including boundary pairs when the
+// requested target lies outside the achievable 2-resistor range.
 inline bool matchE24(double targetOhm,E24Match &out) {
     out=E24Match{};
     if(!positive(targetOhm)||targetOhm<1.||targetOhm>1e7)return false;
-    auto nearest=[&](double want,double &best){
-        best=0;
-        if(!positive(want)||want<0.999||want>1.00001e7)return false;
-        double dec=pow(10.,floor(log10(want))-1.);
-        double err=INFINITY;
-        for(int step=-1;step<=1;++step){
-            const double sc=dec*(step<0?.1:step>0?10.:1.);
-            for(unsigned m:e24Series){
-                const double v=m*sc;
-                if(v<1.-1e-9||v>1e7+1e-3)continue;
-                const double e=fabs(v-want)/want;
-                if(e<err){err=e;best=v;}
-            }
-        }
-        return best>0;
-    };
-    double single=0;
-    if(nearest(targetOhm,single)){
-        out.single=single;out.singleErr=100.*(single-targetOhm)/targetOhm;out.hasSingle=true;
-    }
+    unsigned choices[2];E24Grid::bracket(targetOhm,0,choices);
+    const double a=E24Grid::resistance(choices[0]),b=E24Grid::resistance(choices[1]);
+    out.single=fabs(a-targetOhm)<=fabs(b-targetOhm)?a:b;
+    out.singleErr=100*(out.single-targetOhm)/targetOhm;out.hasSingle=true;
     double bestS=INFINITY,bestP=INFINITY;
-    double scale=0.1;
-    for(int d=0;d<=6;++d,scale*=10.)for(unsigned ma:e24Series){
-        const double ra=ma*scale;
-        if(ra<1.-1e-9||ra>1e7+1e-3)continue;
-        if(ra<targetOhm){
-            double rb=0;
-            if(nearest(targetOhm-ra,rb)&&ra<=rb+1e-9){
-                const double val=ra+rb,e=fabs(val-targetOhm)/targetOhm;
-                if(e<bestS){bestS=e;out.sA=ra;out.sB=rb;out.sVal=val;out.sErr=100.*(val-targetOhm)/targetOhm;out.hasSeries=true;}
-            }
+    unsigned seriesLower=E24Grid::count,parallelLower=E24Grid::count;
+    for(unsigned i=0;i<E24Grid::count;++i){
+        const double ra=E24Grid::resistance(i);
+        // Enforce ra<=rb to avoid duplicate pairs. The lower bound clamps
+        // targets below the first achievable pair or above the last.
+        E24Grid::decreasing(targetOhm-ra,i,seriesLower,choices);
+        for(unsigned j:choices){
+            const double rb=E24Grid::resistance(j),val=ra+rb,e=fabs(val-targetOhm);
+            if(e<bestS){bestS=e;out.sA=ra;out.sB=rb;out.sVal=val;out.sErr=100*(val-targetOhm)/targetOhm;out.hasSeries=true;}
         }
-        if(ra>targetOhm){
-            const double need=1./(1./targetOhm-1./ra);
-            double rb=0;
-            if(nearest(need,rb)&&ra<=rb+1e-9){
-                const double val=(ra*rb)/(ra+rb),e=fabs(val-targetOhm)/targetOhm;
-                if(e<bestP){bestP=e;out.pA=ra;out.pB=rb;out.pVal=val;out.pErr=100.*(val-targetOhm)/targetOhm;out.hasParallel=true;}
-            }
+        const double ideal=targetOhm>=ra?INFINITY:ra*targetOhm/(ra-targetOhm);
+        E24Grid::decreasing(ideal,i,parallelLower,choices);
+        for(unsigned j:choices){
+            const double rb=E24Grid::resistance(j),val=(ra*rb)/(ra+rb),e=fabs(val-targetOhm);
+            if(e<bestP){bestP=e;out.pA=ra;out.pB=rb;out.pVal=val;out.pErr=100*(val-targetOhm)/targetOhm;out.hasParallel=true;}
         }
     }
-    return out.hasSingle||out.hasSeries||out.hasParallel;
+    return true;
 }
 } }

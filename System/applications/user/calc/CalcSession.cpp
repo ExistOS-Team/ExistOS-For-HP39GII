@@ -8,10 +8,12 @@ extern "C" {
 void *SystemTryBorrowCasBuffer(size_t bytes);
 void SystemReleaseCasStack(void);
 size_t CalcGraphSaveAllowance();
+uint16_t CalcGraphQuickId();
 }
 #endif
 
 #include <stdlib.h>
+#include <new>
 #include <string.h>
 
 namespace datum_session {
@@ -39,15 +41,28 @@ static HookSlot g_hooks[kMaxSlots]{};
 static AppId g_activeApp = AppId::Desktop;
 static uint8_t g_activeSub = 0U;
 
-// Pending boot restore buffer (heap-allocated on boot only when a valid
-// /session{1,2}.dat exists; freed automatically once consumed or cleared).
+// Each independently owned TLV is streamed directly into its final lazy
+// restore allocation while CalcStorage verifies the selected generation.
+// No second envelope, realloc/copy peak, or borrowed CAS storage survives
+// boot. Publication of remainingMask is deferred until CRC + close succeed.
+struct PendingRecords {
+    uint16_t storedMask, quickId, quickExpected;
+    bool quickChecked;
+    uint16_t lengths[16];
+    uint8_t *records[16];
+};
+// The ordinary/no-session UI holds only the lazy owner and current flags.
+// Allocate the per-record index when a usable record first arrives, never
+// as permanent static RAM. The owner survives exactly as long as a record.
 struct PendingState {
-    uint8_t *data;
-    size_t size;
-    uint16_t remainingMask; // bit (tag - 1) set for each unconsumed tag
+    PendingRecords *index;
+    uint16_t remainingMask;
     bool noticePending;
     uint8_t workUsed; // bits 2/4/6: solver, systems, reference
 };
+#ifdef __arm__
+static_assert(sizeof(PendingState)==8,"compact lazy session owner");
+#endif
 
 static PendingState g_pending{};
 
@@ -59,13 +74,20 @@ struct SessionIoBlock {
     uint8_t *payload(){return reinterpret_cast<uint8_t*>(this+1);} // storage immediately after the header
 };
 
-static SessionIoBlock *acquireIoBlock(bool &fromCasLease,size_t cap) {
-    const size_t bytes=sizeof(SessionIoBlock)+cap;
+static_assert(alignof(SessionIoBlock) <= 8U, "SessionIoBlock fits 8-byte CAS lease");
+
+static SessionIoBlock *acquireIoBlock(bool &fromCasLease, size_t cap) {
+    const size_t raw = sizeof(SessionIoBlock) + cap;
+    const size_t bytes = (raw + 7U) & ~(size_t)7U;
     fromCasLease = false;
+    if (bytes < raw) return nullptr;
     void *p = SystemTryBorrowCasBuffer(bytes);
     if (p) {
-        fromCasLease = true;
-        return static_cast<SessionIoBlock *>(p);
+        if ((reinterpret_cast<uintptr_t>(p) & 7U) == 0U) {
+            fromCasLease = true;
+            return static_cast<SessionIoBlock *>(p);
+        }
+        SystemReleaseCasStack();
     }
     p = malloc(bytes);
     return static_cast<SessionIoBlock *>(p);
@@ -285,7 +307,7 @@ bool parseEnvelopeHeader(const uint8_t *buf, size_t len, uint16_t &flags, AppId 
     if (!buf || len < kHeaderBytes || memcmp(buf, kMagic, 4U) != 0) return false;
     flags = getLe16(buf + 4U);
     const uint8_t rawApp = buf[6U];
-    if (rawApp > static_cast<uint8_t>(AppId::Plot2D)) return false;
+    if (rawApp > static_cast<uint8_t>(AppId::Sheet)) return false;
     app = static_cast<AppId>(rawApp);
     sub = buf[7U];
     return true;
@@ -327,6 +349,16 @@ bool encodePlot3D(Writer &w, const Plot3DState &s) {
               w.putU8(s.row) &&
               w.putStr8(s.expr, sizeof(s.expr) - 1U) &&
               w.putStr8(s.savedUser, sizeof(s.savedUser) - 1U);
+    if (ok && (s.editFlags & 1U)) {
+        ok=w.putU8(0xD1U) && // optional editor-tail schema 1
+           w.putU8(s.editFlags) && w.putU8(s.caret) &&
+           w.putStr8(s.draft,sizeof(s.draft)-1U);
+        for (uint8_t v : s.generated) if(ok) ok=w.putU8(v);
+    } else if (ok && s.pendingSpan) {
+        ok=w.putU8(0xD2U) && w.putU8(s.pendingSpan) &&
+           w.putU8(static_cast<uint8_t>(s.pendingDemo)) &&
+           w.putStr8(s.draft,sizeof(s.draft)-1U);
+    }
     return ok && w.endTag(lenOff);
 }
 
@@ -351,6 +383,35 @@ bool decodePlot3D(Reader &r, Plot3DState &s) {
     if (s.zoom < 2 || s.zoom > 8) s.zoom = 4;
     if (s.col >= 25U) s.col = 12U;
     if (s.row >= 25U) s.row = 12U;
+    // A damaged/unknown optional tail may never invalidate the compatible
+    // committed prefix. Validate the exact length and closer provenance.
+    uint8_t schema=0,edit=0,caret=0;
+    if (!r.getU8(schema)) return s.expr[0]!='\0';
+    if (schema==0xD1U && r.getU8(edit) &&
+        (edit==1U || edit==3U) && r.getU8(caret) && r.has(1U)) {
+        const uint8_t n=r.buf[r.pos];
+        if (n<sizeof(s.draft) && caret<=n &&
+            r.len-r.pos==1U+n+sizeof(s.generated) &&
+            r.getStr8(s.draft,sizeof(s.draft)) && strlen(s.draft)==n) {
+            bool valid=true;
+            for (uint8_t &v : s.generated) valid=r.getU8(v)&&valid;
+            for (unsigned i=0; i<sizeof(s.draft); ++i)
+                if ((s.generated[i/8U]&(1U<<(i%8U))) &&
+                    (i>=n || s.draft[i]!=')')) valid=false;
+            if (valid) { s.editFlags=edit; s.caret=caret; }
+        }
+    } else if (schema==0xD2U) {
+        uint8_t span=0,demo=0;
+        if (r.getU8(span) && (span==1 || span==2 || span==4 || span==8 || span==16) &&
+            r.getU8(demo) && (demo<=5U || demo==255U) && r.has(1U)) {
+            const uint8_t n=r.buf[r.pos];
+            if (n && n<sizeof(s.draft) && r.len-r.pos==1U+n &&
+                r.getStr8(s.draft,sizeof(s.draft)) && strlen(s.draft)==n) {
+                s.pendingSpan=span;
+                s.pendingDemo=static_cast<int8_t>(demo);
+            }
+        }
+    }
     return s.expr[0] != '\0';
 }
 
@@ -372,13 +433,28 @@ void setActiveApp(AppId app, uint8_t sub) {
 AppId activeApp() { return g_activeApp; }
 uint8_t activeSub() { return g_activeSub; }
 
+static void releasePending(unsigned i) {
+    auto *index=g_pending.index;
+    if(!index||i>=16||!(index->storedMask&(1u<<i)))return;
+    free(index->records[i]);index->records[i]=nullptr;
+    index->lengths[i]=0;
+    index->storedMask&=uint16_t(~(1u<<i));
+}
+static void releasePendingIndex(){
+    if(!g_pending.index)return;
+    for(unsigned i=0;i<16;++i)releasePending(i);
+    free(g_pending.index);g_pending.index=nullptr;
+}
 void clearPendingRestore() {
-    free(g_pending.data);
-    g_pending.data = nullptr;
-    g_pending.size = 0U;
-    g_pending.remainingMask = 0U;
-    g_pending.noticePending = false;
-    g_pending.workUsed = 0;
+    releasePendingIndex();
+    g_pending.remainingMask=0;
+    g_pending.noticePending=false;
+    g_pending.workUsed=0;
+}
+static bool pendingTag(Tag tag,const uint8_t *&p,uint16_t &n){
+    const unsigned t=unsigned(tag);const auto *index=g_pending.index;
+    if(!index||!t||t>16||!(index->storedMask&(1u<<(t-1))))return false;
+    p=index->records[t-1];n=index->lengths[t-1];return true;
 }
 
 bool takeRestoredNotice() {
@@ -389,15 +465,27 @@ bool takeRestoredNotice() {
 
 static void dropPending(uint16_t bit) {
     g_pending.remainingMask &= uint16_t(~bit);
-    if (!g_pending.remainingMask) {
-        free(g_pending.data); g_pending.data=nullptr; g_pending.size=0;
+    constexpr uint16_t native=1u<<1,graph=1u<<6;
+    // The optional quick role belongs to the exact native+registry pair.
+    // A live Calc capture may replace native bytes before lazy graph restore;
+    // save must still be able to compare that original native record.
+    auto *index=g_pending.index;
+    if(bit!=native || !(g_pending.remainingMask&graph) || !index || !index->quickId){
+        unsigned i=0;while(i<16&&(bit!=(1u<<i)))++i;
+        releasePending(i);
     }
+    if(bit==graph&&index){
+        index->quickId=index->quickExpected=0;
+        index->quickChecked=false;
+        if(!(g_pending.remainingMask&native))releasePending(1);
+    }
+    if(!g_pending.remainingMask)releasePendingIndex();
 }
 bool pendingWorkbenchPart(unsigned route, Reader &out) {
     if ((route!=2 && route!=4 && route!=6) || (g_pending.workUsed & (1u<<route))) return false;
     const uint8_t *p=nullptr; uint16_t n=0;
     if (!(g_pending.remainingMask & 16u) ||
-        !findTagInEnvelope(g_pending.data,g_pending.size,Tag::WorkbenchMin,p,n) ||
+        !pendingTag(Tag::WorkbenchMin,p,n) ||
         !n || *p!=1) return false;
     Reader r{p,n,1}; bool found=false;
     while(r.pos<r.len) {
@@ -416,9 +504,50 @@ void usedWorkbenchPart(unsigned route) {
 }
 
 bool hasPendingGraph(){return g_pending.remainingMask&(1u<<6);}
+bool hasPendingPython(){return g_pending.remainingMask&(1u<<(static_cast<uint8_t>(Tag::PythonState)-1u));}
+
+// The storage envelope has a CRC over its entire payload. A second compact
+// purpose-tagged checksum binds the optional role to exactly the companion
+// GraphRegistry and native Plot2DState bytes. It rejects stale metadata,
+// including a role from a prior graph if a live capture replaces that graph.
+template<class Find>static bool quickChecksum(uint16_t id,uint16_t &check,Find find){
+    if(!id)return false;
+    uint32_t h=0x51315339u; // "Q1S9" namespace/version
+    auto feed=[&](uint8_t b){h=(h^b)*16777619u;};
+    feed(uint8_t(id));feed(uint8_t(id>>8));
+    const Tag tags[]={Tag::Plot2DState,Tag::GraphRegistry};
+    for(const Tag tag:tags){
+        const uint8_t *p=nullptr;uint16_t n=0;
+        if(!find(tag,p,n)||!n)return false;
+        feed(uint8_t(tag));feed(uint8_t(n));feed(uint8_t(n>>8));
+        for(unsigned i=0;i<n;++i)feed(p[i]);
+    }
+    check=uint16_t(h^(h>>16));return true;
+}
+uint16_t pendingGraphQuickId(){
+    auto *index=g_pending.index;
+    if(!hasPendingGraph()||!index||!index->quickId)return 0;
+    // The whole generation CRC has already passed. Verify this optional
+    // cross-record role only on its first actual use (save/graph restore),
+    // not at desktop boot for a large graph the user may never reopen.
+    if(!index->quickChecked){
+        uint16_t check=0;
+        if(!quickChecksum(index->quickId,check,pendingTag)||check!=index->quickExpected)
+            index->quickId=0;
+        index->quickChecked=true;
+    }
+    return index->quickId;
+}
+#ifndef DATUM_SESSION_HOST_TEST
+static void writeQuickHeader(uint8_t *buf,size_t len,uint16_t id){
+    uint16_t check=0;
+    auto lookup=[&](Tag tag,const uint8_t *&p,uint16_t &n){return findTagInEnvelope(buf,len,tag,p,n);};
+    if(quickChecksum(id,check,lookup)){putLe16(buf+8,id);putLe16(buf+10,check);}
+}
+#endif
 
 bool takePendingTag(Tag tag, bool (*apply)(Reader &r, void *ctx), void *ctx) {
-    if (!g_pending.data || !apply) return false;
+    if (!apply) return false;
     const uint8_t t = static_cast<uint8_t>(tag);
     if (t < 1U || t > 16U) return false;
     const uint16_t bit = uint16_t(1U << (t - 1U));
@@ -427,7 +556,7 @@ bool takePendingTag(Tag tag, bool (*apply)(Reader &r, void *ctx), void *ctx) {
     const uint8_t *val = nullptr;
     uint16_t vlen = 0U;
     bool applied = false;
-    if (findTagInEnvelope(g_pending.data, g_pending.size, tag, val, vlen)) {
+    if (pendingTag(tag, val, vlen)) {
         Reader r{val, vlen, 0U};
         applied = apply(r, ctx);
     }
@@ -442,6 +571,10 @@ bool saveBeforePowerOff(bool /*isAutoOff*/) {
 
     // 1. Flush dirty config & registered companion persistent stores.
     config_flush_if_dirty();
+    // Config failure must not be silently treated as successful shutdown,
+    // but still save the session text even when config is temporarily
+    // unwritable (especially during low battery protection).
+    const bool configOk = !config_get()->dirty;
     bool companionOk = true;
     for (unsigned i = 0; i < kMaxSlots; ++i) {
         if (g_hooks[i].flush) {
@@ -455,7 +588,12 @@ bool saveBeforePowerOff(bool /*isAutoOff*/) {
     bool fromLease = false;
     size_t extra=CalcGraphSaveAllowance();
     const uint8_t *old=nullptr;uint16_t oldLen=0;
-    if(hasPendingGraph()&&findTagInEnvelope(g_pending.data,g_pending.size,Tag::GraphRegistry,old,oldLen)&&extra<oldLen+3u)extra=oldLen+3u;
+    if(hasPendingGraph()&&pendingTag(Tag::GraphRegistry,old,oldLen)&&extra<oldLen+3u)extra=oldLen+3u;
+    if (g_hooks[kSlotSheet].capture || (g_pending.remainingMask & (1U<<7))) extra+=96;
+    // Optional editor tail: marker, flags, caret, length, at most 95
+    // draft bytes and 12 closer-provenance bytes. Reserve for either
+    // the live capture or an unopened boot record carried byte-for-byte.
+    if (g_hooks[kSlotPlot3D].capture || (g_pending.remainingMask & (1U<<2))) extra+=111;
     const size_t cap=extra<kMaxPayloadBytes-kBasePayloadBytes?kBasePayloadBytes+extra:kMaxPayloadBytes;
     SessionIoBlock *io = acquireIoBlock(fromLease,cap);
     if (!io) return false;
@@ -474,11 +612,18 @@ bool saveBeforePowerOff(bool /*isAutoOff*/) {
         }
     }
 
+    // Choose the role from the same graph generation as its body. A live
+    // hook may have written a wholly different graph; never re-attach the
+    // pending role simply because the numeric ID happens to coincide.
+    encodeEnvelopeHeader(io->payload(),cap,0U,g_activeApp,g_activeSub);
+    const uint8_t *liveGraph=nullptr;uint16_t liveLen=0;
+    const bool live=findTagInEnvelope(io->payload(),w.pos,Tag::GraphRegistry,liveGraph,liveLen);
+    const uint16_t quick=live?CalcGraphQuickId():pendingGraphQuickId();
     // Carry forward any still-unconsumed boot tags from apps the user did not
     // re-open during this power cycle, so cross-reboot multi-app work is never
     // silently lost when powering off again from another app!
-    if (g_pending.data && g_pending.remainingMask) {
-        for (uint8_t tagNum = 1U; tagNum <= 7U; ++tagNum) {
+    if (g_pending.remainingMask) {
+        for (uint8_t tagNum = 1U; tagNum <= 8U; ++tagNum) {
             const uint16_t bit = uint16_t(1U << (tagNum - 1U));
             if (!(g_pending.remainingMask & bit)) continue;
             // Skip if a live hook already wrote this tag.
@@ -487,12 +632,17 @@ bool saveBeforePowerOff(bool /*isAutoOff*/) {
             if (w.pos > kHeaderBytes) {
                 encodeEnvelopeHeader(io->payload(), cap, 0U, g_activeApp, g_activeSub);
                 if (findTagInEnvelope(io->payload(), w.pos, static_cast<Tag>(tagNum), already, alreadyLen)) {
+                    // A Python live snapshot may not supersede unclaimed
+                    // boot text. Invariant violation: leave both intact.
+                    if (tagNum==static_cast<uint8_t>(Tag::PythonState)) {
+                        releaseIoBlock(io,fromLease);return false;
+                    }
                     continue;
                 }
             }
             const uint8_t *val = nullptr;
             uint16_t vlen = 0U;
-            if (findTagInEnvelope(g_pending.data, g_pending.size, static_cast<Tag>(tagNum), val, vlen)) {
+            if (pendingTag(static_cast<Tag>(tagNum), val, vlen)) {
                 if (!w.writeTag(static_cast<Tag>(tagNum), val, vlen)) {
                     releaseIoBlock(io,fromLease);return false;
                 }
@@ -518,71 +668,145 @@ bool saveBeforePowerOff(bool /*isAutoOff*/) {
     encodeEnvelopeHeader(io->payload(), cap, 0U, g_activeApp, g_activeSub);
     flags = scanTagMask(io->payload(), w.pos);
     encodeEnvelopeHeader(io->payload(), cap, flags, g_activeApp, g_activeSub);
+    if(quick){
+        // A carried registry must be paired with the exact old native
+        // record. A new viewport/formula snapshot without a materialized
+        // registry is not sufficient evidence of the same scratch role.
+        bool paired=live;
+        if(!paired){
+            const uint8_t *a=nullptr,*b=nullptr;uint16_t an=0,bn=0;
+            paired=pendingTag(Tag::Plot2DState,a,an)&&
+                findTagInEnvelope(io->payload(),w.pos,Tag::Plot2DState,b,bn)&&an==bn&&!memcmp(a,b,an);
+        }
+        if(paired)writeQuickHeader(io->payload(),w.pos,quick);
+    }
 
     const bool saved = calcStorageSave(&io->file, kSessionPaths,
                                        reinterpret_cast<const char *>(io->payload()),
                                        w.pos, kMaxPayloadBytes,
                                        io->scratch, sizeof(io->scratch));
     releaseIoBlock(io, fromLease);
-    return companionOk && saved;
+    return configOk && companionOk && saved;
 }
 
+namespace {
+// Adaptive reader: read precisely the envelope header, each tag prefix,
+// then each tag payload directly into its owned allocation. Invalid known
+// record framing is discarded under the same CRC check as before. On CRC
+// fallback the stream callback resets all provisional records first.
+struct PendingRead {
+    FIL file;
+    CalcStorageReader reader;
+    uint8_t header[kHeaderBytes], prefix[3], scratch[128];
+    enum Stage:uint8_t { Header, Prefix, Body, Skip, Invalid } stage;
+    size_t remain,seen;
+    bool anyBody;
+    void next(uint8_t *p,unsigned n,Stage s){
+        reader.chunk=reinterpret_cast<char *>(p);reader.capacity=UINT(n);stage=s;
+    }
+    void nextPrefix(){next(prefix,sizeof prefix,Prefix);}
+    void invalid(){next(scratch,sizeof scratch,Invalid);}
+    void skip(){
+        if(!remain){nextPrefix();return;}
+        next(scratch,remain<sizeof scratch?unsigned(remain):sizeof scratch,Skip);
+    }
+    void consume(const char *bytes,size_t n){
+        if(!bytes){
+            clearPendingRestore();remain=seen=0;anyBody=false;
+            next(header,sizeof header,Header);return;
+        }
+        if(stage==Invalid)return;
+        if(n>kMaxPayloadBytes-seen){invalid();return;}
+        seen+=n;
+        if(stage==Header){
+            uint16_t flags;AppId app;uint8_t sub;
+            if(n!=sizeof header||!parseEnvelopeHeader(header,n,flags,app,sub)){invalid();return;}
+            nextPrefix();return;
+        }
+        if(stage==Skip){
+            if(n>remain){invalid();return;}
+            remain-=n;skip();return;
+        }
+        if(stage==Body){
+            if(n!=remain){invalid();return;}
+            remain=0;nextPrefix();return;
+        }
+        anyBody=true;
+        if(n!=sizeof prefix){invalid();return;}
+        remain=getLe16(prefix+1);
+        if(remain>kMaxPayloadBytes-seen){invalid();return;}
+        const unsigned tag=prefix[0];
+        // Preserve the existing first-record semantics for duplicate tags
+        // and ignored out-of-range tags; an unknown valid bit is retained.
+        auto *index=g_pending.index;
+        if(!tag||tag>16||(index&&(index->storedMask&(1u<<(tag-1))))){skip();return;}
+        if(!index){
+            index=static_cast<PendingRecords *>(calloc(1,sizeof(PendingRecords)));
+            if(!index){reader.chunk=nullptr;reader.capacity=0;stage=Invalid;return;}
+            g_pending.index=index;
+        }
+        const unsigned i=tag-1;
+        auto *p=remain?static_cast<uint8_t *>(malloc(remain)):nullptr;
+        if(remain&&!p){
+            // The verified loader sees the null destination before its next
+            // read; this is an I/O/allocator failure, not a stale fallback
+            // to a possibly older or partially read snapshot.
+            reader.chunk=nullptr;reader.capacity=0;stage=Invalid;return;
+        }
+        index->records[i]=p;index->lengths[i]=uint16_t(remain);
+        index->storedMask|=uint16_t(1u<<i);
+        if(remain)next(p,unsigned(remain),Body);
+        else nextPrefix();
+    }
+    static void receive(void *ctx,const char *bytes,size_t n){
+        static_cast<PendingRead *>(ctx)->consume(bytes,n);
+    }
+};
+}
 bool tryBootRestore(BootRoute &out, bool safeBypass) {
     out = BootRoute{false, AppId::Desktop, 0U};
     clearPendingRestore();
     if (safeBypass || !SystemFSIsMounted()) return false;
-
-    // Heap-allocate FIL only during boot check so UI_Task stack stays minimal.
-    FIL *file = static_cast<FIL *>(malloc(sizeof(FIL)));
-    if (!file) return false;
-    memset(file, 0, sizeof(FIL));
-
-    char *raw = nullptr;
-    size_t size = 0U;
-    const CalcLoadStatus st = calcStorageLoad(file, kSessionPaths, raw, kMaxPayloadBytes, size);
-    free(file);
-
-    if (st != CalcLoadStatus::Loaded || !raw) {
-        free(raw);
-        return false;
+    // Synchronous startup IO is not session ownership. Reuse the same
+    // guarded idle CAS lease as save, and release it before routing or
+    // starting any UI worker; decoded record bodies remain normal heap.
+    void *raw=SystemTryBorrowCasBuffer(sizeof(PendingRead));
+    bool leased=raw!=nullptr;
+    if(leased && (reinterpret_cast<uintptr_t>(raw)&(alignof(PendingRead)-1U))){
+        SystemReleaseCasStack();raw=nullptr;leased=false;
     }
-
-    uint16_t flags = 0U;
-    AppId app = AppId::Desktop;
-    uint8_t sub = 0U;
-    const uint8_t *bytes = reinterpret_cast<const uint8_t *>(raw);
-    const uint16_t validMask = parseEnvelopeHeader(bytes, size, flags, app, sub)
-                                   ? scanTagMask(bytes, size)
-                                   : 0U;
-    if (!parseEnvelopeHeader(bytes, size, flags, app, sub) || (size > kHeaderBytes && validMask == 0U)) {
-        free(raw);
-        return false;
+    if(!raw)raw=malloc(sizeof(PendingRead));
+    if(!raw)return false;
+    auto *io=new(raw) PendingRead{};
+    auto release=[=](){if(leased)SystemReleaseCasStack();else free(io);};
+    io->reader.user=io;io->reader.consume=PendingRead::receive;
+    io->consume(nullptr,0);
+    const auto status=calcStorageStream(&io->file,kSessionPaths,kMaxPayloadBytes,io->reader);
+    uint16_t flags=0;
+    AppId app=AppId::Desktop;uint8_t sub=0;
+    const bool valid=status==CalcLoadStatus::Loaded && io->stage==PendingRead::Prefix &&
+        parseEnvelopeHeader(io->header,kHeaderBytes,flags,app,sub) &&
+        (!io->anyBody || (g_pending.index&&g_pending.index->storedMask));
+    if(!valid){release();clearPendingRestore();return false;}
+    // Keep the optional role unexamined until its first use. A nonzero
+    // role conservatively retains its exact native companion meanwhile.
+    constexpr uint16_t pairMask=(1u<<1)|(1u<<6);
+    auto *index=g_pending.index;
+    if(index&&(index->storedMask&pairMask)==pairMask){
+        index->quickId=getLe16(io->header+8);
+        index->quickExpected=getLe16(io->header+10);
     }
-
-    // R9's shell recorded the app last launched, not the native graph pane the
-    // user reached from Calc. Resolve its actual 01 mode before launching any
-    // UI: a bare MODE_SYMB has no object-list body until openMixed runs.
-    if(app==AppId::Calc || (app==AppId::Plot2D && !(sub&0x80U))){
+    release();
+    // R9 shell routing resolves the native graph pane before its first UI.
+    if(app==AppId::Calc || (app==AppId::Plot2D && !(sub&0x80u))){
         const uint8_t *draft=nullptr;uint16_t n=0;
-        if(findTagInEnvelope(bytes,size,Tag::CalcDraft,draft,n)&&n>=11U&&draft[2]==0&&
-           draft[0]>=1U&&draft[0]<=3U){app=AppId::Plot2D;sub=uint8_t(0x80U|draft[0]);}
+        if(pendingTag(Tag::CalcDraft,draft,n)&&n>=11u&&draft[2]==0&&
+           draft[0]>=1u&&draft[0]<=3u){app=AppId::Plot2D;sub=uint8_t(0x80u|draft[0]);}
     }
-    g_activeApp = app;
-    g_activeSub = sub;
-    if (validMask != 0U) {
-        g_pending.data = reinterpret_cast<uint8_t *>(raw);
-        g_pending.size = size;
-        g_pending.remainingMask = validMask;
-        g_pending.noticePending = (app != AppId::Desktop || validMask != 0U);
-    } else {
-        free(raw);
-        g_pending.noticePending = (app != AppId::Desktop);
-    }
-
-    out.valid = true;
-    out.activeApp = app;
-    out.activeSub = sub;
-    return true;
+    g_activeApp=app;g_activeSub=sub;
+    g_pending.remainingMask=index?index->storedMask:0;
+    g_pending.noticePending=app!=AppId::Desktop || g_pending.remainingMask!=0;
+    out=BootRoute{true,app,sub};return true;
 }
 
 #endif // DATUM_SESSION_HOST_TEST

@@ -60,22 +60,14 @@ def shutdown(elf):
     clean = Device(elf)
     clean.off()
     assert not clean.conversions
-    for flags in (0, VBUS, ANALOG, VBUS | ANALOG, GT, GT | VBUS):
-        for sample in (0, 27, 511, 512, 2750, None):
+    for flags in (VBUS, ANALOG, GT, GT | ANALOG, GT | ANALOG | VBUS):
+        for sample in (0, 511, 512, 2750, None):
             d = Device(elf, flags, (sample,))
-            if not flags:
-                d.enable('s_usb_active')
-            if sample is not None and sample < 512:
-                d.off()
-                assert d.conversions == 6
-            else:
-                d.off(USB_ERROR)
-    print('PASS no ADC on normal shutdown, 36 ambiguous USB and ADC samples')
-
-    for flags in (GT | ANALOG, GT | ANALOG | VBUS):
-        d = Device(elf, flags)
-        d.off(USB_ERROR)
-        assert not d.conversions
+            d.put(0x800440d0,150<<16)
+            d.off()
+            assert 0 < d.conversions <= 75
+        Device(elf,flags).off(USB_ERROR)
+    print('PASS R16 battery-only application tolerates ambiguous/stuck 5V; USB-only protected')
     for symbol in ('msc_data_accepting', 'msc_data_active', '_usbd_dev'):
         d = Device(elf)
         d.enable(symbol)
@@ -110,6 +102,7 @@ def shutdown(elf):
                                   ('power_try_cut', GT, GT | ANALOG),
                                   ('power_try_cut', VBUS, VBUS | PSWITCH)):
         d = Device(elf, initially)
+        if late & PSWITCH: d.put(0x800440d0,150<<16)  # test late ON on battery, not a USB-only boot
         address = d.sym[name] & ~1
         d.u.hook_add(UC_HOOK_CODE, lambda *_: d.put(POWER_STS, late),
                      begin=address, end=address)
@@ -166,6 +159,80 @@ def clock(elf, baseline):
     print('PASS no PRE wait, frozen quartz, blocked write and late healthy recovery')
 
 
+def false_5v_battery_protection(elf):
+    BAT = 0x800440D0
+    CTRL_5V = 0x80044010
+    VDDD = 0x80044040
+    VDDA = 0x80044050
+    USBPHY_PWD = 0x8007C000
+    LINREG_OK = 1 << 9
+    DC_OK = 1 << 8
+
+    # Case A: False 07H (VDD5V_GT_VDDIO|VBUS|ANALOG, LINREG_OK=0) on battery must NOT
+    # clear g_pwr_bo_locked_on_batt, force HIGH, or disable DC-DC in portPowerService100ms.
+    d = Device(elf, VBUS | ANALOG | GT)
+    d.put(BAT, (1200 // 8) << 16)
+    d.put(CTRL_5V, 1)
+    d.put(VDDD, 0)
+    d.u.mem_write(d.sym['g_pwr_5v_change_pending'], b'\x01')
+    d.u.mem_write(d.sym['g_pwr_bo_locked_on_batt'], b'\x01')
+    d.put(d.sym['g_pwr_profile'], 0)
+    d.u.mem_write(d.sym['g_pwr_bo_cooldown_100ms'], bytes([20]))
+    stub(d, 'portLRADCConvCh', lambda _: 1)
+    d.u.ctl_flush_tb()
+    for _ in range(3):
+        d.call('portPowerService100ms')
+    assert d.cut is None
+    assert d.u.mem_read(d.sym['g_pwr_bo_locked_on_batt'], 1)[0] == 1
+    assert d.get(d.sym['g_pwr_profile']) == 0
+    assert d.u.mem_read(d.sym['g_pwr_bo_cooldown_100ms'], 1)[0] == 17
+    assert (d.get(VDDD) & (1 << 20)) == 0
+    assert (d.get(CTRL_5V) & 1) != 0
+    assert d.call('portPowerOn5VSupply') == 0
+
+    # Case B: False 07H on dying battery (<900 mV) still triggers PWD after 3 ticks.
+    d = Device(elf, VBUS | ANALOG | GT)
+    d.put(BAT, (848 // 8) << 16)
+    d.put(CTRL_5V, 1)
+    d.put(d.sym['g_pwr_profile'], 0)
+    d.u.mem_write(d.sym['g_pwr_5v_change_pending'], b'\x01')
+    stub(d, 'portLRADCConvCh', lambda _: 1)
+    d.u.ctl_flush_tb()
+    for _ in range(4):
+        d.call('portPowerService100ms')
+        if d.cut is not None:
+            break
+    assert d.cut == PWD, d.cut
+
+    # Case C: Cold-boot <860 mV dead battery on false 07H triggers R17 quiesce + PWD.
+    d = Device(elf, VBUS | ANALOG | GT | DC_OK)
+    d.put(BAT, (832 // 8) << 16)
+    d.put(CTRL_5V, (1 << 0) | (1 << 1))
+    d.put(VDDD, 1 << 21)
+    d.put(VDDA, 1 << 17)
+    d.put(USBPHY_PWD, 0)
+    stub(d, 'portLRADCConvCh', lambda _: 1)
+    d.u.ctl_flush_tb()
+    d.call('portPowerInit')
+    assert d.cut == PWD
+    assert d.get(USBPHY_PWD) == 0xFFFFFFFF
+    assert (d.get(VDDD) & (1 << 21)) == 0
+    assert (d.get(VDDA) & (1 << 17)) == 0
+    assert (d.get(CTRL_5V) & (1 << 1)) == 0
+    assert (d.get(CTRL_5V) & (1 << 2)) != 0
+
+    # Case D: portPowerOn5VSupply truth table.
+    d = Device(elf, VBUS | ANALOG | GT)
+    d.put(BAT, (1200 // 8) << 16)
+    assert d.call('portPowerOn5VSupply') == 0
+    d.put(POWER_STS, GT | LINREG_OK)
+    assert d.call('portPowerOn5VSupply') == 1
+    d.put(POWER_STS, GT)
+    d.put(BAT, 0)
+    assert d.call('portPowerOn5VSupply') == 1
+    print('PASS false-07H battery protection: BO lock preserved, <900mV & cold-boot <860mV quiesce+PWD, 5V truth table')
+
+
 if __name__ == '__main__':
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('loader', type=Path)
@@ -173,4 +240,5 @@ if __name__ == '__main__':
     args = parser.parse_args()
     shutdown(args.loader)
     missed_detach(args.loader)
+    false_5v_battery_protection(args.loader)
     clock(args.loader, args.baseline)

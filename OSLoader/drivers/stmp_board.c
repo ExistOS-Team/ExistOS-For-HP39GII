@@ -89,7 +89,9 @@ uint32_t portBoardGetTime_us(void)
 
 uint32_t portBoardGetTime_ms(void)
 {
-    return rtc_get_milliseconds();
+    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED)
+        return portBoardGetTime_us() / 1000U;
+    return xTaskGetTickCountFromISR() * portTICK_PERIOD_MS;
 }
 
 uint32_t portBoardGetTime_s(void)
@@ -117,10 +119,9 @@ void portDelayus(uint32_t us)
 
 void portDelayms(uint32_t ms)
 {
-    uint32_t start = portBoardGetTime_ms();
-    while ((uint32_t)(portBoardGetTime_ms() - start) < ms) {
-        ;
-    }
+    /* Busy delays may run before or with scheduler interrupts masked. */
+    while (ms--) portDelayus(1000U);
+
 }
 
 static void AHBH_DMAInit(void)
@@ -260,9 +261,10 @@ static void USBPHYInit(void)
 
     BF_CLR(USBPHY_CTRL, SFTRST);
     BF_CLR(USBPHY_CTRL, CLKGATE);
-    if (!portPowerHas5V()) {
-        HW_USBPHY_PWD_SET(0xffffffffU);
-    }
+    /* R17 Safe Fallback: always power down USBPHY at boot regardless of false 5V (07H).
+     * F2 MSC / F3 EDB explicitly re-enable USBPHY via dcd_init() -> usb_phy_enable(true). */
+    HW_USBPHY_PWD_SET(0xffffffffU);
+    BF_SET(DIGCTL_CTRL, USB_CLKGATE);
 }
 
 static void LCDIF_Init(void)

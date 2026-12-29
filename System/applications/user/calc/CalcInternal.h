@@ -52,6 +52,7 @@
 extern "C" {
 void SystemNotifyUserActivity(void);
 extern volatile bool UIForceRefresh;
+extern volatile uint32_t UIMediaResumeEpoch;
 void *SystemTryBorrowCasBuffer(size_t bytes);
 void SystemReleaseCasStack(void);
 bool SystemCheckAutoPowerOff(void);
@@ -132,8 +133,6 @@ static const double PLOT_SAMPLE_ASPECT    = double(PLOT_SAMPLE_H-1)/double(PLOT_
 static const double PLOT_DEFAULT_YMIN     = -6.5 * PLOT_SAMPLE_ASPECT;
 static const double PLOT_DEFAULT_YMAX     = 6.5 * PLOT_SAMPLE_ASPECT;
 
-static const uint32_t KEY_REPEAT_DELAY_MS = 260U;
-static const uint32_t KEY_REPEAT_RATE_MS  = 45U;
 static const uint32_t CURSOR_BLINK_MS     = 500U;
 static const uint32_t BUSY_ANIM_MS        = 250U;
 static const uint32_t TOAST_DURATION_MS   = 1100U;
@@ -177,7 +176,7 @@ enum CalcPopup {
     POPUP_PURGE,
     POPUP_EQUATION,
     POPUP_MIXED,
-    POPUP_INSPECT, POPUP_TRACE_LINE
+    POPUP_INSPECT, POPUP_TRACE_LINE, POPUP_HISTORY
 };
 
 static const uint8_t kPlotCurveCol[CALC_PLOT_SLOTS] = { 0, 68, 119, 153 };
@@ -343,6 +342,7 @@ struct CalcState {
     CalcMode mode;
     CalcPopup popup;
     bool charColumn=false,historySurface=false;
+    uint8_t historySheet=0;
     uint8_t keyHelpOverlay=0; // independent page (1..3); never aliases a live popup or uses a second buffer
     datum::DatumTabs calcTabs;
     ScenePocket *scene[8]{}; // six app shortcuts, two legacy direct slot shortcuts
@@ -407,8 +407,31 @@ struct CalcState {
     char guide_formula_prefix[24]{}; // formula lookup text restored by immediate BS
     uint32_t guide_case_bits=0;
     uint8_t cat_query_len;
-    uint8_t cat_damage;
-    CalcCatalogMatches cat_matches;
+    // Last LCD list model, not a shadow framebuffer. Discard on entry,
+    // full repaint, Info or toast. No stale row number becomes an action.
+    struct CatalogInk {
+        int16_t ids[5];
+        uint16_t count,first;
+        uint8_t focus,mode,soft,summaryWidth;
+        bool summaryWide,summaryFallback;
+        bool valid=false;
+    } cat_ink;
+    union {
+        CalcCatalogMatches cat_matches;
+        uint8_t hist_matches[CALC_HIST_MAX]; // index in low 7 bits; matched persisted alternate in bit 7
+    };
+    static constexpr uint8_t HistoryAlternate=0x80U;
+    static_assert(CALC_HIST_MAX<=HistoryAlternate,"history picker bit must not alias an index");
+    unsigned historyMatchIndex(unsigned row) const {return hist_matches[row]&0x7fU;}
+    bool historyMatchAlternate(unsigned row) const {return hist_matches[row]&HistoryAlternate;}
+    const CalcHistEntry &historyMatchEntry(unsigned row) const {return hist[historyMatchIndex(row)];}
+    const char *historyMatchValue(unsigned row) const {
+        const auto &e=historyMatchEntry(row);
+        return historyMatchAlternate(row)?e.savedAlternate():e.result;
+    }
+    bool historyMatchApprox(unsigned row) const {
+        return historyMatchEntry(row).is_approx != historyMatchAlternate(row);
+    }
     uint16_t cat_match_count;
     uint16_t cat_scroll;
     uint16_t old_scroll = 0;
@@ -521,7 +544,7 @@ struct CalcState {
     uint32_t copy_until_ms = 0; // reuses padding by grouping the byte fields above
     int last_ind_mask;
 
-    char toast_msg[48];
+    char toast_msg[96]; // two full native LCD lines; no shared or heap storage
     uint32_t toast_until_ms;
 
     char scratch[256]; /* shared heap formatting buffer */
@@ -648,6 +671,8 @@ void setToast(CalcState *st, const char *msg);
 void resetCursorBlink(CalcState *st);
 void formatCompactNum(double v, char *out, size_t out_sz);
 void closePopup(CalcState *st);
+void openHistorySearch(CalcState *st);
+void drawHistorySearch(UI_Display *d,CalcState *st,uint8_t mask);
 void returnToCalc(CalcState *st);
 bool stashWork(CalcState *st);
 bool restoreWork(CalcState *st, unsigned route);
@@ -678,6 +703,8 @@ void retireResultView(CalcState *st);
 void loadHistory(CalcState *st);
 void saveHistory(CalcState *st);
 void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y_out = nullptr, bool plot_band = false);
+bool drawClockDelta(UI_Display *d,uint32_t oldhm,uint32_t olddv,
+                    uint32_t hm,uint32_t dv,bool workbench);
 void drawCurveSwatch(UI_Display *disp, int x, int y, int slot, bool enabled);
 void drawEditorBox(UI_Display *disp, CalcEditor *ed, EditorInk &ink,
                    int box_x, int box_y, int box_w, int box_h,
@@ -815,6 +842,8 @@ bool sendHistoryToMatrix(CalcState *st, const char *value);
 bool ensureBook(CalcState *st);
 bool showBook(CalcState *st);
 bool showBook(CalcState *st, DataReturnTarget ret);
+// 1 imported, 0 cancelled/refused, -1 requested normal shutdown.
+int importFilesBook(UI_Display *disp,CalcState *st,const char *path);
 bool importBookColumn(CalcState *st, const double *v, unsigned count);
 bool openBookColumn(CalcState *st, bool group = false);
 bool bookDecisionPending(const CalcState *st);

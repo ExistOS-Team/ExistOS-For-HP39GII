@@ -5,7 +5,7 @@ from pathlib import Path
 from unicorn import UC_HOOK_CODE
 from desktop_panel import Desktop,Volume,listing,KEYS
 
-def check(elf,capture=None):
+def check(elf,capture=None,legacy=False):
     KEYS.update(ALPHA=56,LOG=36,ABC=26,VARS=24,COMMA=48)
     results={}
     def route(name,entries,steps,selection,no_read=True):
@@ -66,8 +66,31 @@ def check(elf,capture=None):
     route('long',[(b'A'*205+b'_Orbit.PY',4,False),(b'\x81\x90B.py',2,False)],[
         ('PLOT',0,'escaped'),('NEG COMMA 9 MATH',0,'suffix'),('F5',0,None),
         ('MATH '+'VARS '*22,0,'capped'),('F6',0,'cancelled')],0)
-    route('truncated',listing(260,'reverse'),[
-        ('MATH',0,'available'),('NUM 2 5 9',0,'hit'),('F5',255,'end')],255)
+    if legacy:
+        # Sealed reference behavior: Finder was intentionally blind to
+        # everything outside the 256 cached entries.
+        route('truncated',listing(260,'reverse'),[
+            ('MATH',0,'available'),('NUM 2 5 9',0,'hit'),('F5',255,'end')],255)
+    else:
+        # Superseded zero-directory-read assertion applies only to a complete
+        # cache. A truncated directory must actually search all 260 entries.
+        disk=Volume({b'/':listing(260,'reverse')});disk.allow_stream=True
+        d=Desktop(elf,disk)
+        d.verify('F2')
+        def settle(keys):
+            d.tick(keys)
+            for _ in range(30):
+                if not disk.dirs:break
+                d.tick('.')
+            assert not disk.dirs and not disk.handles
+            return d.verify('.')
+        settle('MATH');settle('NUM 2 5 9');settle('F5')
+        assert d.rows()[d.num('fm_sel')][0]==b'File259.txt'
+        settle('MATH');settle('NUM 0 0 0');settle('F5')
+        assert d.rows()[d.num('fm_sel')][0]==b'File000.txt'
+        assert ('stat',b'/File000.txt') in disk.calls and not disk.writes
+        assert not disk.dirs and not disk.handles
+        print('PASS truncated: existing cached and formerly hidden targets, full directory verified; stream closed',flush=True)
     route('cancel',samples,[('PLOT DOWN MATH BS',0,None),('ON',0,'cancelled')],0)
     route('home',samples,[('PLOT DOWN HOME',None,'home')],None,no_read=False)
     route('blank',[],[('PLOT MATH',0,None)],0)
@@ -151,6 +174,8 @@ if __name__=='__main__':
     q=p.parse_args()
     frames=check(q.elf)
     if q.baseline:
-        assert frames==check(q.baseline)
+        reference=check(q.baseline,legacy=True)
+        reference.pop('truncated')  # intentional new whole-directory behavior tested above
+        assert frames==reference
         compare_cost(q.baseline,q.elf)
         print('PASS same-input ARM instructions, identical panels, transfer area and file calls')

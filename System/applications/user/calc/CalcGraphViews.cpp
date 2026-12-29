@@ -143,21 +143,21 @@ void drawMixedPanel(UI_Display *d,const CalcState *st) {
             m.trace>=0&&unsigned(m.trace)<m.size?m.ids[m.trace]:0;
         if(objectId){
             const char *type=m.editing?mixedName(unsigned(m.kind())):mode;
-            snprintf(context,sizeof(context),ui_language_zh?UI_UTF8_MARK "G%u %s":"G%u %s",objectId,UIFontLabelStart(type));
+            snprintf(context,sizeof(context),ui_language_zh?UI_UTF8_MARK "G%u %s":"G%u %s",m.displayNumber(objectId),UIFontLabelStart(type));
             shown=context;
         }
     }
     int hdrMaxRight=(st->shift||m.alpha)?189:220;
     if(!m.form.tools&&!m.analysis&&!m.table&&!m.window&&!m.choosing&&!m.editing){
         const unsigned total=objectCount(st);
-        const char *view=m.deleting?UI_TR("Delete","删除对象"):m.manage?UI_TR("Manage","管理对象"):mode;
+        const char *view=m.manage?UI_TR("Manage","管理对象"):mode;
         const unsigned rows=objectListRows(st);
         if(total>rows)hdrMaxRight=UI_Chrome::pagePill(d,unsigned(m.row)/rows+1,(total+rows-1)/rows,hdrMaxRight);
         snprintf(context,sizeof(context),"%s",view);
         shown=context;
     }
     UI_Chrome::titleStatus(d,title,shown,hdrMaxRight);
-    d->draw_text_raw(224,ui_language_zh?1:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,angle);
+    d->draw_text_raw(ui_language_zh?228:233,ui_language_zh?0:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,angle);
     if(st->shift)UI_Chrome::modifier(d,199,true);
     else if(m.alpha)UI_Chrome::topBadge(d,193,22,"a-z");
     const char *labels[UI_SOFTKEY_COUNT]={"","","","","",""};
@@ -199,7 +199,7 @@ void drawMixedPanel(UI_Display *d,const CalcState *st) {
         const bool field=m.trace>=0&&m.kinds[m.trace]==calc_mixed::Kind::Field;
         const bool sampled=m.trace>=0&&m.at(m.trace).slow;
         const unsigned count=mixedAnalysisCount(m);
-        char id[12];snprintf(id,sizeof(id),"G%u",unsigned(m.trace==-2?m.dataId:m.trace>=0?m.ids[m.trace]:0));
+        char id[12];snprintf(id,sizeof(id),"G%u",m.displayNumber(m.trace==-2?m.dataId:m.trace>=0?m.ids[m.trace]:0));
         calc_graph_menu::header(d,UI_TR("Analysis","分析"),id,angle,st->shift,nullptr);
         struct ACtx{const CalcState *st;bool implicit,region,field,sampled;} actx{st,implicit,region,field,sampled};
         datum::MenuSource src{};src.ctx=&actx;src.count=count;src.layout=datum::MenuLayout::TwoCol;
@@ -229,7 +229,7 @@ void drawMixedPanel(UI_Display *d,const CalcState *st) {
         }else if(local<0&&m.analysisChoice==3) {
             if(m.result&&m.crossings.count) {
                 const auto &p=m.crossings.points[m.crossingRow];
-                snprintf(dataHint,sizeof(dataHint),"%u/%u x=%.6g y=%.6g e=%.2g%s",m.crossingRow+1,m.crossings.count,p.x,p.y,p.residual,m.crossings.more?"+":"");
+                snprintf(dataHint,sizeof(dataHint),"%u/%u x~%.6g y~%.6g e=%.2g%s",m.crossingRow+1,m.crossings.count,p.x,p.y,p.residual,m.crossings.more?"+":"");
             }else {
                 char target[12];plotObjectLabel(st,m.targetSlot,target);
                 snprintf(dataHint,sizeof(dataHint),m.targetSlot>=0?"F1/F2 %s  RPN":"F1/F2 --",target);
@@ -349,13 +349,13 @@ void drawMixedPanel(UI_Display *d,const CalcState *st) {
             const bool enabled=data?datasetAt(st,m.order[i])->enabled:scalar?st->plot_enabled[slot]:m.at(obj).enabled;
             const int y=UI_Chrome::FullRows::at(i-start);
             UI_Chrome::rowFocus(d,4,y,248,15,m.row==i);
-            if(!m.deleting&&!m.manage)UI_Chrome::indexStyled(d,8,y+2,char('1'+i-start),m.row==i);
+            if(!m.manage)UI_Chrome::indexStyled(d,8,y+2,char('1'+i-start),m.row==i);
             // Option A non-colliding layout: badge 8..18 | checkbox 23..32 | G1 at x=38 | type x=64 | expr x=126
             d->draw_round_rect(23,y+3,10,10,enabled?UI_COL_INK:UI_COL_MUTED,UI_COL_WHITE);
             if(enabled){d->draw_line(25,y+8,27,y+10,UI_COL_INK);d->draw_line(27,y+10,30,y+5,UI_COL_INK);}
-            char id[10];snprintf(id,sizeof(id),"G%u",unsigned(m.order[i]));
+            char id[10];snprintf(id,sizeof(id),"G%u",m.displayNumber(m.order[i]));
             d->draw_text_clipped(38,y+2,24,12,data?UI_COL_INK:scalar?kPlotCurveCol[slot]:mixedColor(m,obj),-1,id);
-            const char *name=data?UI_TR("Data","数据"):scalar?(st->plot_data[slot].is_implicit?UI_TR("Implicit","隐式"):UI_TR("Function","函数")):
+            const char *name=m.order[i]==m.quickId?UI_TR("Quick","快绘"):data?UI_TR("Data","数据"):scalar?(st->plot_data[slot].is_implicit?UI_TR("Implicit","隐式"):UI_TR("Function","函数")):
                 m.at(obj).slow?(k==5?UI_TR("CAS contour","CAS 隐式"):k==0?UI_TR("CAS param","CAS 参数"):k==1?UI_TR("CAS polar","CAS 极坐标"):UI_TR("CAS samples","CAS 显式")):mixedName(k);
             d->draw_text_clipped(64,y+2,60,12,UI_COL_TEXT,-1,name);
             char summary[140];
@@ -368,8 +368,7 @@ void drawMixedPanel(UI_Display *d,const CalcState *st) {
             d->draw_text_clipped(126,y+2,118,12,UI_COL_SECONDARY,-1,summary);
             if(!data&&!scalar&&enabled&&(mixedNotice(m.at(obj).status)||m.at(obj).partial))d->draw_text_raw(245,y+4,8,UI_COL_INK,-1,"!");
         }
-        if(m.deleting){hint=UI_TR("Remove selected object?","删除所选对象？");labels[4]=UI_TR("Delete","删除");labels[5]=UI_TR("Cancel","取消");}
-        else if(m.manage) {
+        if(m.manage) {
             labels[0]=UI_TR("Up","上移");labels[1]=UI_TR("Down","下移");labels[2]=UI_TR("Delete","删除");
             labels[4]=UI_TR("Done","完成");labels[5]=UI_TR("Back","返回");
         } else {
@@ -465,9 +464,9 @@ __attribute__((noinline)) void drawParameterPlot(UI_Display *d,CalcState *st){
     auto &m=*st->mixed;const int slot=m.paramSlot;
     const auto &p=m.local[slot];
     d->beginFrame();d->fillBand(0,0,256,127,UI_COL_WHITE);UI_Chrome::topBar(d);
-    char context[32];snprintf(context,sizeof(context),UI_TR("G%u Parameter a","G%u 参数 a"),unsigned(m.scalarIds[slot]));
+    char context[32];snprintf(context,sizeof(context),UI_TR("G%u Parameter a","G%u 参数 a"),m.displayNumber(m.scalarIds[slot]));
     UI_Chrome::titleStatus(d,UI_TR("Plot","绘图"),context,220);
-    d->draw_text_raw(224,ui_language_zh?1:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,uiAngleLabel(st->deg_mode));
+    d->draw_text_raw(ui_language_zh?228:233,ui_language_zh?0:3,ui_language_zh?12:8,UI_COL_SECONDARY,-1,uiAngleLabel(st->deg_mode));
     const char *keys[6]={};
     if(m.paramConfig){
         const char *labels[]={UI_TR("Minimum","最小值"),UI_TR("Maximum","最大值"),UI_TR("Step","步长")};
@@ -534,10 +533,11 @@ static void formatTableValue(const CalcState *st, int slot, double x, char *buf,
 static void drawTableDetail(UI_Display *d,CalcState *st,bool moved) {
     const double x=tableX(st);
     if(!moved)d->fillBand(0,UI_CONTENT_Y,LCD_PIX_W,UI_CONTENT_H,UI_COL_WHITE);
+    int slots[CALC_PLOT_SLOTS];
+    const int count=activePlotSlots(st,slots);
     int row=0;
-    for(int i=0;i<CALC_PLOT_SLOTS+2;++i){
-        const int slot=i-2;
-        if(slot>=0&&!plotSlotEnabled(st,slot))continue;
+    for(int i=0;i<count+2;++i){
+        const int slot=i<2?-1:slots[i-2];
         const int y=UI_Chrome::FullRows::at(row++);
         const bool selected=slot>=0&&slot==st->table_fn;
         if(moved&&i==1)continue;
@@ -572,10 +572,7 @@ void drawTableView(UI_Display *disp, CalcState *st, int delta) {
     const int y0=UI_CONTENT_Y+15;
     const int h=13; // column header + six complete numbers, all in the body
     int active_slots[CALC_PLOT_SLOTS];
-    int active_n = 0;
-    for (int s = 0; s < CALC_PLOT_SLOTS; s++) {
-        if (plotSlotEnabled(st, s)) active_slots[active_n++] = s;
-    }
+    const int active_n=activePlotSlots(st,active_slots);
     if (active_n == 0) {
         disp->draw_rect(0, UI_CONTENT_Y, LCD_PIX_W, UI_CONTENT_H, -1, UI_COL_WHITE);
         disp->draw_text_centered(4,46,248,12,UI_COL_INK,-1,UI_TR("No active function","没有启用的函数"));
@@ -586,6 +583,12 @@ void drawTableView(UI_Display *disp, CalcState *st, int delta) {
     int max_off = (active_n > 2) ? (active_n - 2) : 0;
     if (st->table_col_offset < 0) st->table_col_offset = 0;
     if (st->table_col_offset > max_off) st->table_col_offset = max_off;
+
+    int selected=0;
+    while(selected<active_n&&active_slots[selected]!=st->table_fn)++selected;
+    if(selected==active_n){selected=0;st->table_fn=active_slots[0];}
+    if(selected<st->table_col_offset||selected>st->table_col_offset+1)
+        st->table_col_offset=selected>max_off?max_off:selected;
 
     int slotA = active_slots[st->table_col_offset];
     bool has_B = (st->table_col_offset + 1 < active_n);

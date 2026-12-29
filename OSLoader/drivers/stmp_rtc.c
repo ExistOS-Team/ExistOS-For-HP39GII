@@ -70,6 +70,13 @@ void rtc_boot_sample(void)
     uint32_t power = HW_POWER_STS_RD();
     rtc_boot_diag = (((power >> BP_POWER_STS_VDDD_BO) & 7U) |
                      ((power & BM_POWER_STS_BATT_BO) ? 8U : 0U)) << LL_RTC_PRE_BO_SHIFT;
+    /* R15-style passive evidence only. Do not touch persistent markers,
+     * suppress a short ON press, or infer that a high level was the cause. */
+    uint32_t usb = ((power & BM_POWER_STS_VBUSVALID) ? 1U : 0U) |
+                   ((power & BM_POWER_STS_VBUSVALID_STATUS) ? 2U : 0U) |
+                   ((power & BM_POWER_STS_VDD5V_GT_VDDIO) ? 4U : 0U);
+    rtc_boot_diag |= (usb << LL_RTC_PRE_USB_SHIFT) |
+                     (((power & BM_POWER_STS_PSWITCH) >> BP_POWER_STS_PSWITCH) << LL_RTC_PRE_PSW_SHIFT);
     /* Before power/PLL changes, never force a copy or touch a persistent bit. */
     if (HW_RTC_CTRL_RD() & OFF) portBoardRTCInit();
     if (HW_RTC_CTRL_RD() & OFF) return;
@@ -268,7 +275,12 @@ void rtc_prepare_poweroff(bool user)
     if (!claim_rtc()) return;
     uint32_t ctrl = HW_RTC_CTRL_RD();
     if (!(ctrl & (OFF | BM_RTC_CTRL_SUPPRESS_COPY2ANALOG))) {
-        if (ctrl & BM_RTC_CTRL_WATCHDOGEN) HW_RTC_CTRL_CLR(BM_RTC_CTRL_WATCHDOGEN);
+        const uint32_t ctrl_clr = BM_RTC_CTRL_WATCHDOGEN |
+                                  BM_RTC_CTRL_ALARM_IRQ_EN |
+                                  BM_RTC_CTRL_ALARM_IRQ |
+                                  BM_RTC_CTRL_ONEMSEC_IRQ_EN |
+                                  BM_RTC_CTRL_ONEMSEC_IRQ;
+        if (ctrl & ctrl_clr) HW_RTC_CTRL_CLR(ctrl & ctrl_clr);
         uint32_t stat = HW_RTC_STAT_RD();
         // A failed boot transaction has already exhausted its deadline.
         // Never force a copy over it or wait through the same timeout again.
@@ -277,7 +289,11 @@ void rtc_prepare_poweroff(bool user)
             return;
         }
         uint32_t budget = user ? RTC_WRITE_US : RTC_COPY_US;
-        bool ok = (user && (state == STARTING || state == FAILED || (stat & BUSY)))
+        /* A previously armed restart/alarm or a divergent early shadow
+         * merits an analog readback even after the oscillator qualified. */
+        const bool suspect = (rtc_boot_diag & (OFFPOL | LL_RTC_PRE_CHANGED)) &&
+                             !(HW_RTC_PERSISTENT0_RD() & OFFPOL);
+        bool ok = (user && (suspect || state == STARTING || state == FAILED || (stat & BUSY)))
                       ? refresh_copy()
                       : (!(stat & BUSY) || ready(budget));
         if (ok) {
@@ -325,14 +341,6 @@ void rtc_set_seconds(uint32_t s)
         (void)refresh_copy();
     }
     rtc_owned = false;
-}
-
-uint32_t rtc_get_milliseconds(void)
-{
-    /* Not a persistent shadow. NEW/STALE cannot make this clock change
-     * epochs in the middle of a display/NAND timeout. */
-    if (!(HW_RTC_CTRL_RD() & OFF)) return HW_RTC_MILLISECONDS_RD();
-    return portBoardGetTime_us() / 1000U;
 }
 
 /* Read-only fast SWI. No waits, writes or clock changes here. */

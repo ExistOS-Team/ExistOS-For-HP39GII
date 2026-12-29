@@ -18,7 +18,7 @@ spec=importlib.util.spec_from_file_location("font_generate",here/"generate.py")
 g=importlib.util.module_from_spec(spec);spec.loader.exec_module(g)
 DEFAULT=here.parents[1]/"System/graphics/UIFontData.inc"
 ROW=re.compile(r'^\s*\{((?:\s*0x[0-9a-fA-F]{2}\s*,){17}\s*0x[0-9a-fA-F]{2}\s*)\},\s*//\s*U\+([0-9A-F]+)\s+(\w+)\s*$',re.M)
-SPLIT='static const uint8_t ui_font_rows[][18] = {\n'
+SPLIT='static constexpr uint8_t ui_font_rows[][18] = {\n'
 
 def parse(path):
     text=path.read_text(encoding='ascii')

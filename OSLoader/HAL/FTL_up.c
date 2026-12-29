@@ -61,38 +61,13 @@ int dhara_nand_is_bad(const struct dhara_nand *n, dhara_block_t b) {
 }
 
 void dhara_nand_mark_bad(const struct dhara_nand *n, dhara_block_t b) {
-    uint32_t page_size = pMtdinfo->PageSize_B;
-    uint32_t meta_size = pMtdinfo->MetaSize_B;
-    uint32_t bad_marker = BAD_BLOCK;
-    uint8_t *tempbuf;
-    uint8_t *tempmeta;
     (void)n;
-
     printf("MARK BAD BLOCK:%lu\n", (unsigned long)(DATA_START_BLOCK + b));
-    tempbuf = pvPortMalloc(page_size);
-    if (tempbuf == NULL) {
-        return;
-    }
-    tempmeta = pvPortMalloc(meta_size);
-    if (tempmeta == NULL) {
-        vPortFree(tempbuf);
-        return;
-    }
-
-    memset(tempbuf, 0x00, page_size);
-    memset(tempmeta, 0x00, meta_size);
-    memcpy(tempmeta, &bad_marker, sizeof(bad_marker));
-
-    /* Erase block first before programming bad-block marker on page 0 */
+    /* Preserve erase-then-program (even if erase reports an error): the
+     * all-zero data/spare marker can still be recognized on the next mount. */
     (void)MTD_ErasePhyBlock(DATA_START_BLOCK + b);
-    (void)MTD_WritePhyPageWithMeta(
-        (DATA_START_BLOCK + b) * pMtdinfo->PagesPerBlock,
-        meta_size,
-        tempbuf,
-        tempmeta);
-
-    vPortFree(tempbuf);
-    vPortFree(tempmeta);
+    (void)MTD_WriteFtlBadMarker((DATA_START_BLOCK + b) * pMtdinfo->PagesPerBlock,
+                                BAD_BLOCK);
 }
 
 int dhara_nand_erase(const struct dhara_nand *n, dhara_block_t b,
@@ -169,43 +144,12 @@ int dhara_nand_read(const struct dhara_nand *n, dhara_page_t p,
 int dhara_nand_copy(const struct dhara_nand *n,
                     dhara_page_t src, dhara_page_t dst,
                     dhara_error_t *err) {
-    int ret;
-    uint32_t metadata = DATA_BLOCK;
-    uint8_t *CopyBuffer;
     (void)n;
-
-    dhara_set_error(err, DHARA_E_NONE);
-
-    CopyBuffer = pvPortMalloc(pMtdinfo->PageSize_B);
-    if (CopyBuffer == NULL) {
-        dhara_set_error(err, DHARA_E_ECC);
-        return -1;
-    }
-
-    ret = MTD_ReadPhyPage(src + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock),
-                          0, pMtdinfo->PageSize_B, CopyBuffer);
-    if (ret < 0) {
-        vPortFree(CopyBuffer);
-        dhara_set_error(err, DHARA_E_ECC);
-        printf("COPY RD ERR\n");
-        return -1;
-    }
-
-    ret = MTD_WritePhyPageWithMeta(
-        dst + (DATA_START_BLOCK * pMtdinfo->PagesPerBlock),
-        sizeof(metadata),
-        CopyBuffer,
-        (uint8_t *)&metadata);
-
-    vPortFree(CopyBuffer);
-
-    if (ret != 0) {
-        dhara_set_error(err, DHARA_E_BAD_BLOCK);
-        printf("COPY WR ERR\n");
-        return -1;
-    }
-
-    return 0;
+    const uint32_t base = DATA_START_BLOCK * pMtdinfo->PagesPerBlock;
+    const int ret = MTD_RelocateFtlPage(base + src, base + dst, DATA_BLOCK);
+    dhara_set_error(err, ret == 0 ? DHARA_E_NONE :
+                         ret == -2 ? DHARA_E_BAD_BLOCK : DHARA_E_ECC);
+    return ret == 0 ? 0 : -1;
 }
 
 //===================================================================================
@@ -310,6 +254,16 @@ static volatile FtlReply replies[10];
 static volatile uint8_t outstanding_timeouts;
 static uint8_t api_page[2048] __attribute__((aligned(4)));
 
+/* Keep api_page leased while the request is outstanding. Aligned ordinary
+ * user RAM may fault, therefore the copy helper uses restartable single
+ * transfers; it is never a DMA/multiple-register copy from a user page. */
+#if defined(__arm__)
+extern void ftl_copy_staged_page(void *dst, const void *src, const void *user);
+#else
+static void ftl_copy_staged_page(void *dst, const void *src, const void *user)
+{ (void)user; memcpy(dst,src,sizeof(api_page)); }
+#endif
+
 static int bounded_request(FTL_OPAS op, uint32_t sector, uint8_t *data)
 {
     const bool page = op == FTL_SECTOR_READ || op == FTL_SECTOR_WRITE;
@@ -327,7 +281,7 @@ static int bounded_request(FTL_OPAS op, uint32_t sector, uint8_t *data)
     reply->waiter = self;
     taskEXIT_CRITICAL();
 
-    if (op == FTL_SECTOR_WRITE) memcpy(api_page, data, sizeof(api_page));
+    if (op == FTL_SECTOR_WRITE) ftl_copy_staged_page(api_page, data, data);
     /* NULL task tags a ticket. The worker decodes num before doing I/O. */
     FTL_Operates req = {.opa = op, .sector = sector, .num = i,
                         .buf = page ? api_page : NULL, .task = NULL};
@@ -345,7 +299,7 @@ static int bounded_request(FTL_OPAS op, uint32_t sector, uint8_t *data)
         }
         result = reply->result;
         taskEXIT_CRITICAL();
-        if (!result && op == FTL_SECTOR_READ) memcpy(data, api_page, sizeof(api_page));
+        if (!result && op == FTL_SECTOR_READ) ftl_copy_staged_page(data, api_page, data);
     }
     taskENTER_CRITICAL();
     reply->busy = false;

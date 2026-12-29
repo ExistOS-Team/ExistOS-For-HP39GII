@@ -207,7 +207,33 @@ static void batches() {
     puts("PASS batched storage: byte CRC, slot wrap, short reads, tears and I/O failures");
 }
 
+// Independent bitwise oracle at every alignment and at boundary lengths.
+// No over-read may be necessary to hash an incomplete final word.
+static void crc_alignments() {
+    for(unsigned off=0;off<8;++off) {
+        for(size_t n=0;n<=16384;++n) {
+            if(n>64 && n!=127 && n!=128 && n!=129 &&
+               n!=1023 && n!=1024 && n!=1025 &&
+               n!=2047 && n!=2048 && n!=2049 &&
+               n!=9088 && n!=16383 && n!=16384)continue;
+            char *raw=static_cast<char *>(malloc(off+(n?n:1)));
+            assert(raw);
+            char *p=raw+off;
+            uint32_t state=0x15937ad3U+n+off,crc=UINT32_MAX;
+            for(size_t i=0;i<n;++i) {
+                state=state*1664525U+1013904223U;
+                p[i]=char(state>>24);
+                crc^=static_cast<unsigned char>(p[i]);
+                for(unsigned b=0;b<8;++b)crc=(crc>>1)^((crc&1)?0xedb88320U:0U);
+            }
+            assert(calcStorageCrc32(p,n)==~crc);
+            free(raw);
+        }
+    }
+}
+
 int main() {
+    crc_alignments();
     batches();
     string provisional;
     assert(stream(provisional) == CalcLoadStatus::Missing);

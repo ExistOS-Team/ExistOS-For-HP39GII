@@ -301,22 +301,119 @@ struct Distribution {
         const bool gaussian=law==Law::Normal,student=law==Law::Student;
         if (p==.5 && (gaussian || student)) {x=gaussian?a:0;return true;}
         // Work in standard coordinates for Normal and in log(x) on positive
-        // support, also for abs(t). This resolves very small and long tails.
-        double lo=gaussian?-12:-58,hi=gaussian?12:58;
-        for (int i=0;i<66;++i) {
-            if (!(i&3) && interrupted()) return false;
-            const double m=(lo+hi)*.5;
-            if (m==lo || m==hi) break;
+        // support, including abs(t). Never form a tiny central mass as
+        // 0.5 - CDF: evaluate gamma/beta directly, and use the smaller of
+        // the central or outer masses. Selection depends on the evaluation
+        // point rather than on the target, so signs are monotone in p.
+        const auto difference=[&](double m,double &err) {
             Tails r;
-            if (!(gaussian ? normal(m,r) : tails(exp(m),r))) return false;
-            const bool done=student || p>.5 ? r.upper<=t:r.lower>=t;
-            if (done) hi=m;else lo=m;
+            if (gaussian) {
+                if (!gamma(.5,.5*m*m,.57236494292470008707,r)) return false;
+                if (r.lower<=r.upper) err=(m<0?-.5:.5)*r.lower-(p-.5);
+                else err=m<0?.5*r.upper-p:(1-p)-.5*r.upper;
+            } else if (student) {
+                const double z=exp(m),zz=z*z;
+                if (!beta(.5,.5*a,zz/(a+zz),a/(a+zz),base,r)) return false;
+                err=r.lower<=r.upper?.5*r.lower-fabs(p-.5):t-.5*r.upper;
+            } else {
+                if (!tails(exp(m),r)) return false;
+                err=r.lower<=r.upper?r.lower-p:(1-p)-r.upper;
+            }
+            return true;
+        };
+        // A pure independently rounded Newton result can reverse adjacent
+        // representable probabilities. Use Newton only to find a cell on
+        // one fixed binary lattice. Verify both cell endpoints against the
+        // CDF; finish by deterministic bisection inside that cell. If a
+        // proposal misses the cell, a full lattice search is still bounded.
+        // 2^-36 separates neighbouring grid CDFs at the tested precision
+        // while narrowing the 24/116-wide original bracket by >10^12.
+        // This is a search accelerator, not an output quantization. Both scales are
+        // exactly representable in binary64, and indices fit in 43 bits.
+        constexpr double scale=68719476736., step=1./scale;
+        const double lower=gaussian?-12:-58, upper=gaussian?12:58;
+        double root=0;
+        const auto locate=[&]() {
+            double lo=lower,hi=upper,m=0,err;
+            if ((gaussian||student)&&t>=.25) {
+                m=gaussian?(p-.5)*2.5066282746310005024:
+                    log(fabs(p-.5))+.5*log(a)+base;
+            } else if (law==Law::Chi2) m=log(a);
+            for (int i=0;i<12;++i) {
+                if (!(i&3) && interrupted()) return false;
+                if (!difference(m,err)) return false;
+                if (err>=0) hi=m;else lo=m;
+                double slope;
+                if (gaussian) slope=exp(-.5*m*m-.91893853320467274178);
+                else {
+                    const double value=exp(m);
+                    const Status was=status;double pdf;
+                    const bool ok=density(value,pdf);status=was;
+                    slope=ok?value*pdf:0;
+                }
+                if (slope>0&&isfinite(slope)) {
+                    const double correction=err/slope;
+                    if (fabs(correction)<=step*.25) break;
+                    const double proposal=m-correction;
+                    if (proposal>lo&&proposal<hi) {m=proposal;continue;}
+                }
+                const double mid=(lo+hi)*.5;
+                if (mid==lo||mid==hi) break;
+                m=mid;
+            }
+            double low=floor(m*scale),high=low+1,dl,dh;
+            if (!difference(low*step,dl)||!difference(high*step,dh)) return false;
+            if (dl>=0 && low>lower*scale) {
+                high=low;dh=dl;--low;
+                if (!difference(low*step,dl)) return false;
+            } else if (dh<0 && high<upper*scale) {
+                low=high;dl=dh;++high;
+                if (!difference(high*step,dh)) return false;
+            }
+            if (!(dl<0&&dh>=0)) {
+                low=lower*scale;high=upper*scale;
+                for (int i=0;high-low>1;++i) {
+                    if (!(i&3)&&interrupted()) return false;
+                    const double k=floor((low+high)*.5);
+                    if (!difference(k*step,err)) return false;
+                    if (err>=0) high=k;else low=k;
+                }
+            }
+            lo=low*step;hi=high*step;
+            for (int i=0;i<66;++i) {
+                if (!(i&3) && interrupted()) return false;
+                m=(lo+hi)*.5;
+                if (m==lo||m==hi) break;
+                if (!difference(m,err)) return false;
+                if (err>=0) hi=m;else lo=m;
+            }
+            root=hi;return true;
+        };
+        const auto finish=[&](double m) {
+            x=gaussian?a+b*m:exp(m);
+            if (student&&p<.5) x=-x;
+            Tails r;
+            if (!tails(x,r)) return false;
+            if (!(fabs((p<=.5?r.lower:r.upper)-t)<=2e-9*t)) return failure(Status::Precision);
+            return !interrupted();
+        };
+        if (locate()&&finish(root)) return true;
+        if (status==Status::Interrupted) return false;
+        // A speculative point, or conversion from standard coordinates
+        // back into a rounded Normal location, can fail even if the old
+        // route succeeded. Retry the full established bracket without
+        // inheriting its numerical failure state. Never retry a user stop.
+        status=Status::OK;
+        double lo=lower,hi=upper;
+        for (int i=0;i<66;++i) {
+            if (!(i&3)&&interrupted()) return false;
+            const double m=(lo+hi)*.5;
+            if (m==lo||m==hi) break;
+            Tails r;
+            if (!(gaussian?normal(m,r):tails(exp(m),r))) return false;
+            if (student||p>.5?r.upper<=t:r.lower>=t) hi=m;else lo=m;
         }
-        x=gaussian?a+b*hi:exp(hi);
-        if (student && p<.5) x=-x;
-        Tails r;
-        if (!tails(x,r)) return false;
-        return fabs((p<=.5?r.lower:r.upper)-t)<=2e-9*t || failure(Status::Precision);
+        return finish(hi);
     }
     // Guard subtraction in very narrow intervals with an independent local
     // density integral; the direct tails are still used for ordinary ranges.
@@ -341,7 +438,7 @@ struct Distribution {
             if(geo&&(x!=floor(x)||(range&&y!=floor(y))))return failure(Status::Integer);
             const double min=geo?1:law==Law::Exponential?0:a;
             if(densityOnly){if(!density(x,v))return false;if(v==0&&x>=min&&(law!=Law::Uniform||x<=b)&&!(geo&&a==1&&x!=1))return failure(Status::Precision);return true;}
-            if(range){if(y<min||(!geo&&x==y)||(law==Law::Uniform&&x>=b)){v=0;return true;}double lo=fmax(x,min),hi=law==Law::Uniform?fmin(y,b):y;
+            if(range){if(y<min||(!geo&&(x==y||y==min))||(law==Law::Uniform&&x>=b)){v=0;return true;}double lo=fmax(x,min),hi=law==Law::Uniform?fmin(y,b):y;
                 if(law==Law::Uniform){v=fmax(0.,hi-lo)/(b-a);return true;}
                 if(geo&&a==1){v=double(lo<=1&&hi>=1);return true;}
                 const double rate=geo?-base:a;const double start=geo?lo-1:lo;const double width=geo?hi-lo+1:hi-lo;

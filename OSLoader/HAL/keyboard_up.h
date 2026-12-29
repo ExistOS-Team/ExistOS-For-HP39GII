@@ -108,6 +108,8 @@ bool kb_isKeyPress(Keys_t key);
 
 void key_task(void);
 void key_svcInit(void);
+/* Before scheduling: sample/confirm the boot mode (true is USB EDB). */
+bool key_sample_boot_mode(void);
 void key_register_notify(TaskHandle_t task);
 uint32_t key_vm_fifo_pop(void);
 bool key_vm_is_down(uint32_t key);

@@ -274,7 +274,10 @@ static void handleCalcKey(CalcState *st, uint32_t key,bool repeat) {
     }
     if(key==KEY_F5) {
         if(st->shift){st->shift=0;st->rootRequest=2;return;}
-        key=KEY_ENTER;
+        // Up still browses cards inline. F5 owns an independent query,
+        // including stored result text, and never changes the draft on open.
+        openHistorySearch(st);
+        return;
     }
     if (key == KEY_F6) {
         if (st->shift) {guideOpen(st);return;}

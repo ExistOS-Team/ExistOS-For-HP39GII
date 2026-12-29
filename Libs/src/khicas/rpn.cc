@@ -2397,6 +2397,10 @@ namespace giac {
 	gen args=args0._VECTptr->front();
 	if (!ckmatrix(args))
 	  return gentypeerr(contextptr);
+        // _SVL works on columns; wide arrays otherwise acquire structural
+        // zero singular values unrelated to rank among min(m,n) values.
+        if (args._VECTptr->size()<args._VECTptr->front()._VECTptr->size())
+          args=gen(mtran(*args._VECTptr),_MATRIX__VECT);
 	double save_eps=epsilon(contextptr);
 	epsilon(0.0,contextptr); // otherwise small singular values are cancelled and condition is infinity
 	gen g=_SVL(args,contextptr);

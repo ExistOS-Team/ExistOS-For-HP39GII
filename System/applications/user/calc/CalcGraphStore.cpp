@@ -81,16 +81,21 @@ struct Lease{
 bool decode(R &r,void *opaque){
     auto *st=static_cast<CalcState*>(opaque);
     uint8_t version,flags,n;uint16_t next,rowId,trace,point;
-    if(!r.getU8(version)||(version<1||version>3)||!r.getU8(flags)||flags>(version==1?1:7)||!r.getU8(n)||n>calc_mixed::maxCount||
+    if(!r.getU8(version)||(version<1||version>4)||!r.getU8(flags)||flags>(version==1?1:7)||!r.getU8(n)||n>calc_mixed::maxCount||
        !r.getU16(next)||!r.getU16(rowId)||!r.getU16(trace)||!r.getU16(point))return false;
     Lease lease;void *p=malloc(sizeof(M));if(!p)return false;
     lease.m=new(p) M(st->deg_mode);auto &m=*lease.m;
     m.coldOrigin=flags>>1;
     if(m.coldOrigin==2&&(!r.getU8(m.coldNav)||m.coldNav>3||!r.getU8(m.coldPage)))return false;
     if(m.coldOrigin==3&&(!r.getI16(m.coldHistory)||m.coldHistory<0||!r.getU16(m.coldScroll)))return false;
+    // RC1 inline v4 remains readable. Normal v6 uses the old row format
+    // and a separately checked optional envelope role, so v5 can read it.
+    const uint16_t role=version>=4?0:datum_session::pendingGraphQuickId();
+    if(version>=4&&!r.getU16(m.quickId))return false;
+    if(version<4)m.quickId=role;
     for(unsigned j=0;j<n;++j){
         uint8_t typ,opts;uint16_t id;
-        if(!r.getU8(typ)||typ>(version==3?11:10)||!r.getU8(opts)||opts>15||!r.getU16(id)||!id||
+        if(!r.getU8(typ)||typ>(version>=3?11:10)||!r.getU8(opts)||opts>15||!r.getU16(id)||!id||
            (next&&id>=next)||m.rowOf(id)!=m.orderN)return false;
         if(typ<4){
             if(!st->plot_expr[typ][0]||m.scalarIds[typ]||st->plot_enabled[typ]!=bool(opts&1)||(opts&12))return false;
@@ -128,6 +133,14 @@ bool decode(R &r,void *opaque){
     }
     for(unsigned i=0;i<4;++i)if(bool(st->plot_expr[i][0])!=bool(m.scalarIds[i]))return false;
     if(r.pos!=r.len||(rowId&&m.rowOf(rowId)>=n)||(trace&&m.rowOf(trace)>=n))return false;
+    if(m.quickId){
+        const unsigned row=m.rowOf(m.quickId);const int mix=m.mixedAtRow(row);
+        if(m.scalarAtRow(row)<0&&(mix<0||(m.kinds[mix]!=K::Implicit&&m.kinds[mix]!=K::Explicit))){
+            // A wrong optional role must not hide or invalidate authored
+            // graphs. Fall back to a conservative fully retained registry.
+            m.quickId=0;
+        }
+    }
     // Load the live worksheet only for a scene actually linked to it. Do
     // not install a partial registry if a heap lease or durable read failed.
     unsigned live=unsigned(lease.data&&lease.data->liveBook());
@@ -181,6 +194,16 @@ bool writeGraphRegistry(W &w,const CalcState *st){
     }
     return w.endTag(off);
 }
+}
+extern "C" uint16_t CalcGraphQuickId(){
+    using namespace calc_internal;
+    if(!hotCalc||!hotCalc->mixed)return 0;
+    const auto &m=*hotCalc->mixed;
+    const unsigned r=m.rowOf(m.quickId);
+    const int mixed=m.mixedAtRow(r);
+    if(m.scalarAtRow(r)>=0||(mixed>=0&&(m.kinds[mixed]==calc_mixed::Kind::Explicit||m.kinds[mixed]==calc_mixed::Kind::Implicit)))
+        return m.quickId;
+    return 0;
 }
 extern "C" size_t CalcGraphSaveAllowance(){
     using namespace calc_internal;

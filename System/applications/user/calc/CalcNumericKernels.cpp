@@ -1,5 +1,9 @@
 #include "CalcPlotRpn.h"
 #include "CalcStats.h"
+#ifdef HP39_SHARED_NUMERIC_KERNELS
+#define HP39_DEFINE_SPECTRUM_KERNEL
+#include "CalcLabSpectrum.h"
+#endif
 
 #ifdef HP39_SHARED_NUMERIC_KERNELS
 CALC_PLOT_ARM_O2 bool

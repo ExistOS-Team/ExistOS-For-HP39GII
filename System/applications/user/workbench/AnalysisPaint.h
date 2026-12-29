@@ -266,7 +266,7 @@ template<class P> inline void plot(const P &p,const State &v) {
     const Cache &c=v.cache; const Bounds &b=c.box;
     p.label(8,14,145,resultName(v),UI_COL_INK,12);
     if(v.tuned&&v.mode!=Locus) gainTag(p,151,17,97,v);
-    else p.label(157,17,91,v.mode==Gain?"dB":v.mode==Phase?"deg (wrap)":v.mode==Step?"y(t), t(s)":v.mode==Locus?(v.linked()?"D(s)+KfN(s)":"D(s)+KN(s)"):"H(jw), Re/Im",UI_COL_HELP);
+    else p.label(157,17,91,v.mode==Gain?"dB / log w":v.mode==Phase?"deg wrap / logw":v.mode==Step?"y(t), t(s)":v.mode==Locus?(v.linked()?"D(s)+KfN(s)":"D(s)+KN(s)"):"H(jw), Re/Im",UI_COL_HELP);
     if(!v.ready||!c.valid) {
         p.center(5,45,246,!v.ready?UI_TR("Invalid transfer function","无效传递函数"):UI_TR("Unresolved numeric range","当前范围数值不可靠"),UI_COL_INK,12);
         p.center(5,65,246,UI_TR("Edit fields or adjust range","修改系数或缩小范围"),UI_COL_SECONDARY,12);
@@ -275,6 +275,17 @@ template<class P> inline void plot(const P &p,const State &v) {
     p.d->draw_box(x0,y0,x0+plotW,y0+h,UI_COL_RULE,-1);
     engpaint::value(p,5,y0+3,50,b.y1);
     engpaint::value(p,5,y0+h-8,50,b.y0);
+    // Frequency bounds already use log10(w). Mark a bounded number
+    // of true decade lines, not linearly spaced raw frequencies. No
+    // extra transfer evaluations, sample buffers, pow() or log().
+    if(v.mode==Gain||v.mode==Phase) {
+        int first=int(ceil(b.x0)),last=int(floor(b.x1));
+        const int step=last-first>5?(last-first+3)/4:1;
+        for(int e=first;e<=last;e+=step) {
+            const int xx=x0+b.x(double(e));
+            if(xx>x0+3&&xx<x0+plotW-3)p.d->draw_vline(xx,y0+1,y0+h-1,UI_COL_RULE);
+        }
+    }
     if(b.y0<=0&&b.y1>=0)p.d->draw_hline(x0,x0+plotW,y0+b.y(0,h),UI_COL_RULE);
     const bool plane=v.mode==Locus||v.mode==Nyquist;
     if(plane&&b.x0<=0&&b.x1>=0)p.d->draw_vline(x0+b.x(0),y0,y0+h,UI_COL_RULE);
@@ -319,8 +330,8 @@ template<class P> inline void plot(const P &p,const State &v) {
         p.label(5,mid+3,47,UI_TR("Root","选根"),UI_COL_HELP);
     }
     paintMarker(p,v);
-    engpaint::value(p,x0,axisY,86,plane?b.x0:c.lo);
-    engpaint::value(p,x0+plotW-80,axisY,80,plane?b.x1:c.hi);
+    engpaint::axisValue(p,x0,axisY,86,plane?b.x0:c.lo,false);
+    engpaint::axisValue(p,x0+plotW,axisY,80,plane?b.x1:c.hi,true);
     if(plane)p.label(7,axisY,48,"Re auto",UI_COL_SECONDARY);
     else p.label(7,axisY,45,v.mode==Step?"t s":"w rad/s",UI_COL_SECONDARY);
     readout(p,v);
@@ -369,6 +380,65 @@ template<class P> inline void list(const P &p,const State &v) {
     }
 
 }
+template<class P>
+#ifdef __GNUC__
+__attribute__((noinline))
+#endif
+inline void poleZeroPlane(const P &p,const State &v) {
+    constexpr int h=diagnosticH,axisY=y0+h+2,readY=axisY+9;
+    p.label(8,14,142,resultName(v),UI_COL_INK,12);
+    if(!v.ready||!v.cache.valid) {p.center(5,52,246,UI_TR("Invalid transfer function","无效传递函数"),UI_COL_INK,12);return;}
+    const auto st=State::verdict(v.model);
+    const char *badge=st==State::Hurwitz?UI_TR("Stable","稳定"):
+                      st==State::NotHurwitz?UI_TR("Unstable","不稳定"):UI_TR("Boundary","边界");
+    p.label(154,17,94,badge,st==State::NotHurwitz?UI_COL_INK:UI_COL_HELP);
+    const unsigned np=v.cache.pz.pok?v.cache.pz.poles.count:0;
+    const unsigned nz=v.cache.pz.zok?v.cache.pz.zeros.count:0;
+    Bounds b;b.init();b.include(0,0);
+    for(unsigned i=0;i<np;++i)b.include(v.cache.pz.poles.value[i].r,v.cache.pz.poles.value[i].i);
+    for(unsigned i=0;i<nz;++i)b.include(v.cache.pz.zeros.value[i].r,v.cache.pz.zeros.value[i].i);
+    const double dx=fmax((b.x1-b.x0)*0.15,0.5),dy=fmax((b.y1-b.y0)*0.15,0.5);
+    b.x0-=dx;b.x1+=dx;b.y0-=dy;b.y1+=dy;
+    p.d->draw_box(x0,y0,x0+plotW,y0+h,UI_COL_RULE,-1);
+    engpaint::value(p,5,y0+3,50,b.y1);
+    engpaint::value(p,5,y0+h-8,50,b.y0);
+    p.label(5,y0+h/2-4,48,UI_TR("s-plane","s平面"),UI_COL_HELP);
+    if(b.y0<=0&&b.y1>=0)p.d->draw_hline(x0,x0+plotW,y0+b.y(0,h),UI_COL_RULE);
+    if(b.x0<=0&&b.x1>=0) {
+        const int zx=x0+b.x(0);
+        for(int yy=y0+1;yy<y0+h;yy+=2)p.d->draw_point(zx,yy,UI_COL_HELP);
+    }
+    const unsigned total=np+nz;
+    for(unsigned i=0;i<total;++i) {
+        const bool pole=i<np;
+        const sys::Cx c=pole?v.cache.pz.poles.value[i]:v.cache.pz.zeros.value[i-np];
+        if(!isfinite(c.r)||!isfinite(c.i))continue;
+        const int px=x0+b.x(c.r),py=y0+b.y(c.i,h);
+        if(pole) {
+            p.d->draw_line(px-2,py-2,px+2,py+2,UI_COL_INK);
+            p.d->draw_line(px-2,py+2,px+2,py-2,UI_COL_INK);
+        } else {
+            p.d->draw_hline(px-1,px+1,py-2,UI_COL_INK);
+            p.d->draw_hline(px-1,px+1,py+2,UI_COL_INK);
+            p.d->draw_vline(px-2,py-1,py+1,UI_COL_INK);
+            p.d->draw_vline(px+2,py-1,py+1,UI_COL_INK);
+        }
+        if(i==v.point)p.d->draw_box(px-4,py-4,px+4,py+4,UI_COL_INK,-1);
+    }
+    engpaint::axisValue(p,x0,axisY,86,b.x0,false);
+    engpaint::axisValue(p,x0+plotW,axisY,80,b.x1,true);
+    p.label(7,axisY,48,"Re(s)",UI_COL_SECONDARY);
+    if(total&&v.point<total) {
+        const bool pole=v.point<np;
+        const sys::Cx c=pole?v.cache.pz.poles.value[v.point]:v.cache.pz.zeros.value[v.point-np];
+        char tag[8];snprintf(tag,sizeof(tag),"%c%u",pole?'P':'Z',pole?v.point+1:v.point-np+1);
+        p.label(7,readY,24,tag,UI_COL_INK);
+        p.label(32,readY,18,"Re",UI_COL_HELP);
+        engpaint::value(p,52,readY,78,c.r);
+        p.label(136,readY,18,"Im",UI_COL_HELP);
+        engpaint::value(p,156,readY,92,c.i);
+    }
+}
 template<class P> inline void queryNumber(const P &p,int x,int y,double v) {
     char raw[32];int digits=12;
     do {calc_decimal::format(raw,v,digits--);}while(strlen(raw)>27&&digits>1);
@@ -412,7 +482,7 @@ template<class P> inline void render(const P &p,const State &v,bool sh=false,boo
     if(v.view==Query){query(p,v,sh);return;}
     if(v.view==Window){windows(p,v);return;}
     if(v.view==Menu){menu(p,v);return;}
-    if(v.mode>=PoleZero)list(p,v);else plot(p,v);
+    if(v.mode==PoleZero&&v.pzPlane)poleZeroPlane(p,v);else if(v.mode>=PoleZero)list(p,v);else plot(p,v);
     if(!v.ready||!v.cache.valid)p.hint(UI_TR("Model or range invalid","模型或范围无效"),true);
     else if(v.mode==Margins) {
         const auto &m=v.cache.margins;
@@ -430,6 +500,11 @@ template<class P> inline void render(const P &p,const State &v,bool sh=false,boo
     }
     else if(v.cache.gaps)p.hint(v.mode==Locus?UI_TR("Missing root samples","部分根采样点缺失"):
         v.mode==Nyquist?UI_TR("Frequency band has gaps","频段采样有断点"):UI_TR("Some samples unavailable","部分采样点不可用"),true);
-    p.softbar(sh&&v.sweepAvailable()?UI_TR("Data","数据"):UI_TR("Prev","上图"),sh&&v.sweepAvailable()?"CSV":UI_TR("Next","下图"),UI_TR("Views","视图"),sh&&v.mode<PoleZero?UI_TR("At","定值"):UI_TR("Range","范围"),UI_TR("Insert","插入"),sourceReturn?UI_TR("Params","参数"):UI_TR("Back","返回"),sh);
+    // F1/F2 still cycle in the same order. Show the destination
+    // rather than two generic navigation verbs. Shift export stays put.
+    const char *const modes[]={UI_TR("Gain","幅值"),UI_TR("Phase","相位"),UI_TR("Nyq","奈奎"),
+        UI_TR("Locus","根轨"),UI_TR("Step","阶跃"),UI_TR("P/Z","极零"),UI_TR("GM/PM","裕度")};
+    const unsigned m=unsigned(v.mode);
+    p.softbar(sh&&v.sweepAvailable()?UI_TR("Data","数据"):modes[(m+Count-1)%Count],sh&&v.sweepAvailable()?"CSV":modes[(m+1)%Count],UI_TR("Views","视图"),sh&&v.mode<PoleZero?UI_TR("At","定值"):UI_TR("Range","范围"),UI_TR("Insert","插入"),sourceReturn?UI_TR("Params","参数"):UI_TR("Back","返回"),sh);
 }
 } }

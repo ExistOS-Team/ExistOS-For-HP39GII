@@ -681,10 +681,8 @@ void drawCalcKeys(UI_Display *d,const CalcState *st) {
     const bool alert=st->toast_until_ms && (int32_t)(ll_get_time_ms()-st->toast_until_ms)<0;
     if(st->popup!=POPUP_NONE)return;
     if(alert){
-        d->fillBand(0,14,LCD_PIX_W,14,UI_COL_ALT_ROW);
-        d->draw_rect(0,14,2,14,-1,UI_COL_INK);
-        d->draw_hline(0,255,27,UI_COL_INK);
-        d->draw_text_centered(4,15,LCD_PIX_W-8,12,UI_COL_INK,-1,st->toast_msg);
+        d->resetClip();
+        UI_Chrome::alertBand(d,st->toast_msg,true);
     }
 }
 void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only, bool flip_only) {
@@ -700,7 +698,7 @@ void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only, bool flip_o
     if (st->hist_count == 0) {
         // Empty paper, with an unobtrusive ready-state label rather than
         // repeated menu keys and a permanently occupied footer.
-        disp->draw_text_raw(10,30,12,UI_COL_SECONDARY,-1,UI_TR("New calculation","新计算"));
+        disp->draw_text_raw(10,34,12,UI_COL_SECONDARY,-1,UI_TR("New calculation","新计算"));
 
     } else if (!st->pretty_mode) {
         bool has_sb = (st->hist_count > slots);
@@ -733,7 +731,7 @@ void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only, bool flip_o
         }
 
         if (has_sb && !partial) {
-            disp->draw_scrollbar(251, 16, CALC_HIST_Y1-16-shave,
+            disp->drawListScroll(CALC_HIST_Y0,last-CALC_HIST_Y0+1,
                                  (uint32_t)st->hist_count,
                                  (uint32_t)slots,
                                  (uint32_t)st->hist_scroll);
@@ -905,7 +903,7 @@ void drawCalcHistory(UI_Display *disp, CalcState *st, bool pan_only, bool flip_o
         }
 
         if (show_sb && !partial) {
-            disp->draw_scrollbar(251, 16, CALC_HIST_Y1-16-shave,
+            disp->drawListScroll(CALC_HIST_Y0,last-CALC_HIST_Y0+1,
                                  (uint32_t)st->hist_count,
                                  (uint32_t)(vis_cnt > 0 ? vis_cnt : 1),
                                  (uint32_t)st->hist_scroll);

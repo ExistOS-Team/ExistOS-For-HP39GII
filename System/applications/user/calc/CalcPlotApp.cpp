@@ -228,8 +228,27 @@ static void quickGraphWindow(CalcState *st){
     st->plot_y_fitted=false;st->plot_autofit_pending=false;st->plot_autocenter_pending=true;
     st->trace_px=PLOT_W/2;st->trace_exact_x=NAN;
 }
-void displayGraphImport(CalcState *st,uint16_t id,bool overlay){
+void displayGraphImport(CalcState *st,uint16_t id,bool overlay,bool fresh){
     auto &m=*st->mixed;
+    const unsigned row=m.rowOf(id);
+    const int scalar=m.scalarAtRow(row),mixed=m.mixedAtRow(row);
+    const bool enabled=(scalar>=0&&st->plot_enabled[scalar])||(mixed>=0&&m.at(mixed).enabled);
+    const bool alreadySolo=enabled&&!fresh&&visibleGraphCount(st)==1;
+    if(id){
+        // An explicit comparison preserves the previous scratch curve.
+        // A solo import replaces only that scratch curve, NEVER a manually
+        // authored/SYMB-edited or explicitly compared layer.
+        if(overlay)m.quickId=0;
+        else{
+            const uint16_t old=m.quickId;
+            if(old&&old!=id){
+                const unsigned row=m.rowOf(old);
+                if(const int slot=m.scalarAtRow(row);slot>=0){clearPlotSlot(st,slot);syncObjectRegistry(st);}
+                else if(const int obj=m.mixedAtRow(row);obj>=0)m.remove(unsigned(obj));
+            }
+            m.quickId=(fresh||old==id)?id:0;
+        }
+    }
     graphEnter(st,calc_graph::Page::Plot);
     if(st->mode==MODE_CALC){
         m.plotFromSymb=false;m.returnHistory=st->hist_focus;
@@ -238,7 +257,7 @@ void displayGraphImport(CalcState *st,uint16_t id,bool overlay){
     closePopup(st);st->shift=st->alpha=0;st->hist_focus=-1;st->plot_editing_fx=false;
     st->mode=MODE_PLOT;st->trace_needs_pick=false;st->trace_exact_x=NAN;
     st->plot_trace_branch=0;st->plot_trace_mode=true;
-    if(id){selectGraphLayer(st,id,!overlay);if(!overlay)quickGraphWindow(st);}
+    if(id){selectGraphLayer(st,id,!overlay);if(!overlay&&!alreadySolo)quickGraphWindow(st);}
     if(firstActivePlotSlot(st)<0){
         st->plot_trace_fn=-1;st->plot_trace_mode=objectTraceLimit(st)>0;
     }else if(!plotSlotEnabled(st,st->plot_trace_fn))st->plot_trace_fn=firstActivePlotSlot(st);
@@ -248,17 +267,54 @@ void displayGraphImport(CalcState *st,uint16_t id,bool overlay){
 // graph backend, rather than overwriting a disabled native slot.
 static void importGraphSource(CalcState *st,const char *s,bool overlay,bool checked){
     auto &m=*st->mixed;int slot=-1;
+    if(st->eval_pending||st->vars_pending||st->purge_pending||st->reset_pending||
+       st->plot_pending||st->plot_compile_queue||st->engine.isBusy()){
+        setToast(st,UI_TR("Wait for CAS","请等待 CAS"));return;
+    }
+    bool impl=false;char norm[CALC_EXPR_MAX+5];
+    if(!preparePlotEquation(s,norm,sizeof(norm),&impl)){setToast(st,UI_TR("Syntax error","语法错误"));return;}
+    const auto k=impl?calc_mixed::Kind::Implicit:calc_mixed::Kind::Explicit;
     for(int i=0;i<CALC_PLOT_SLOTS;++i){
-        if(!strcmp(st->plot_expr[i],s)){displayGraphImport(st,m.scalarIds[i],overlay);return;}
+        bool otherImpl=false;char other[CALC_EXPR_MAX+5];
+        if(st->plot_expr[i][0]&&(!strcmp(st->plot_expr[i],s)||
+            (preparePlotEquation(st->plot_expr[i],other,sizeof(other),&otherImpl)&&impl==otherImpl&&!strcmp(norm,other)))){
+            displayGraphImport(st,m.scalarIds[i],overlay);return;
+        }
         if(slot<0&&!st->plot_expr[i][0])slot=i;
     }
-    for(unsigned i=0;i<m.size;++i)if((m.kinds[i]==calc_mixed::Kind::Explicit||m.kinds[i]==calc_mixed::Kind::Implicit)&&!strcmp(m.at(i).draft.raw[0],s)){
+    for(unsigned i=0;i<m.size;++i)if(m.kinds[i]==k&&!strcmp(m.at(i).draft.raw[0],norm)){
         displayGraphImport(st,m.ids[i],overlay);return;
     }
-    if(m.orderN>=calc_mixed::maxCount||!m.nextId){setToast(st,UI_TR("16 objects; remove one","对象已满，请先删除"));return;}
+    int reusable=-1;
+    if(!overlay&&m.quickId){
+        const unsigned row=m.rowOf(m.quickId);
+        const int scalar=m.scalarAtRow(row);
+        if(scalar>=0)slot=scalar;
+        else if(const int mixed=m.mixedAtRow(row);mixed>=0)reusable=mixed;
+    }
+    if(reusable>=0&&(m.orderN>=calc_mixed::maxCount||!m.nextId))slot=-1;
+    if(slot<0&&reusable>=0&&m.kinds[reusable]!=k){
+        // A different shape cannot use the old kind during async overflow.
+        // The fixed-program path can still commit it without an extra slot.
+        if(strlen(norm)>=sizeof(m.edit.raw[0])){setToast(st,UI_TR("Curve too long","曲线过长"));return;}
+        auto &l=m.at(reusable);const bool wasSlow=l.slow;
+        m.edit.preset(k,st->deg_mode);copyStrSafe(m.edit.raw[0],sizeof(m.edit.raw[0]),norm);
+        const auto status=l.commit(k,m.edit,st->deg_mode,true,m.textLimit(reusable));
+        if(status==calc_mixed::Status::Ready){
+            if(wasSlow&&m.slowCount)--m.slowCount;
+            m.kinds[reusable]=k;displayGraphImport(st,m.ids[reusable],false,true);return;
+        }
+        if(status!=calc_mixed::Status::Formula){setToast(st,UI_TR("Object memory full","对象内存不足"));return;}
+        reusable=-1;
+    }
+    const bool reuseScalar=slot>=0&&st->plot_expr[slot][0];
+    if(!reuseScalar&&(slot>=0||reusable<0)&&(m.orderN>=calc_mixed::maxCount||!m.nextId)){
+        setToast(st,UI_TR("16 objects; remove one","对象已满，请先删除"));return;}
     if(slot>=0){
+        // A new expression always receives a fresh local-parameter state.
+        // CompileLocalPlot changes the engine only after successful parsing.
         const bool local=hasStandaloneParamA(s)&&!st->engine.hasUserVar("a")&&
-                         st->engine.compileLocalPlot(slot,s,m.local[slot].value);
+                         st->engine.compileLocalPlot(slot,s,1.);
         if(!local&&!checked&&!st->engine.fastPlotSyntax(s)){
             if(st->plot_pending||st->plot_compile_queue||!st->engine.beginPlotValidate(s,slot,st->deg_mode)){
                 setToast(st,UI_TR("Wait for plot","请等待绘图完成"));return;
@@ -267,26 +323,25 @@ static void importGraphSource(CalcState *st,const char *s,bool overlay,bool chec
             m.importRequest=overlay?2:1;m.form.validating=true;m.form.cancelValidation=false;
             setToast(st,UI_TR("Checking formula","检查公式"));return;
         }
-        m.local[slot].enabled=local;copyStrSafe(st->plot_expr[slot],sizeof(st->plot_expr[slot]),s);
+        m.local[slot]=graph_form::Parameter{};m.local[slot].enabled=local;
+        copyStrSafe(st->plot_expr[slot],sizeof(st->plot_expr[slot]),s);
         invalidatePlotSlot(st,slot);syncObjectRegistry(st);
-        displayGraphImport(st,m.scalarIds[slot],overlay);
+        displayGraphImport(st,m.scalarIds[slot],overlay,true);
         if(local)setToast(st,UI_TR("Param a=1 (PLOT SH+L/R tunes)","已启用参数 a=1，SH+左右调参"));
         return;
     }
-    // Normalize y=..., x^2+y^2=... only for the evaluator; preserve raw
-    // user source for the ordinary early slots and never alter existing IDs.
-    bool impl=false;char norm[CALC_EXPR_MAX];
-    if(!preparePlotEquation(s,norm,sizeof(norm),&impl)){setToast(st,UI_TR("Syntax error","语法错误"));return;}
-    const auto k=impl?calc_mixed::Kind::Implicit:calc_mixed::Kind::Explicit;
-    // Equivalent spellings in the mixed backend reuse its canonical field.
-    for(unsigned i=0;i<m.size;++i)if(m.kinds[i]==k&&!strcmp(m.at(i).draft.raw[0],norm)){
-        displayGraphImport(st,m.ids[i],overlay);return;
-    }
+    // The native backend is full. Edit an existing quick layer
+    // transactionally, or stage a new layer before retiring the old quick one.
+    if(strlen(norm)>=sizeof(m.edit.raw[0])){setToast(st,UI_TR("Curve too long","曲线过长"));return;}
     const unsigned prior=m.row;
-    if(!m.add(k,st->deg_mode)){setToast(st,UI_TR("Object memory full","对象内存不足"));return;}
-    m.priorSelected=prior;m.adding=true;m.beginEdit();copyStrSafe(m.edit.raw[0],sizeof(m.edit.raw[0]),norm);
+    if(reusable>=0){m.selected=uint8_t(reusable);m.adding=false;}
+    else{
+        if(!m.add(k,st->deg_mode)){setToast(st,UI_TR("Object memory full","对象内存不足"));return;}
+        m.priorSelected=prior;m.adding=true;
+    }
+    m.beginEdit();copyStrSafe(m.edit.raw[0],sizeof(m.edit.raw[0]),norm);
     const unsigned idx=m.selected;
-    if(m.save(st->deg_mode)){displayGraphImport(st,m.ids[idx],overlay);return;}
+    if(m.save(st->deg_mode)){displayGraphImport(st,m.ids[idx],overlay,true);return;}
     if(m.notice!=calc_mixed::Status::Formula){
         m.leaveEdit();setToast(st,UI_TR("Object memory full","对象内存不足"));return;
     }
@@ -312,7 +367,8 @@ void enterPlotMode(CalcState *st,bool overlay){
     if(strchr(s,'\n')){setToast(st,UI_TR("Plot one equation at a time","一次只能绘制一条方程"));return;}
     st->shift=st->alpha=0;if(!ensureObjectRegistry(st))return;
     while(*s==' ')++s;
-    if(!*s||strstr(s,":=")||strchr(s,'[')){displayGraphImport(st,0,true);return;}
+    if(!*s){displayGraphImport(st,0,true);return;}
+    if(strstr(s,":=")||strchr(s,'[')){setToast(st,UI_TR("Plot needs one equation","请绘制单条方程"));return;}
     importGraphSource(st,s,overlay,false);
 }
 
@@ -321,7 +377,25 @@ void zoomPlot(CalcState *st, double factor, bool repeat) {
     double cx = st->plot_x_min + 0.5 * (st->plot_x_max - st->plot_x_min);
     double cy = st->plot_y_min + 0.5 * (st->plot_y_max - st->plot_y_min);
 
-    if (st->plot_trace_mode) {
+    const bool objectTrace=st->plot_trace_mode&&st->mixed&&st->mixed->trace!=-1;
+    // Zoom about the *selected* object, not the latent native curve.
+    // A parametric path, polar curve or data point has its own index.
+    // x-valued mixed curves instead need the corresponding new sample.
+    unsigned objectRows=0;
+    bool objectX=false;
+    double objectAbscissa=NAN;
+    if (objectTrace) {
+        const auto &m=*st->mixed;
+        track::Point p;double t;
+        objectRows=objectTraceLimit(st);
+        if(objectRows&&objectTracePoint(st,m.point,p,t)){
+            if(p.x>=st->plot_x_min&&p.x<=st->plot_x_max)cx=p.x;
+            if(p.y>=st->plot_y_min&&p.y<=st->plot_y_max)cy=p.y;
+            objectX=m.trace>=0&&(m.kinds[m.trace]==calc_mixed::Kind::Explicit||
+                                m.kinds[m.trace]==calc_mixed::Kind::Implicit);
+            if(objectX)objectAbscissa=p.x;
+        }
+    } else if (st->plot_trace_mode) {
         double tx = cx;
         double ty = cy;
         if (plotGetTracePoint(st, &tx, &ty)) {
@@ -349,7 +423,13 @@ void zoomPlot(CalcState *st, double factor, bool repeat) {
     st->plot_x_max = cx + hx;
     st->plot_y_min = cy - hy;
     st->plot_y_max = cy + hy;
-    if (st->plot_trace_mode) {
+    if(objectTrace){
+        st->trace_exact_x=NAN;
+        if(objectX&&objectRows>1&&isfinite(objectAbscissa)){
+            const double ratio=(objectAbscissa-st->plot_x_min)/(st->plot_x_max-st->plot_x_min);
+            st->mixed->point=uint16_t(lround(fmax(0.0,fmin(1.0,ratio))*(objectRows-1)));
+        }
+    } else if (st->plot_trace_mode) {
         // Even-width LCD: resetting to the sample under column 128
         // would walk a stationary cursor by half a pixel on every zoom.
         plotJumpTraceToX(st,cx);
@@ -722,7 +802,8 @@ void drawToolPlot(UI_Display*d,CalcState *st){
     }else{
         if(g.kind!=K::Box)line(X,Y,X,B);
         line(X,B,R,B);
-        num(X,86,90,g.view.xmin);num(R-70,86,70,g.view.xmax);
+        num(X,86,90,g.view.xmin);
+        {char text[32];calc_decimal::format(text,g.view.xmax,6);int w=d->measure_text_px(text,12);if(w>90)w=90;d->draw_text_clipped(R-w,86,w,12,UI_COL_INK,-1,text);}
         if(g.kind!=K::Box){num(1,Y,50,g.view.ymax);num(1,B-12,50,g.view.ymin);}
         if(g.kind==K::Histogram){for(unsigned i=0;i<g.count;++i){int l=px(g.edge(i)),r=px(g.edge(i+1)),top=py(g.distribution.bins[i]);if(r>l&&B>top)d->draw_rect(l,top,r-l,B-top,UI_COL_INK,i==g.point&&g.trace?UI_COL_INK:UI_COL_SURFACE);}}
         else if(g.kind==K::Box){auto q=g.distribution.quantile;int x0=px(q[0]),x1=px(q[1]),x2=px(q[2]),x3=px(q[3]),x4=px(q[4]);int mid=48;line(x0,mid,x4,mid);line(x0,mid-8,x0,mid+8);line(x4,mid-8,x4,mid+8);if(x3>x1)d->draw_rect(x1,mid-13,x3-x1,26,UI_COL_INK,UI_COL_SURFACE);line(x2,mid-13,x2,mid+13);if(g.trace){int tx=px(q[g.point]);d->draw_rect(tx-2,mid+16,5,4,UI_COL_INK,UI_COL_INK);}}

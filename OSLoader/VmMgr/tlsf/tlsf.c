@@ -620,9 +620,9 @@ void destroy_memory_pool(void *mem_pool)
 #error "Page scratch requires a fixed allocator"
 #endif
 __attribute__((noinline,optimize("Os")))
-void *tlsf_page_scratch(void *pool)
+void *tlsf_page_scratch(void *pool, unsigned *pages)
 {
-    const size_t n = HP39_VROM_BORROW_KIB * 1024U;
+    *pages = 0;
     const tlsf_t *tlsf = (const tlsf_t *)pool;
     const area_info_t *area = tlsf->area_head;
     if (!area || area->next)
@@ -638,10 +638,16 @@ void *tlsf_page_scratch(void *pool)
 #else
     const size_t pad = 0U;
 #endif
-    if (!(tail->size & FREE_BLOCK) ||
-        (tail->size & BLOCK_SIZE) < n + pad + 1024U + sizeof(bhdr_t))
-        return NULL;
-    return (unsigned char *)limit - (n + pad);
+    /* Align down from the fixed sentinel. When the tail contracts, drop
+     * only the low-address pages a subsequent split could overwrite.
+     * Reserve a complete maximum request plus the new free header. */
+    const size_t reserved = pad + 1024U + sizeof(bhdr_t);
+    const size_t free_bytes = tail->size & BLOCK_SIZE;
+    if (!(tail->size & FREE_BLOCK) || free_bytes < reserved + 1024U) return NULL;
+    size_t count = (free_bytes - reserved) / 1024U;
+    if (count > HP39_VROM_BORROW_KIB) count = HP39_VROM_BORROW_KIB;
+    *pages = (unsigned)count;
+    return (unsigned char *)limit - (count * 1024U + pad);
 }
 #endif
 

@@ -71,7 +71,7 @@ def bench(path, old):
         m = play(path, formula, 'PLUS MINUS F4 F4 BS . . MATH '+key)
         images.extend(q[-1] for q in m.ticks[:-1])
         assert m.ticks[-2][0] == 'MATH' and m.ticks[-1][0] == key
-        assert m.messages[-1].startswith((b'Min x=', b'Max x=')), m.messages
+        assert m.messages[-1].startswith((b'Min~ x=', b'Max~ x=')), m.messages
         if not old:
             op, ok, abort, x, y, _ = m.results[-1]
             assert (op, ok, abort) == (int(key)-1, 1, 0)
@@ -92,7 +92,7 @@ def precision(path, old=False):
     assert low[:3] == (1, 1, 0) and abs(low[3] - .123) < 1e-8 and abs(low[4]) < 1e-14
     assert derivative[:3] == (4, 1, 0) and derivative[3] == .25
     assert abs(derivative[4] - .016129) < 1e-12 and abs(derivative[5] - .254) < 1e-8
-    assert m.messages[-1] == b"f2'(0.25) = 0.254"
+    assert m.messages[-1] == b"f2'(0.25) ~ 0.254"
     for expr in ['ALPHA VAR MATH TIMES ALPHA ALPHA LP X RP', '1 SLASH X']:
         m = play(path, expr, 'MATH 6 0 ENTER MATH 5 .')
         assert m.messages[-1] == b'No stable slope here', m.messages

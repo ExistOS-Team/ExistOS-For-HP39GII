@@ -6,7 +6,6 @@
 		*vgafont.c.obj(.rodata.hp39_ascii_live8)
 		*vgafont.c.obj(.rodata.VGA_Ascii_5x8)
 		*vgafont.c.obj(.rodata.hp39_ascii_live12)
-		*DatumChrome.cpp.obj(.rodata._ZZN10UI_Display9drawText6EiiihPKciE5blank)
 		*UIFont.cpp.obj(.rodata._ZN12_GLOBAL__N_1L6kPagesE)
 		*libc_nano.a:libc_a-ctype_.o(.rodata._ctype_)
 		*CalcStatusChrome.cpp.obj(.rodata)

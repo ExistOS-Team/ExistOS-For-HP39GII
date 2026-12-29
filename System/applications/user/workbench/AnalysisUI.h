@@ -81,7 +81,7 @@ struct State {
     uint8_t row,col,field,point,rootPick,menu;
     View view;
     Mode mode;
-    bool fresh,ready,windowFromResult;
+    bool fresh,ready,windowFromResult,pzPlane;
     char gainText[16]; bool tuned,gainFresh; // explicit feedback views only
     Cache cache;
     mutable MarkerOverlay overlay;
@@ -187,7 +187,7 @@ struct State {
         for (unsigned r=0;r<2;++r)for(unsigned c=0;c<4;++c)strcpy(text[r][c],c==0|| (r==1&&c==1)?"1":"0");
         strcpy(window[0],"0.01");strcpy(window[1],"100");strcpy(window[2],"8");strcpy(window[3],"10");
         row=0;col=0;field=0;point=0;rootPick=0;menu=0;view=Coefficients;mode=Gain;
-        fresh=true;ready=false;windowFromResult=false;overlay.valid=false;
+        fresh=true;ready=false;windowFromResult=false;pzPlane=false;overlay.valid=false;
         strcpy(gainText,"1");tuned=false;gainFresh=true;
         source=Source::Free;customWindow=0;
         undoScope=0;queryText[0]=0;queryRoot=queryRoots=0;queryFresh=true;queryGood=queryPair=false;savedProbe=ProbeDraft{};
@@ -233,19 +233,25 @@ struct State {
         return sys::order(closed.a)==d&&sys::valid(loop)&&sys::valid(closed);
     }
     bool feedback(sys::Model &loop,sys::Model &closed) const {return feedbackFor(gainText,loop,closed);}
-    void evaluateProbe() {
-        probeStepOK=false;probePMState=3;
+    void evaluateProbe(bool loopChanged) {
+        probeStepOK=false;
         sys::Model loop{},closed{};
         probeLoopOK=feedbackFor(probeGain,loop,closed);
         double t;probeTimeOK=parseDecimal(probeTime,t)&&t>=0&&t<=1e6;
-        if(!probeLoopOK)return;
-        // Use the same finite-positive-frequency crossing solver as Margins.
-        const auto margins=sys::margins(loop);const auto &g=margins.gainCross;
-        if(g.uncertain||g.continuum)probePMState=3;
-        else if(g.count==0)probePMState=0;
-        else if(g.count!=1)probePMState=2;
-        else if(isfinite(g.cross[0].margin)&&isfinite(g.cross[0].w)) {
-            probePM=g.cross[0].margin;probeW=g.cross[0].w;probePMState=1;
+        if(!probeLoopOK){probePMState=3;return;}
+        if(loopChanged){
+            // PM depends on the model and gain, never on the observation
+            // time. Reuse the existing displayed result only during this
+            // Probe; opening it or editing K always recomputes it.
+            const auto margins=sys::margins(loop);const auto &g=margins.gainCross;
+            probePMState=3;
+            if(!g.uncertain&&!g.continuum){
+                if(g.count==0)probePMState=0;
+                else if(g.count!=1)probePMState=2;
+                else if(isfinite(g.cross[0].margin)&&isfinite(g.cross[0].w)){
+                    probePM=g.cross[0].margin;probeW=g.cross[0].w;probePMState=1;
+                }
+            }
         }
         if(probeTimeOK)probeStepOK=sys::stepPoint(closed,t,probeStep)&&isfinite(probeStep);
     }
@@ -262,9 +268,9 @@ struct State {
         if(savedProbe.manual){strcpy(probeTime,savedProbe.time);probeManual=true;}
         else defaultProbeTime();
         probeFocus=0;probePick=0;probeFresh=true;view=Probe;overlay.valid=false;
-        evaluateProbe();
+        evaluateProbe(true);
     }
-    void resetProbeTime() {defaultProbeTime();evaluateProbe();}
+    void resetProbeTime() {defaultProbeTime();evaluateProbe(false);}
     bool probeValue(double &v)const {
         if(view!=Probe||!probeLoopOK)return false;
         if(probePick){if(probePMState!=1)return false;v=probePM;}
@@ -344,16 +350,28 @@ struct State {
     }
     // Keep the same R1 61 frequencies and double precision. Fetch each response once,
     // then project it with the measured extents. No permanent second series.
+    static double gainDb(double hr,double hi) {
+        const double m=fmax(fabs(hr),fabs(hi));
+        if(m>=1e-100&&m<=1e100)return 10.0*log10(hr*hr+hi*hi);
+        const double xr=hr/m,xi=hi/m;
+        return 20.0*log10(m)+10.0*log10(xr*xr+xi*xi);
+    }
     __attribute__((noinline)) bool frequencyCurve() {
         float ab[samples]; sys::Model normalized;
         if(!sys::normalize(model,normalized))return false;
         auto &box=cache.box;
         const double start=log(cache.lo),span=log(cache.hi)-start;
+        const double w_step=exp(span/double(samples-1));
+        const double log10_lo=mode==Nyquist?0.0:log10(cache.lo);
+        const double log10_hi=mode==Nyquist?0.0:log10(cache.hi);
+        const double log10_span=log10_hi-log10_lo;
         const double pole=axisFrequency(model.a),zero=mode==Nyquist?-1:axisFrequency(model.b);
-        double previous=cache.lo;unsigned good=0;
+        double previous=cache.lo,w=cache.lo;unsigned good=0;
         for(unsigned i=0;i<samples;++i) {
             const double f=double(i)/(samples-1);
-            const double w=i==0?cache.lo:i==samples-1?cache.hi:exp(start+f*span);
+            if(i==0)w=cache.lo;
+            else if(i==samples-1)w=cache.hi;
+            else w*=w_step;
             if(i&&((pole>=previous&&pole<=w)||(zero>=previous&&zero<=w))){
                 cache.gaps=true;cache.discontinuity[i/8]|=1u<<(i%8);
             }
@@ -363,8 +381,8 @@ struct State {
             if(mode==Nyquist){x=h.r;y=h.i;}
             else {
                 if(h.r==0&&h.i==0){cache.gaps=true;continue;}
-                x=log10(w);
-                y=mode==Gain?20*log10(hypot(h.r,h.i)):atan2(h.i,h.r)*180/3.14159265358979323846;
+                x=log10_lo+f*log10_span;
+                y=mode==Gain?gainDb(h.r,h.i):atan2(h.i,h.r)*180/3.14159265358979323846;
             }
             if(!box.include(x,y)){cache.gaps=true;continue;}
             ++good;ab[i]=float(x);cache.step[i]=y;
@@ -373,7 +391,7 @@ struct State {
         if(!good)return false;
         if(mode==Nyquist)box.include(-1,0);
         else {
-            box.x0=log10(cache.lo);box.x1=log10(cache.hi);
+            box.x0=log10_lo;box.x1=log10_hi;
             if(mode==Phase){box.y0=-180;box.y1=180;} else box.include(box.x0,0);
         }
         box.finish();
@@ -442,7 +460,7 @@ struct State {
     }
     bool breakBefore(unsigned i)const {return (cache.discontinuity[i/8]>>(i%8))&1u;}
     bool prepare(Mode next,bool feedbackView=false) {
-        tuned=feedbackView;mode=next;menu=uint8_t(mode);point=0;rootPick=0;view=Result;overlay.valid=false;
+        tuned=feedbackView;mode=next;menu=uint8_t(mode);point=0;rootPick=0;view=Result;pzPlane=false;overlay.valid=false;
         cache.valid=false;cache.gaps=false;ready=read(model);
         if(!ready)return false;
         if(tuned&&mode!=Locus) {
