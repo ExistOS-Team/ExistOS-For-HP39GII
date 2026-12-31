@@ -124,6 +124,29 @@ jobs:
           arm-none-eabi-objdump -d build/System/sys.elf | grep -A 24 "<_ZN4giac12giac_yyparseEPv>:" | grep "#200"
           strings build/System/sys.elf | grep -q "+A3"
 
+      - name: Package docs, examples & checksums
+        run: |
+          mkdir -p dist/docs-examples
+          cp RELEASE_NOTES.md RELEASE_NOTES_en.md USER_GUIDE.md USER_GUIDE_en.md dist/docs-examples/
+          cp -r docs examples dist/docs-examples/
+          python3 - <<'PY'
+          import pathlib, zipfile
+          src = pathlib.Path("dist/docs-examples")
+          out = pathlib.Path("dist/ExistOS-v5.1-docs-and-examples.zip")
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for p in sorted(src.rglob("*")):
+                  if p.is_file():
+                      zf.write(p, p.relative_to(src).as_posix())
+          print(f"Created {out} ({out.stat().st_size} B)")
+          PY
+          (cd build/OSLoader && sha256sum OSLoader.sb) > dist/SHA256SUMS.txt
+          (cd build/System && sha256sum ExistOS.sys) >> dist/SHA256SUMS.txt
+          (cd tools && sha256sum edb DatumSheet-Studio.html) >> dist/SHA256SUMS.txt
+          (cd tools/sbtools && sha256sum sbloader) >> dist/SHA256SUMS.txt
+          sha256sum 99-hp39gii.rules >> dist/SHA256SUMS.txt
+          (cd dist && sha256sum ExistOS-v5.1-docs-and-examples.zip) >> dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+
       - name: Upload Build Outputs
         uses: actions/upload-artifact@v7
         with:
@@ -135,20 +158,9 @@ jobs:
             tools/edb
             tools/sbtools/sbloader
             99-hp39gii.rules
-            RELEASE_NOTES.md
-            RELEASE_NOTES_en.md
-            USER_GUIDE.md
-            USER_GUIDE_en.md
-            docs/SHEET_GUIDE.zh.md
-            docs/SHEET_GUIDE.en.md
-            docs/INSTALL.zh.md
-            docs/INSTALL.en.md
-            docs/BUILD.zh.md
-            docs/BUILD.en.md
-            docs/V5.1-BUILDS.sha256
             tools/DatumSheet-Studio.html
-            examples/sheet/sensor_cal.dnb.md
-            examples/sheet/sensor_cal-data.csv
+            dist/ExistOS-v5.1-docs-and-examples.zip
+            dist/SHA256SUMS.txt
 
       - name: Create GitHub Release
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -160,21 +172,9 @@ jobs:
           files: |
             build/OSLoader/OSLoader.sb
             build/System/ExistOS.sys
-            build/System/sys_symtab.txt
             tools/edb
             tools/sbtools/sbloader
             99-hp39gii.rules
-            RELEASE_NOTES.md
-            RELEASE_NOTES_en.md
-            USER_GUIDE.md
-            USER_GUIDE_en.md
-            docs/SHEET_GUIDE.zh.md
-            docs/SHEET_GUIDE.en.md
-            docs/INSTALL.zh.md
-            docs/INSTALL.en.md
-            docs/BUILD.zh.md
-            docs/BUILD.en.md
-            docs/V5.1-BUILDS.sha256
             tools/DatumSheet-Studio.html
-            examples/sheet/sensor_cal.dnb.md
-            examples/sheet/sensor_cal-data.csv
+            dist/ExistOS-v5.1-docs-and-examples.zip
+            dist/SHA256SUMS.txt
