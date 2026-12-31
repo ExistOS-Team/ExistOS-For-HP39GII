@@ -65,6 +65,11 @@ if(HP39_VROM_BORROW_KIB)
     target_compile_definitions(vmmgr PRIVATE HP39_VROM_BORROW_KIB=${HP39_VROM_BORROW_KIB})
 endif()
 
+option(HP39_ZRAM_CONSTANT_PAGE "Keep uniform nonzero-byte RAM pages in their existing metadata slot" OFF)
+if(HP39_ZRAM_CONSTANT_PAGE)
+    target_compile_definitions(vmmgr PRIVATE HP39_ZRAM_CONSTANT_PAGE=1)
+endif()
+
 option(HP39_ZRAM_CLEAN_RETRY "On full ZRAM reuse a clean, already backed frame" OFF)
 if(HP39_ZRAM_CLEAN_RETRY)
     target_compile_definitions(vmmgr PRIVATE HP39_ZRAM_CLEAN_RETRY=1)

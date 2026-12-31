@@ -101,6 +101,7 @@ inline bool writeTag(FIL *file,const CalcStorageId &id,TagStatus prior){
 }
 } // namespace lab_archive
 #include "CalcLabArchiveReader.h"
+#include "CalcLabFitSelection.h"
 namespace lab_archive {
 inline CalcLoadStatus read(lab_book::Book *book){
  if(!SystemFSIsMounted())return CalcLoadStatus::Failed;
@@ -110,10 +111,14 @@ inline CalcLoadStatus read(lab_book::Book *book){
  if(older)status=readOne(paths,max_payload,book,book?&id:nullptr);
  if(book){book->storedId=status==CalcLoadStatus::Loaded&&id.checksummed;
   book->storedGeneration=id.generation;book->storedCrc=id.crc;}
- if(!older&&status==CalcLoadStatus::Loaded&&book&&book->model==unsigned(lab_model::Model::Linear)){
-  FIL file{};const auto tag=readTag(&file,id);
-  if(tag==TagStatus::Match)book->model=unsigned(lab_model::Model::Origin);
-  else book->originTagLost=tag==TagStatus::Invalid||tag==TagStatus::IoError;
+ if(!older&&status==CalcLoadStatus::Loaded&&book){
+  FIL file{};
+  if(book->model==unsigned(lab_model::Model::Linear)){
+   const auto tag=readTag(&file,id);
+   if(tag==TagStatus::Match)book->model=unsigned(lab_model::Model::Origin);
+   else book->originTagLost=tag==TagStatus::Invalid||tag==TagStatus::IoError;
+  }
+  loadFit(&file,id,*book);
  }
  return status;
 }
@@ -123,25 +128,41 @@ inline CalcLoadStatus load(lab_book::Book &book){return read(&book);}
 // CRC-checked reader, in small chunks, before clearing the UI's dirty state.
 // On read error, the new generation may or may not be complete on media;
 // do not destroy it or the prior verified slot to guess at the outcome.
-enum class SaveStatus:uint8_t { Protected, Unconfirmed, Confirmed, ModelUnconfirmed, ModelConflict };
-struct Check {
- const uint8_t *expect;size_t size,offset=0;bool same=true;
- static void consume(void *ctx,const char *chunk,size_t n) {
-  auto &q=*static_cast<Check*>(ctx);
-  if(!chunk){q.offset=0;q.same=true;return;}
-  if(q.offset>q.size||n>q.size-q.offset){q.same=false;return;}
-  if(memcmp(q.expect+q.offset,chunk,n))q.same=false;
-  q.offset+=n;
+enum class SaveStatus:uint8_t {
+ Protected, Unconfirmed, Confirmed, ModelUnconfirmed, ModelConflict,
+ FitUnconfirmed, FitConflict, FitUnavailable
+};
+// One in-flight worksheet save. Format and CRC/byte comparison
+// consume the same verified stream; the old ID is never cached across media
+// handoffs. The optional Origin tag is read early only for a linear no-op,
+// because that case may require advancing an otherwise identical base.
+struct SaveCheck {
+ TableInput &input;FitPrepare &fit;bool linear;
+ bool tagSeen=false;TagStatus tag=TagStatus::Missing;CalcStorageId tagId{};
+ static bool validate(void *ctx,FIL *file,const CalcStorageId &old,bool same,bool &force){
+  auto &s=*static_cast<SaveCheck*>(ctx);
+  if(old.checksummed&&!s.input.publish())return false;
+  if(s.linear&&same&&!force&&old.checksummed){
+   s.tagId=old;s.tagSeen=true;s.tag=readTag(file,old);
+   if(s.tag==TagStatus::Match)force=true;
+  }
+  return true;
+ }
+ static bool prepare(void *ctx,FIL *file,const CalcStorageId &id){
+  return FitPrepare::run(&static_cast<SaveCheck*>(ctx)->fit,file,id);
+ }
+ TagStatus tagFor(FIL *file,const CalcStorageId &id)const{
+  // The UI is the sole LDT2 writer; the USB suspend point is outside this
+  // transaction. Reuse only the same call's confirmed identity.
+  return tagSeen&&id.generation==tagId.generation&&id.crc==tagId.crc&&id.alternate==tagId.alternate?
+      tag:readTag(file,id);
  }
 };
-inline bool confirmData(FIL *file,const uint8_t *data,size_t size,CalcStorageId &id){
- char scratch[256];Check check{data,size};
- const CalcStorageReader reader{scratch,sizeof(scratch),&check,Check::consume};
- const auto verified=calcStorageStreamId(file,newPaths,newMax,reader,id);
- return verified==CalcLoadStatus::Loaded&&id.checksummed&&check.same&&check.offset==size;
-}
-inline SaveStatus save(const lab_book::Book &book,bool committedCellsOnly=false){
- if(book.n>lab_book::rows||book.model>=lab_model::modelCount||(book.dirty&&!committedCellsOnly)||!SystemFSIsMounted()||readOne(newPaths,newMax,nullptr)==CalcLoadStatus::Failed)return SaveStatus::Protected;
+inline SaveStatus save(lab_book::Book &book,bool committedCellsOnly=false){
+ using Selection=lab_book::Selection;
+ if(book.selection==Selection::Unavailable)return SaveStatus::FitUnavailable;
+ if(book.n>lab_book::rows||book.xcol>=lab_book::cols||book.ycol>=lab_book::cols||book.xcol==book.ycol||
+    book.model>=lab_model::modelCount||(book.dirty&&!committedCellsOnly)||!SystemFSIsMounted())return SaveStatus::Protected;
  const size_t size=newOverhead+book.n*lab_book::cols*8;
  auto *data=static_cast<uint8_t *>(malloc(size));if(!data)return SaveStatus::Protected;
  const bool origin=book.model==unsigned(lab_model::Model::Origin);
@@ -151,15 +172,37 @@ inline SaveStatus save(const lab_book::Book &book,bool committedCellsOnly=false)
  for(unsigned c=0;c<4&&ok;++c)ok=storeValue(data+10+8*c,book.ub[c],true);
  for(unsigned i=0;i<book.n&&ok;++i)for(unsigned c=0;c<4&&ok;++c)ok=storeValue(data+newOverhead+8*(i*4+c),book.value(i,c));
  if(!ok){free(data);return SaveStatus::Protected;}
- FIL file{};
- if(!calcStorageSave(&file,newPaths,reinterpret_cast<const char *>(data),size,newMax)){
-  free(data);return SaveStatus::Unconfirmed;
- }
+ FIL file{};FitPrepare prepare{book};
+ const bool withFit=book.selectionDirty||book.selection==Selection::Saved||book.excludedCount();
+ // As in the load path, validate every old byte and reset on CRC fallback.
+ // The validator need not allocate worksheet pages merely for permission
+ // to replace a file. The same read also compares the proposed canonical bytes.
+ char scratch[256];TableInput input(nullptr);
+ CalcStorageReader reader{scratch,sizeof(scratch),&input,TableInput::consume};
+ input.reader=&reader;input.bounce=scratch;input.bounceSize=sizeof(scratch);
+ SaveCheck check{input,prepare,book.model==unsigned(lab_model::Model::Linear)};
+ const auto saveBase=[&](bool force,CalcStorageId &id){
+  check.tagSeen=false;prepare.failed=prepare.protectedPath=false;
+  TableInput::consume(&input,nullptr,0);
+  // Begin with the normal bounce span; the storage verifier may choose a
+  // smaller header span after its own reset. Retain the full span for
+  // the readback of a changed snapshot.
+  reader.chunk=scratch;reader.capacity=sizeof(scratch);
+  return calcStorageSaveChecked(&file,newPaths,reinterpret_cast<const char*>(data),size,newMax,
+          reader,force,SaveCheck::validate,withFit?SaveCheck::prepare:nullptr,&check,id);
+ };
+ const auto fitError=[&](){return prepare.protectedPath?SaveStatus::FitConflict:SaveStatus::FitUnconfirmed;};
+ // An edit to only the mask must advance the base identity (including
+ // removing the last exclusion), so the previous pair remains recoverable.
  CalcStorageId id{};
- if(!confirmData(&file,data,size,id)){free(data);return SaveStatus::Unconfirmed;}
+ const auto stored=saveBase(book.selectionDirty,id);
+ if(stored!=CalcCheckedSave::Confirmed){
+  free(data);return stored==CalcCheckedSave::Protected?SaveStatus::Protected:
+                   prepare.failed?fitError():SaveStatus::Unconfirmed;
+ }
  SaveStatus result=SaveStatus::Confirmed;
  if(origin||book.model==unsigned(lab_model::Model::Linear)){
-  const auto tag=readTag(&file,id);
+  const auto tag=check.tagFor(&file,id);
   if(tag==TagStatus::IoError)result=SaveStatus::ModelUnconfirmed;
   else if(origin){
    // A matching record already establishes the intended choice. Otherwise
@@ -172,13 +215,26 @@ inline SaveStatus save(const lab_book::Book &book,bool committedCellsOnly=false)
    // Force a *new* legal base generation (no metadata/tombstone write).
    // The previous verified base generation is retained by the storage layer.
    CalcStorageId next{};
-   if(!calcStorageSaveNext(&file,newPaths,reinterpret_cast<const char *>(data),size,newMax)||
-       !confirmData(&file,data,size,next)||next.generation!=id.generation+1u)
-    result=SaveStatus::ModelUnconfirmed;
+   if(saveBase(true,next)!=CalcCheckedSave::Confirmed||next.generation!=id.generation+1u)
+    result=prepare.failed?fitError():SaveStatus::ModelUnconfirmed;
    else id=next;
   }
  }
- if(result==SaveStatus::Confirmed){book.storedId=id.checksummed;book.storedGeneration=id.generation;book.storedCrc=id.crc;}
+ if(result==SaveStatus::Confirmed&&withFit){
+  FitBytes found{};
+  const auto state=readFit(&file,id,found);
+  if(state!=TagStatus::Match||!fitBound(found,id,book)||
+     memcmp(found+fitMaskOffset,book.excluded,sizeof(book.excluded))){
+   // Also catches a changed or missing companion on a deduplicated save.
+   // A fresh inactive pair can be prepared on an explicit retry.
+   book.selectionDirty=true;
+   result=(state==TagStatus::Invalid||state==TagStatus::Foreign)?SaveStatus::FitConflict:SaveStatus::FitUnconfirmed;
+  }
+ }
+ if(result==SaveStatus::Confirmed){
+  book.storedId=id.checksummed;book.storedGeneration=id.generation;book.storedCrc=id.crc;
+  book.selection=withFit?Selection::Saved:Selection::Legacy;book.selectionDirty=false;
+ }
  free(data);return result;
 }
 }

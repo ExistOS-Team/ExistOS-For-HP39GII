@@ -1,18 +1,35 @@
-# ExistOS for HP 39gII · v5.0
+# ExistOS for HP 39gII · v5.1
 
-[简体中文](README.md) · **v5.0 (Datum Sheet v8 · R9 RC4)** · [Install & Rollback](docs/INSTALL.en.md) · [Release Notes](RELEASE_NOTES_en.md)
+[简体中文](README.md) · **v5.1 · Architecture R3 (`+A3`, GCC 14.2.1 verified)** · [Install & Rollback](docs/INSTALL.en.md) · [Release Notes](RELEASE_NOTES_en.md)
 
-A bilingual scientific and engineering OS for the **HP 39gII**, refactored (GPT+Gemini) on top of [ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII). Do natural CAS math, 2D/3D plotting, curve fitting, control analysis, MicroPython scripting, **118-element Periodic Table** lookup, and reusable **Datum Sheet** notebooks on the physical keypad—then edit or print them on a PC with offline [DatumSheet Studio](tools/DatumSheet-Studio.html).
+A bilingual scientific and engineering OS for the **HP 39gII**, refactored (GPT+Gemini) on top of [ExistOS-For-HP39GII](https://github.com/ExistOS-Team/ExistOS-For-HP39GII). Do natural CAS math, 2D/3D plotting, curve fitting, dual-axis control analysis, MicroPython scripting, **118-element Periodic Table** lookup, and reusable **Datum Sheet** notebooks on the physical keypad—then edit or print them on a PC with offline [DatumSheet Studio](tools/DatumSheet-Studio.html).
+
+[![ExistOS v5.1 Workflow Highlights](Image/v5.1-workflow-zh.png)](Image/v5.1-workflow-zh.png)
+
+[![ExistOS v5.1 Architecture, Power & Size Overview](Image/v5.1-architecture-zh.png)](Image/v5.1-architecture-zh.png)
+
+## What Changed Since v5.0
+
+| Area | v5.0 (R9 RC4) | **v5.1 (Architecture R3 · `+A3`)** |
+| :--- | :--- | :--- |
+| Systems Bode | Separate magnitude / phase views | **Dual-axis Bode (`F5 → 9`) with inline PM/GM & 552 B cache reuse** |
+| Files & CSV | Plain preview; import needed empty Data | **Places & long-file readpoints (`F3 → 7`, `F4` real EOF) + read-only CSV/TSV Range with source lines** |
+| Python & Data Fit | Session-only draft; exclusions lost on save | **Atomic draft Save-As (`SH+F5`, no overwrite/autorun) + persistent fit exclusions** |
+| Efficiency | Eager CAS startup, redundant scans | **Lazy CAS launch, Sheet stats reuse (9.4×), single-read Data dedup (−49%), uniform-page ZRAM** |
+| Power & Loader | R9 RC3 false-5V baseline | **Power R2 + Loader A3 (dead-batt 5V escape, BO recovery, 1–4 bit ECC metadata, 32 kHz TIMROT, dead-code strip)** |
+| Size (GCC 14) | `OSLoader.sb` `96,672 B` · `ExistOS.sys` `3,690,404 B` | **`OSLoader.sb` `93,616 B` (−3.0 KB) · `ExistOS.sys` `3,722,116 B` (`461.1 KiB` free)** |
+
+> Efficiency figures are same-clock GCC 14.2.1 ARM model counts, not physical wall-clock or battery runtime. The verified release delivery is `delivery/gcc14`; always flash `OSLoader.sb` and `ExistOS.sys` as a matched same-toolchain pair. USB charging stays off by default.
+
+## Core Feature Gallery (from v5.0)
+
+- **Ten-App Desktop & Unified 2×5 Menus**: Press `APPS` and hit `0–9` to jump into any app with consistent 2×5 numbered menus and live hint strips.
+- **Natural CAS & 2D/3D Plotting**: Powered by Giac for exact fractions, derivatives, integrals, and solvers, plus multi-curve 2D analysis and interactive 3D surfaces.
+- **Engineering Workbenches**: Solver, 20 matrix operations, Bode dual/Nyquist/margin analysis, and 9 probability distributions with tests.
+- **Datum Sheet & 118-Element Periodic Table**: Plain-text `.dnb.md` live notebooks paired with the 18-column Periodic Table (CIAAW 2024 weights, shells, stoichiometry).
+- **MicroPython, Reference & Files**: Script editing/running/Save-As with Data/Matrix bridges, 20 unit families, constants, base/bit tools, and USB file management ([LAB01](examples/projects/LAB01) / [LAB02](examples/projects/LAB02) examples included).
 
 [![Ten-App Desktop & Natural CAS](Image/v5-overview-en.png)](Image/v5-overview-en.png)
-
-## Highlights
-
-- **Ten-App Desktop & Unified 2×5 Menus**: Press `APPS` to return home and hit `0–9` to jump into any app. Core menus share a 2×5 numbered grid with a live bottom hint line.
-- **Natural CAS & 2D/3D Plotting**: Powered by Giac for exact fractions, derivatives, integrals, and solvers. Trace multiple 2D curves with a single-page 10-tool analysis menu, or rotate and slice 3D surfaces.
-- **Engineering Workbenches**: Solver (polynomials, linear/nonlinear systems, formula library, ODEs), 20 matrix operations, Bode/Nyquist/margin analysis, and 9 probability distributions with statistical tests.
-- **Datum Sheet & 118-Element Periodic Table**: Keep parameters, live formulas, measured tables, scatter plots, and inverse Goal Seek inside one plain-text `.dnb.md` file. The built-in *Periodic & Chem* sheet includes a full 18-column 118-element grid with CIAAW 2024 atomic weights, electron shells, and stoichiometry formulas.
-- **MicroPython, Reference & Files**: Preview, edit, and run scripts on device with Data/Matrix bridges; convert across 20 unit families, check constants and base/bit tools, and manage USB drive files.
 
 [![2D & 3D Plotting](Image/v5-math-plot-en.png)](Image/v5-math-plot-en.png)
 
@@ -24,29 +41,17 @@ A bilingual scientific and engineering OS for the **HP 39gII**, refactored (GPT+
 
 ## Quick Start
 
-- **Calculate**: Press `HOME`, enter `1 ÷ 2`, and press `ENTER`. `F1` opens CAS templates, `F4` opens the main menu, and `F5` searches history. Toggle Natural Input under `SHIFT + HOME → VIEWS (Input)`. See [User Guide · Calc](USER_GUIDE_en.md#calc).
-- **Sheet & Periodic Table**: Press `0` from the desktop and switch `Pg / Tbl / Cas / Pk` with `VIEWS`. Open template `2` (*Periodic & Chem*) and press `ENTER` to browse all 118 elements, check details, or load atomic weight into stoichiometry formulas. See the [Sheet Tutorial](docs/SHEET_GUIDE.en.md).
-- **USB Transfer**: Hold `F2` while powering on for USB MSC Mode. Safely eject on the PC when finished, then press `VIEWS` on the calculator.
-
-## What Changed Since v4.x
-
-| Area | v4.3 / v4.5 Datum | **v5.0 (R9 RC4)** |
-| :--- | :--- | :--- |
-| Desktop & menus | 9 tools / list menus | **10-app desktop (+ Sheet) with unified 2×5 numbered menus** |
-| Notebooks & chemistry | No Sheet / no Periodic Table | **Datum Sheet `.dnb.md` + offline Studio + 118-element Periodic Table** |
-| UI polish | Occasional 1 px label offset & marker glitches | **Aligned 12 px top-bar labels (`y = 0`), fixed unit/FFT strings, clipped history search** |
-| Power & shutdown | Basic RTC probe | **Hardware-verified RC3 false-5V guard, low-battery cut & modal auto-off** |
-| Image size | GCC 10 `3,933,608 B` (v4.3) / `3,429,460 B` (v4.5) | **GCC 10 `3,672,596 B` (`521.7 KB` free), GCC 14 `3,690,404 B` (`503.9 KB` free)** |
+- **Dual-Axis Bode**: Press `7` from the desktop, enter a transfer function, then press `F5 → 9` (or `PLOT` from single magnitude/phase views).
+- **Read-Only CSV Inspection**: Open [LAB02/field.csv](examples/projects/LAB02/field.csv) in `Files` and press `F5 → F4` to inspect counts and extrema line numbers without touching Data.
+- **Sheet & Periodic Table**: Press `0` from the desktop, switch `Pg / Tbl / Cas / Pk` with `VIEWS`, and open template `2` (*Periodic & Chem*). See the [Sheet Tutorial](docs/SHEET_GUIDE.en.md).
+- **USB Transfer**: Hold `F2` while powering on for USB MSC Mode; safely eject on PC, then press `VIEWS` to exit.
 
 ## Install & Documentation
 
-`v5.0` packages the sealed `v8-refine-r9-rc4` build (the device Info screen displays `Datum Sheet v8` and `+R9`). Its RC3 power/RTC fault protection is verified on real HP 39gII hardware; RC4 adds UI alignment polish, string and stack-frame fixes, byte-identical dual-toolchain rebuilds, and all 31 QA gates. Back up your user disk first and always flash `OSLoader.sb` and `ExistOS.sys` from the same toolchain directory (USB charging is disabled by default).
-
-- [Installation, Flashing & Rollback](docs/INSTALL.en.md)
+- [Installation, Flashing & Rollback](docs/INSTALL.en.md) · [v5.1 Checksums](docs/V5.1-BUILDS.sha256)
 - [User Guide (All 10 Apps & Keys)](USER_GUIDE_en.md)
 - [Sheet & Offline Studio Tutorial](docs/SHEET_GUIDE.en.md)
-- [Release Notes & SHA-256 Checksums](RELEASE_NOTES_en.md)
-- [Build & Verification](docs/BUILD.en.md) · [Validation Status](docs/DEVICE_VALIDATION.md) · [UI Design](docs/UI_DESIGN.en.md)
+- [Release Notes (EN)](RELEASE_NOTES_en.md) · [Build & Verification](docs/BUILD.en.md) · [Validation Status](docs/DEVICE_VALIDATION.md) · [UI Design](docs/UI_DESIGN.en.md)
 
 ## License & Credits
 

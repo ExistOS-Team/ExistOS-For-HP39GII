@@ -2,7 +2,7 @@
 
 [简体中文](USER_GUIDE.md) · [Project home](README_en.md) · [Install and roll back](docs/INSTALL.en.md) · [Sheet tutorial](docs/SHEET_GUIDE.en.md)
 
-For **HP 39gII · v5.0 (Datum Sheet v8 · R9 RC4)**. Softkeys `F1–F6` change with the current screen—just follow the labels along the bottom bar. Each example below starts from the desktop or the stated view.
+For **HP 39gII · v5.1 (Architecture R3 · `+A3`, including Workflow R1–R2 & Power R2)**. Softkeys `F1–F6` change with the current screen—just follow the labels along the bottom bar. Each example below starts from the desktop or the stated view.
 
 **Jump by task:** [Calculate](#calc) · [2D graphs](#plot) / [3D surfaces](#surface) · [Data and fitting](#data) · [Solve](#solver) / [Matrices](#matrix) · [Systems](#systems) / [Probability](#chance) / [Reference](#reference) · [Python](#python) · [Sheet](#sheet) · [Files and USB](#usb) / [Settings and recovery](#settings)
 
@@ -43,6 +43,8 @@ The desktop softkeys are F2 Files, F3 Term, F4 Sys, F5 Set and F6 Info. **APPS �
 1. HOME, type `2+3`, then ENTER. The result is 5.
 2. APPS → 0 to explore the built-in Sheet. VIEWS moves through the Page, Table, Cases and Library views. See the [Sheet tutorial](docs/SHEET_GUIDE.en.md) for the full workflow.
 3. HOME, clear the current draft, then **X → x² → PLOT**. Trace the parabola; F6 returns.
+
+**Take a result to Calc and back.** Use the normal Send/to Calc command on a Reference, Solver, or Data stats/fit result. After working in Calc, APPS → 9, 5 or 4 returns to the same source view and selection: no need to re-enter the unit value, choose the root again, or reselect the fit parameter. This is a within-session return, not a replacement for saving. A full draft or unavailable memory leaves you at the source.
 
 <a id="calc"></a>
 ## 2. Calc: expressions and equations
@@ -111,6 +113,8 @@ Type `x^2` in Calc and press PLOT (or F6 Plot). The plot initially opens in Trac
 
 The graph workspace supports explicit and implicit curves, parametric and polar curves, vector fields, regions, and data/fit objects. Not every analysis applies to every object. Try the default implicit circle from an empty graph workspace using **SYMB → F1 → 2 → PLOT**: `x^2+y^2=1`. Replace an object's formula in its editable fields and use Save when complete. For parametric/polar objects, t/θ is a parameter, not a G identifier.
 
+A narrow object-table cell shortens the mantissa rather than cutting off the exponent. **F5** copies the underlying coordinates, not the shortened screen label. If the distinction between two values would be lost in Calc, the copy is refused and the clipboard is preserved. In the local-parameter table, **SHIFT → F5** copies six y values, **F6** returns to the original cursor, and **ENTER** locates the selected x only if it is inside the current viewport.
+
 Fast explicit objects can also use a local parameter a. Enable it in the object definition, then open Param a in the analysis menu and change its bounds/step to explore the curve and table in the same viewport. This does not change a CAS variable named a. Roots, intersections, extrema, slopes and areas depend on the object type, sampling and view. If a result is uncertain, narrow the range or cross-check the root; pixels touching on the screen are not a proof.
 
 <a id="surface"></a>
@@ -139,6 +143,8 @@ Table softkeys: F1 Cols, F2 Rows, F3 Graph, F4 File and F5 Edit.
 - Stats provides column selection, measurements/uncertainty (Type A and optional Type B), tests and histogram/box plots. F5 sends the current complete result to Calc. An unavailable statistic is not zero.
 - Models include linear, polynomial, logarithmic, exponential, power and through-origin fits. Comparisons use the same complete X/Y rows. A high R² is not evidence of good extrapolation: check RMSE, residuals and the usable sample size. The through-origin R²(0) definition differs from the centered R² of intercept models. Exponential/power data must be in the model domain.
 - The File menu exchanges data with list slots and imports/exports CSV. Keep the original observations and source files. Saving the worksheet is not the same as exporting for a computer. See [File exchange](#usb).
+
+**Save a reviewed fit.** Exclude a row in residual review, return to the table, then use F4 → 1 to save. Opening the saved analysis again uses the same fit rows without removing raw observations. For (0,1), (1,3), (2,5), (3,100), excluding the last point gives `2*x+1`; including all four gives `29.9*x−17.6`. If the fit selection is unreadable, do not treat visible observations as proof that the fit is valid; check your backup. CSV and older firmware carry/read raw observations, not this selection. Back up the whole volume; keep `labdata1.dat`, `labdata2.dat` and any `labfit1.dat`, `labfit2.dat`, `labmodel.dat` together. Manually omitting a companion can lose the exclusions.
 
 <a id="solver"></a>
 ## 6. Solver
@@ -178,6 +184,12 @@ General analysis covers continuous-time SISO, real-coefficient rational transfer
 2. **F5 Modes → 7 GM/PM**. Assuming unity negative feedback, the result is `ω=1.732051 rad/s`, PM=120°. No finite positive-frequency gain-margin crossover is not a zero reading or a proof of stability.
 3. The analysis view menu includes Bode gain/phase, Nyquist, root locus, step response, poles/zeros, GM/PM and loop tuning. Bode gain is in dB, phase in degrees and frequency in rad/s; circuit frequency is usually in Hz.
 4. Use arrows to inspect samples, F4 to change the range, and the current softkeys to switch modes or send a valid reading to Calc.
+
+For a linked RC/RLC model, choosing Default or Wide explicitly keeps the whole frequency, time and gain preset. Manually editing one field locks only that field. Untouched ranges can still follow changes to the circuit.
+
+**Read gain, phase and margins at one frequency.** From the coefficients, press **F5 Modes → 9 Bode pair**. From either single chart, **PLOT** switches presentation without moving the cursor. The two stacked charts have separate dB and degree axes and share the logarithmic frequency axis. F1/F2 open the full gain/phase charts at the same sample. Principal phase is shown from −180° to +180°; lines break at a wrap or undefined sample. **SHIFT → F4** reads a typed frequency; F5 inserts `[dB, degrees]` into Calc. SHIFT+F1/F2 sends the sweep to Data/CSV.
+
+The paired readout reports a single PM or GM only for a reliable, unique finite crossing. Multiple, continuous, uncertain `?` and absent crossings are different cases. **F3 GM/PM** opens the existing crossing list, including each frequency; **F6** returns to the same cursor. The margin search covers 1e−6 to 1e6 rad/s independently of the plot range, and does not certify closed-loop stability.
 
 Root locus uses the unity-feedback characteristic equation (D+K N=0). Step response shows the entered H(s), not H/(1+H). The Nyquist plot samples a finite frequency range and does not count winding or establish stability automatically. Inspect each crossover separately; axis poles, narrow responses, common factors and out-of-range behavior need independent checks.
 
@@ -222,6 +234,8 @@ APPS → 2 opens the MicroPython environment. Select Math demo, ENTER previews t
 2. APPS → 2, select study.py → ENTER → F5. The output is 37. F2 Files reaches subdirectories; F3 Reload refreshes the library.
 3. F1 or SYMB in the source preview edits a RAM copy. SYMB in the library starts/recalls a RAM draft; F2 Space, F3 Sym, F4 Code templates. F5 runs the draft. Editing a copy does not overwrite the disk script; a parked RAM draft is separate from an independently launched file.
 
+**Keep two exercises as two scripts.** In the RAM draft editor, press **SHIFT → F5 (Save copy)**, check the name, then ENTER or F5. The default is `/draft.py`; add 2 to make `/draft2.py`. A copy of a short ASCII-named source gets a suggested new name. Save never replaces the original, an existing file, or an unconfirmed temporary file. It does not run the program. Use 1–24 ASCII letters, digits, hyphens or underscores; the .py suffix is automatic. Find the saved script at the root in Files or copy it from USB mass-storage mode. Plain F5 still runs, and F6 still keeps the draft.
+
 Scripts are limited to 8 KiB, handheld editing to 1024 bytes, execution to a 30-second budget and `input()` to 64 bytes. Scripts have no direct filesystem I/O; this is not a full desktop Python environment. Run only trusted scripts. Low memory, timeout, errors and manual stop are different outcomes.
 
 **Exchange numeric values.** Open Data and finish the pending cell edit before reading a parked column from Python. For example:
@@ -247,9 +261,15 @@ APPS → 0 opens Sheet (Datum Sheet). Press `VIEWS` to cycle `Pg / Tbl / Cas / P
 
 ### Manage files on the calculator
 
-F2 or SHIFT+0 from the desktop opens Files. Arrows and visible digits select a file without opening it; only F5/ENTER opens it. F1 searches, F2 reloads, F4 deletes after confirmation and F6 goes up a level. F3 opens Actions: 1 Rename, 2 Copy, 3 Cut, 4 Paste, 5 New folder, 6 New file. A digit performs the action or opens its name form. In a name form, ALPHA cycles lowercase/uppercase/numeric entry and ENTER/F5 saves. Copy/Cut supports files only, not recursive folder copies. Select the source, navigate to the destination folder, then use F3 → 4 Paste. An existing same-name file is not overwritten. Search offers all files/.py/folders and handles long filenames and large directories. Characters missing from the built-in font may display as Unicode escapes: the name itself has not changed. Do not delete unfamiliar system or dual-generation archive files.
+F2 or SHIFT+0 from the desktop opens Files. Arrows and visible digits select a file without opening it; only F5/ENTER opens it. F1 searches, F2 reloads, F4 deletes after confirmation and F6 goes up a level. F3 opens Actions: 1 Rename, 2 Copy, 3 Cut, 4 Paste, 5 New folder, 6 New file, 7 Places. A digit performs the action or opens its name form. In a name form, ALPHA cycles lowercase/uppercase/numeric entry and ENTER/F5 saves. Copy/Cut supports files only, not recursive folder copies. Select the source, navigate to the destination folder, then use F3 → 4 Paste. An existing same-name file is not overwritten. Search offers all files/.py/folders and handles long filenames and large directories. Characters missing from the built-in font may display as Unicode escapes: the name itself has not changed. Do not delete unfamiliar system or dual-generation archive files.
 
-The text viewer supports scrolling, paging, jumping to first/last and F6 Back. .py files can open in Python; .csv/.tsv can import into Data. Reading an ordinary file, importing data and updating the system are different operations.
+**Use a folder as a project.** Put notes, a `.dnb.md` formula notebook, measured CSV and a Python script in an ordinary computer folder and copy it to the data disk. No separate project format is needed. Files opens the normal Sheet preview; opening a `.py` does not run it. For CSV/TSV, preview first, then choose F5 ToData. Previewing or canceling does not rewrite the source. The [LAB01 calibration example](examples/projects/LAB01) lets you compare Data, Sheet and Python results against the same observations and notes.
+
+**Keep a place.** From the file list use **F3 → 7 Places**. F1 pins the current folder; F2 pins the previously selected file or subfolder. In an ordinary text viewer use **F5 → F2** to remember this page, then F6 to resume reading. Marking the same document updates its single readpoint. Five places are available, with no automatic eviction. Arrows/digits select, ENTER/F5 opens, and F4 removes only a place. Pin a CSV from its file list: the CSV/TSV viewer still assigns F5 to Data.
+
+**Read longer text.** Arrows scroll a row, F2/F3 page, F1 jumps to the beginning, F4 to the real end, and F6 returns. On a 1 MiB note, Last no longer stops at the old 4 KiB preview boundary. The reader fetches small windows as needed. A very long line without a newline can wrap early at a window seam. This is a text viewer, not a PDF/Office reader or an inferred table of contents. Sheet notebooks already support authored `@section` headings.
+
+A successful folder rename or file move on the calculator updates affected places; deleting the source removes its place. If a computer moves/replaces a document, Files does not substitute a different file with the same name. If the original path, cluster, size, timestamp or short readpoint sample fails verification, open the real source and pin it again. Scrolling does not write marks. Follow the message if the disk is unavailable, full or contains a protected file. Back up the entire disk, including root files `DBMARK0.DAT`, `DBMARK1.DAT` and `DBMARK2.DAT` if present.
 
 ### Computer and user disk
 
@@ -278,6 +298,8 @@ Data must be a saved, empty worksheet with no pending edit; otherwise import is 
 
 Input needs regular numeric rows, 1–4 columns, and at most 256 records. Use decimal points and leave missing cells blank. Arbitrary text or multi-sheet Excel files are not accepted. Data's own fixed CSV slots also support import; use the Files preview route for arbitrary names/TSV. Do not respond to a failed transfer by deleting the source file.
 
+**Check a second log without replacing Data.** Open a CSV/TSV in Files and press F5 (Data) → **F4 (Range)**. The read-only view works even if the active worksheet is occupied or has an unfinished cell. It shows each source label, valid and missing counts, minimum and maximum, and their first physical source lines. The header counts as line 1; a column with no readings has no extreme, not a zero. Use F2/F3 or Left/Right to change columns. The limit is four columns and 4,096 data rows; malformed or oversized files yield no partial answer. F5/ENTER never imports on this screen. F6 returns to the original preview. Import still needs a clean empty worksheet and is limited to 256 rows. Try the included [LAB02 field log and independent Python check](examples/projects/LAB02/README.md).
+
 <a id="settings"></a>
 ## 14. Settings, power and session recovery
 
@@ -286,7 +308,7 @@ Desktop F5 Set; F1/F2 page, Up/Down selects and Left/Right or F5 changes a setti
 - Memory swap provides compressed paging for limited RAM, not unlimited memory. Save work before restarting if a change requests a reboot.
 - Clock is the first row on page 2. In R9, use **F5 or ENTER** to begin editing, not F3/F4. Adjust with Up/Down, change fields with Left/Right, and finish with ENTER/F5. A clock marked `~` is session-only, not a reliable absolute timestamp.
 - Language is on page 2; SHIFT+0 on the settings page restores English. USB Charge is locked OFF in this build. Data-disk access still works; do not rely on USB to charge AAA batteries.
-- Desktop F4 Sys shows memory, disk and other status. F3 Term is an advanced tool, not the Calc entry. F6 Info shows the build indicator (including `+R9`).
+- Desktop F4 Sys shows memory, disk and other status. F3 Term is an advanced tool, not the Calc entry. F6 Info shows the build indicator (including `+A3` for `v5.1`).
 
 During normal/idle shutdown the firmware attempts to save the workspace and session for the next boot. For important work, use each app's explicit Save action and make external USB backups. Software tests cover recovery of pending Data cells, Calc/Python drafts and pending 3D work, but that is no promise of lossless recovery after battery removal, archive damage or a crash mid-operation. If a shutdown save fails, follow the on-screen retry/return prompt rather than forcibly removing power.
 
@@ -294,4 +316,4 @@ If session restoration repeatedly fails, hold ON+F6 during boot to bypass sessio
 
 ## 15. Note
 
-Key routes and examples in this guide were verified against Refine R9 RC4. Always back up your user disk over USB and independently cross-check critical lab or engineering results.
+Key routes and examples reflect **v5.1 (Architecture R3 · `+A3`)**. Always back up your user disk over USB and independently cross-check critical lab or engineering results.

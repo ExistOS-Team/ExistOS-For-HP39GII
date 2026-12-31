@@ -50,17 +50,19 @@ void __attribute__((target("arm"), noinline)) board_restore_irqs(uint32_t saved)
     __asm volatile("msr cpsr_c, %0" :: "r"(saved) : "memory");
 }
 
-bool board_safe_ftl_sync(void)
+bool board_is_task_ctx(void)
 {
     uint32_t cpsr = board_read_cpsr();
     uint32_t mode = cpsr & 0x1FU;
-    bool irq_enabled = ((cpsr & 0x80U) == 0U);
+    return (mode == 0x1FU || mode == 0x10U) &&
+           ((cpsr & 0x80U) == 0U) &&
+           (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) &&
+           (xTaskGetCurrentTaskHandle() != NULL);
+}
 
-    if ((mode == 0x1FU || mode == 0x10U) &&
-        irq_enabled &&
-        (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) &&
-        (xTaskGetCurrentTaskHandle() != NULL) &&
-        FTL_inited()) {
+bool board_safe_ftl_sync(void)
+{
+    if (board_is_task_ctx() && FTL_inited()) {
         const char *name = pcTaskGetName(NULL);
         if (name != NULL &&
             strcmp(name, "FTL Svc") != 0 &&
@@ -94,11 +96,6 @@ uint32_t portBoardGetTime_ms(void)
     return xTaskGetTickCountFromISR() * portTICK_PERIOD_MS;
 }
 
-uint32_t portBoardGetTime_s(void)
-{
-    return rtc_get_seconds();
-}
-
 uint32_t portBoardGetTick(void)
 {
     return portBoardGetTime_ms() - boardTick;
@@ -111,67 +108,45 @@ void portBoardResetTick(void)
 
 void portDelayus(uint32_t us)
 {
-    uint32_t start = HW_DIGCTL_MICROSECONDS_RD();
-    while ((uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) < us) {
-        ;
+    /* Even with DIGCTL frozen, this is a delay, not a status wait.
+     * The PLL's absolute maximum is 480 MHz; 480 completed polls per
+     * microsecond therefore cannot finish earlier than requested (each
+     * poll costs at least one CPU cycle). Chunking prevents overflow.
+     * With a working timer the normal elapsed-time path exits first. */
+    while (us != 0U) {
+        uint32_t chunk = us > 1000000U ? 1000000U : us;
+        uint32_t start = HW_DIGCTL_MICROSECONDS_RD();
+        uint32_t polls = chunk * 480U;
+        while ((uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) < chunk &&
+               --polls != 0U) {
+            ;
+        }
+        us -= chunk;
     }
 }
 
-void portDelayms(uint32_t ms)
-{
-    /* Busy delays may run before or with scheduler interrupts masked. */
-    while (ms--) portDelayus(1000U);
-
-}
-
-static void AHBH_DMAInit(void)
-{
-    uint32_t timeout = BOARD_SFTRST_TIMEOUT_ITERS;
-
-    BF_CLR(APBH_CTRL0, SFTRST);
-    BF_CLR(APBH_CTRL0, CLKGATE);
-
-    BF_SET(APBH_CTRL0, SFTRST);
-    while ((BF_RD(APBH_CTRL0, CLKGATE) == 0U) && (--timeout > 0U)) {
-        ;
-    }
-
-    BF_CLR(APBH_CTRL0, SFTRST);
-    BF_CLR(APBH_CTRL0, CLKGATE);
-}
-
-static void AHBX_DMAInit(void)
+/* Standard STMP3770 block soft-reset (SFTRST=bit 31, CLKGATE=bit 30,
+ * SET at +4 bytes, CLR at +8 bytes). */
+void __attribute__((noinline)) board_reset_block(volatile uint32_t *ctrl)
 {
     uint32_t timeout = BOARD_SFTRST_TIMEOUT_ITERS;
 
-    BF_CLR(APBX_CTRL0, SFTRST);
-    BF_CLR(APBX_CTRL0, CLKGATE);
+    ctrl[2] = 0x80000000U;
+    ctrl[2] = 0x40000000U;
 
-    BF_SET(APBX_CTRL0, SFTRST);
-    while ((BF_RD(APBX_CTRL0, CLKGATE) == 0U) && (--timeout > 0U)) {
+    ctrl[1] = 0x80000000U;
+    while (((ctrl[0] & 0x40000000U) == 0U) && (--timeout > 0U)) {
         ;
     }
 
-    BF_CLR(APBX_CTRL0, SFTRST);
-    BF_CLR(APBX_CTRL0, CLKGATE);
+    ctrl[2] = 0x80000000U;
+    ctrl[2] = 0x40000000U;
 }
 
 static void GPMI_Init(void)
 {
-    uint32_t timeout = BOARD_SFTRST_TIMEOUT_ITERS;
-
     BF_CLR(CLKCTRL_GPMI, CLKGATE);
-
-    BF_CLR(GPMI_CTRL0, SFTRST);
-    BF_CLR(GPMI_CTRL0, CLKGATE);
-
-    BF_SET(GPMI_CTRL0, SFTRST);
-    while ((BF_RD(GPMI_CTRL0, CLKGATE) == 0U) && (--timeout > 0U)) {
-        ;
-    }
-
-    BF_CLR(GPMI_CTRL0, SFTRST);
-    BF_CLR(GPMI_CTRL0, CLKGATE);
+    board_reset_block((volatile uint32_t *)HW_GPMI_CTRL0_ADDR);
 
     BF_CS8(
         PINCTRL_MUXSEL0,
@@ -231,36 +206,13 @@ static void GPMI_Init(void)
 
 static void HardECC8_Init(void)
 {
-    uint32_t timeout = BOARD_SFTRST_TIMEOUT_ITERS;
-
-    BF_CLR(ECC8_CTRL, SFTRST);
-    BF_CLR(ECC8_CTRL, CLKGATE);
-
-    BF_SET(ECC8_CTRL, SFTRST);
-    while ((BF_RD(ECC8_CTRL, CLKGATE) == 0U) && (--timeout > 0U)) {
-        ;
-    }
-
-    BF_CLR(ECC8_CTRL, SFTRST);
-    BF_CLR(ECC8_CTRL, CLKGATE);
-
+    board_reset_block((volatile uint32_t *)HW_ECC8_CTRL_ADDR);
     BF_CLR(ECC8_CTRL, AHBM_SFTRST);
 }
 
 static void USBPHYInit(void)
 {
-    uint32_t timeout = BOARD_SFTRST_TIMEOUT_ITERS;
-
-    BF_CLR(USBPHY_CTRL, SFTRST);
-    BF_CLR(USBPHY_CTRL, CLKGATE);
-
-    BF_SET(USBPHY_CTRL, SFTRST);
-    while ((BF_RD(USBPHY_CTRL, CLKGATE) == 0U) && (--timeout > 0U)) {
-        ;
-    }
-
-    BF_CLR(USBPHY_CTRL, SFTRST);
-    BF_CLR(USBPHY_CTRL, CLKGATE);
+    board_reset_block((volatile uint32_t *)HW_USBPHY_CTRL_ADDR);
     /* R17 Safe Fallback: always power down USBPHY at boot regardless of false 5V (07H).
      * F2 MSC / F3 EDB explicitly re-enable USBPHY via dcd_init() -> usb_phy_enable(true). */
     HW_USBPHY_PWD_SET(0xffffffffU);
@@ -269,21 +221,9 @@ static void USBPHYInit(void)
 
 static void LCDIF_Init(void)
 {
-    uint32_t timeout = BOARD_SFTRST_TIMEOUT_ITERS;
-
     BF_SET(CLKCTRL_CLKSEQ, BYPASS_PIX);
     BF_CLR(CLKCTRL_PIX, CLKGATE);
-
-    BF_CLR(LCDIF_CTRL, SFTRST);
-    BF_CLR(LCDIF_CTRL, CLKGATE);
-
-    BF_SET(LCDIF_CTRL, SFTRST);
-    while ((BF_RD(LCDIF_CTRL, CLKGATE) == 0U) && (--timeout > 0U)) {
-        ;
-    }
-
-    BF_CLR(LCDIF_CTRL, SFTRST);
-    BF_CLR(LCDIF_CTRL, CLKGATE);
+    board_reset_block((volatile uint32_t *)HW_LCDIF_CTRL_ADDR);
 }
 
 void portBoardRTCInit(void)
@@ -317,7 +257,7 @@ static int board_reset(bool user)
     rtc_prepare_poweroff(user);
 
     uint32_t saved = board_disable_irqs();
-    if (user && portOnKeyPressed()) {
+    if (user && portOnKeyPressed() && HW_POWER_STS.B.PSWITCH) {
         /* This path can only be called from a schedulable user command. */
         board_restore_irqs(saved);
         return -1;
@@ -342,11 +282,6 @@ uint32_t portGetBatterVoltage_mv(void)
 {
     uint32_t ad_val = BF_RD(POWER_BATTMONITOR, BATT_VAL);
     return ad_val * 8U;
-}
-
-uint32_t portGetBatteryMode(void)
-{
-    return BF_RD(POWER_STS, MODE);
 }
 
 uint32_t portGetPWRSpeed(void)
@@ -376,8 +311,8 @@ uint32_t portGetPWRSpeed(void)
 void portBoardInit(void)
 {
     USBPHYInit();
-    AHBH_DMAInit();
-    AHBX_DMAInit();
+    board_reset_block((volatile uint32_t *)HW_APBH_CTRL0_ADDR);
+    board_reset_block((volatile uint32_t *)HW_APBX_CTRL0_ADDR);
     GPMI_Init();
     HardECC8_Init();
     LCDIF_Init();

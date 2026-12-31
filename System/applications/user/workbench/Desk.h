@@ -1404,11 +1404,11 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
             } else if(key==KEY_F1) {
                 strcpy(v.window[0],"0.01");strcpy(v.window[1],"100");
                 strcpy(v.window[2],"8");strcpy(v.window[3],"10");
-                v.changedWindow();v.fresh=true;
+                v.changedWindow(true);v.fresh=true;
             } else if(key==KEY_F2) {
                 strcpy(v.window[0],"0.001");strcpy(v.window[1],"1000");
                 strcpy(v.window[2],"12");strcpy(v.window[3],"50");
-                v.changedWindow();v.fresh=true;
+                v.changedWindow(true);v.fresh=true;
             } else if(key==KEY_F3){if(v.linked())linkedSourceFields(s);else {v.view=Coefficients;v.fresh=true;}}
             else if(key==KEY_F5)v.prepare(v.mode,(v.windowFromResult||v.linked())&&v.tuned);
             else {
@@ -1420,7 +1420,7 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
             e.returnSource=false;
             const int dir=key==KEY_UP?-2:key==KEY_DOWN?2:key==KEY_LEFT?-1:key==KEY_RIGHT?1:0;
             if(dir){
-                const auto nav=datum::PageCursor::movePaged(v.menu,Count+1,2,10,dir,false,false);
+                const auto nav=datum::PageCursor::movePaged(v.menu,menuCount,2,10,dir,false,false);
                 if(nav.moved)v.menu=uint8_t(nav.index);
             }
             else if(key==KEY_F1){if(v.linked())linkedSourceFields(s);else {v.view=Coefficients;v.fresh=true;}}
@@ -1438,6 +1438,7 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
             }
             else if(n>=1&&n<=Count)v.prepare(analysis::Mode(n-1),v.tuned);
             else if(n==8)v.tune();
+            else if(n==9)v.prepare(Bode,v.tuned);
             else if(key==KEY_F5||key==KEY_ENTER){if(v.menu==Count)v.tune();else v.prepare(analysis::Mode(v.menu),v.tuned);}
         } else if(v.view==Probe) {
             if(key==KEY_UP||key==KEY_DOWN||key==KEY_ENTER){v.probeFocus^=1;v.probeFresh=true;}
@@ -1475,7 +1476,11 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
                 if(strcmp(before,v.queryText))v.evaluateQuery();
             }
         } else {
-            if(key==KEY_F1||key==KEY_F2)v.prepare(analysis::Mode(cycle(v.mode,key==KEY_F1?-1:1,Count)),v.tuned);
+            if(v.mode==Bode&&(key==KEY_F1||key==KEY_F2||key==KEY_PLOT))
+                v.switchBode(key==KEY_PLOT?v.bodeBase:key==KEY_F1?Gain:Phase);
+            else if((v.mode==Gain||v.mode==Phase)&&key==KEY_PLOT)v.switchBode(Bode);
+            else if(v.mode==Bode&&key==KEY_F3)v.openBodeMargins();
+            else if(key==KEY_F1||key==KEY_F2)v.prepare(analysis::Mode(cycle(v.mode,key==KEY_F1?-1:1,Count)),v.tuned);
             else if(v.mode==PoleZero&&(key==KEY_PLOT||key==KEY_VIEWS)){v.pzPlane=!v.pzPlane;v.overlay.valid=false;}
             else if(key==KEY_F3){v.view=Menu;v.menu=v.mode;e.returnSource=false;}
             else if(key==KEY_F4){v.view=Window;v.windowFromResult=true;v.field=v.mode==Step?2:v.mode==Locus?3:0;v.fresh=true;}
@@ -1488,7 +1493,7 @@ HP39_WB_FN Act engineeringKey(Desk &s,uint32_t key) {
                 char imag[32],out[68];calc_decimal::format(imag,b,12);
                 snprintf(out,sizeof(out),"[%s,%s]",raw,imag);return copy(s,out);
             } else if(v.cache.valid && (key==KEY_LEFT||key==KEY_RIGHT||key==KEY_UP||key==KEY_DOWN)) {
-                if(v.mode>=PoleZero) {
+                if(!v.chartMode()) {
                     unsigned n=v.listCount();if(n)v.point=cycle(v.point,(key==KEY_UP||key==KEY_LEFT)?-1:1,n);
                 } else {
                     int jump=(key==KEY_UP?6:key==KEY_DOWN?-6:key==KEY_RIGHT?1:-1);
@@ -1584,8 +1589,10 @@ HP39_WB_FN Act handleDesk(Desk &s,uint32_t key,bool repeat) {
             else if(v.view==analysis::Tune){v.tuned=false;v.view=analysis::Menu;v.menu=v.mode;}
             else if(v.view==analysis::Result){
                 v.overlay.valid=false;
-                if(v.linked()&&s.sheet.engineering.returnSource)linkedSourceFields(s);
-                else {v.view=analysis::Menu;v.menu=v.mode;}
+                if(!v.backBodeMargins()){
+                    if(v.linked()&&s.sheet.engineering.returnSource)linkedSourceFields(s);
+                    else {v.view=analysis::Menu;v.menu=v.mode;}
+                }
             }
             else if(v.linked())linkedSourceFields(s);
             else if(v.view==analysis::CoefficientImport){v.view=analysis::Coefficients;}

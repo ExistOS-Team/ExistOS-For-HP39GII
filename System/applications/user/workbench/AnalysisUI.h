@@ -10,7 +10,12 @@
 namespace study { namespace analysis {
 enum View : uint8_t { Coefficients, Window, Menu, Result, Query, Tune, Probe, CoefficientImport };
 enum class Source:uint8_t { Free, RC, Step, Zpk, Cascade, Pid };
-enum Mode : uint8_t { Gain, Phase, Nyquist, Locus, Step, PoleZero, Margins, Count };
+// Count is the original seven-mode cycle. The existing menu item 8 remains
+// Loop tuning; the transient paired chart is item 9, not a new saved mode.
+enum Mode : uint8_t { Gain, Phase, Nyquist, Locus, Step, PoleZero, Margins, Count, Bode };
+constexpr unsigned menuCount=Bode+1;
+static_assert(Count==7&&Bode==8,"keep all existing menu and session numbers");
+constexpr int bodeBandH=23,bodePhaseDy=29,bodeAxisY=83,bodeReadY=92,bodeMarginY=102;
 constexpr unsigned samples=61, locusSamples=31;
 constexpr int plotW=190,diagnosticH=52,ordinaryH=64;
 struct PlotLayout {
@@ -39,9 +44,24 @@ struct Bounds {
     uint8_t y(double v,int h) const {return uint8_t(h-pixel(v,y0,y1,h));}
 };
 struct Point {uint8_t x,y;};
+struct BodeCache {
+    sys::Margin margins;
+    double ratio,axisZero;
+    uint8_t gainY[samples],phaseY[samples],phaseWrap[(samples+7)/8];
+};
+static_assert(sizeof(BodeCache)<=sizeof(double)*samples,"fit in the existing Systems scratch");
 struct Cache {
     union {
-        Point points[samples]; // frequency curves
+        // The paired chart and one single-ordinate chart both fit in
+        // the existing 61-double construction scratch. The other view
+        // stores its exact axes and diagnostics, not rescaled pixels.
+        struct {
+            Point points[samples];
+            BodeCache bode;
+            Bounds otherBox;
+            uint8_t otherBreaks[(samples+7)/8];
+            bool otherGaps;
+        };
         Point roots[locusSamples][3]; // independent points, never guessed branch connections
         double step[samples]; // also temporary y ordinates during autoscaling
         sys::Cx firstRoots[30]; // <= previous step buffer; no persistent RAM increase
@@ -51,8 +71,10 @@ struct Cache {
     Bounds box;
     double lo,hi; // displayed independent-variable window (rad/s, gain, or seconds)
     bool valid,gaps;
+    Mode otherMode;
     uint8_t discontinuity[(samples+7)/8];
 };
+static_assert(sizeof(Cache)==552,"paired views must not expand Systems RAM");
 // Exact background of the last painted marker(s), not a second framebuffer.
 // 3 x 9 pixels for up to three selected roots. A full repaint replaces it.
 struct MarkerOverlay {
@@ -83,6 +105,9 @@ struct State {
     Mode mode;
     bool fresh,ready,windowFromResult,pzPlane;
     char gainText[16]; bool tuned,gainFresh; // explicit feedback views only
+    // Occupy the two existing alignment bytes before the 8-byte-aligned cache.
+    Mode bodeBase;            // old single-ordinate view, for PLOT and cold resume
+    uint8_t bodeReturnPoint;  // <samples only while showing cached margin details
     Cache cache;
     mutable MarkerOverlay overlay;
     sys::Model model;
@@ -107,17 +132,21 @@ struct State {
     uint8_t probeFocus,probePick,probePMState; // 0 no crossing, 1 unique, 2 multiple, 3 uncertain
     bool probeFresh,probeManual,probeLoopOK,probeTimeOK,probeStepOK;
 
+    Mode persistedMode() const {
+        return mode==Bode||bodeDetails()?bodeBase:mode;
+    }
     void capture(Draft &d) const {
         memcpy(d.text,text,sizeof(text));
         memcpy(d.window,window,sizeof(window));
         memcpy(d.gainText,gainText,sizeof(gainText));
-        d.mode=mode;d.tuning=view==Tune||tuned;d.probe=savedProbe;
+        d.mode=persistedMode();d.tuning=view==Tune||tuned;d.probe=savedProbe;
     }
     void restore(const Draft &d) {
         memcpy(text,d.text,sizeof(text));
         memcpy(window,d.window,sizeof(window));
         memcpy(gainText,d.gainText,sizeof(gainText));
         mode=d.mode;menu=uint8_t(mode);tuned=d.tuning;savedProbe=d.probe;
+        bodeBase=Gain;bodeReturnPoint=255;
         // Enter through normal coefficients screen; derived state is always
         // computed anew, and no expanded/tuned model replaces the source.
         ready=false;cache.valid=false;overlay.valid=false;
@@ -144,7 +173,13 @@ struct State {
         if(undoScope==3||undoScope==r+1)undoScope=0;
         ready=false;overlay.valid=false;
     }
-    void changedWindow() {if(undoScope==3)undoScope=0;if(linked())customWindow|=uint8_t(1u<<field);overlay.valid=false;}
+    void changedWindow(bool preset=false) {
+        if(undoScope==3)undoScope=0;
+        // A preset replaces all four bounds. A manual edit replaces only
+        // its field; other linked defaults must still follow the source.
+        if(linked())customWindow|=preset?uint8_t(0x0f):uint8_t(1u<<field);
+        overlay.valid=false;
+    }
     transfer::Read importRow(const char *src) {
         if(linked())return transfer::Read::Invalid;
         char candidate[4][16];
@@ -187,6 +222,7 @@ struct State {
         for (unsigned r=0;r<2;++r)for(unsigned c=0;c<4;++c)strcpy(text[r][c],c==0|| (r==1&&c==1)?"1":"0");
         strcpy(window[0],"0.01");strcpy(window[1],"100");strcpy(window[2],"8");strcpy(window[3],"10");
         row=0;col=0;field=0;point=0;rootPick=0;menu=0;view=Coefficients;mode=Gain;
+        bodeBase=Gain;bodeReturnPoint=255;
         fresh=true;ready=false;windowFromResult=false;pzPlane=false;overlay.valid=false;
         strcpy(gainText,"1");tuned=false;gainFresh=true;
         source=Source::Free;customWindow=0;
@@ -306,9 +342,15 @@ struct State {
         return Hurwitz;
     }
     bool closedView()const{return tuned&&(mode==Step||mode==PoleZero);}
+    bool frequencyMode() const {return mode<=Nyquist||mode==Bode;}
+    bool chartMode() const {return mode<PoleZero||mode==Bode;}
+    bool bodeDetails() const {return mode==Margins&&bodeReturnPoint<samples;}
+    const sys::Margin &marginData() const {
+        return mode==Bode||bodeDetails()?cache.bode.margins:cache.margins;
+    }
     bool range(double &lo,double &hi) const {
         lo=0;
-        if(mode<=Nyquist) {
+        if(frequencyMode()) {
             return parseDecimal(window[0],lo)&&parseDecimal(window[1],hi)&&lo>=1e-6&&hi<=1e6&&hi>lo;
         }
         if(mode==Step) return parseDecimal(window[2],hi)&&hi>=1e-6&&hi<=1e6;
@@ -318,11 +360,18 @@ struct State {
     // Gap detection finishes before conversion of raw samples to cached
     // pixels. No pixel stretch, second table or extra model evaluation.
     PlotLayout layout()const{return {cache.gaps?diagnosticH:ordinaryH};}
+    int readY()const{return mode==Bode?bodeReadY:layout().readY();}
     unsigned count()const {return mode==Locus?locusSamples:samples;}
     double abscissa(unsigned i)const {
         if(i==0)return cache.lo;
         if(i+1==count())return cache.hi;
         double f=double(i)/(count()-1);
+        if(mode==Bode) {
+            // Same recurrence and exact endpoints as the render and sweep.
+            double w=cache.lo;
+            while(i--)w*=cache.bode.ratio;
+            return w;
+        }
         if(mode<=Nyquist)return exp(log(cache.lo)+f*(log(cache.hi)-log(cache.lo)));
         if(mode==Locus)return cache.hi*f*f; // concentrate positive gain samples near zero
         return cache.hi*f;
@@ -355,6 +404,65 @@ struct State {
         if(m>=1e-100&&m<=1e100)return 10.0*log10(hr*hr+hi*hi);
         const double xr=hr/m,xi=hi/m;
         return 20.0*log10(m)+10.0*log10(xr*xr+xi*xi);
+    }
+    static bool atAxisFrequency(double w,double zero) {
+        // A geometrically spaced grid can land within accumulated binary64
+        // roundoff of an actual zero. Do not show its roundoff residue as dB.
+        return zero>0.&&fabs(w-zero)<=4e-14*zero;
+    }
+    static bool bodeOrdinates(sys::Cx h,double &gain,double &phase) {
+        if(h.r==0&&h.i==0)return false; // no finite dB or phase
+        gain=gainDb(h.r,h.i);
+        phase=atan2(h.i,h.r)*(180./3.14159265358979323846);
+        return isfinite(gain)&&isfinite(phase);
+    }
+    bool bodeAt(double w,double &gain,double &phase) const {
+        sys::Cx h;
+        return !atAxisFrequency(w,cache.bode.axisZero)&&sys::freq(model,w,h)&&bodeOrdinates(h,gain,phase);
+    }
+    static uint8_t bodeX(unsigned i) {
+        return uint8_t((i*plotW+(samples-1)/2)/(samples-1));
+    }
+    __attribute__((noinline)) bool bodeCurve() {
+        // The same response supplies both series. Take bounds from full
+        // precision gain samples in the existing union scratch. Phase uses
+        // the documented fixed principal-angle axis, never the dB axis.
+        BodeCache pixels{};
+        sys::Model normalized;
+        if(!sys::normalize(model,normalized))return false;
+        const double lo=cache.lo,hi=cache.hi,pole=axisFrequency(model.a);
+        pixels.ratio=exp((log(hi)-log(lo))/double(samples-1));
+        pixels.axisZero=axisFrequency(model.b);
+        auto &box=cache.box;
+        double w=lo,previousW=lo,previousPhase=NAN;unsigned good=0;
+        for(unsigned i=0;i<samples;++i) {
+            if(i==samples-1)w=hi;
+            else if(i)w*=pixels.ratio;
+            if(i&&((pole>=previousW&&pole<=w)||(pixels.axisZero>=previousW&&pixels.axisZero<=w))){
+                cache.gaps=true;cache.discontinuity[i/8]|=1u<<(i%8);
+            }
+            previousW=w;cache.step[i]=NAN;pixels.phaseY[i]=255;
+            sys::Cx z;double db,phase;
+            if(atAxisFrequency(w,pixels.axisZero)||!sys::detail::freqNorm(normalized,w,z)||
+               !bodeOrdinates(z,db,phase)||!box.include(0.,db)){
+                cache.gaps=true;previousPhase=NAN;continue;
+            }
+            if(fabs(phase-previousPhase)>180.)pixels.phaseWrap[i/8]|=1u<<(i%8);
+            previousPhase=phase;cache.step[i]=db;
+            pixels.phaseY[i]=uint8_t(bodeBandH-Bounds::pixel(phase,-180.,180.,bodeBandH));++good;
+        }
+        if(good){
+            box.x0=log10(lo);box.x1=log10(hi);box.include(box.x0,0.);
+            // A nearly flat response should not look steep because the
+            // automatic dB scale has magnified roundoff across 23 pixels.
+            if(box.y1-box.y0<2.){const double mid=(box.y0+box.y1)*.5;box.y0=mid-1.;box.y1=mid+1.;}
+            box.finish();
+        }
+        for(unsigned i=0;i<samples;++i){
+            const double y=cache.step[i];
+            pixels.gainY[i]=isfinite(y)?box.y(y,bodeBandH):255;
+        }
+        cache.bode=pixels;return good!=0;
     }
     __attribute__((noinline)) bool frequencyCurve() {
         float ab[samples]; sys::Model normalized;
@@ -453,6 +561,7 @@ struct State {
     bool curve() {
         auto &b=cache.box;b.init();cache.gaps=false;memset(cache.discontinuity,0,sizeof(cache.discontinuity));
         if(mode==Locus)return locusCurve();
+        if(mode==Bode)return bodeCurve();
         if(mode<=Nyquist)return frequencyCurve();
         if(!sys::stepSamples(model,cache.hi,cache.step,samples))return false;
         for(unsigned i=0;i<samples;++i)if(!b.include(abscissa(i),cache.step[i]))return false;
@@ -460,8 +569,10 @@ struct State {
     }
     bool breakBefore(unsigned i)const {return (cache.discontinuity[i/8]>>(i%8))&1u;}
     bool prepare(Mode next,bool feedbackView=false) {
+        if(next==Bode&&mode!=Bode)bodeBase=mode==Phase?Phase:Gain;
+        bodeReturnPoint=255;
         tuned=feedbackView;mode=next;menu=uint8_t(mode);point=0;rootPick=0;view=Result;pzPlane=false;overlay.valid=false;
-        cache.valid=false;cache.gaps=false;ready=read(model);
+        cache.otherMode=Count;cache.valid=false;cache.gaps=false;ready=read(model);
         if(!ready)return false;
         if(tuned&&mode!=Locus) {
             sys::Model loop,closed;ready=feedback(loop,closed);
@@ -475,13 +586,73 @@ struct State {
             cache.valid=true;return true;
         }
         if(!range(cache.lo,cache.hi))return false;
-        cache.gaps=false;
-        return cache.valid=curve();
+        cache.gaps=false;cache.valid=curve();
+        if(mode==Bode&&cache.valid)cache.bode.margins=sys::margins(model);
+        return cache.valid;
+    }
+    // Revalidate the authoritative model/range, including tuned gain;
+    // only a presentation change may reuse resolved frequency pixels.
+    bool sameFrequencyModel() const {
+        sys::Model next,closed;
+        double lo,hi;
+        return (tuned?feedback(next,closed):read(next)) &&
+               !memcmp(&next,&model,sizeof(next)) && range(lo,hi) &&
+               lo==cache.lo && hi==cache.hi;
+    }
+    // Switching between the paired and single chart is not frequency
+    // navigation. Borrow the construction scratch only on a cache miss;
+    // keep one exact alternative there between switches, at no RAM cost.
+    __attribute__((noinline)) void switchBode(Mode next) {
+        const auto previousPoint=point;
+        const Mode old=mode;
+        if(!ready||!cache.valid||view!=Result||
+           !((old==Bode&&(next==Gain||next==Phase))||
+             (next==Bode&&(old==Gain||old==Phase)))||!sameFrequencyModel()) {
+            if(prepare(next,tuned))point=previousPoint;
+            return;
+        }
+        if(next==Bode)bodeBase=old;
+        bodeReturnPoint=255;mode=next;menu=uint8_t(next);rootPick=0;pzPlane=false;overlay.valid=false;
+        const Bounds oldBox=cache.box;
+        const bool oldGaps=cache.gaps;
+        uint8_t oldBreaks[sizeof(cache.discontinuity)];
+        memcpy(oldBreaks,cache.discontinuity,sizeof(oldBreaks));
+        if(cache.otherMode==next) {
+            cache.box=cache.otherBox;cache.gaps=cache.otherGaps;
+            memcpy(cache.discontinuity,cache.otherBreaks,sizeof(cache.discontinuity));
+        } else if(old==Bode) {
+            const BodeCache saved=cache.bode;
+            cache.valid=curve();
+            if(cache.valid)cache.bode=saved;
+        } else {
+            Point saved[samples];
+            memcpy(saved,cache.points,sizeof(saved));
+            cache.valid=curve();
+            if(cache.valid) {
+                cache.bode.margins=sys::margins(model);
+                memcpy(cache.points,saved,sizeof(saved));
+            }
+        }
+        cache.otherMode=cache.valid?old:Count;
+        if(cache.valid) {
+            cache.otherBox=oldBox;cache.otherGaps=oldGaps;
+            memcpy(cache.otherBreaks,oldBreaks,sizeof(oldBreaks));
+            point=previousPoint;
+        } else point=0;
+    }
+    void openBodeMargins() {
+        if(!ready||!cache.valid){prepare(Margins,tuned);return;}
+        bodeReturnPoint=point;mode=Margins;menu=Margins;point=0;overlay.valid=false;
+    }
+    bool backBodeMargins(){
+        if(!bodeDetails())return false;
+        mode=Bode;menu=Bode;point=bodeReturnPoint;bodeReturnPoint=255;overlay.valid=false;
+        return true;
     }
     // A specified point uses the model and actual typed coordinate, not
     // the nearest rendered grid point. It never changes chart/cache data.
     bool queryInside()const {
-        if(!ready||mode>=PoleZero)return false;
+        if(!ready||!chartMode())return false;
         double q,lo,hi;
         return parseDecimal(queryText,q)&&range(lo,hi)&&q>=lo&&q<=hi;
     }
@@ -490,6 +661,7 @@ struct State {
         if(!queryInside())return;
         double q;parseDecimal(queryText,q);
         if(mode==Step) {queryGood=sys::stepPoint(model,q,queryA);return;}
+        if(mode==Bode) {queryPair=true;queryGood=bodeAt(q,queryA,queryB);return;}
         if(mode==Locus) {
             sys::Roots r;
             if(!sys::locus(model,q,r)||!r.count)return;
@@ -509,12 +681,12 @@ struct State {
     }
     bool startQuery() {
         double lo,hi;
-        if(view!=Result||mode>=PoleZero||!ready||!range(lo,hi))return false;
+        if(view!=Result||!chartMode()||!ready||!range(lo,hi))return false;
         const double q=cache.valid?abscissa(point):lo;
         if(!put(queryText,q))return false;
         // Rounded text may lie just beyond a decimal endpoint.
         if(!queryInside()) {
-            if(mode<=Nyquist)strcpy(queryText,window[point==0?0:1]);
+            if(frequencyMode())strcpy(queryText,window[point==0?0:1]);
             else if(point==0)strcpy(queryText,"0");
             else strcpy(queryText,window[mode==Step?2:3]);
         }
@@ -536,15 +708,15 @@ struct State {
         if(mode==Locus&&queryRoots) {queryRoot=(queryRoot+1)%queryRoots;evaluateQuery();}
     }
     unsigned cursorCode() const {return unsigned(rootPick)*256+point;}
-    bool sweepAvailable()const {return view==Result&&ready&&cache.valid&&(mode<=Nyquist||mode==Step);}
-    bool plotted() const {return view==Result&&mode<PoleZero&&ready&&cache.valid;}
+    bool sweepAvailable()const {return view==Result&&ready&&cache.valid&&(frequencyMode()||mode==Step);}
+    bool plotted() const {return view==Result&&chartMode()&&ready&&cache.valid;}
     bool overlayMatches(unsigned old,bool zh)const {
         return plotted()&&overlay.valid&&overlay.height==layout().h&&overlay.mode==mode&&overlay.zh==zh&&
             unsigned(overlay.rootPick)*256+overlay.point==old;
     }
     unsigned listCount() const {
         if(mode==PoleZero) return (cache.pz.pok?cache.pz.poles.count:0)+(cache.pz.zok?cache.pz.zeros.count:0);
-        if(mode==Margins) return cache.margins.gainCross.count+cache.margins.phaseCross.count;
+        if(mode==Margins) return marginData().gainCross.count+marginData().phaseCross.count;
         return 0;
     }
     bool value(double &a,double &b,bool &pair)const {
@@ -558,13 +730,14 @@ struct State {
             a=z.r;b=z.i;pair=true;return true;
         }
         if(mode==Margins) {
-            const auto &m=cache.margins;
+            const auto &m=marginData();
             if(point<unsigned(m.gainCross.count)){a=m.gainCross.cross[point].margin;return isfinite(a);}
             unsigned i=point-m.gainCross.count;
             if(i>=unsigned(m.phaseCross.count))return false;
             a=m.phaseCross.cross[i].margin;return isfinite(a);
         }
         if(mode==Step){a=cache.step[point];return true;}
+        if(mode==Bode){pair=true;return bodeAt(abscissa(point),a,b);}
         if(mode==Locus) {
             sys::Roots r;
             if(!sys::locus(model,abscissa(point),r)||rootPick>=r.count)return false;

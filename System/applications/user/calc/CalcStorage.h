@@ -21,6 +21,7 @@ enum class CalcLoadStatus : unsigned char { Failed, Loaded, Missing };
 struct CalcStorageId {
     uint32_t generation=0,crc=0;
     bool checksummed=false;
+    bool alternate=false; // paired API: which physical slot owns this identity
 };
 
 
@@ -82,6 +83,14 @@ bool calcStorageSaveVerified(FIL *file, const CalcStoragePaths &paths, const cha
 bool calcStorageSaveNext(FIL *file,const CalcStoragePaths &paths,const char *data,
                          size_t size,size_t max_payload);
 
+// Prepare an optional companion for the exact inactive slot and checksum
+// BEFORE writing the base generation. A failed preparation leaves the
+// existing base snapshot(s) alone. A deduplicated save never calls prepare.
+using CalcStoragePrepare = bool (*)(void *, FIL *, const CalcStorageId &);
+bool calcStorageSavePrepared(FIL *file,const CalcStoragePaths &paths,const char *data,
+                             size_t size,size_t max_payload,bool force,
+                             CalcStoragePrepare prepare,void *context);
+
 // A streamed rewrite of the newest checksummed generation. Consume stages
 // provisional data during CRC verification; prepare runs only after the
 // verified snapshot and both handles are safely closed. The caller may
@@ -91,3 +100,17 @@ CalcRewriteStatus calcStorageRewrite(FIL *file, const CalcStoragePaths &paths,
                                      size_t limit, const CalcStorageReader &reader,
                                      const char *data,
                                      bool (*prepare)(void *, size_t &, bool &));
+
+// One read of the current newest complete strict snapshot: the stream
+// validates the domain's on-disk format while storage checks CRC and exact
+// byte equality with the proposed payload. Only after both handles close
+// may Validate authorize an inactive-slot commit (and force a new identity).
+// Missing means both names absent; corruption or ambiguous I/O is Protected.
+// Changed writes still require a normal newest-generation CRC/byte readback.
+enum class CalcCheckedSave : unsigned char { Protected, Unconfirmed, Confirmed };
+using CalcStorageValidate = bool (*)(void *, FIL *, const CalcStorageId &, bool same, bool &force);
+CalcCheckedSave calcStorageSaveChecked(FIL *file,const CalcStoragePaths &paths,
+                                     const char *data,size_t size,size_t limit,
+                                     const CalcStorageReader &reader,bool force,
+                                     CalcStorageValidate validate,CalcStoragePrepare prepare,
+                                     void *context,CalcStorageId &id);

@@ -1,0 +1,24 @@
+LAB01 / A straight-line calibration
+All numbers in this folder are invented.
+
+observations.csv has every raw reading.
+x  0  1  2   3
+y  1  3  5 100
+
+The notebook excludes row 104 from fitting
+but retains its raw value, 100. It shows
+the fitted gain and bias. At x=3 the line
+gives 7; a large residual alone is not
+a reason to discard a real observation.
+
+To repeat the same comparison in Data:
+open observations.csv in Files. Choose
+ToData, check the header, then import
+into a saved empty table. Inspect the
+residual plot, find x=3, and exclude it.
+Save the table before relying on it.
+
+check.py is an INDEPENDENT calculation.
+It does not read the CSV or change Data.
+The three retained points give 2*x+1.
+All four points give 29.9*x-17.6.

@@ -283,6 +283,28 @@ void ensurePairAgg(AggCache &cache, const Book &b, unsigned xc, unsigned yc) {
     cache.fitValid = computePairStats(nullptr, b, uint8_t(xc), uint8_t(yc), cache.slope, cache.intercept,
                                       cache.r2, cache.rmse, cache.corr);
 }
+// Compute the same complete, correctly centered reduction once, then keep
+// only the results already requested by compiled specs. Nothing is resident
+// beyond the existing evaluator batch; no table copy and no rounding change.
+// A successful shallow scan cannot certify that a different nested traversal
+// would fit the old rangeDepth budget. Prefetched slots therefore remain
+// separate from the actually used aggregate results.
+static void rememberGroup(Program &p, bool pair, uint8_t c1, uint8_t c2,
+                          const double *values, unsigned count) {
+    if (p.rangeDepth) return;
+    for (unsigned i = 0; i < p.aggCount; ++i) {
+        const auto &spec = p.aggs[i];
+        const uint16_t bit = uint16_t(1u << i);
+        if ((p.aggReady | p.aggPrefetched) & bit) continue;
+        if (bool(spec.pair) != pair || spec.c1 != c1 || spec.c2 != c2 ||
+            spec.op >= count || (!pair && spec.op == AggMed)) continue;
+        const double result = values[spec.op];
+        p.aggValue[i] = result;
+        p.aggPrefetched |= bit;
+        if (isfinite(result)) p.aggGood |= bit;
+        else p.aggGood &= ~bit;
+    }
+}
 bool evalAggCol(Program &p, const Book &b, uint8_t op, uint8_t colRef, unsigned row, double &out) {
     (void)row;
     out = NAN;
@@ -326,34 +348,12 @@ bool evalAggCol(Program &p, const Book &b, uint8_t op, uint8_t colRef, unsigned 
         return isfinite(out);
     }
     if (op == AggMed) return columnMedian(&p, b, colRef, out) && isfinite(out);
-    double cnt = 0, sum = 0, mean = 0, stdev = 0, mn = 0, mx = 0, ua = 0;
-    if (!computeColStats(&p, b, colRef, cnt, sum, mean, stdev, mn, mx, ua))
+    double stats[8]{};
+    if (op >= 8 || !computeColStats(&p, b, colRef, stats[AggCount], stats[AggSum], stats[AggMean],
+                                    stats[AggStdev], stats[AggMinc], stats[AggMaxc], stats[AggUA]))
         return false;
-    switch (op) {
-    case AggCount:
-        out = cnt;
-        return true;
-    case AggSum:
-        out = sum;
-        return true;
-    case AggMean:
-        out = mean;
-        break;
-    case AggStdev:
-        out = stdev;
-        break;
-    case AggMinc:
-        out = mn;
-        break;
-    case AggMaxc:
-        out = mx;
-        break;
-    case AggUA:
-        out = ua;
-        break;
-    default:
-        return false;
-    }
+    rememberGroup(p, false, colRef, 0, stats, 8);
+    out = stats[op];
     return isfinite(out);
 }
 bool evalAggPair(Program &p, const Book &b, uint8_t op, uint8_t c1, uint8_t c2, unsigned row, double &out) {
@@ -384,28 +384,12 @@ bool evalAggPair(Program &p, const Book &b, uint8_t op, uint8_t c1, uint8_t c2, 
         }
         return isfinite(out);
     }
-    double sl = 0, ic = 0, r2 = 0, rm = 0, co = 0;
-    if (!computePairStats(&p, b, c1, c2, sl, ic, r2, rm, co))
+    double stats[5]{};
+    if (op >= 5 || !computePairStats(&p, b, c1, c2, stats[AggSlope], stats[AggIntercept],
+                                    stats[AggR2], stats[AggRmse], stats[AggCorr]))
         return false;
-    switch (op) {
-    case AggSlope:
-        out = sl;
-        break;
-    case AggIntercept:
-        out = ic;
-        break;
-    case AggR2:
-        out = r2;
-        break;
-    case AggRmse:
-        out = rm;
-        break;
-    case AggCorr:
-        out = co;
-        break;
-    default:
-        return false;
-    }
+    rememberGroup(p, true, c1, c2, stats, 5);
+    out = stats[op];
     return isfinite(out);
 }
 unsigned sensitivityTop4(Book &b, Program &p, int outSlot, unsigned row, SensItem (&top)[4]) {

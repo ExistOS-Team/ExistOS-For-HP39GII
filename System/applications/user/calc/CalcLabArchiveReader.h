@@ -33,8 +33,15 @@ struct TableInput {
  }
  bool sample(const uint8_t*in){
   if(cells>=(unsigned(n)<<shift))return false;
+  if(!dest){
+   // The wire format is little endian even on a big endian reader.
+   // Only exponent-all-ones needs further validation (canonical quiet NaN).
+   if((in[7]&0x7f)==0x7f&&(in[6]&0xf0)==0xf0&&
+      (in[7]!=0x7f||in[6]!=0xf8||in[0]||in[1]||in[2]||in[3]||in[4]||in[5]))return false;
+   ++cells;return true;
+  }
   double v;if(!value(in,v))return false;
-  if(dest){
+  {
    const unsigned row=cells>>shift,c=cells&((1u<<shift)-1);
    if(!c&&!(row%lab_book::blockRows)&&!reserve(row/lab_book::blockRows,shift==1||n-row<lab_book::blockRows))return false;
    pages[row/lab_book::blockRows][row%lab_book::blockRows][c]=v;

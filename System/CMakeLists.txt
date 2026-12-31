@@ -351,6 +351,7 @@ list(APPEND SYS_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcPretty.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcStorage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcLabCsv.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcCsvInspect.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/VerifiedCsv.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcResponseBridge.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/applications/user/calc/CalcWorkbenchSession.cpp
@@ -407,7 +408,7 @@ if(HP39_NATIVE_SERVICE_LTO AND _hp39_giac_ipo)
     applications/user/calc/CalcViews.cpp applications/user/calc/CalcGraphMenu.cpp applications/user/calc/CalcPretty.cpp
     applications/user/calc/CalcHistoryCodec.cpp
     applications/user/calc/CalcTraceLine.cpp applications/user/calc/GraphForm.cpp applications/user/calc/CalcStorage.cpp
-    applications/user/calc/CalcLabCsv.cpp applications/user/calc/VerifiedCsv.cpp applications/user/calc/CalcResponseBridge.cpp
+    applications/user/calc/CalcCsvInspect.cpp applications/user/calc/CalcLabCsv.cpp applications/user/calc/VerifiedCsv.cpp applications/user/calc/CalcResponseBridge.cpp
     applications/user/calc/CalcWorkbenchSession.cpp applications/user/calc/CalcSession.cpp
     applications/user/calc/CalcDataPreview.cpp applications/user/calc/CalcPlotPaper.cpp
     applications/user/calc/CalcPySciBridge.cpp)
@@ -478,6 +479,11 @@ option(HP39_PROFILE_VROM_OPT55 "Use the older opt55 order instead of the balance
 option(HP39_PROFILE_UI_COACCESS "Use the separated measured application UI co-use cluster" OFF)
 option(HP39_PROFILE_LOCALITY "Overlay combined UI, boot and CAS measured order on LCD profile" OFF)
 option(HP39_PROFILE_LCD_HOT "Place measured keyboard/paint code and read-only glyphs together; no pin-budget change" ${HP39_PROFILE_UI_COACCESS})
+option(HP39_PROFILE_WORKFLOW_UI "Place the bounded Workflow R2 shared UI leaves together" OFF)
+if(HP39_PROFILE_WORKFLOW_UI AND (NOT _hp39_profile_known OR NOT HP39_PROFILE_VROM
+   OR NOT HP39_PROFILE_LOCALITY OR NOT HP39_PROFILE_LCD_HOT OR HP39_PROFILE_VROM_OPT55))
+    message(FATAL_ERROR "Workflow UI leaves require the audited balanced locality profile")
+endif()
 if(HP39_PROFILE_UI_COACCESS AND (NOT HP39_PROFILE_VROM OR HP39_PROFILE_VROM_OPT55))
     message(FATAL_ERROR "HP39_PROFILE_UI_COACCESS needs the balanced VROM profile (not opt55)")
 endif()
@@ -591,6 +597,19 @@ if(HP39_PROFILE_VROM OR (HP39_FAST_VM AND HP39_PROFILE_VM))
             endif()
             string(REPLACE "${_ui_anchor}" "${_ui_profile}${_ui_anchor}" _script "${_script}")
             message(STATUS "Application UI .text coaccess: ${_ui_file} (${_ui_count} selectors)")
+        endif()
+        if(HP39_PROFILE_WORKFLOW_UI)
+            # Fixed independent training; never collect or tune traces at build time.
+            # The selected inputs stay inside the existing ordinary text section.
+            set(_wf_file "${CMAKE_SOURCE_DIR}/Script/workflow-ui-r2-gcc${_profile_gcc}.ld")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wf_file}")
+            file(READ "${_wf_file}" _wf_rows)
+            set(_wf_pivot "\t\t/* Keep UI hot code together in domain-clustered order after math core:")
+            string(FIND "${_script}" "${_wf_pivot}" _wf_pos)
+            if(_wf_pos LESS 0 OR _wf_rows STREQUAL "")
+                message(FATAL_ERROR "Workflow UI leaves lost their insertion anchor")
+            endif()
+            string(REPLACE "${_wf_pivot}" "${_wf_rows}\n${_wf_pivot}" _script "${_script}")
         endif()
         set(_anchor "/* High-frequency small")
         string(FIND "${_script}" "${_anchor}" _index)

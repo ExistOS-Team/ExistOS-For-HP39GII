@@ -14,6 +14,7 @@ inline const char *name(analysis::Mode m) {
     case Step:return UI_TR("Step response","阶跃响应");
     case PoleZero:return UI_TR("Poles / zeros","极点与零点");
     case Margins:return UI_TR("GM / PM","增益与相位裕度");
+    case Bode:return UI_TR("Bode pair","波特双图");
     default:return "";
     }
 }
@@ -27,6 +28,7 @@ inline const char *modeName(analysis::Mode mode,bool tuned) {
     case Step:return UI_TR("Closed step T","闭环阶跃");
     case PoleZero:return UI_TR("Closed P/Z","闭环极零点");
     case Margins:return UI_TR("Loop GM / PM","开环裕度");
+    case Bode:return UI_TR("Loop Bode","开环波特图");
     case Gain:return UI_TR("Loop gain","开环幅值");
     case Phase:return UI_TR("Loop phase","开环相位");
     case Nyquist:return UI_TR("Loop Nyquist","开环奈奎斯特");
@@ -100,7 +102,8 @@ inline const char *analysisMenuDesc(void *,unsigned i,char *,size_t){
         "Unit step time response y(t)",
         "Denominator poles & numerator zeros",
         "Gain and phase crossover margins",
-        "Unity negative feedback gain K"
+        "Unity negative feedback gain K",
+        "Two axes, same frequency and cursor"
     };
     static constexpr const char *const descZh[]={
         "\x1f" "幅频响应 20log10|H(jw)| (dB)",
@@ -110,7 +113,8 @@ inline const char *analysisMenuDesc(void *,unsigned i,char *,size_t){
         "\x1f" "单位阶跃时域响应 y(t)",
         "\x1f" "分母极点与分子零点分布",
         "\x1f" "幅值裕度 GM 与相位裕度 PM",
-        "\x1f" "单位负反馈环路增益 K 整定"
+        "\x1f" "单位负反馈环路增益 K 整定",
+        "\x1f" "同频光标，独立dB和相位轴"
     };
     const auto *desc=ui_language_zh?descZh:descEn;
     return desc[i];
@@ -118,7 +122,7 @@ inline const char *analysisMenuDesc(void *,unsigned i,char *,size_t){
 template<class P> inline void menu(const P &p,const State &v,int previous=-1) {
     AnalysisMenuCtx ctx{&v};
     datum::MenuSource src{};
-    src.count=Count+1;
+    src.count=menuCount;
     src.layout=datum::MenuLayout::TwoCol;
     src.numbered=true;
     src.ctx=&ctx;
@@ -214,7 +218,11 @@ template<class P> inline void paintMarker(const P &p,const State &v) {
             if(a.x!=255){rootIndex[o.count]=j;saveMarker(p,v,a);}
         }
     } else if(v.mode==Step)saveMarker(p,v,{b.x(v.abscissa(v.point)),b.y(c.step[v.point],o.height)});
-    else saveMarker(p,v,c.points[v.point]);
+    else if(v.mode==Bode){
+        const auto &bode=c.bode;const uint8_t x=State::bodeX(v.point),g=bode.gainY[v.point],q=bode.phaseY[v.point];
+        if(g!=255)saveMarker(p,v,{x,g});
+        if(q!=255)saveMarker(p,v,{x,uint8_t(bodePhaseDy+q)});
+    } else saveMarker(p,v,c.points[v.point]);
     // Capture all backing pixels before drawing any overlapping root markers.
     for(unsigned j=0;j<o.count;++j) {
         const auto a=o.at[j];
@@ -240,7 +248,18 @@ template<class P> inline void eraseMarker(const P &p,const State &v) {
     }
 }
 template<class P> inline void readout(const P &p,const State &v) {
-    const int y=v.layout().readY();
+    const int y=v.readY();
+    if(v.mode==Bode){
+        const double w=v.abscissa(v.point);double db,deg;
+        const bool ok=v.bodeAt(w,db,deg);
+        p.label(7,y,12,"w",UI_COL_HELP);
+        engpaint::value(p,20,y,70,w);
+        p.label(94,y,14,"dB",UI_COL_HELP);
+        p.label(168,y,19,"deg",UI_COL_HELP);
+        if(ok){engpaint::value(p,110,y,52,db);engpaint::value(p,190,y,59,deg);}
+        else {p.label(110,y,52,"--");p.label(190,y,59,"--");}
+        return;
+    }
     const bool plane=v.mode==Locus||v.mode==Nyquist;
     double a,z;bool pair;
     bool ok=v.value(a,z,pair);
@@ -336,14 +355,91 @@ template<class P> inline void plot(const P &p,const State &v) {
     else p.label(7,axisY,45,v.mode==Step?"t s":"w rad/s",UI_COL_SECONDARY);
     readout(p,v);
 }
-// Repaint only the old/new tiny marker patches and readout band. This path
+// Same x geometry for two genuinely separate y axes. Margins are from the
+// analytical model, not inferred by visually interpolating the 61 samples.
+template<class P> inline void bodeMargin(const P &p,int x,const sys::CrossSet &cross,bool complete) {
+    if(cross.continuum)p.label(x,bodeMarginY,75,UI_TR("Continuum","连续"),UI_COL_HELP);
+    else if(cross.uncertain||(cross.count==1&&!complete))
+        p.label(x,bodeMarginY,75,"?",UI_COL_HELP);
+    else if(cross.count==0)p.label(x,bodeMarginY,75,UI_TR("None","无"),UI_COL_HELP);
+    else if(cross.count==1)engpaint::value(p,x,bodeMarginY,75,cross.cross[0].margin);
+    else {
+        char text[16];snprintf(text,sizeof(text),UI_TR("%d crossings","%d处交越"),cross.count);
+        p.label(x,bodeMarginY,75,text,UI_COL_HELP);
+    }
+}
+template<class P> __attribute__((noinline)) void bodePlot(const P &p,const State &v) {
+    constexpr int h=bodeBandH,py=y0+bodePhaseDy;
+    p.label(8,14,139,resultName(v),UI_COL_INK,12);
+    if(v.tuned)gainTag(p,163,17,85,v);
+    else p.label(137,17,112,"deg wrap +/-180",UI_COL_HELP);
+    const Cache &c=v.cache;const auto &b=c.box;
+    if(!v.ready||!c.valid){
+        p.center(5,45,246,!v.ready?UI_TR("Invalid transfer function","无效传递函数"):
+            UI_TR("Unresolved numeric range","当前范围数值不可靠"),UI_COL_INK,12);
+        p.center(5,65,246,UI_TR("Edit fields or adjust range","修改系数或缩小范围"),UI_COL_SECONDARY,12);
+        return;
+    }
+    p.d->draw_box(x0,y0,x0+plotW,y0+h,UI_COL_RULE,-1);
+    p.d->draw_box(x0,py,x0+plotW,py+h,UI_COL_RULE,-1);
+    engpaint::value(p,5,y0,50,b.y1);
+    engpaint::value(p,5,y0+16,50,b.y0);
+    p.label(27,y0+8,25,"dB",UI_COL_HELP);
+    p.label(5,py,27,"+180",UI_COL_HELP);
+    p.label(5,py+16,27,"-180",UI_COL_HELP);
+    p.label(27,py+8,27,v.tuned?"wrap":"deg",UI_COL_HELP);
+    const int first=int(ceil(b.x0)),last=int(floor(b.x1));
+    const int step=last-first>5?(last-first+3)/4:1;
+    for(int e=first;e<=last;e+=step){
+        const int x=x0+b.x(double(e));
+        if(x>x0+3&&x<x0+plotW-3){
+            p.d->draw_vline(x,y0+1,y0+h-1,UI_COL_RULE);
+            p.d->draw_vline(x,py+1,py+h-1,UI_COL_RULE);
+        }
+    }
+    p.d->draw_hline(x0,x0+plotW,y0+b.y(0.,h),UI_COL_RULE);
+    p.d->draw_hline(x0,x0+plotW,py+h-Bounds::pixel(0.,-180.,180.,h),UI_COL_RULE);
+    const auto &coords=c.bode;
+    for(unsigned i=1;i<samples;++i){
+        const int x=x0+State::bodeX(i-1),z=x0+State::bodeX(i);
+        if(v.breakBefore(i)||coords.gainY[i-1]==255||coords.gainY[i]==255)continue;
+        p.d->draw_line(x,y0+coords.gainY[i-1],z,y0+coords.gainY[i],UI_COL_INK);
+        if(!((coords.phaseWrap[i/8]>>(i%8))&1u))
+            p.d->draw_line(x,py+coords.phaseY[i-1],z,py+coords.phaseY[i],UI_COL_INK);
+    }
+    paintMarker(p,v);
+    p.label(5,bodeAxisY,46,"rad/s",UI_COL_SECONDARY);
+    engpaint::axisValue(p,x0,bodeAxisY,72,c.lo,false);
+    engpaint::axisValue(p,x0+plotW,bodeAxisY,72,c.hi,true);
+    if(c.gaps)p.center(115,bodeAxisY-1,74,UI_TR("Gaps","断点"),UI_COL_INK); // Han ink stays above the cursor band.
+    readout(p,v);
+    const auto &m=v.marginData();
+    p.label(7,bodeMarginY,40,"PM deg",UI_COL_HELP);
+    bodeMargin(p,49,m.gainCross,m.complete);
+    p.label(130,bodeMarginY,37,"GM dB",UI_COL_HELP);
+    bodeMargin(p,170,m.phaseCross,m.complete);
+}
+template<class P> inline void bodeSoftbar(const P &p,const State &v,bool sh,bool sourceReturn) {
+    const bool exportable=sh&&v.sweepAvailable();
+    const bool canInsert=v.ready&&v.cache.valid&&v.cache.bode.gainY[v.point]!=255;
+    p.softbar(exportable?UI_TR("Data","数据"):UI_TR("Gain","幅值"),
+        exportable?"CSV":UI_TR("Phase","相位"),UI_TR("GM/PM","裕度"),
+        sh?UI_TR("At","定值"):UI_TR("Range","范围"),canInsert?UI_TR("Insert","插入"):"",
+        sourceReturn?UI_TR("Params","参数"):UI_TR("Back","返回"),sh);
+}
+// Repaint only the old/new tiny marker patches and readout band. If a
+// move crosses an undefined frequency, also update the Insert affordance.
 // requires the matching last-painted overlay, as certified by Calc dirty mask.
-template<class P> inline bool moveCursor(const P &p,const State &v,unsigned previous) {
+template<class P> inline bool moveCursor(const P &p,const State &v,unsigned previous,bool sourceReturn) {
     if(!v.overlayMatches(previous,ui_language_zh))return false;
     if(previous==v.cursorCode())return true;
     p.d->resetClip();
     p.d->beginFrame();eraseMarker(p,v);paintMarker(p,v);p.d->endFrame();
-    p.d->beginFrame();p.bg(0,v.layout().readY(),256,8,UI_COL_WHITE);readout(p,v);p.d->endFrame();
+    p.d->beginFrame();p.bg(0,v.readY(),256,8,UI_COL_WHITE);readout(p,v);p.d->endFrame();
+    if(v.mode==Bode){
+        const auto &g=v.cache.bode.gainY;
+        if((g[previous%256]==255)!=(g[v.point]==255))bodeSoftbar(p,v,false,sourceReturn);
+    }
     return true;
 }
 template<class P> inline void list(const P &p,const State &v) {
@@ -361,7 +457,7 @@ template<class P> inline void list(const P &p,const State &v) {
         const int y=45+(i-top)*13;
         UI_Chrome::rowFocus(p.d,5,y,246,13,i==v.point);
         if(v.mode==Margins) {
-            const auto &m=v.cache.margins;
+            const auto &m=v.marginData();
             bool pm=i<unsigned(m.gainCross.count);
             const auto &c=pm?m.gainCross.cross[i]:m.phaseCross.cross[i-m.gainCross.count];
             p.label(9,y+2,26,pm?"PM":"GM",UI_COL_HELP);
@@ -455,12 +551,12 @@ template<class P> inline void query(const P &p,const State &v,bool sh) {
     p.label(91,40,156,*v.queryText?v.queryText:"_",UI_COL_INK,12);
     double a,b;bool pair;
     const bool ok=v.queryValue(a,b,pair);
-    const bool two=v.mode==Locus||v.mode==Nyquist;
-    p.label(8,61,70,two?"Re":v.mode==Step?"y(t)":v.mode==Gain?"dB":"deg",UI_COL_HELP);
+    const bool two=v.mode==Locus||v.mode==Nyquist||v.mode==Bode;
+    p.label(8,61,70,v.mode==Bode?"dB":two?"Re":v.mode==Step?"y(t)":v.mode==Gain?"dB":"deg",UI_COL_HELP);
     if(ok) queryNumber(p,80,59,a);
     else p.label(80,59,166,"--",UI_COL_INK,12);
     if(two) {
-        p.label(8,80,70,"Im",UI_COL_HELP);
+        p.label(8,80,70,v.mode==Bode?"deg wrap":"Im",UI_COL_HELP);
         if(ok&&pair)queryNumber(p,80,78,b);
         else p.label(80,78,166,"--",UI_COL_INK,12);
         if(v.mode==Locus&&v.queryRoots) {
@@ -472,7 +568,7 @@ template<class P> inline void query(const P &p,const State &v,bool sh) {
     else if(!ok)p.hint(UI_TR("Undefined / unresolved numerical value","数值无定义或不可靠"),true);
     else if(v.mode==Locus)p.hint(UI_TR("MATH: root; SH+): paste","MATH换根，SH+)粘贴"));
     else p.hint(UI_TR("Type value; SH+): paste numeric","输入数值，SH+)粘贴数值"));
-    p.softbar("","","",sh?UI_TR("Last","上次"):"",UI_TR("Insert","插入"),UI_TR("Back","返回"),sh);
+    p.softbar("","","",sh?UI_TR("Last","上次"):"",v.mode==Bode&&!ok?"":UI_TR("Insert","插入"),UI_TR("Back","返回"),sh);
 }
 template<class P> inline void render(const P &p,const State &v,bool sh=false,bool sourceReturn=false) {
     if(v.view==Tune){tuning(p,v);return;}
@@ -482,10 +578,15 @@ template<class P> inline void render(const P &p,const State &v,bool sh=false,boo
     if(v.view==Query){query(p,v,sh);return;}
     if(v.view==Window){windows(p,v);return;}
     if(v.view==Menu){menu(p,v);return;}
+    if(v.mode==Bode){
+        bodePlot(p,v);
+        bodeSoftbar(p,v,sh,sourceReturn);
+        return;
+    }
     if(v.mode==PoleZero&&v.pzPlane)poleZeroPlane(p,v);else if(v.mode>=PoleZero)list(p,v);else plot(p,v);
     if(!v.ready||!v.cache.valid)p.hint(UI_TR("Model or range invalid","模型或范围无效"),true);
     else if(v.mode==Margins) {
-        const auto &m=v.cache.margins;
+        const auto &m=v.marginData();
         if(m.gainCross.continuum||m.phaseCross.continuum)
             p.hint(UI_TR("Continuous crossing; not unique","连续交越，裕度非唯一"),true);
         else if(!m.complete||m.gainCross.uncertain||m.phaseCross.uncertain)
@@ -505,6 +606,6 @@ template<class P> inline void render(const P &p,const State &v,bool sh=false,boo
     const char *const modes[]={UI_TR("Gain","幅值"),UI_TR("Phase","相位"),UI_TR("Nyq","奈奎"),
         UI_TR("Locus","根轨"),UI_TR("Step","阶跃"),UI_TR("P/Z","极零"),UI_TR("GM/PM","裕度")};
     const unsigned m=unsigned(v.mode);
-    p.softbar(sh&&v.sweepAvailable()?UI_TR("Data","数据"):modes[(m+Count-1)%Count],sh&&v.sweepAvailable()?"CSV":modes[(m+1)%Count],UI_TR("Views","视图"),sh&&v.mode<PoleZero?UI_TR("At","定值"):UI_TR("Range","范围"),UI_TR("Insert","插入"),sourceReturn?UI_TR("Params","参数"):UI_TR("Back","返回"),sh);
+    p.softbar(sh&&v.sweepAvailable()?UI_TR("Data","数据"):modes[(m+Count-1)%Count],sh&&v.sweepAvailable()?"CSV":modes[(m+1)%Count],UI_TR("Views","视图"),sh&&v.mode<PoleZero?UI_TR("At","定值"):UI_TR("Range","范围"),UI_TR("Insert","插入"),v.bodeDetails()?UI_TR("Bode","波特"):sourceReturn?UI_TR("Params","参数"):UI_TR("Back","返回"),sh);
 }
 } }

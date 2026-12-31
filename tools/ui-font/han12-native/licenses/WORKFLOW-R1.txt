@@ -1,0 +1,1 @@
+Workflow R1 uses the original Fusion Pixel Font native 12px zh_hans glyph U+635F from the pinned 2026.11.10 BDF, without resampling or edits. The source and bitmap identities are recorded in ../workflow-r1/glyphs.json; retain the complete existing notices and fusion-2026.11.10/ licenses. The new glyph is distributed under SIL OFL 1.1.

@@ -1,8 +1,6 @@
 #include "FreeRTOS.h"
-#include "task.h"
 
 #include "timer_up.h"
-#include "interrupt_up.h"
 
 #define LF_TimerFreq    (configTICK_RATE_HZ)
 
@@ -30,11 +28,4 @@ bool up_TimerSetup(void)
     }
 
     return true;
-}
-
-void up_TimerTick(void)
-{
-    if (xTaskIncrementTick() != pdFALSE) {
-        vTaskSwitchContext();
-    }
 }

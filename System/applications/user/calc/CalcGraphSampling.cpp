@@ -780,6 +780,29 @@ bool objectTracePoint(const CalcState *st,unsigned row,track::Point &p,double &t
     auto span=k==calc_mixed::Kind::Explicit?track::Span{st->plot_x_min,st->plot_x_max}:l.span;
     t=span.at(row,n-1);return l.position(k,t,st->deg_mode,p);
 }
+void copyObjectPoint(CalcState *st) {
+    if (!st->mixed) return;
+    track::Point point;
+    double parameter;
+    if (!objectTracePoint(st, st->mixed->point, point, parameter)) {
+        setToast(st, UI_TR("Point undefined","该点无定义"));
+        return;
+    }
+    // Grid labels are rounded for the LCD, not a transport format. Match
+    // the native NUM pair action and keep the old clipboard when the Calc
+    // double representation cannot preserve the selected coordinates.
+    const double pair[] = {point.x, point.y};
+    if (!transfer::numbers(st->clipboard, pair, 2)) {
+        setToast(st, UI_TR("Calc loses detail; not copied","精度不足，未复制"));
+        return;
+    }
+    const auto &m = *st->mixed;
+    const bool approximate = m.trace >= 0 && (m.at(m.trace).slow ||
+                                              m.kinds[m.trace] == calc_mixed::Kind::Implicit);
+    setToast(st, approximate ? UI_TR("Approx point copied","已复制近似坐标") :
+                               UI_TR("Point copied","坐标已复制"));
+}
+
 void resamplePlot(CalcState *st) {
     if (st == NULL) return;
     if(st->mode==MODE_PLOT)refreshLiveBook(st);

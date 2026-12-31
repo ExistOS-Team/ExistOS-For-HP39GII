@@ -36,15 +36,8 @@ typedef struct LLIRQ_Info_t
     uint32_t r3;
 } LLIRQ_Info_t;
 
-typedef struct LLAPI_KBD_t
-{
-    uint8_t key;
-    uint8_t press;
-} LLAPI_KBD_t;
-
 extern QueueHandle_t LLAPI_Queue;
 extern QueueHandle_t LLIRQ_Queue;
-extern QueueHandle_t LLAPI_KBDQueue;
 
 extern volatile bool vm_enable_irq;
 extern volatile bool vm_in_exception;
@@ -53,7 +46,6 @@ extern volatile bool g_llapi_fin;
 void LLAPI_init(TaskHandle_t upSys);
 void LLAPI_Task(void);
 void LLIRQ_task(void *pvParameters);
-void LLIO_ScanTask(void *pvParameters);
 
 void LLIO_NotifySerialRxAvailable(void);
 void LLIO_NotifySerialTxAvailable(void);
@@ -61,15 +53,9 @@ void LLIO_NotifySerialTxAvailable(void);
 void LLIRQ_ClearIRQs(void);
 void LLAPI_ClearAPIs(void);
 bool LLIRQ_enable(bool enable);
-void LL_Scheduler_(uint32_t exception, uint32_t *SYSContext);
 
-void LL_CheckIRQAndTrap(void);
-
-void LLIRQ_PostIRQ(uint32_t IRQNum, uint32_t par1, uint32_t par2, uint32_t par3);
-
-void vm_save_context(void);
-void vm_jump_irq(void);
-void vm_set_irq_num(uint32_t IRQNum, uint32_t r1, uint32_t r2, uint32_t r3);
+bool llapi_vm_timer_tick_isr(void);
+uint32_t llapi_idle_sleep_ticks(void);
 bool llapi_try_fast_swi_in_svc(uint32_t SWINum, uint32_t *pRegFram);
 
 #endif /* __LLAPI_H__ */

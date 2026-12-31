@@ -74,7 +74,14 @@ typedef struct
 
 }usbd_device_t;
 
+// Device state is software-only: byte flags, driver-number maps and
+// endpoint status bits. The actual DMA buffer is passed separately to DCD.
+#if CFG_TUSB_OS == OPT_OS_FREERTOS
+static usbd_device_t _usbd_dev
+    __attribute__((section(".cached_bss.usb_device_state")));
+#else
 static usbd_device_t _usbd_dev;
+#endif
 
 // Invalid driver ID in itf2drv[] ep2drv[][] mapping
 enum { DRVID_INVALID = 0xFFu };
@@ -243,12 +250,27 @@ static inline usbd_class_driver_t const * get_driver(uint8_t drvid)
 
 // Event queue
 // OPT_MODE_DEVICE is used by OS NONE for mutex (disable usb isr)
+#if CFG_TUSB_OS == OPT_OS_FREERTOS
+// ExistOS: CPU/IRQ queue records and endpoint mutex are not USB DMA targets.
+// Keep their full original capacity in existing CPU-only .cached_bss slack.
+static dcd_event_t _usbd_qdef_buf[CFG_TUD_TASK_QUEUE_SZ]
+    __attribute__((section(".cached_bss.usb_event_queue")));
+osal_queue_def_t _usbd_qdef = {
+    .depth = CFG_TUD_TASK_QUEUE_SZ, .item_sz = sizeof(dcd_event_t), .buf = _usbd_qdef_buf
+};
+#else
 OSAL_QUEUE_DEF(OPT_MODE_DEVICE, _usbd_qdef, CFG_TUD_TASK_QUEUE_SZ, dcd_event_t);
+#endif
 static osal_queue_t _usbd_q;
 
 // Mutex for claiming endpoint, only needed when using with preempted RTOS
 #if CFG_TUSB_OS != OPT_OS_NONE
+#if CFG_TUSB_OS == OPT_OS_FREERTOS
+static osal_mutex_def_t _ubsd_mutexdef
+    __attribute__((section(".cached_bss.usb_endpoint_mutex")));
+#else
 static osal_mutex_def_t _ubsd_mutexdef;
+#endif
 static osal_mutex_t _usbd_mutex;
 #endif
 
@@ -1092,6 +1114,28 @@ void usbd_defer_func(osal_task_func_t func, void* param, bool in_isr)
 
   dcd_event_handler(&event, in_isr);
 }
+
+#if CFG_TUSB_OS == OPT_OS_FREERTOS
+bool usbd_try_defer_func(osal_task_func_t func, void* param)
+{
+  if (!tusb_inited()) return false;
+  dcd_event_t event = {
+    .rhport = 0, .event_id = USBD_EVENT_FUNC_CALL
+  };
+  event.func_call.func = func;
+  event.func_call.param = param;
+  return xQueueSendToBack(_usbd_q, &event, 0) == pdPASS;
+}
+
+void usbd_detach_now(uint8_t rhport)
+{
+  // The service is the queue's only consumer; its disconnected DCD can
+  // no longer generate events. Do not replay old transfers after reattach.
+  xQueueReset(_usbd_q);
+  usbd_reset(rhport);
+  if (tud_umount_cb) tud_umount_cb();
+}
+#endif
 
 //--------------------------------------------------------------------+
 // USBD Endpoint API

@@ -57,6 +57,9 @@
 #define LL_FAST_SWI_RTC_SET_SEC        (LL_FAST_SWI_BASE + 47)
 /* Read-only: P0[17:0], STAT[28:27], flags. v3.5 returns UINT32_MAX. */
 #define LL_FAST_SWI_RTC_DIAG           (LL_FAST_SWI_BASE + 48)
+/* Exact magic only: confirmed external supply, not charging or USB owner. */
+#define LL_FAST_SWI_PWR_SUPPLY         (LL_FAST_SWI_BASE + 49)
+#define LL_PWR_SUPPLY_CONFIRMED_5V     0x35565057U
 #define LL_RTC_P0                      0x0003ffffU
 #define LL_RTC_ERROR                   0x20000000U
 #define LL_RTC_BUSY                    0x40000000U
@@ -77,6 +80,7 @@
 #define LL_SWI_PWR_CLOCKLESS           (LL_SWI_BASE + 54)
 #define LL_PWR_OFF_USB                 0xfffffffaU
 #define LL_PWR_OFF_NO_ACK              0xfffffff8U /* still executing after PWD */
+#define LL_PWR_OFF_KEY_HELD            0xfffffff6U /* release/re-press handled in Loader; do not repeat save */
 #define LL_PWR_OFF_PENDING             0xfffffff7U
 #define LL_PWR_CLOCKLESS_AVAILABLE     0xfffffffcU /* -4; offered by normal shutdown only */
 #define LL_PWR_CLOCKLESS_FTL_ERROR     0xfffffffbU /* -5; manual shutdown storage sync failed; do not cut */

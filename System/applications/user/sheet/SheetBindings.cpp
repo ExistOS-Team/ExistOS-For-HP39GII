@@ -187,6 +187,7 @@ void App::insertUncertainty() {
     p.compile(*b);
     dirty=true;
     cancel();
+    p.update(*b, b->cursor.row);
     engine();
 }
 

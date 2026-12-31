@@ -241,7 +241,8 @@ int _gettimeofday_r(struct _reent *pReent, struct timeval *__tp, void *__tzp) {
     (void)pReent;
     (void)__tzp;
     if (__tp != NULL) {
-        __tp->tv_sec = (time_t)ll_rtc_get_sec();
+        uint32_t sec = ll_rtc_get_sec();
+        __tp->tv_sec = (time_t)(sec != 0xFFFFFFFFU ? sec : (ll_get_time_ms() / 1000U));
         __tp->tv_usec = (suseconds_t)(ll_get_time_us() % 1000000U);
     }
     return 0;

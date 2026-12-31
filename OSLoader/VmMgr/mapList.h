@@ -7,8 +7,9 @@
 #define MAP_PART_FTL        2
 #define MAP_PART_SYS        3
 
+#define MAPLIST_MAX_ENTRIES 2U
+
 typedef struct MapList_t {
-    struct MapList_t *next;
     uint32_t perm;
     uint32_t VMemStartAddr;
     uint32_t PartStartSector;

@@ -252,7 +252,7 @@ CalcLoadStatus loadSnapshot(FIL *file, const CalcStoragePaths &paths, size_t max
     }
     if (!selected.close() || !ok) return Result::Failed;
     if (size) *size = payload;
-    if (id&&!legacy) *id={selected.generation,selected.expected,true};
+    if (id&&!legacy) *id={selected.generation,selected.expected,true,&selected==&slots.alternate};
     return Result::Loaded;
 }
 
@@ -331,7 +331,8 @@ uint32_t calcStorageCrc32(const char *data,size_t size){
 
 namespace {
 bool writeSnapshot(FIL *file, const CalcStoragePaths &paths, const Slot &selected,
-                   bool primary, const char *data, size_t size) {
+                   bool primary, const char *data, size_t size,
+                   CalcStoragePrepare prepare=nullptr,void *context=nullptr) {
     const bool keep_primary = primary &&
         (selected.state == SlotState::Complete || selected.state == SlotState::Legacy);
     const char *path = keep_primary ? paths.alternate : paths.primary;
@@ -346,6 +347,7 @@ bool writeSnapshot(FIL *file, const CalcStoragePaths &paths, const Slot &selecte
     writeHex(header + CHECKSUM_OFFSET, hash);
     header[HEADER_SIZE - 1] = '\n';
 
+    if (prepare && !prepare(context,file,{generation,hash,true,keep_primary})) return false;
     if (f_open(file, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
     const bool written = writeAll(file, header, sizeof(header)) &&
                          (size == 0 || writeAll(file, data, static_cast<UINT>(size)));
@@ -358,7 +360,8 @@ bool writeSnapshot(FIL *file, const CalcStoragePaths &paths, const Slot &selecte
 } // namespace
 
 static bool saveSnapshot(FIL *file, const CalcStoragePaths &paths, const char *data,
-                     size_t size, size_t max_payload, char *scratch, UINT capacity,bool force,bool readback = false) {
+                     size_t size, size_t max_payload, char *scratch, UINT capacity,bool force,bool readback = false,
+                     CalcStoragePrepare prepare=nullptr,void *context=nullptr) {
     if (size > max_payload || (size && !data)) return false;
     FIL other{};
     Snapshots slots{inspect(file, paths.primary, max_payload, paths.allowLegacy()),
@@ -370,7 +373,7 @@ static bool saveSnapshot(FIL *file, const CalcStoragePaths &paths, const char *d
     if (selected.matches&&!force) return true;
 
     const bool primary = &selected == &slots.primary;
-    if (!writeSnapshot(file, paths, selected, primary, data, size)) return false;
+    if (!writeSnapshot(file, paths, selected, primary, data, size,prepare,context)) return false;
     if (!readback) return true;
     const bool complete = selected.state == SlotState::Complete;
     const bool keep = primary && (complete || selected.state == SlotState::Legacy);
@@ -395,6 +398,12 @@ bool calcStorageSaveNext(FIL *file,const CalcStoragePaths &paths,const char *dat
     return saveSnapshot(file,paths,data,size,max_payload,nullptr,0,true);
 }
 
+bool calcStorageSavePrepared(FIL *file,const CalcStoragePaths &paths,const char *data,
+                             size_t size,size_t max_payload,bool force,
+                             CalcStoragePrepare prepare,void *context) {
+    return prepare && saveSnapshot(file,paths,data,size,max_payload,nullptr,0,force,false,prepare,context);
+}
+
 CalcRewriteStatus calcStorageRewrite(FIL *file, const CalcStoragePaths &paths,
                                      size_t limit, const CalcStorageReader &reader,
                                      const char *data,
@@ -413,4 +422,50 @@ CalcRewriteStatus calcStorageRewrite(FIL *file, const CalcStoragePaths &paths,
     if (!prepare(reader.user, size, same) || size > limit) return Status::Failed;
     return same || writeSnapshot(file, paths, selected, &selected == &slots.primary, data, size)
         ? Status::Saved : Status::Failed;
+}
+
+
+CalcCheckedSave calcStorageSaveChecked(FIL *file,const CalcStoragePaths &paths,
+                                     const char *data,size_t size,size_t limit,
+                                     const CalcStorageReader &reader,bool force,
+                                     CalcStorageValidate validate,CalcStoragePrepare prepare,
+                                     void *context,CalcStorageId &id) {
+    using Result=CalcCheckedSave;
+    id={};
+    if(paths.allowLegacy()||!validate||size>limit||(size&&!data)||
+       !reader.chunk||!reader.capacity||!reader.consume)return Result::Protected;
+    // Save the original bounce span: domain consumers may change the
+    // reader's destination while gathering the verified stream.
+    const CalcStorageReader compare{reader.chunk,reader.capacity,nullptr,nullptr};
+    FIL other{};
+    Snapshots slots{inspect(file,paths.primary,limit,false),
+                    inspect(&other,paths.alternate,limit,false)};
+    const bool missing=slots.primary.state==SlotState::Missing&&slots.alternate.state==SlotState::Missing;
+    const Slot &selected=slots.latest(data,size,nullptr,&reader);
+    const bool primary=&selected==&slots.primary;
+    const bool complete=selected.state==SlotState::Complete;
+    const bool same=selected.matches,closed=slots.primary.close();
+    if(!slots.alternate.close()||!closed||slots.ioError()||(!complete&&!missing))
+        return Result::Protected;
+    const CalcStorageId before=complete?
+        CalcStorageId{selected.generation,selected.expected,true,!primary}:CalcStorageId{};
+    if(!validate(context,file,before,same,force))return Result::Protected;
+    if(same&&!force){id=before;return Result::Confirmed;}
+
+    if(!writeSnapshot(file,paths,selected,primary,data,size,prepare,context))
+        return Result::Unconfirmed;
+    // Preserve post-write selection of the newest complete generation
+    // including errors in the other slot, rather than treating a successful
+    // f_write or a matching inactive file as proof of commit.
+    Snapshots verifySlots{inspect(file,paths.primary,limit,false),
+                          inspect(&other,paths.alternate,limit,false)};
+    const Slot &verified=verifySlots.latest(data,size,nullptr,&compare);
+    const bool alternate=&verified==&verifySlots.alternate;
+    const bool checked=verifySlots.primary.close();
+    if(!verifySlots.alternate.close()||!checked||verifySlots.ioError()||
+       !verified.matches||verified.state!=SlotState::Complete||
+       verified.generation!=(complete?before.generation+1U:1U)||
+       alternate!=(primary&&complete))return Result::Unconfirmed;
+    id={verified.generation,verified.expected,true,alternate};
+    return Result::Confirmed;
 }

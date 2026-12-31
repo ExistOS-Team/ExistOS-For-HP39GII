@@ -17,6 +17,16 @@ extern "C" uint8_t *SystemGetSharedUiBuffer() { return framebuffer; }
 extern "C" void SystemNotifyUserActivity() {}
 extern "C" uint32_t getHeapAllocateSize() { return 0; }
 extern "C" size_t getTotalHeapCapacity() { return 0; }
+extern "C" void *SystemTryBorrowCasBuffer(size_t) { return nullptr; }
+extern "C" void SystemReleaseCasStack(void) {}
+void calcNormalizeMathUtf8(const char *src, char *dst, size_t cap, bool *truncated_out) {
+    if (truncated_out) *truncated_out = false;
+    if (!dst || !cap) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t n = strlen(src);
+    if (n >= cap) { n = cap - 1; if (truncated_out) *truncated_out = true; }
+    memcpy(dst, src, n); dst[n] = '\0';
+}
 static void ll_disp_set_indicator(int,int) {}
 static void ll_disp_set_contrast(uint32_t) {}
 static uint32_t ll_get_bat_voltage() { return 4000; }

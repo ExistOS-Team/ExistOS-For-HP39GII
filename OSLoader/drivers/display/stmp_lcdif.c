@@ -83,10 +83,9 @@ static struct LCDIF_Timing_t defaultTiming =
 static uint64_t LCDIFFreq;
 
 static LCDIF_DMADesc chains_wr __attribute__((aligned(32)));
-static LCDIF_DMADesc chains_emitIRQ __attribute__((aligned(32)));
 
-static volatile bool opaFinish;
 static volatile uint32_t lcdif_err_cnt;
+static bool lcd_display_on = false;
 
 #if defined(HP39_LCD_STRIPS) && HP39_LCD_STRIPS == 2
 /* The original uncached 2 x 288 bytes become the first strip. Keep the
@@ -172,7 +171,6 @@ static void LCDIF_SetTiming(void) {
 
 static void LCDIF_DMAChainsInit(void) {
     memset(&chains_wr, 0, sizeof(chains_wr));
-    memset(&chains_emitIRQ, 0, sizeof(chains_emitIRQ));
 
     chains_wr.pNext = NULL;
     chains_wr.DMA_Semaphore = 1;
@@ -191,17 +189,6 @@ static void LCDIF_DMAChainsInit(void) {
     chains_wr.PioWord.B.RUN = 1;
     chains_wr.PioWord.B.BYPASS_COUNT = 0;
     chains_wr.PioWord.B.READ_WRITEB = 0; // 0:write mode  1:read mode
-
-    chains_emitIRQ.pNext = NULL;
-    chains_emitIRQ.DMA_Semaphore = 1;
-    chains_emitIRQ.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, NO_DMA_XFER);
-    chains_emitIRQ.DMA_Chain = 0;
-    chains_emitIRQ.DMA_IRQOnCompletion = 1;
-    chains_emitIRQ.DMA_NANDLock = 0;
-    chains_emitIRQ.DMA_NANDWaitForReady = 0;
-    chains_emitIRQ.DMA_PIOWords = 0;
-    chains_emitIRQ.pDMABuffer = 0;
-    chains_emitIRQ.DMA_XferBytes = 0;
 }
 
 static void LCDIF_RecoverStall(void) {
@@ -243,20 +230,22 @@ static void LCDIF_StartDAT_Async(uint8_t *dat, uint32_t len) {
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
 }
 
-static void LCDIF_WriteCMD(uint8_t *dat, uint32_t len) {
+static void LCDIF_Transfer(uint8_t *dat, uint32_t len, bool is_data, bool is_read) {
     if (dat == NULL || len == 0U || len > 0xFFFFU) {
         return;
     }
 
-    if (driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
+    bool (*wait_fn)(void) = is_read ? LCDIF_checkReceiveFinish : LCDIF_checkSendFinish;
+    if (driverWaitTrueF(wait_fn, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
         driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
         LCDIF_RecoverStall();
         return;
     }
 
-    chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);
-    chains_wr.PioWord.B.DATA_SELECT = 0; // 0:command mode   1:data mode
-    chains_wr.PioWord.B.READ_WRITEB = 0; // 0:write mode     1:read mode
+    chains_wr.DMA_Command = is_read ? BV_FLD(APBH_CHn_CMD, COMMAND, DMA_WRITE)
+                                    : BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);
+    chains_wr.PioWord.B.DATA_SELECT = is_data ? 1 : 0;
+    chains_wr.PioWord.B.READ_WRITEB = is_read ? 1 : 0;
     chains_wr.pDMABuffer = (uint32_t)dat;
     chains_wr.DMA_XferBytes = (uint16_t)len;
     chains_wr.PioWord.B.COUNT = (uint16_t)len;
@@ -266,68 +255,22 @@ static void LCDIF_WriteCMD(uint8_t *dat, uint32_t len) {
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
 
     if (driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
-        driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
+        driverWaitTrueF(wait_fn, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
         LCDIF_RecoverStall();
         return;
     }
 }
 
-static void LCDIF_WriteDAT(uint8_t *dat, uint32_t len) {
-    if (dat == NULL || len == 0U || len > 0xFFFFU) {
-        return;
-    }
-
-    if (driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
-        driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
-        LCDIF_RecoverStall();
-        return;
-    }
-
-    chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);
-    chains_wr.PioWord.B.DATA_SELECT = 1; // 0:command mode   1:data mode
-    chains_wr.PioWord.B.READ_WRITEB = 0; // 0:write mode     1:read mode
-    chains_wr.pDMABuffer = (uint32_t)dat;
-    chains_wr.DMA_XferBytes = (uint16_t)len;
-    chains_wr.PioWord.B.COUNT = (uint16_t)len;
-
-    __asm volatile("" ::: "memory");
-    BF_WRn(APBH_CHn_NXTCMDAR, 0, CMD_ADDR, (reg32_t)&chains_wr);
-    BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
-
-    if (driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
-        driverWaitTrueF(LCDIF_checkSendFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
-        LCDIF_RecoverStall();
-        return;
-    }
+static inline void LCDIF_WriteCMD(uint8_t *dat, uint32_t len) {
+    LCDIF_Transfer(dat, len, false, false);
 }
 
-static void LCDIF_ReadDAT(uint8_t *dat, uint32_t len) {
-    if (dat == NULL || len == 0U || len > 0xFFFFU) {
-        return;
-    }
+static inline void LCDIF_WriteDAT(uint8_t *dat, uint32_t len) {
+    LCDIF_Transfer(dat, len, true, false);
+}
 
-    if (driverWaitTrueF(LCDIF_checkReceiveFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
-        driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
-        LCDIF_RecoverStall();
-        return;
-    }
-
-    chains_wr.DMA_Command = BV_FLD(APBH_CHn_CMD, COMMAND, DMA_WRITE);
-    chains_wr.PioWord.B.DATA_SELECT = 1; // 0:command mode   1:data mode
-    chains_wr.PioWord.B.READ_WRITEB = 1; // 0:write mode     1:read mode
-    chains_wr.pDMABuffer = (uint32_t)dat;
-    chains_wr.DMA_XferBytes = (uint16_t)len;
-    chains_wr.PioWord.B.COUNT = (uint16_t)len;
-
-    __asm volatile("" ::: "memory");
-    BF_WRn(APBH_CHn_NXTCMDAR, 0, CMD_ADDR, (reg32_t)&chains_wr);
-    BW_APBH_CHn_SEMA_INCREMENT_SEMA(0, 1);
-
-    if (driverWaitTrueF(LCDIF_checkReceiveFinish, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS)) ||
-        driverWaitTrueF(LCDIF_checkDMAFin, pdMS_TO_TICKS(LCDIF_DMA_TIMEOUT_MS))) {
-        LCDIF_RecoverStall();
-        return;
-    }
+static inline void LCDIF_ReadDAT(uint8_t *dat, uint32_t len) {
+    LCDIF_Transfer(dat, len, true, true);
 }
 
 static void LCDIF_CMD8(uint8_t x) {
@@ -349,6 +292,13 @@ static void LCDIF_DAT32(uint32_t x) {
 
 #define BigEnd16(x) ((((uint16_t)(x) & 0x00FFU) << 8) | (((uint16_t)(x) & 0xFF00U) >> 8))
 
+static void lcdif_ensure_display_on(void) {
+    if (!lcd_display_on) {
+        LCDIF_CMD8(0x29); /* Display on */
+        lcd_display_on = true;
+    }
+}
+
 void portDISP_ISR(void) {
     if (BF_RD(APBH_CTRL1, CH0_AHB_ERROR_IRQ) ||
         BF_RD(LCDIF_CTRL1, OVERFLOW_IRQ) ||
@@ -360,8 +310,6 @@ void portDISP_ISR(void) {
     BF_CLR(LCDIF_CTRL1, OVERFLOW_IRQ);
     BF_CLR(LCDIF_CTRL1, UNDERFLOW_IRQ);
     BF_CLR(APBH_CTRL1, CH0_CMDCMPLT_IRQ);
-
-    opaFinish = true;
 }
 
 void portDispClean(void) {
@@ -395,6 +343,7 @@ void portDispClean(void) {
         LCDIF_WriteDAT(blank, chunk);
         sent += chunk;
     }
+    lcdif_ensure_display_on();
 }
 
 int save_bat = 0;
@@ -519,6 +468,7 @@ void portDispFlushAreaBuf(uint32_t x_start, uint32_t y_start, uint32_t x_end, ui
     if (lineBuffer[sizeof(lineBuffer) - 1U] != 0x5A) {
         INFO("LineBuffer Error.\n");
     }
+    lcdif_ensure_display_on();
 }
 
 void portDispFillArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32_t y_end, uint8_t color) {
@@ -553,18 +503,23 @@ void portDispFillArea(uint32_t x_start, uint32_t y_start, uint32_t x_end, uint32
         LCDIF_CMD8(0x2C);
         LCDIF_WriteDAT(lineBuffer, tx_len);
     }
+    lcdif_ensure_display_on();
 }
 
-static void lcdif_bo_pace_if_needed(bool *disp_throttled) {
+static void lcdif_bo_pace_if_needed(bool *disp_throttled, uint32_t pre_bo, uint8_t *bo_yields) {
     const uint32_t bo_mask = BM_POWER_STS_VDDD_BO | BM_POWER_STS_VDDA_BO |
                              BM_POWER_STS_VDDIO_BO | BM_POWER_STS_BATT_BO;
-    if (!portPowerOn5VSupply() && (HW_POWER_STS_RD() & bo_mask) != 0U) {
+    uint32_t live = HW_POWER_STS_RD() & bo_mask;
+    if (!portPowerOn5VSupply() && (live & ~pre_bo) != 0U) {
         *disp_throttled = true;
         clkctrl_set_display_floor(4U);
-        if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
-            vTaskDelay(1);
-        } else {
-            portDelayus(200);
+        if (*bo_yields < 4U) {
+            ++(*bo_yields);
+            if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+                vTaskDelay(1);
+            } else {
+                portDelayus(200);
+            }
         }
     }
 }
@@ -750,6 +705,9 @@ void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end
     if (disp_throttled) {
         clkctrl_set_display_floor(CPU_DIVIDE_PWRSAVE);
     }
+    const uint32_t pre_bo = HW_POWER_STS_RD() & (BM_POWER_STS_VDDD_BO |
+        BM_POWER_STS_VDDA_BO | BM_POWER_STS_VDDIO_BO | BM_POWER_STS_BATT_BO);
+    uint8_t bo_yields = 0U;
     uint8_t *cur = first;
     bool busy = false;
     first[limit] = second[limit] = 0x5AU;
@@ -766,7 +724,7 @@ void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end
                 busy=false;
                 break;
             }
-            lcdif_bo_pace_if_needed(&disp_throttled);
+            lcdif_bo_pace_if_needed(&disp_throttled, pre_bo, &bo_yields);
             LCDIF_StartDAT_Async(cur,n);
             busy=true;
             n=0;
@@ -779,6 +737,7 @@ void portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end
     }
     if (first[limit]!=0x5AU || second[limit]!=0x5AU)
         INFO("LineBuffer Error.\n");
+    lcdif_ensure_display_on();
 }
 #else
 static const uint8_t kNibTo8[16] = {
@@ -823,6 +782,9 @@ portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uin
     if (disp_throttled) {
         clkctrl_set_display_floor(CPU_DIVIDE_PWRSAVE);
     }
+    const uint32_t pre_bo = HW_POWER_STS_RD() & (BM_POWER_STS_VDDD_BO |
+        BM_POWER_STS_VDDA_BO | BM_POWER_STS_VDDIO_BO | BM_POWER_STS_BATT_BO);
+    uint8_t bo_yields = 0U;
 
     uint32_t cur = 0U;
     bool dma_inflight = false;
@@ -876,7 +838,7 @@ portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uin
                 break;
             }
         }
-        lcdif_bo_pace_if_needed(&disp_throttled);
+        lcdif_bo_pace_if_needed(&disp_throttled, pre_bo, &bo_yields);
         LCDIF_StartDAT_Async(lineBuffers[cur], row_bytes);
         dma_inflight = true;
         cur ^= 1U;
@@ -893,45 +855,25 @@ portDispFlushAreaBuf4bpp(uint32_t x_start, uint32_t y_start, uint32_t x_end, uin
         lineBuffers[1][sizeof(lineBuffers[1]) - 1U] != 0x5AU) {
         INFO("LineBuffer Error.\n");
     }
+    lcdif_ensure_display_on();
 }
 
 #endif
-
-void DisplayPrepareBatchIn(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
-    if (x0 > x1 || x1 >= SCREEN_WIDTH || y0 > y1 || y1 > SCREEN_END_Y) {
-        return;
-    }
-    LCDIF_CMD8(0x2A);
-    LCDIF_DAT32(BigEnd16(x0 / 3U) | (BigEnd16(x1 / 3U) << 16));
-    LCDIF_CMD8(0x2B);
-    LCDIF_DAT32(BigEnd16(y0) | (BigEnd16(y1) << 16));
-}
-
-void DisplayBatchIn(uint8_t *dat, uint32_t len) {
-    if (dat == NULL || len == 0U) {
-        return;
-    }
-    LCDIF_CMD8(0x2C);
-    LCDIF_WriteDAT(dat, len);
-}
 
 void portDispSetContrast(uint8_t contrast) {
     LCDIF_CMD8(0x25);
     LCDIF_DAT8(contrast & 0x7F);
 }
 
-/* Rate may only fall during startup. Re-sample with pump running:
- * a recovered status bit alone must not erase an earlier brownout. */
-static bool panel_fast_ok(void) {
-    const uint32_t bo_mask = BM_POWER_STS_BATT_BO | BM_POWER_STS_VDDD_BO |
-                             BM_POWER_STS_VDDA_BO | BM_POWER_STS_VDDIO_BO;
-    if (!portPowerFastBootOK() || (HW_POWER_STS_RD() & bo_mask) ||
-        (rtc_boot_diag & (15U << LL_RTC_PRE_BO_SHIFT)) ||
-        portGetBatterVoltage_mv() < 1300U || !portLRADCConvCh(7, 1)) return false;
-    portDelayus(50); /* match the regulator's BATTMONITOR update margin */
+/* Rate may only fall during startup. Re-sample with pump running on
+ * battery so sag under load falls back to the conservative pump wait. */
+static bool panel_fast_ok(bool resample) {
+    if (!portPowerFastBootOK()) return false;
+    if (portPowerOn5VSupply() || !resample) return true;
+    if (!portLRADCConvCh(7, 1)) return false;
     uint32_t mv = portGetBatterVoltage_mv();
     portPowerNoteBootLoad(mv);
-    return portPowerFastBootOK() && !(HW_POWER_STS_RD() & bo_mask) && mv >= 1300U;
+    return portPowerFastBootOK();
 }
 
 void portDispDeviceInit(void) {
@@ -956,15 +898,13 @@ void portDispDeviceInit(void) {
 
     /* ST7586S power-on flow: reset pulse >10us, then wait >120ms
      * after the rising edge. Keep wide OTP and pump margins on weak
-     * batteries/USB recovery, or if any rail reports a brownout. */
-    bool fast = panel_fast_ok();
+     * batteries or if any rail reports a brownout. */
+    bool fast = panel_fast_ok(false);
     BF_CLR(LCDIF_CTRL1, RESET);
-    vTaskDelay(pdMS_TO_TICKS(2));
+    portDelayus(25);
     BF_SET(LCDIF_CTRL1, RESET);
     /* Leave margin for tick phase and a 32.768 kHz timer reference. */
-    vTaskDelay(pdMS_TO_TICKS(130));
-
-    opaFinish = true;
+    vTaskDelay(pdMS_TO_TICKS(125));
 
     LCDIF_CMD8(0xD7); // Auto Load Set
     LCDIF_DAT8(0x9F);
@@ -973,11 +913,11 @@ void portDispDeviceInit(void) {
 
     /* ST7586S v1.6 reference init: 10 / 20 / 50 ms. Even the
      * fastest profile keeps margin for tick phase and pump settling. */
-    vTaskDelay(pdMS_TO_TICKS(fast ? 17U : 100U));
+    vTaskDelay(pdMS_TO_TICKS(fast ? 15U : 30U));
 
     LCDIF_CMD8(0xE3); // Read active
 
-    vTaskDelay(pdMS_TO_TICKS(fast ? 27U : 100U));
+    vTaskDelay(pdMS_TO_TICKS(fast ? 25U : 40U));
 
     LCDIF_CMD8(0xE1); // Cancel control
 
@@ -985,11 +925,11 @@ void portDispDeviceInit(void) {
 
     if (fast) {
         /* Sample under load, not at the leading edge of SLP OUT.
-         * Any sag gets at least the full original 500-tick pump wait. */
-        vTaskDelay(pdMS_TO_TICKS(40));
-        vTaskDelay(pdMS_TO_TICKS(panel_fast_ok() ? 44U : 461U));
+         * Any sag gets the conservative 200 ms total pump wait. */
+        vTaskDelay(pdMS_TO_TICKS(35));
+        vTaskDelay(pdMS_TO_TICKS(panel_fast_ok(true) ? 40U : 165U));
     } else {
-        vTaskDelay(pdMS_TO_TICKS(500));
+        vTaskDelay(pdMS_TO_TICKS(200));
     }
 
     LCDIF_CMD8(0x28); // Display off
@@ -1028,47 +968,29 @@ void portDispDeviceInit(void) {
     LCDIF_CMD8(0xB4); // Partial Saving Power Mode Selection
     LCDIF_DAT8(0xA0);
 
-    LCDIF_CMD8(0x29); // Display on
-
     if (DISPLAY_INVERSE)
         LCDIF_CMD8(0x21); // Display inversion on
-
-    uint8_t ID[3];
-    uint8_t *rx_buf = (uint8_t *)lcdif_dma_buf;
-
-    LCDIF_CMD8(0xDA);
-    LCDIF_ReadDAT(rx_buf, 1);
-    ID[0] = rx_buf[0];
-
-    LCDIF_CMD8(0xDB);
-    LCDIF_ReadDAT(rx_buf, 1);
-    ID[1] = rx_buf[0];
-
-    LCDIF_CMD8(0xDC);
-    LCDIF_ReadDAT(rx_buf, 1);
-    ID[2] = rx_buf[0];
-
-    for (int i = 0; i < 3; i++) {
-        printf("LCD ID[%d]:%02x\n", i, ID[i]);
-    }
 
     extern uint32_t g_lcd_contrast;
     portDispSetContrast((uint8_t)g_lcd_contrast);
 
-    portDispClean();
+    /* Defer Display ON (0x29) until the first actual frame/clean writes GRAM,
+     * avoiding an unnecessary 11.8 KiB boot clear and preventing power-on GRAM snow. */
+    lcd_display_on = false;
 }
 
 void portDispDeviceSleep(void) {
     /* Smoothly turn off ST7586S display & internal 13V boost pump before PWD. */
     LCDIF_CMD8(0x28); /* Display off */
     LCDIF_CMD8(0x10); /* Sleep in */
+    lcd_display_on = false;
 }
 
-/* PWD was vetoed after SLPIN. Keep the existing GRAM, contrast and mode;
- * use the conservative pump settling delay, even on a healthy battery. */
+/* PWD was vetoed after SLPIN. Keep the existing GRAM, contrast and mode. */
 void portDispDeviceWake(void) {
-    vTaskDelay(pdMS_TO_TICKS(130));
+    vTaskDelay(pdMS_TO_TICKS(120));
     LCDIF_CMD8(0x11);
-    vTaskDelay(pdMS_TO_TICKS(500));
+    vTaskDelay(pdMS_TO_TICKS(55));
     LCDIF_CMD8(0x29);
+    lcd_display_on = true;
 }

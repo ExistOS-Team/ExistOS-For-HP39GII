@@ -514,7 +514,7 @@ static const char *parseSpan(Program &p, Book &b, int index, const char *&s, cha
                     if (*s++ != ')' || cr1 < 0 || cr2 < 0 || p.aggCount >= 16)
                         return "ERR:col";
                     uint8_t ai = p.aggCount++;
-                    p.aggs[ai] = {uint8_t(ap), uint8_t(cr1), uint8_t(cr2), 0};
+                    p.aggs[ai] = {uint8_t(ap), uint8_t(cr1), uint8_t(cr2), 1};
                     p.ops[p.size++] = {AggPair, ai};
                     operand = false;
                     continue;
@@ -667,7 +667,7 @@ static const char *parse(Program &p, Book &b, int index) {
 const char *Program::compile(Book &b) {
     size = used = bad = subCount = aggCount = 0;
     agg.invalidate();
-    aggReady = aggGood = 0;
+    aggReady = aggGood = aggPrefetched = 0;
     rangeDepth = 0;
     updating = false;
     if (b.count > Slots || b.width > MaxCols || b.angle == Unknown || b.angle > Deg)
@@ -855,6 +855,12 @@ bool Program::aggregate(const Book &b, unsigned spec, bool pair, unsigned row, d
         out = aggValue[spec];
         return (aggGood & bit) != 0;
     }
+    if ((aggPrefetched & bit) && !rangeDepth) {
+        aggPrefetched &= ~bit;
+        aggReady |= bit;
+        out = aggValue[spec];
+        return (aggGood & bit) != 0;
+    }
     const auto &as = aggs[spec];
     bool ok = pair ? evalAggPair(*this, b, as.op, as.c1, as.c2, row, out)
                    : evalAggCol(*this, b, as.op, as.c1, row, out);
@@ -862,9 +868,12 @@ bool Program::aggregate(const Book &b, unsigned spec, bool pair, unsigned row, d
     // Dependent computed aggregates may invoke evalRange recursively. Only
     // memoize after completion; compile() rejects rule dependency cycles.
     aggValue[spec] = out;
+    aggPrefetched &= ~bit;
     aggReady |= bit;
     if (ok)
         aggGood |= bit;
+    else
+        aggGood &= ~bit;
     return ok;
 }
 Value Program::evalRange(const Book &b, uint16_t pcStart, uint16_t pcEnd, unsigned row, double x, double y) {
@@ -1007,7 +1016,7 @@ Value Program::evalRange(const Book &b, uint16_t pcStart, uint16_t pcEnd, unsign
 Value Program::evaluate(const Book &b, int slot, unsigned row, double x, double y) {
     const Value error = {NAN, Error};
     if (!updating)
-        aggReady = aggGood = 0;
+        aggReady = aggGood = aggPrefetched = 0;
     if (slot < 0 || slot >= b.count)
         return error;
     auto &r = b.rule[slot];
@@ -1207,7 +1216,7 @@ Value Program::evaluate(const Book &b, int slot, unsigned row, double x, double 
     return {stack[0], r.kind() == Assert && !stack[0] ? Limit : OK};
 }
 void Program::update(const Book &b, unsigned row) {
-    aggReady = aggGood = 0;
+    aggReady = aggGood = aggPrefetched = 0;
     updating = true;
     for (int k = 0; k < b.count; k++) {
         int i = order[k];
@@ -1232,7 +1241,7 @@ void Program::moveRow(const Book &b, unsigned row) {
     updating = false;
 }
 void Program::trialScalar(const Book &b, unsigned row, int slot, double value, uint64_t affected) {
-    aggReady = aggGood = 0;
+    aggReady = aggGood = aggPrefetched = 0;
     updating = true;
     values[slot] = {value, isfinite(value) ? OK : Error};
     for (int k = 0; k < b.count; ++k) {

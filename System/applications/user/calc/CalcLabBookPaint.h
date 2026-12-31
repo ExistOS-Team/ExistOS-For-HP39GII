@@ -143,7 +143,7 @@ inline const char *fileMenuLabel(void*,unsigned i,char*,size_t){
 }
 inline const char *fileMenuDesc(void*,unsigned i,char*,size_t){
  static constexpr Bilingual notes[]={
-  LAB_LABEL("Save worksheet and model","保存数据与模型"),
+  LAB_LABEL("Save data, model and selection","保存数据、模型和排除点"),
   LAB_LABEL("Import from CAS list L1-L9","从CAS列表导入空列"),
   LAB_LABEL("Export column to empty L1-L9","导出当前列到空列表"),
   LAB_LABEL("Copy column to clipboard","复制本列数值"),
@@ -373,7 +373,7 @@ inline void residualGraph(UI_Display *d,const Book &b){
   if(!std::isfinite(e))continue;
   const int a=px(x),yy=py(e);
   if(b.isExcluded(i)){
-   // Hollow circle/diamond for temporarily excluded point (Gem #3).
+   // Hollow marker: measured point not included in the fit.
    d->draw_rect(a>l+1?a-2:l,yy>t+1?yy-2:t,5,5,UI_COL_INK,UI_COL_WHITE);
   }else{
    d->draw_rect(a>l?a-1:l,yy>t?yy-1:t,3,3,-1,UI_COL_INK);
@@ -403,6 +403,11 @@ inline void residualGraph(UI_Display *d,const Book &b){
  }
 }
 inline void drawFitDashboard(UI_Display *d,const Book &b){
+ if(b.selection==Selection::Unavailable){
+  d->draw_text_centered(8,36,240,12,UI_COL_INK,-1,UI_TR("Fit selection unreadable","排除记录读取失败"));
+  UI_Chrome::descriptionBand(d,UI_TR("Table > File > Restore all","数据表 > 文件 > 恢复全部"),nullptr,true);
+  return;
+ }
  const auto &f=b.analysis;
  using lab_model::Model;
  if(!f.valid){

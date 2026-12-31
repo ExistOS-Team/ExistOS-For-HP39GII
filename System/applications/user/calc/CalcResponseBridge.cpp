@@ -28,6 +28,7 @@ struct Sweep {
         v[1]=v[2]=NAN;
         if(s.mode==Step){v[1]=s.cache.step[i];return;}
         sys::Cx h;
+        if(s.mode==Bode&&State::atAxisFrequency(v[0],s.cache.bode.axisZero))return;
         if(!sys::detail::freqNorm(norm,v[0],h))return; // singular frequency stays missing
         if(s.mode==Nyquist){v[1]=h.r;v[2]=h.i;return;}
         if(!h.r&&!h.i)return; // 0 dB and 0 degrees would both be false

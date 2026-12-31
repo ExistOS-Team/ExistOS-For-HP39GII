@@ -1,12 +1,12 @@
-# Install, Flash & Rollback · v5.0
+# Install, Flash & Rollback · v5.1
 
 [简体中文](INSTALL.zh.md) · [Home](../README_en.md) · [Release Notes](../RELEASE_NOTES_en.md)
 
-**For HP 39gII only.** Back up your user disk before flashing, and always pair `OSLoader.sb` and `ExistOS.sys` from the same toolchain folder (`gcc10/` or `gcc14/`) or the same Release.
+**For HP 39gII only.** Back up your user disk before flashing, and always pair `OSLoader.sb` and `ExistOS.sys` from the same toolchain folder (verified `gcc14/` recommended) or the same Release.
 
 ## 1. Verify the Firmware Pair
 
-Only `OSLoader.sb` and `ExistOS.sys` are flashed to the device. Compare their SHA-256 digests against the [Release Notes](../RELEASE_NOTES_en.md) or [V5-BUILDS.sha256](V5-BUILDS.sha256):
+Only `OSLoader.sb` and `ExistOS.sys` are flashed to the device. Compare their SHA-256 digests against the [Release Notes](../RELEASE_NOTES_en.md) or [V5.1-BUILDS.sha256](V5.1-BUILDS.sha256):
 
 ```sh
 sha256sum OSLoader.sb ExistOS.sys
@@ -63,7 +63,7 @@ Check that the 128 KiB maintenance volume reports `RO=0` via `lsblk -dn -o NAME,
    ./edb -r -s -f ExistOS.sys 1984
    ```
 
-3. Reboot and press `F6 Info` on the desktop to verify the build stamp (`Datum Sheet v8` `+R9` for local RC4, or `ExistOS v5.0` `+R9` for CI builds), and check that existing files open cleanly.
+3. Reboot and press `F6 Info` on the desktop to verify the build stamp (`Datum Sheet v8 +A3` / `Base: v5.0 RC4/P2` for verified `delivery/gcc14`, or `ExistOS v5.1 +A3` for CI builds), and check that existing files open cleanly.
 
 ## 5. Rollback
 

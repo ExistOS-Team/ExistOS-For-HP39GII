@@ -274,7 +274,7 @@ void mmu_set_rs(uint32_t rs)
     __asm volatile("mcr p15, 0, %0, c1, c0, 0" : : "r"(c1_r) : "memory");
 }
 
-void mmu_SetDomainPermCheck(uint32_t domain, bool check)
+void __attribute__((target("arm"),noinline)) mmu_SetDomainPermCheck(uint32_t domain, bool check)
 {
     if (domain >= 16U) {
         return;
@@ -331,7 +331,9 @@ static inline uint32_t GetMPTELoc(uint32_t mpte)
 }
 #endif
 
-static void SetL1PTE(uint32_t pte, uint32_t interpret, uint32_t targetAddr, uint32_t domain,
+/* One-time L1 construction, not the pager's runtime L2 fast path. Keep
+ * cold setup compact; CP15 helpers and exception entries remain in ARM. */
+static void __attribute__((target("thumb"),optimize("Os"),noinline)) SetL1PTE(uint32_t pte, uint32_t interpret, uint32_t targetAddr, uint32_t domain,
                      uint32_t AP, bool cache, bool buffer)
 {
     if (pte >= L1PTE_MAX_SEG) {
@@ -654,6 +656,7 @@ void mmu_map_page(uint32_t vaddr, uint32_t paddr,
 }
 
 #if USE_HARDWARE_DFLPT
+#ifdef EXISTOS_MMU_DUMP
 static void dump_MPTE(void)
 {
     for (uint32_t i = 0U; i < 8U; i++) {
@@ -668,6 +671,7 @@ static void dump_DFLPT_rec(void)
                (unsigned long)j, (unsigned long)MPTE_Table[j].seg, (unsigned long)MPTE_Table[j].val);
     }
 }
+#endif
 
 int reload_DFLPT_seg(uint32_t vseg)
 {
@@ -720,32 +724,57 @@ bool mmu_is_user_range_mapped(uint32_t addr, uint32_t len, bool need_write)
             return false;
         }
 
-#if USE_HARDWARE_DFLPT
-        bool loaded = false;
-        for (uint32_t slot = HW_MPTE_SLOT_MIN; slot <= HW_MPTE_SLOT_MAX; slot++) {
-            if (GetMPTELoc(slot) == seg) {
-                loaded = true;
-                break;
-            }
-        }
-        if (!loaded) {
-            return false;
-        }
-#else
-        if (seg >= L1PTE_NUM) {
-            return false;
-        }
+        const volatile uint32_t *l2 = NULL;
+        uint32_t l1_type = 0U;
+
+#if USE_HARDWARE_DFLPT && ((VM_ROM_NUM_SEG + VM_RAM_NUM_SEG) <= (HW_MPTE_SLOT_MAX - HW_MPTE_SLOT_MIN + 1U))
+        /* Mirror mmu_get_l2_table(): VM ROM + VM RAM permanently reside in
+         * HW MPTE slots 1..5, so check their L2 tables directly without MMIO reads. */
+        const uint32_t rom_seg0 = VADDR_TO_L1SEGn(VM_ROM_BASE);
+        const uint32_t ram_seg0 = VADDR_TO_L1SEGn(VM_RAM_BASE);
+        if ((seg >= rom_seg0) && (seg < (rom_seg0 + VM_ROM_NUM_SEG))) {
+            l1_type = (VROM_PAGE_SIZE == 1024U) ? L1PTE_INTERPRET_FINE : L1PTE_INTERPRET_COARSE;
+            l2 = (const volatile uint32_t *)VROM_L2_TABLE(seg - rom_seg0);
+        } else if ((seg >= ram_seg0) && (seg < (ram_seg0 + VM_RAM_NUM_SEG))) {
+            l1_type = L1PTE_INTERPRET_FINE;
+            l2 = (const volatile uint32_t *)VRAM_L2_TABLE(seg - ram_seg0);
+        } else
 #endif
-
-        uint32_t l1_val = L1PTE[seg];
-        uint32_t l1_type = GetPTEMapType(l1_val);
-        uint32_t next;
-
-        if (l1_type == L1PTE_INTERPRET_FINE) {
-            const volatile uint32_t *l2 = (const volatile uint32_t *)(l1_val & ~0xFFFU);
-            if (l2 == NULL) {
+        {
+#if USE_HARDWARE_DFLPT
+            bool loaded = false;
+            for (uint32_t slot = HW_MPTE_SLOT_MIN; slot <= HW_MPTE_SLOT_MAX; slot++) {
+                if (GetMPTELoc(slot) == seg) {
+                    loaded = true;
+                    break;
+                }
+            }
+            if (!loaded) {
                 return false;
             }
+#else
+            if (seg >= L1PTE_NUM) {
+                return false;
+            }
+#endif
+
+            uint32_t l1_val = L1PTE[seg];
+            l1_type = GetPTEMapType(l1_val);
+            if (l1_type == L1PTE_INTERPRET_FINE) {
+                l2 = (const volatile uint32_t *)(l1_val & ~0xFFFU);
+            } else if (l1_type == L1PTE_INTERPRET_COARSE) {
+                l2 = (const volatile uint32_t *)(l1_val & ~0x3FFU);
+            } else {
+                return false;
+            }
+        }
+
+        if (l2 == NULL) {
+            return false;
+        }
+
+        uint32_t next;
+        if (l1_type == L1PTE_INTERPRET_FINE) {
             uint32_t pte = l2[(cur >> 10) & 0x3FFU];
             if ((pte & 3U) != 3U) {
                 return false;
@@ -755,10 +784,6 @@ bool mmu_is_user_range_mapped(uint32_t addr, uint32_t len, bool need_write)
             }
             next = (cur & ~0x3FFU) + 1024U;
         } else if (l1_type == L1PTE_INTERPRET_COARSE) {
-            const volatile uint32_t *l2 = (const volatile uint32_t *)(l1_val & ~0x3FFU);
-            if (l2 == NULL) {
-                return false;
-            }
             uint32_t pte = l2[(cur >> 12) & 0xFFU];
             if ((pte & 3U) != 2U) {
                 return false;
@@ -780,7 +805,7 @@ bool mmu_is_user_range_mapped(uint32_t addr, uint32_t len, bool need_write)
     return true;
 }
 
-void mmu_init(void)
+void __attribute__((target("thumb"),optimize("Os"))) mmu_init(void)
 {
     extern uint8_t __data_start__[];
     extern uint8_t __cached_bss_start__[];
@@ -917,7 +942,7 @@ void mmu_init(void)
     VM_INFO("L2 PTE Size:%lu\n", (unsigned long)sizeof(L2PTE_BLOCK));
 #endif
 
-#if USE_HARDWARE_DFLPT
+#if USE_HARDWARE_DFLPT && defined(EXISTOS_MMU_DUMP)
     dump_DFLPT_rec();
     dump_MPTE();
 #endif

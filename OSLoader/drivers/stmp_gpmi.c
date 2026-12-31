@@ -47,37 +47,23 @@ typedef struct GPMI_DMA_Desc
     uint32_t gpmi_aux_ptr;  //PIO 5
 } GPMI_DMA_Desc;
 
-typedef struct GPMI_Timing_t {
-    uint32_t tPROG_us;
-    uint32_t tBERS_us;
-    uint32_t tREAD_us;
-    unsigned char DataSetup_ns;
-    unsigned char DataHold_ns;
-    unsigned char AddressSetup_ns;
-    uint8_t SampleDelay_half_cyc;
-} GPMI_Timing_t;
-
-static struct GPMI_Timing_t defaultTiming =
-{
-        .DataSetup_ns = 6 + 2,
-        .DataHold_ns = 5 + 2,
-        .AddressSetup_ns = 6 + 2,
-        .SampleDelay_half_cyc = 6U,
-        .tREAD_us = 7,
-        .tPROG_us = 15,
-        .tBERS_us = 2000
-};
+/* Only the two verified clock configurations are used. Preserve
+ * the historical 8ns setup/7ns hold/8ns address and 80ms timeout. */
+#define GPMI_FAST_HZ 240000000U
+#define GPMI_XTAL_HZ 12000000U
+#define GPMI_ERASE_SETTLE_US 2000U
+#define GPMI_BUSY_PERIOD_NS(hz) (1000000000U / ((hz) / 4096U))
+#define GPMI_BUSY_COUNT(hz) ((80000000U + GPMI_BUSY_PERIOD_NS(hz) - 1U) / GPMI_BUSY_PERIOD_NS(hz))
+_Static_assert(GPMI_BUSY_COUNT(GPMI_FAST_HZ) == 4688U && GPMI_BUSY_COUNT(GPMI_XTAL_HZ) == 235U, "GPMI timing");
 
 typedef enum {
     GPMI_OPA_NONE,
     GPMI_OPA_WRITE,
     GPMI_OPA_READ,
-    GPMI_OPA_ERASE,
-    GPMI_OPA_COPY
+    GPMI_OPA_ERASE
 }GPMI_Operation;
 
-static uint64_t GPMIFreq;
-static uint64_t DeviceTimeOutCycles;
+static uint32_t GPMIFreq;
 
 static volatile GPMI_DMA_Desc chains_cmd[4] __attribute__((aligned(32)));
 static volatile GPMI_DMA_Desc chains_read[8 + 1] __attribute__((section(".vm_dma_bss"), aligned(32)));
@@ -86,7 +72,6 @@ static volatile GPMI_DMA_Desc chains_erase[8 + 1] __attribute__((aligned(32)));
 
 
 static uint32_t FlashSendCommandBuffer[8] __attribute__((aligned(32)));
-static uint32_t FlashSendParaBuffer[4] __attribute__((aligned(32)));
 static uint32_t FlashRecCommandBuffer[4] __attribute__((aligned(32)));
 static volatile uint32_t ECCResult = 0;
 
@@ -102,10 +87,6 @@ static volatile bool read_dma_done = false;
 static volatile uint32_t read_ecc_res = 0x0E0E0E0E;
 
 static volatile GPMI_Operation GPMI_curOpa = GPMI_OPA_NONE;
-static volatile uint32_t GPMI_CopyState = 0;
-static volatile uint32_t CopyECCResult = 0x0E0E0E0E;
-static volatile bool copy_read_done = false;
-static volatile bool copy_read_err = false;
 
 static volatile uint32_t gpmi_timeout_irq_cnt = 0;
 static volatile uint32_t gpmi_dev_irq_cnt = 0;
@@ -141,8 +122,9 @@ static void GPMI_ResetDMAChannel(void)
 static bool GPMI_WaitDMAPhore(uint32_t timeout_us)
 {
     uint32_t start = HW_DIGCTL_MICROSECONDS_RD();
+    uint32_t polls = 10000000U;
     while (HW_APBH_CHn_SEMA(NAND_DMA_Channel).B.PHORE != 0) {
-        if ((uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= timeout_us) {
+        if (--polls == 0U || (uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= timeout_us) {
             return false;
         }
     }
@@ -152,59 +134,69 @@ static bool GPMI_WaitDMAPhore(uint32_t timeout_us)
 static bool GPMI_WaitDMADebugIdle(uint32_t timeout_us)
 {
     uint32_t start = HW_DIGCTL_MICROSECONDS_RD();
+    uint32_t polls = 10000000U;
     while (HW_APBH_CHn_DEBUG2(NAND_DMA_Channel).B.AHB_BYTES != 0 ||
            HW_APBH_CHn_DEBUG2(NAND_DMA_Channel).B.APB_BYTES != 0) {
-        if ((uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= timeout_us) {
+        if (--polls == 0U || (uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= timeout_us) {
             return false;
         }
     }
     return true;
 }
 
-static void GPMI_SetAccessTiming(GPMI_Timing_t timing)
+static void GPMI_SetAccessTiming(void)
 {
-    uint32_t dh, ds, as;
-    DeviceTimeOutCycles = nsToCycles(80000000, 1000000000ULL / (GPMIFreq / 4096ULL), 0);  //80ms
-    ds = (uint32_t)nsToCycles(timing.DataSetup_ns, 1000000000ULL / GPMIFreq, 1);
-    dh = (uint32_t)nsToCycles(timing.DataHold_ns, 1000000000ULL / GPMIFreq, 1);
-    as = (uint32_t)nsToCycles(timing.AddressSetup_ns, 1000000000ULL / GPMIFreq, 0);
-    INFO("DATA_SETUP:%lu\n", (unsigned long)ds);
-    INFO("DATA_HOLD:%lu\n", (unsigned long)dh);
-    INFO("ADDRESS_SETUP:%lu\n", (unsigned long)as);
+    bool slow = GPMIFreq == GPMI_XTAL_HZ;
+    uint32_t cycles = slow ? 1U : 2U;
+    INFO("DATA_SETUP:%lu DATA_HOLD:%lu ADDRESS_SETUP:%lu\n",
+         (unsigned long)cycles, (unsigned long)cycles, (unsigned long)cycles);
 
-    BF_CS3(
-        GPMI_TIMING0,
-        DATA_SETUP, ds,
-        DATA_HOLD, dh,
-        ADDRESS_SETUP, as
-    );
+    HW_GPMI_TIMING0_WR((HW_GPMI_TIMING0_RD() & 0xff000000U) |
+        BF_GPMI_TIMING0_DATA_SETUP(cycles) |
+        BF_GPMI_TIMING0_DATA_HOLD(cycles) |
+        BF_GPMI_TIMING0_ADDRESS_SETUP(cycles));
+    HW_GPMI_TIMING1_WR((HW_GPMI_TIMING1_RD() & ~BM_GPMI_TIMING1_DEVICE_BUSY_TIMEOUT) |
+        BF_GPMI_TIMING1_DEVICE_BUSY_TIMEOUT(slow ? GPMI_BUSY_COUNT(GPMI_XTAL_HZ) : GPMI_BUSY_COUNT(GPMI_FAST_HZ)));
+    BF_CS2(GPMI_CTRL1, DSAMPLE_TIME, slow ? 0U : 6U, BURST_EN, 1);
+}
 
-    BF_CS1(
-        GPMI_TIMING1,
-        DEVICE_BUSY_TIMEOUT, (uint32_t)DeviceTimeOutCycles);
-
-    BF_CS2(
-        GPMI_CTRL1,
-        DSAMPLE_TIME, (uint32_t)timing.SampleDelay_half_cyc,
-        BURST_EN, 1);
+static bool gpmi_clock_ready(void)
+{
+    unsigned timeout = 100000U;
+    while (HW_CLKCTRL_GPMI.B.BUSY)
+        if (--timeout == 0U) return false;
+    return true;
 }
 
 static void GPMI_ClockConfigure(void)
 {
-    uint32_t timeout = 100000U;
-
+    GPMIFreq = 0U;
+    if (!portPowerGetVdddTargetMv()) return;
+    /* Never program a divider while busy or gated. At boot the NAND
+     * still has no transaction owner. Keep a crystal fallback until
+     * the divider and PLL reference are usable. */
+    BF_SET(CLKCTRL_CLKSEQ, BYPASS_GPMI);
+    if (!HW_CLKCTRL_CLKSEQ.B.BYPASS_GPMI) return;
     BF_CLR(CLKCTRL_GPMI, CLKGATE);
-    *(volatile uint8_t *)(HW_CLKCTRL_FRAC_CLR_ADDR + 3U) = 0x80U;
+    if (!gpmi_clock_ready() || HW_CLKCTRL_GPMI.B.CLKGATE) return;
 
-    HW_CLKCTRL_GPMI_WR(BF_CLKCTRL_GPMI_DIV(2));    // 480 / 2 MHz
-    while (HW_CLKCTRL_GPMI.B.BUSY && --timeout) {
-        ;
-    }
+    HW_CLKCTRL_GPMI_WR(BF_CLKCTRL_GPMI_DIV(2));
+    if (!gpmi_clock_ready() || HW_CLKCTRL_GPMI.B.DIV != 2U) return;
     INFO("GPMI CLK DIV:%d\n", BF_RD(CLKCTRL_GPMI, DIV));
 
-    BF_CLR(CLKCTRL_CLKSEQ, BYPASS_GPMI);    //Set TO HF
-
-    GPMIFreq = 480000000ULL / 2ULL;
+    /* STMP3770 ref_io reset fraction 18 -> 480MHz. If CPU could not
+     * complete its initial PLL-reference transition, or the I/O
+     * reference is not in the expected state, keep GPMI on XTAL. */
+    if (!HW_CLKCTRL_CLKSEQ.B.BYPASS_CPU && HW_CLKCTRL_PLLCTRL0.B.POWER) {
+        *(volatile uint8_t *)(HW_CLKCTRL_FRAC_CLR_ADDR + 3U) = 0x80U;
+        if (!HW_CLKCTRL_FRAC.B.CLKGATEIO && HW_CLKCTRL_FRAC.B.IOFRAC == 18U) {
+            BF_CLR(CLKCTRL_CLKSEQ, BYPASS_GPMI);
+            if (!gpmi_clock_ready()) return;
+        }
+    }
+    /* Slow crystal cycles require DSAMPLE=0, rather than using the
+     * old 3-cycle post-strobe delay intended for 240MHz. */
+    GPMIFreq = HW_CLKCTRL_CLKSEQ.B.BYPASS_GPMI ? GPMI_XTAL_HZ : GPMI_FAST_HZ;
 }
 
 static void GPMI_UpdateAddressCycles(uint8_t rowBytes)
@@ -276,7 +268,7 @@ static void GPMI_DMAChainsInit()
                                     BF_APBH_CHn_CMD_CHAIN(1)                    |
                                     BV_FLD(APBH_CHn_CMD, COMMAND, DMA_READ);      // 从内存读取，发送到NAND
 
-    chains_cmd[1].dma_bar       =   00000000;
+    chains_cmd[1].dma_bar       =   (uint32_t)FlashSendCommandBuffer;
 
     chains_cmd[1].gpmi_ctrl0    =   BV_FLD(GPMI_CTRL0, COMMAND_MODE, WRITE)     | // 写入NAND
                                     BV_FLD(GPMI_CTRL0, WORD_LENGTH, 8_BIT)      |
@@ -292,7 +284,7 @@ static void GPMI_DMAChainsInit()
 
     chains_cmd[1].dma_nxtcmdar  =   (uint32_t)&chains_cmd[2];   //
     //  Phase 3: Readback command result;    
-    chains_cmd[2].dma_cmd       =   BF_APBH_CHn_CMD_XFER_COUNT(00000000)        |  //Readback bytes
+    chains_cmd[2].dma_cmd       =   BF_APBH_CHn_CMD_XFER_COUNT(6)        |  //Readback bytes
                                     BF_APBH_CHn_CMD_CMDWORDS(3)                 |
                                     BF_APBH_CHn_CMD_WAIT4ENDCMD(0)              |
                                     BF_APBH_CHn_CMD_SEMAPHORE(0)                |
@@ -302,7 +294,7 @@ static void GPMI_DMAChainsInit()
                                     BF_APBH_CHn_CMD_CHAIN(1)                    |
                                     BV_FLD(APBH_CHn_CMD, COMMAND, DMA_WRITE);
 
-    chains_cmd[2].dma_bar       =   00000000;    //readback address
+    chains_cmd[2].dma_bar       =   (uint32_t)FlashRecCommandBuffer; // READ-ID
 
     chains_cmd[2].gpmi_ctrl0    =   BV_FLD(GPMI_CTRL0, COMMAND_MODE, READ)      |
                                     BV_FLD(GPMI_CTRL0, WORD_LENGTH, 8_BIT)      |
@@ -311,7 +303,7 @@ static void GPMI_DMAChainsInit()
                                     BF_GPMI_CTRL0_CS(CHIP_SEL)                  |
                                     BV_FLD(GPMI_CTRL0, ADDRESS, NAND_DATA)      |
                                     BF_GPMI_CTRL0_ADDRESS_INCREMENT(0)          |
-                                    BF_GPMI_CTRL0_XFER_COUNT(00000000);             //Readback bytes
+                                    BF_GPMI_CTRL0_XFER_COUNT(6);                    // READ-ID bytes
 
     chains_cmd[2].gpmi_compare = 0;
     chains_cmd[2].gpmi_eccctrl = 0;
@@ -941,6 +933,7 @@ static void GPMI_DMAChainsInit()
 void GPMIConfigure(void)
 {
     GPMI_ClockConfigure();
+    if (!GPMIFreq) return;
     GPMI_EnableDMAChannel(true);
     GPMI_ResetDMAChannel();
 
@@ -948,7 +941,7 @@ void GPMIConfigure(void)
     BF_CS1(GPMI_CTRL1, ATA_IRQRDY_POLARITY, BV_GPMI_CTRL1_ATA_IRQRDY_POLARITY__ACTIVEHIGH);
     BF_CS1(GPMI_CTRL1, GPMI_MODE, BV_GPMI_CTRL1_GPMI_MODE__NAND);
 
-    GPMI_SetAccessTiming(defaultTiming);
+    GPMI_SetAccessTiming();
 
     GPMI_DMAChainsInit();
 
@@ -964,58 +957,68 @@ void GPMIConfigure(void)
     BF_SET(GPMI_CTRL0, TIMEOUT_IRQ_EN);
 }
 
-static inline void waitLastOpa(void)
+static void __attribute__((noinline)) GPMI_WaitDMAIdle(void)
 {
     (void)GPMI_WaitDMAPhore(GPMI_DMA_WAIT_TIMEOUT_US);
     (void)GPMI_WaitDMADebugIdle(GPMI_DMA_WAIT_TIMEOUT_US);
+}
+
+static void __attribute__((noinline)) waitLastOpa(void)
+{
+    GPMI_WaitDMAIdle();
 
     if (LastOpa == GPMI_OPA_ERASE) {
         uint32_t start = LastEraseTime;
-        while ((uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) < defaultTiming.tBERS_us) {
-            ;
+        if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+            for (unsigned y = 0U; y < 2U && (uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) < GPMI_ERASE_SETTLE_US; ++y) {
+                vTaskDelay(1);
+            }
+        } else {
+            uint32_t polls = GPMI_ERASE_SETTLE_US * 480U;
+            while (polls-- && (uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) < GPMI_ERASE_SETTLE_US) {
+                ;
+            }
         }
     }
 }
 
-static inline void GPMI_sendCommand(uint32_t *cmd, uint32_t *para, uint16_t paraLen, uint32_t *buf, uint32_t RBlen, bool block)
+/* Reset/READ-ID are the only simple command users. Their static
+ * buffers do not escape to a caller. Do not admit an ID or next
+ * command if a preceding DMA transfer timed out or is still active;
+ * zero geometry keeps the FTL and raw maintenance writes unavailable. */
+static bool gpmi_probe_idle(void)
 {
-    (void)GPMI_WaitDMAPhore(GPMI_DMA_WAIT_TIMEOUT_US);
+    return HW_APBH_CHn_SEMA(NAND_DMA_Channel).B.PHORE == 0 &&
+           HW_APBH_CHn_DEBUG2(NAND_DMA_Channel).B.AHB_BYTES == 0 &&
+           HW_APBH_CHn_DEBUG2(NAND_DMA_Channel).B.APB_BYTES == 0;
+}
 
-    if (para != NULL && paraLen > 0) {
-        uint16_t maxPara = (uint16_t)(sizeof(FlashSendCommandBuffer) - 1U);
-        if (cmd == FlashSendCommandBuffer && paraLen > maxPara) {
-            paraLen = maxPara;
-        }
-        memcpy(((uint8_t *)cmd) + 1, para, paraLen);
-    }
+static bool GPMI_probeCommand(bool read_id)
+{
+    const TickType_t timeout = pdMS_TO_TICKS(GPMI_DMA_WAIT_TIMEOUT_US / 1000U);
+    if (driverWaitTrueF(gpmi_probe_idle, timeout)) return false;
+    uint32_t dma_errors = gpmi_dma_err_cnt;
+    uint32_t timeouts = gpmi_timeout_irq_cnt;
 
+    /* The only commands are RESET and READ-ID(addr 0). The latter
+     * has an invariant six-byte receive descriptor. Never modify either
+     * static DMA buffer before the previous owner is idle. */
+    uint32_t len = read_id ? 2U : 1U;
+    FlashSendCommandBuffer[0] = read_id ? 0x90U : 0xffU;
+    if (read_id) FlashRecCommandBuffer[0] = FlashRecCommandBuffer[1] = 0;
     chains_cmd[1].dma_cmd = (chains_cmd[1].dma_cmd & ~BM_APBH_CHn_CMD_XFER_COUNT) |
-                            BF_APBH_CHn_CMD_XFER_COUNT(1U + paraLen);
-    chains_cmd[1].dma_bar = (uint32_t)cmd;
-
+                            BF_APBH_CHn_CMD_XFER_COUNT(len);
     chains_cmd[1].gpmi_ctrl0 = (chains_cmd[1].gpmi_ctrl0 & ~BM_GPMI_CTRL0_XFER_COUNT) |
-                               BF_GPMI_CTRL0_XFER_COUNT(1U + paraLen);
-
-    if (buf != NULL && RBlen > 0) {
-        chains_cmd[1].dma_nxtcmdar = (uint32_t)&chains_cmd[2];
-
-        chains_cmd[2].dma_cmd = (chains_cmd[2].dma_cmd & ~BM_APBH_CHn_CMD_XFER_COUNT) |
-                                BF_APBH_CHn_CMD_XFER_COUNT(RBlen);
-        chains_cmd[2].gpmi_ctrl0 = (chains_cmd[2].gpmi_ctrl0 & ~BM_GPMI_CTRL0_XFER_COUNT) |
-                                   BF_GPMI_CTRL0_XFER_COUNT(RBlen);
-        chains_cmd[2].dma_bar = (uint32_t)buf;
-    } else {
-        chains_cmd[1].dma_nxtcmdar = (uint32_t)&chains_cmd[3];
-    }
+                               BF_GPMI_CTRL0_XFER_COUNT(len);
+    chains_cmd[1].dma_nxtcmdar = (uint32_t)&chains_cmd[read_id ? 2 : 3];
 
     __asm volatile("" ::: "memory");
     BF_WRn(APBH_CHn_NXTCMDAR, NAND_DMA_Channel, CMD_ADDR, (reg32_t)&chains_cmd[0]);
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(NAND_DMA_Channel, 1);
 
-    if (block) {
-        (void)GPMI_WaitDMAPhore(GPMI_DMA_WAIT_TIMEOUT_US);
-        (void)GPMI_WaitDMADebugIdle(GPMI_DMA_WAIT_TIMEOUT_US);
-    }
+    return !driverWaitTrueF(gpmi_probe_idle, timeout) &&
+           !HW_APBH_CTRL1.B.CH4_AHB_ERROR_IRQ && !HW_GPMI_CTRL1.B.TIMEOUT_IRQ &&
+           dma_errors == gpmi_dma_err_cnt && timeouts == gpmi_timeout_irq_cnt;
 }
 
 static inline void GPMI_ReadPage(uint32_t ColumnAddress, uint32_t RowAddress, uint32_t *data, uint32_t *auxData, bool block)
@@ -1067,8 +1070,9 @@ static inline void GPMI_ReadPage(uint32_t ColumnAddress, uint32_t RowAddress, ui
 
     if (block) {
         uint32_t start = HW_DIGCTL_MICROSECONDS_RD();
+        uint32_t polls = 10000000U;
         while ((HW_APBH_CHn_SEMA(NAND_DMA_Channel).B.PHORE != 0) || !ECC_FIN) {
-            if ((uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= GPMI_DMA_WAIT_TIMEOUT_US) {
+            if (--polls == 0U || (uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= GPMI_DMA_WAIT_TIMEOUT_US) {
                 break;
             }
         }
@@ -1105,8 +1109,7 @@ static inline void GPMI_EraseBlock(uint32_t blockAddress, bool block)
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(NAND_DMA_Channel, 1);
 
     if (block) {
-        (void)GPMI_WaitDMAPhore(GPMI_DMA_WAIT_TIMEOUT_US);
-        (void)GPMI_WaitDMADebugIdle(GPMI_DMA_WAIT_TIMEOUT_US);
+        GPMI_WaitDMAIdle();
     }
 
     LastEraseTime = HW_DIGCTL_MICROSECONDS_RD();
@@ -1154,130 +1157,55 @@ static inline void GPMI_WritePage(uint32_t ColumnAddress, uint32_t RowAddress, u
     BW_APBH_CHn_SEMA_INCREMENT_SEMA(NAND_DMA_Channel, 1);
 
     if (block) {
-        (void)GPMI_WaitDMAPhore(GPMI_DMA_WAIT_TIMEOUT_US);
-        (void)GPMI_WaitDMADebugIdle(GPMI_DMA_WAIT_TIMEOUT_US);
+        GPMI_WaitDMAIdle();
     }
 
     LastProgTime = HW_DIGCTL_MICROSECONDS_RD();
     LastOpa = GPMI_OPA_WRITE;
 }
 
-static inline void GPMI_CopyPage(uint32_t srcPage, uint32_t dstPage)
+static bool NAND_Reset(void)
 {
-    volatile uint8_t *cmdBuf = (volatile uint8_t *)FlashSendCommandBuffer;
-    uint32_t idx = 0;
-    uint32_t start;
-
-    waitLastOpa();
-
-    cmdBuf[idx++] = NAND_CMD_READ0;
-    cmdBuf[idx++] = 0;
-    cmdBuf[idx++] = 0;
-    cmdBuf[idx++] = srcPage & 0xFF;
-    cmdBuf[idx++] = (srcPage >> 8) & 0xFF;
-    if (gpmi_row_bytes >= 3) {
-        cmdBuf[idx++] = (srcPage >> 16) & 0xFF;
-    }
-    cmdBuf[idx] = NAND_CMD_READSTART;
-
-    chains_read[4].gpmi_data_ptr = (uint32_t)MTD_PageBuffer;
-    chains_read[4].gpmi_aux_ptr = (uint32_t)GPMI_AuxiliaryBuffer;
-
-    read_ecc_done = false;
-    read_dma_done = false;
-    read_ecc_res = 0x0E0E0E0E;
-    copy_read_done = false;
-    copy_read_err = false;
-    CopyECCResult = 0x0E0E0E0E;
-    ECC_FIN = false;
-    GPMI_CopyState = 0;
-    GPMI_curOpa = GPMI_OPA_COPY;
-
-    __asm volatile("" ::: "memory");
-    BF_WRn(APBH_CHn_NXTCMDAR, NAND_DMA_Channel, CMD_ADDR, (reg32_t)&chains_read[0]);
-    BW_APBH_CHn_SEMA_INCREMENT_SEMA(NAND_DMA_Channel, 1);
-
-    start = HW_DIGCTL_MICROSECONDS_RD();
-    while (!copy_read_done || (HW_APBH_CHn_SEMA(NAND_DMA_Channel).B.PHORE != 0)) {
-        if ((uint32_t)(HW_DIGCTL_MICROSECONDS_RD() - start) >= GPMI_DMA_WAIT_TIMEOUT_US) {
-            /* Timed out during read phase; MTD_Task timeout + portMTDReset will recover */
-            return;
-        }
-    }
-
-    if (copy_read_err) {
-        /* ISR already signalled failure via MTD_upOpaFin(0x0E0E0E0E) */
-        return;
-    }
-
-    (void)GPMI_WaitDMADebugIdle(GPMI_DMA_WAIT_TIMEOUT_US);
-
-    idx = 0;
-    cmdBuf[idx++] = NAND_CMD_SEQIN;
-    cmdBuf[idx++] = 0;
-    cmdBuf[idx++] = 0;
-    cmdBuf[idx++] = dstPage & 0xFF;
-    cmdBuf[idx++] = (dstPage >> 8) & 0xFF;
-    if (gpmi_row_bytes >= 3) {
-        cmdBuf[idx++] = (dstPage >> 16) & 0xFF;
-    }
-    cmdBuf[idx++] = NAND_CMD_PAGEPROG;
-    cmdBuf[idx] = NAND_CMD_STATUS;
-
-    chains_write[1].dma_bar = (uint32_t)MTD_PageBuffer;
-    chains_write[2].dma_bar = (uint32_t)GPMI_AuxiliaryBuffer;
-
-    GPMI_CopyState = 1;
-    GPMI_curOpa = GPMI_OPA_COPY;
-    __asm volatile("" ::: "memory");
-
-    BF_WRn(APBH_CHn_NXTCMDAR, NAND_DMA_Channel, CMD_ADDR, (reg32_t)&chains_write[0]);
-    BW_APBH_CHn_SEMA_INCREMENT_SEMA(NAND_DMA_Channel, 1);
-
-    LastProgTime = HW_DIGCTL_MICROSECONDS_RD();
-    LastOpa = GPMI_OPA_WRITE;
-}
-
-static void NAND_Reset(void)
-{
-    FlashSendCommandBuffer[0] = 0xFF;
-    GPMI_sendCommand(FlashSendCommandBuffer, NULL, 0, NULL, 0, true);
+    if (!GPMI_probeCommand(false)) return false;
     portDelayus(10);
+    return true;
 }
 
 static void GPMI_GetNANDInfo(mtdInfo_t *mtdinfo)
 {
-    FlashSendCommandBuffer[0] = 0x90;
-    FlashSendParaBuffer[0] = 0;
-    GPMI_sendCommand(FlashSendCommandBuffer, FlashSendParaBuffer, 1, FlashRecCommandBuffer, 6, true);
+    if (!GPMI_probeCommand(true)) return;
+    const volatile uint8_t *id = (const volatile uint8_t *)FlashRecCommandBuffer;
+    if (!id[0] || id[0] == 0xff || !id[1] || id[1] == 0xff) return;
 
     INFO("Flash ID:\n");
     for (int i = 0; i < 6; i++) {
-        INFO("%02x ", ((uint8_t *)FlashRecCommandBuffer)[i]);
+        INFO("%02x ", id[i]);
     }
     INFO("\n");
 
-    uint8_t DIDesc4Rd = ((uint8_t *)FlashRecCommandBuffer)[3];
+    uint8_t DIDesc4Rd = id[3];
 
-    mtdinfo->PageSize_B = (1U << (DIDesc4Rd & 0x3U)) * 1024U;
-    mtdinfo->SpareSizePerPage_B = mtdinfo->PageSize_B / 512U * ((1U << ((DIDesc4Rd >> 2) & 1U)) * 8U);
-    mtdinfo->BlockSize_KB = (1U << ((DIDesc4Rd >> 4) & 0x3U)) * 64U;
-    mtdinfo->PagesPerBlock = mtdinfo->BlockSize_KB * 1024U / mtdinfo->PageSize_B;
-
-    mtdinfo->MetaSize_B = 19;
-    mtdinfo->Blocks = 1024;
-
-    gpmi_pages_per_block = (mtdinfo->PagesPerBlock > 0) ? mtdinfo->PagesPerBlock : 64U;
-    if ((uint64_t)mtdinfo->Blocks * (uint64_t)gpmi_pages_per_block > 65536ULL) {
-        GPMI_UpdateAddressCycles(3);
-    } else {
-        GPMI_UpdateAddressCycles(2);
+    /* The fixed ECC8/DMA page is 4*512 data + 64 spare bytes
+     * and the Loader's maintenance layout uses 64 pages per block.
+     * Do not publish unsupported geometry just because an ID read
+     * returned plausible bytes. Ignore manufacturer and unrelated
+     * extended-ID bits; capacity remains the existing board layout. */
+    if ((DIDesc4Rd & 0x37U) != 0x15U) {
+        INFO("Unsupported NAND geometry\n");
+        return;
     }
+    mtdinfo->PageSize_B = 2048U;
+    mtdinfo->SpareSizePerPage_B = 64U;
+    mtdinfo->BlockSize_KB = 128U;
+    mtdinfo->PagesPerBlock = 64U;
+    mtdinfo->MetaSize_B = 19U;
+    mtdinfo->Blocks = 1024U;
+    gpmi_pages_per_block = 64U;
+    GPMI_UpdateAddressCycles(2U);
 
-    INFO("PageSize:%lu B\n", (unsigned long)mtdinfo->PageSize_B);
-    INFO("SpareSizePerPage:%lu B\n", (unsigned long)mtdinfo->SpareSizePerPage_B);
-    INFO("BlockSize:%lu KB\n", (unsigned long)mtdinfo->BlockSize_KB);
-    INFO("PagesPerBlock:%lu\n", (unsigned long)mtdinfo->PagesPerBlock);
+    INFO("PageSize:%lu B\nSpareSizePerPage:%lu B\nBlockSize:%lu KB\nPagesPerBlock:%lu\n",
+         (unsigned long)mtdinfo->PageSize_B, (unsigned long)mtdinfo->SpareSizePerPage_B,
+         (unsigned long)mtdinfo->BlockSize_KB, (unsigned long)mtdinfo->PagesPerBlock);
     INFO("Blocks:%lu (rowBytes:%u)\n", (unsigned long)mtdinfo->Blocks, (unsigned int)gpmi_row_bytes);
 }
 
@@ -1326,19 +1254,15 @@ void portMTDReset(void)
     BF_CS1(GPMI_CTRL1, GPMI_MODE, BV_GPMI_CTRL1_GPMI_MODE__NAND);
     BF_CLR(GPMI_CTRL1, DEV_IRQ);
     BF_CLR(GPMI_CTRL1, TIMEOUT_IRQ);
-    GPMI_SetAccessTiming(defaultTiming);
+    GPMI_SetAccessTiming();
 
     /* Reset driver completion state */
     GPMI_curOpa = GPMI_OPA_NONE;
-    GPMI_CopyState = 0;
     ECC_FIN = true;
     ECCResult = 0;
     read_ecc_done = false;
     read_dma_done = false;
     read_ecc_res = 0x0E0E0E0E;
-    copy_read_done = false;
-    copy_read_err = false;
-    CopyECCResult = 0x0E0E0E0E;
     LastOpa = GPMI_OPA_NONE;
 
     /* Re-enable interrupts */
@@ -1352,7 +1276,7 @@ void portMTDReset(void)
     portEnableIRQ(HW_IRQ_ECC8_IRQ, true);
 
     /* Reset NAND flash to return to idle state */
-    NAND_Reset();
+    (void)NAND_Reset();
     portDelayus(500);
 }
 
@@ -1416,39 +1340,6 @@ void portMTD_DMA_ISR(void)
         }
         break;
 
-    case GPMI_OPA_COPY:
-        if (GPMI_CopyState == 0) {
-            if (error || (curcmd == (uint32_t)&chains_read[8])) {
-                CopyECCResult = 0x0E0E0E0E;
-                copy_read_err = true;
-                copy_read_done = true;
-                read_dma_done = true;
-                ECC_FIN = true;
-                GPMI_curOpa = GPMI_OPA_NONE;
-                MTD_upOpaFin(0x0E0E0E0E);
-            } else {
-                read_dma_done = true;
-                if (read_ecc_done) {
-                    if (CopyECCResult == 0x0E0E0E0E) {
-                        copy_read_err = true;
-                        copy_read_done = true;
-                        GPMI_curOpa = GPMI_OPA_NONE;
-                        MTD_upOpaFin(0x0E0E0E0E);
-                    } else {
-                        copy_read_done = true;
-                    }
-                }
-            }
-        } else if (GPMI_CopyState == 1) {
-            GPMI_curOpa = GPMI_OPA_NONE;
-            if (error || (curcmd == (uint32_t)&chains_write[10])) {
-                MTD_upOpaFin(0x0E0E0E0E);
-            } else {
-                MTD_upOpaFin(CopyECCResult);
-            }
-        }
-        break;
-
     default:
         break;
     }
@@ -1508,21 +1399,6 @@ bool portMTD_ECC_ISR(void)
         return false;
     }
 
-    if ((GPMI_curOpa == GPMI_OPA_COPY) && (GPMI_CopyState == 0)) {
-        CopyECCResult = res;
-        read_ecc_done = true;
-        if (read_dma_done) {
-            if (CopyECCResult == 0x0E0E0E0E) {
-                copy_read_err = true;
-                copy_read_done = true;
-                GPMI_curOpa = GPMI_OPA_NONE;
-                return MTD_upOpaFin(0x0E0E0E0E);
-            }
-            copy_read_done = true;
-        }
-        return false;
-    }
-
     return false;
 }
 
@@ -1535,7 +1411,9 @@ void portMTDInterfaceInit(void)
 
 void portMTDDeviceInit(mtdInfo_t *mtdinfo)
 {
-    NAND_Reset();
+    /* Leave geometry zero when divider readback or handshake failed.
+     * FTL/maintenance must report unavailable rather than access NAND. */
+    if (!GPMIFreq || !NAND_Reset()) return;
     GPMI_GetNANDInfo(mtdinfo);
 }
 //static uint32_t lastRDPage = 0xFFFFFFFF;
@@ -1575,9 +1453,4 @@ uint8_t *portMTDGetMetaData()
 void portMTDEraseBlock(uint32_t block)
 {
     GPMI_EraseBlock(block, false);
-}
-
-void portMTDCopyPage(uint32_t src, uint32_t dst)
-{
-    GPMI_CopyPage(src, dst);
 }

@@ -181,7 +181,7 @@ void markerPixels(UI_Display *disp, CalcState *st, bool save) {
     }
 }
 
-void drawTraceMarker(UI_Display *disp, CalcState *st, double y, bool restore) {
+void drawTraceMarker(UI_Display *disp, CalcState *st, const FrameTrace &trace, bool restore) {
     disp->setClip(PLOT_X0, PLOT_Y0, PLOT_X1, PLOT_Y1);
     const bool object=st->plot_trace_mode&&st->mixed&&st->mixed->trace!=-1;
     const int oldX=st->marker_x,oldY=st->marker_y;
@@ -202,8 +202,13 @@ void drawTraceMarker(UI_Display *disp, CalcState *st, double y, bool restore) {
     st->marker_x = -1;
     int py;
     if(object){
-        track::Point p;double t;
-        if(objectTracePoint(st,st->mixed->point,p,t)&&p.x>=st->plot_x_min&&p.x<=st->plot_x_max&&p.y>=st->plot_y_min&&p.y<=st->plot_y_max){
+        track::Point p=trace.point;
+        // If the header did not have room for the readout, no sample was
+        // taken yet. An attempted but undefined point must not be retried.
+        double t;
+        const bool defined=trace.object_sampled?isfinite(p.x)&&isfinite(p.y):
+                           objectTracePoint(st,st->mixed->point,p,t);
+        if(defined&&p.x>=st->plot_x_min&&p.x<=st->plot_x_max&&p.y>=st->plot_y_min&&p.y<=st->plot_y_max){
             calc_data::Bounds v{st->plot_x_min,st->plot_x_max,st->plot_y_min,st->plot_y_max};
             int x=calc_data::pixelX(v,p.x,PLOT_W),y=PLOT_Y0+calc_data::pixelY(v,p.y,PLOT_H);
             // The native marker's existing 37-byte mask contains the
@@ -221,7 +226,7 @@ void drawTraceMarker(UI_Display *disp, CalcState *st, double y, bool restore) {
     }
     if (st->plot_trace_mode && plotSlotEnabled(st, st->plot_trace_fn) &&
         (st->plot_motion || plotSamplesMatchView(st, st->plot_trace_fn)) &&
-        plotMapY(y, st->plot_y_min, st->plot_y_max, &py)) {
+        plotMapY(trace.point.y, st->plot_y_min, st->plot_y_max, &py)) {
         const int cx = st->trace_px;
         const bool visible = py >= PLOT_Y0 && py <= PLOT_Y1;
         if (!visible) py = py < PLOT_Y0 ? PLOT_Y0 + 1 : PLOT_Y1 - 2;

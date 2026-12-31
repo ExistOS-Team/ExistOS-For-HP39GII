@@ -22,7 +22,7 @@ bool Paint::moveStudioMenu(const Desk &s,int previous) const {
         return true;
     }
     if(s.page==Systems&&s.sheet.engineering.system&&
-        s.sheet.engineering.system->view==analysis::Menu&&previous<=analysis::Count) {
+        s.sheet.engineering.system->view==analysis::Menu&&unsigned(previous)<analysis::menuCount) {
         if(previous!=s.sheet.engineering.system->menu)
             analysispaint::menu(*this,*s.sheet.engineering.system,previous);
         return true;
@@ -32,7 +32,7 @@ bool Paint::moveStudioMenu(const Desk &s,int previous) const {
 bool Paint::moveSystemCursor(const Desk &s,unsigned prior) const {
     if(s.page==EngineeringForm)return engpaint::moveRlcCursor(*this,s.sheet.engineering,prior);
     return s.page==Systems && s.sheet.engineering.system &&
-        analysispaint::moveCursor(*this,*s.sheet.engineering.system,prior);
+        analysispaint::moveCursor(*this,*s.sheet.engineering.system,prior,s.sheet.engineering.returnSource);
 }
 
 const char *Paint::probName(const chance::Fields &f) {

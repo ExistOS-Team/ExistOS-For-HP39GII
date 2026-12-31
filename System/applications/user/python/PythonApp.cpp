@@ -10,6 +10,7 @@
 #include "SystemFs.h"
 #include "filesystem/fatfs/ff.h"
 #include "PythonScratch.h"
+#include "PythonSave.h"
 #include "../calc/CalcDataPreview.h"
 #include "../calc/CalcApp.h"
 #include "../calc/CalcSession.h"
@@ -474,7 +475,8 @@ struct InputLine {
     }
 };
 
-enum Page { Library, Source, Running, Result, Help, Data, Editor, ColumnReview, MatrixPick, MatrixReview };
+enum Page { Library, Source, Running, Result, Help, Data, Editor, ColumnReview, MatrixPick, MatrixReview, SaveDraft };
+static_assert(unsigned(Scratch::Capacity)==save_copy::MaxDraft,"Use the same editor and exporter limit");
 struct App {
     Job job;
     SourceIndex index;
@@ -498,6 +500,7 @@ struct App {
     uint8_t helpPage; // Transfer help is paged; editor uses its palette choice.
     // Picker/review are mutually exclusive with Help and partial scroll.
     // helpPage holds picker slot/column; previous is return page; oldTop is target status.
+    // SaveDraft shares the first-paint gate and the idle VM input buffer.
     enum { RowsDirty=1, NavDirty=2, FocusDirty=4, WindowDirty=8, PaletteDirty=16 };
     uint8_t navDamage;
     bool asking, shown, inputOnly, traceOnly, timerOnly;
@@ -688,16 +691,17 @@ struct App {
         free(draft); draft=nullptr;
     }
     // Keep the decision local to the RAM draft. ENTER is not a choice.
-    enum { HeldF5=1, HeldF6=2, HeldOn=4, Returning=8 };
+    enum { HeldF5=1, HeldF6=2, HeldOn=4, HeldEnter=8, Returning=16 };
     bool staleChoice(uint32_t k,bool down) {
         if (promptKeys==Returning) return true;
-        const uint8_t bit=k==KEY_F5 ? HeldF5 : k==KEY_F6 ? HeldF6 : k==KEY_ON ? HeldOn : 0;
+        const uint8_t bit=k==KEY_F5 ? HeldF5 : k==KEY_F6 ? HeldF6 : k==KEY_ON ? HeldOn :
+                          k==KEY_ENTER ? HeldEnter : 0;
         if (!down) promptKeys&=~bit;
         return (promptKeys&bit)!=0;
     }
     void afterPaint() {
         const bool opening=draft && draft->pending!=Scratch::None && !draft->armed;
-        const bool reviewing=(page==ColumnReview||page==MatrixReview)&&!columnArmed;
+        const bool reviewing=(page==ColumnReview||page==MatrixReview||page==SaveDraft)&&!columnArmed;
         if (!opening && !reviewing && promptKeys!=Returning) return;
         // The full question (or page we returned to) has passed endFrame.
         // Discard its in-flight FIFO tail. Only keys held across this
@@ -707,6 +711,7 @@ struct App {
         if (ll_vm_is_key_down(KEY_F5)) promptKeys|=HeldF5;
         if (ll_vm_is_key_down(KEY_F6)) promptKeys|=HeldF6;
         if (ll_vm_is_key_down(KEY_ON)) promptKeys|=HeldOn;
+        if (ll_vm_is_key_down(KEY_ENTER)) promptKeys|=HeldEnter;
         if (opening) draft->armed=true;
         if (reviewing) columnArmed=true;
     }
@@ -722,7 +727,104 @@ struct App {
         else if (action==Scratch::Drop) closeDraft();
         else quit(action);
     }
+    __attribute__((noinline)) void openSave() {
+        input={};
+        memcpy(input.text,"draft",sizeof("draft"));
+        input.len=sizeof("draft")-1;
+        if(!draft->library&&IsPythonFile(title)){
+            // A readable source may suggest a name, but never a target
+            // that could replace itself. Drop the suggestion for native
+            // or abbreviated names that cannot be typed in this field.
+            const size_t n=strlen(title)-3;
+            constexpr char suffix[]="-copy";
+            if(n<=save_copy::MaxStem+1-sizeof(suffix)){
+                char proposed[save_copy::MaxStem+1];
+                memcpy(proposed,title,n);
+                memcpy(proposed+n,suffix,sizeof(suffix));
+                if(save_copy::legalStem(proposed)){
+                    strcpy(input.text,proposed);
+                    input.len=uint8_t(n+sizeof(suffix)-1);
+                }
+            }
+        }
+        input.cursor=input.len;
+        lastTick=UIMediaResumeEpoch; // no VM timer while the naming page owns input
+        columnArmed=false;
+        promptKeys=Returning;
+        page=SaveDraft;
+        refresh();
+    }
+    void exitSave() {
+        page=Editor;
+        columnArmed=false;
+        input={};
+        promptKeys=Returning;
+        refresh();
+    }
+    __attribute__((noinline)) void saveKey(int k,bool sh) {
+        if(!columnArmed)return;
+        if(k==KEY_F6||k==KEY_ON){exitSave();return;}
+        refresh();
+        if(k==KEY_SHIFT){shift=!sh;return;}
+        auto &a=input;
+        if(k==KEY_ENTER||k==KEY_F5){
+            if(!a.len||!save_copy::current(lastTick))return;
+            using R=save_copy::Result;
+            switch(save_copy::publish(a.text,draft->text,draft->len,lastTick)){
+            case R::Saved:
+                if(draft->library){
+                    // A fresh listing is needed only after a successful
+                    // write, and uses the same catalog bounds as F3.
+                    selected=0;
+                    memcpy(wanted,a.text,a.len);
+                    memcpy(wanted+a.len,".py",sizeof(".py"));
+                    scan();
+                    draft->returnNotice=libraryNotice;
+                    draft->returnTop=0;
+                }
+                draft->dirty=false;
+                draft->warn=UI_TR("Saved. See .py in Files.","已另存，可在文件中查看");
+                exitSave();
+                break;
+            case R::InvalidName: a.notice=UI_TR("Choose a different name","请换一个文件名");break;
+            case R::Offline: break; // next paint checks the volume lease
+            case R::Exists: a.notice=UI_TR("Name exists. Edit the name.","同名文件已存在，请改名");break;
+            case R::TempExists: a.notice=UI_TR("Temp exists. Edit the name.","临时文件已存在，请改名");break;
+            case R::NoMemory: a.notice=UI_TR("Out of memory","内存不足");break;
+            case R::ShortWrite: a.notice=UI_TR("Disk full. Draft kept.","磁盘已满，草稿已保留");break;
+            case R::Failed: a.notice=UI_TR("Save failed. Draft kept.","保存失败，草稿已保留");break;
+            case R::TempKept: a.notice=UI_TR("Save failed. Check .py.tmp","保存失败，请检查 .py.tmp");break;
+            case R::Unconfirmed: a.notice=UI_TR("Not confirmed. Back up disk.","无法确认，请备份磁盘");break;
+            }
+            return;
+        }
+        a.notice=nullptr;
+        if(k==KEY_F1||k==KEY_ALPHA)a.alpha=(a.alpha+1)%3;
+        else if(k==KEY_LEFT){if(a.cursor)--a.cursor;}
+        else if(k==KEY_RIGHT){if(a.cursor<a.len)++a.cursor;}
+        else if(k==KEY_UP)a.cursor=0;
+        else if(k==KEY_DOWN)a.cursor=a.len;
+        else if(k==KEY_BACKSPACE){
+            if(sh){a.len=a.cursor=0;a.text[0]=0;}
+            else if(a.cursor){
+                memmove(a.text+a.cursor-1,a.text+a.cursor,a.len-a.cursor+1);
+                --a.cursor;--a.len;
+            }
+        } else {
+            const char c=k==KEY_F2?'_':k==KEY_F3?'-':
+                         a.alpha?mapAlphaChar(k,a.alpha==2):InputLine::number(k);
+            if(!save_copy::legalChar(c))return;
+            if(a.len==save_copy::MaxStem){a.notice=UI_TR("Name is full. Edit it.","文件名已满，请修改");return;}
+            memmove(a.text+a.cursor+1,a.text+a.cursor,a.len-a.cursor+1);
+            a.text[a.cursor++]=c;
+            ++a.len;
+        }
+    }
     void editKey(int k,bool sh,bool single) {
+        if(k==KEY_F5&&sh&&!draft->palette){
+            if(draft->len)openSave();
+            return;
+        }
         if (draft->palette==3 && (k==KEY_F1 || k==KEY_F2 || k==KEY_1 || k==KEY_2)) {
             draft->choice=(k==KEY_F1 || k==KEY_1)?0:1;
             refresh();return;
@@ -812,15 +914,18 @@ struct App {
     void key(int k) {
         bool sh=shift; shift=false;
         if(k==KEY_HOME||k==KEY_APPS){
+            if(page==SaveDraft)exitSave();
             columnArmed=false;
             if(draft){draft->pending=Scratch::None;draft->armed=false;}
             parkRequested=true;quit(k==KEY_HOME?PY_CALC:PY_HOME);return;
         }
         if(k==KEY_ON&&sh){
+            if(page==SaveDraft)exitSave();
             columnArmed=false;
             if(draft){draft->pending=Scratch::None;draft->armed=false;}
             parkRequested=true;quit(PY_SHUTDOWN);return;
         }
+        if(page==SaveDraft){saveKey(k,sh);return;}
         if(k==KEY_VIEWS&&!sh){
             if(!haveViews())return; // ignore from a palette, bridge review, library or VM input
             if(page==Result){resultTop=top;page=jobDraft?Editor:Source;top=sourceTop;}
@@ -1072,7 +1177,7 @@ struct App {
     bool repeatable(unsigned k) const {
         if(draft&&draft->pending!=Scratch::None)return false;
         if(asking)return key_hold::arrow(k)||k==KEY_BACKSPACE;
-        if(page==Help||page==Running||page==ColumnReview)return false;
+        if(page==Help||page==Running||page==ColumnReview||page==SaveDraft)return false;
         return key_hold::arrow(k)||(k==KEY_BACKSPACE&&page==Editor);
     }
     unsigned keyOwner() const{return unsigned(page)*2u+unsigned(asking);}
@@ -1422,7 +1527,7 @@ struct App {
         }
         return lens::cell(row,index-begin-(row==active?a.left:0),lens::symbol(a.text[index]));
     }
-    void draftLine(UI_Display *d,int index,int start,int stop,int left,int cursor,bool partial=false) {
+    void draftLine(UI_Display *d,int index,int start,int stop,int left,int cursor,bool partial=false,int pan=0) {
         const int y=17+8*index;
         const bool numbered=draft->numbered;
         const int x=numbered ? int(lens::Origin) : 8;
@@ -1443,7 +1548,8 @@ struct App {
             // even when its character is unchanged.
             if (a.oldCaret) a.oldText[a.oldCaret-1]=1;
             else d->draw_vline(x-1,y,y+7,UI_COL_WHITE);
-            ready=d->updateLabel8(x,y,a.oldText,row);
+            ready=(pan && d->panLabel8(x,y,a.oldText,row,pan)) ||
+                  d->updateLabel8(x,y,a.oldText,row);
         }
         if (!ready) {
             if (partial) d->draw_rect(numbered?28:0,y,numbered?228:256,8,-1,UI_COL_WHITE);
@@ -1499,6 +1605,29 @@ struct App {
         d->endFrame();
     }
 
+    __attribute__((noinline)) void drawSave(UI_Display *d) const {
+        const auto &a=input;
+        draftCard(d,UI_TR("Save copy","另存程序"));
+        navShift(d);
+        const bool ready=save_copy::current(lastTick);
+        d->draw_text_centered(0,25,256,12,UI_COL_TEXT,-1,
+            UI_TR("New file in the disk root","在用户盘根目录新建文件"));
+        UI_Chrome::inputField(d,6,47,244,16,1);
+        char path[save_copy::MaxStem+1+sizeof(".py")]="/";
+        memcpy(path+1,a.text,a.len);
+        memcpy(path+1+a.len,".py",sizeof(".py"));
+        d->draw_text_raw(12,51,8,UI_COL_INK,-1,path);
+        d->draw_vline(17+6*a.cursor,50,59,UI_COL_INK);
+        d->draw_text_raw(7,70,8,UI_COL_SECONDARY,-1,a.alpha==1?"abc":a.alpha==2?"ABC":"123");
+        d->draw_text_centered(0,79,256,12,UI_COL_MUTED,-1,
+            UI_TR("Existing files are kept","不会覆盖现有文件"));
+        UI_Chrome::descriptionBand(d,!ready?
+            UI_TR("Disk unavailable. Back / reopen.","磁盘不可用，请返回后重开"):
+            a.notice?a.notice:UI_TR("Letters, numbers, - and _","可用字母、数字、- 和 _"));
+        keys(d,UI_TR("Alpha","字母"),"_","-","",ready&&a.len?UI_TR("Save","保存"):"",
+             UI_TR("Back","返回"),-1,shift);
+    }
+
     void drawDraft(UI_Display *d) {
         Scratch &a=*draft;
         const bool confirm=a.pending!=Scratch::None;
@@ -1542,7 +1671,7 @@ struct App {
                 "\x1f" "NUM 行号，SHIFT+NUM 跳行",
                 "\x1f" "PLOT 跳至配对括号",
                 "\x1f" "SHIFT+BS 清空，F5 运行，F6 返回",
-                "\x1f" "SHIFT+F6 丢弃草稿",
+                "\x1f" "SHIFT+F5 另存，SHIFT+F6 丢弃",
                 "\x1f" "正常关机恢复；异常断电可能丢失"};
             static const char *const en[]={"F1 / ALPHA: abc, ABC, numbers",
                 "F2: space   SH+F2: four spaces",
@@ -1553,7 +1682,7 @@ struct App {
                 "NUM: line numbers    SH+NUM: go to",
                 "PLOT: jump to matching bracket",
                 "SH+BS: clear   F5: run   F6: back",
-                "SH+F6: discard draft",
+                "SH+F5: save copy  SH+F6: discard",
                 "Normal off saves; sudden loss may not."};
             helpRows(d,ui_language_zh?zh:en,11,unsigned(a.choice));
             return;
@@ -1566,7 +1695,7 @@ struct App {
         const int line=partial ? int(a.oldLine)+delta : a.line();
         const int begin=same ? int(a.oldStart) : a.start(a.pos);
         const int stop=same ? a.len-a.oldTrail : a.end(a.pos);
-        const int top=a.top;
+        const int top=a.top,oldLeft=a.left;
         const int col=a.scroll(line,begin,stop);
         const int active=line-a.top;
         const int slide=a.top-top;
@@ -1581,7 +1710,7 @@ struct App {
         }
         a.firstTint=a.lastTint=0;
         if (same) {
-            draftLine(d,active,begin,stop,a.left,col,true);
+            draftLine(d,active,begin,stop,a.left,col,true,a.left-oldLeft);
         } else if (cellPaint && !a.left && !(a.oldArrows&1)) {
             // Unchanged source and fixed viewport: both numbered and plain
             // rows only change two caret cells, plus the numbered focus rail.
@@ -1674,7 +1803,7 @@ struct App {
         if (!partial || a.oldShift!=shift) {
             navShift(d);
             if (partial) { d->endFrame(); d->beginFrame(); }
-            keys(d,UI_TR("Alpha","字母"),shift ? UI_TR("Tab","缩进") : UI_TR("Space","空格"),UI_TR("Sym","符号"),shift ? UI_TR("Start","示例") : UI_TR("Code","代码"),UI_TR("Run","运行"),UI_TR("Back","返回"),-1,shift);
+            keys(d,UI_TR("Alpha","字母"),shift ? UI_TR("Tab","缩进") : UI_TR("Space","空格"),UI_TR("Sym","符号"),shift ? UI_TR("Start","示例") : UI_TR("Code","代码"),shift ? (a.len?UI_TR("Save","另存"):"") : UI_TR("Run","运行"),UI_TR("Back","返回"),-1,shift);
         }
         a.oldShift=shift;
     }
@@ -1696,6 +1825,11 @@ struct App {
             return;
         }
         d->beginFrame();
+        if (page==SaveDraft) {
+            drawSave(d);
+            d->endFrame();
+            return;
+        }
         if (draft && (page==Editor || draft->pending!=Scratch::None)) {
             drawDraft(d);
             d->endFrame();
@@ -2080,6 +2214,7 @@ int RunPythonApp(UI_Display *display,const char *path) {
             if (display->hasBuffer()) a->afterPaint();
         }
         if (SystemCheckAutoPowerOff()) {
+            if(a->page==pyapp::SaveDraft)a->exitSave();
             if(a->draft){a->draft->pending=pyapp::Scratch::None;a->draft->armed=false;}
             a->parkRequested=true;a->quit(PY_SHUTDOWN);
         }

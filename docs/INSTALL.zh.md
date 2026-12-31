@@ -1,12 +1,12 @@
-# 安装、刷写与回退 · v5.0
+# 安装、刷写与回退 · v5.1
 
 [English](INSTALL.en.md) · [首页](../README.md) · [发布说明](../RELEASE_NOTES.md)
 
-**仅适用于 HP 39gII。** 刷写前请先备份用户盘数据；务必成对使用同一工具链目录（`gcc10/` 或 `gcc14/`）或同一 Release 的 `OSLoader.sb` 与 `ExistOS.sys`，不要跨版本混用。
+**仅适用于 HP 39gII。** 刷写前请先备份用户盘数据；务必成对使用同一工具链目录（推荐已验证的 `gcc14/`）或同一 Release 的 `OSLoader.sb` 与 `ExistOS.sys`，不要跨版本混用。
 
 ## 1. 核对固件文件
 
-刷写只需要两个文件：`OSLoader.sb`（引导加载器）和 `ExistOS.sys`（系统镜像）。如果下载的是 Release 附件或本地复建包，先比对[发布说明](../RELEASE_NOTES.md)或 [V5-BUILDS.sha256](V5-BUILDS.sha256) 中的校验和：
+刷写只需要两个文件：`OSLoader.sb`（引导加载器）和 `ExistOS.sys`（系统镜像）。如果下载的是 Release 附件或本地复建包，先比对[发布说明](../RELEASE_NOTES.md)或 [V5.1-BUILDS.sha256](V5.1-BUILDS.sha256) 中的校验和：
 
 ```sh
 sha256sum OSLoader.sb ExistOS.sys
@@ -63,7 +63,7 @@ cmake --build build/edb --target edb
    ./edb -r -s -f ExistOS.sys 1984
    ```
 
-3. 重启进入桌面后按 `F6 关于`，确认版本标识（本地 RC4 构建为 `Datum Sheet v8` `+R9`，CI 构建为 `ExistOS v5.0` `+R9`），并确认原有文档和脚本都能正常打开。
+3. 重启进入桌面后按 `F6 关于`，确认版本标识（已验证 `delivery/gcc14` 构建为 `Datum Sheet v8 +A3` / 底层 `v5.0 RC4/P2`；CI 构建为 `ExistOS v5.1 +A3`），并确认原有文档和脚本都能正常打开。
 
 ## 5. 回退到旧版本
 

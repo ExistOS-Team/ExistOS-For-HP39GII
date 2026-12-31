@@ -120,10 +120,8 @@ static __attribute__((noinline)) bool deskTransfer(CalcState *st,uint32_t key) {
             return true;
         }
         if (key==KEY_F1) {
-            if (!editorInsert(&st->editor,m.giacUnit,0,CALC_ED_VIS_CHARS)) {
-                d.error=Error::Full; return true;
-            }
-            returnToCalc(st);
+            const auto result=handoffStudyText(st,m.giacUnit,0,false,true);
+            if(result!=Error::None&&result!=Error::RestoreNoRoom)d.error=result;
             return true;
         }
         char val[32], buf[48];
@@ -140,8 +138,8 @@ static __attribute__((noinline)) bool deskTransfer(CalcState *st,uint32_t key) {
         if (!formatQuantity(val,m,true,buf,sizeof(buf))) {
             d.error=Error::Full; return true;
         }
-        d.error=insertStudyText(st,buf,0);
-        if (d.error==Error::None) returnToCalc(st);
+        const auto result=handoffStudyText(st,buf);
+        if(result!=Error::None&&result!=Error::RestoreNoRoom)d.error=result;
         return true;
     }
     if (key==KEY_F5 && d.page==Units) {
@@ -433,15 +431,15 @@ void deskKey(CalcState *st,uint32_t key,bool repeat) {
         if(st->desk.reg.pad==study::Pad::Timer)
             snprintf(value,sizeof(value),"[%lu,%lu]",(unsigned long)(r.ticks-1),(unsigned long)r.high);
         else snprintf(value,sizeof(value),"%lu",(unsigned long)r.ticks);
-        st->desk.error=insertStudyText(st,value,0,false);
-        if(st->desk.error==study::Error::None)returnToCalc(st);
+        const auto result=handoffStudyText(st,value);
+        if(result!=study::Error::None&&result!=study::Error::RestoreNoRoom)st->desk.error=result;
         return;
     }
     if (action==study::Paste) {
         const bool complexOperand=st->desk.page==study::Algebra&&!st->desk.sheet.cpx.output&&
                                   strchr(st->desk.result,'i');
-        st->desk.error=insertStudyText(st,st->desk.result,st->desk.back,complexOperand);
-        if (st->desk.error==study::Error::None) returnToCalc(st);
+        const auto result=handoffStudyText(st,st->desk.result,st->desk.back,complexOperand);
+        if(result!=study::Error::None&&result!=study::Error::RestoreNoRoom)st->desk.error=result;
     } else if (action==study::ToClipboard) {
         static_assert(sizeof(st->clipboard)>=sizeof(st->desk.result),"Clipboard capacity");
         strcpy(st->clipboard,st->desk.result);

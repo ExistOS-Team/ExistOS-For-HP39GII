@@ -13,6 +13,13 @@ static void toggleBookOutlier(CalcState *st, lab_book::Book &b) {
     }
 }
 
+static bool handoffBook(CalcState *st,const char *text,bool raw=false){
+    const bool keep=desktopBookSource(st);
+    const auto status=handoffStudyText(st,text,0,false,raw);
+    if(status!=study::Error::None){handoffFailure(st,status);return false;}
+    if(!keep)st->book->page=0;
+    return true;
+}
 void workbookStudyKey(CalcState *st,uint32_t key){
     auto &b=*st->book;auto &ed=st->grid;const bool back=key==KEY_F6;const int digit=keyToDigitIndex(key);
     if(b.page==8){
@@ -51,9 +58,8 @@ void workbookStudyKey(CalcState *st,uint32_t key){
             if(b.summary(q)&&std::isfinite(lab_book::summaryValue(q,b.resultSel))){
                 calc_decimal::format(v,lab_book::summaryValue(q,b.resultSel),17);
                 if(!strchr(v,'.')&&!strchr(v,'e'))strcat(v,".0");
-                strcpy(st->clipboard,v);
-                if(key==KEY_F5&&insertStudyText(st,v,0)==study::Error::None){b.page=0;returnToCalc(st);}
-                else setToast(st,UI_TR("Copied value","已复制数值"));
+                if(key==KEY_F5){if(handoffBook(st,v))strcpy(st->clipboard,v);}
+                else {strcpy(st->clipboard,v);setToast(st,UI_TR("Copied value","已复制数值"));}
             } else setToast(st,UI_TR("No valid result","无有效结果"));
         }
         return;
@@ -87,6 +93,7 @@ void workbookStudyKey(CalcState *st,uint32_t key){
     if(b.page==1){
         if(back){leaveBook(st,ed,b);return;}
         if(key==KEY_UP){b.tabFocused=true;return;}
+        if(b.selection==lab_book::Selection::Unavailable)return;
         if(key==KEY_F1){b.menuSel=b.model;b.page=10;return;}
         if(key==KEY_F2){
             openBookComparison(st,b);
@@ -118,10 +125,10 @@ void workbookStudyKey(CalcState *st,uint32_t key){
                 if(st->shift){strcpy(formula,"fit(x):=");offset=strlen(formula);}
                 const bool definition=offset!=0;st->shift=0;
                 if(definition&&st->editor.len){setToast(st,UI_TR("Clear Calc draft first","请先处理计算草稿"));return;}
-                if(!b.equation(formula+offset,sizeof(formula)-offset)||
-                   (definition?!editorInsert(&st->editor,formula,0,CALC_ED_VIS_CHARS):insertStudyText(st,formula,0)!=study::Error::None))
-                    setToast(st,UI_TR("Equation invalid or draft full","公式无效或草稿已满"));
-                else{b.page=0;returnToCalc(st);if(definition)setToast(st,UI_TR("Edit name; ENTER saves function","可改函数名；ENTER保存"));}
+                if(!b.equation(formula+offset,sizeof(formula)-offset))
+                    setToast(st,UI_TR("Invalid fit equation","拟合公式无效"));
+                else if(handoffBook(st,formula,definition)&&definition)
+                    setToast(st,UI_TR("Edit name; ENTER saves function","可改函数名；ENTER保存"));
                 return;
             }
             double v=NAN;
@@ -131,8 +138,8 @@ void workbookStudyKey(CalcState *st,uint32_t key){
                 if(i<4)v=b.analysis.coeff[i];
             }
             char val[32];
-            if(!b.analysis.valid||!transfer::literal(v,val)||insertStudyText(st,val,0)!=study::Error::None)setToast(st,UI_TR("Select valid result","请选择有效结果"));
-            else{b.page=0;returnToCalc(st);}
+            if(!b.analysis.valid||!transfer::literal(v,val))setToast(st,UI_TR("Select valid result","请选择有效结果"));
+            else handoffBook(st,val);
         }
         return;
     }
@@ -153,8 +160,8 @@ void workbookStudyKey(CalcState *st,uint32_t key){
         if(key==KEY_F5){
             double v=b.value(b.row,b.ycol)-b.analysis.predict(b.value(b.row,b.xcol));
             char t[32];
-            if(!transfer::literal(v,t)||insertStudyText(st,t,0)!=study::Error::None)setToast(st,UI_TR("No valid result","无有效结果"));
-            else{b.page=0;returnToCalc(st);}
+            if(!transfer::literal(v,t))setToast(st,UI_TR("No valid result","无有效结果"));
+            else handoffBook(st,t);
             return;
         }
         if(plotted){
@@ -175,7 +182,7 @@ void workbookStudyKey(CalcState *st,uint32_t key){
         if(key==KEY_F3){openProbTestForColumn(st,b.choice);return;}
         if(key==KEY_F4){b.page=4;b.raw[0]=0;b.fresh=true;if(std::isfinite(b.ub[b.choice]))calc_decimal::format(b.raw,b.ub[b.choice],17);}
         if(key==KEY_UP||key==KEY_DOWN){b.resultSel=(b.resultSel+(key==KEY_UP?3:1))%4;return;}
-        if(key==KEY_F5){const auto &m=b.measures;double v=b.resultSel==0?(m.used?m.mean:NAN):b.resultSel==1?m.uA:b.resultSel==2?m.uB:m.combined;char t[32];if(!transfer::literal(v,t)||insertStudyText(st,t,0)!=study::Error::None)setToast(st,UI_TR("No valid result","无有效结果"));else{b.page=0;returnToCalc(st);}}
+        if(key==KEY_F5){const auto &m=b.measures;double v=b.resultSel==0?(m.used?m.mean:NAN):b.resultSel==1?m.uA:b.resultSel==2?m.uB:m.combined;char t[32];if(!transfer::literal(v,t))setToast(st,UI_TR("No valid result","无有效结果"));else handoffBook(st,t);}
         return;
     }
 }

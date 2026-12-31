@@ -273,12 +273,10 @@ retry:
             }
 
             if (xSemaphoreTake(MTD_OpaDoneSem, pdMS_TO_TICKS(500)) != pdTRUE) {
-                INFO("MTD Waiting Timeout! %lu\n", (unsigned long)retry_cnt);
-                INFO("Cur opa:%d\n", curOpa.opa);
-                INFO("Cur opa.page:%lu\n", (unsigned long)curOpa.page);
-                INFO("Cur opa.offset:%lu\n", (unsigned long)curOpa.offset);
-                INFO("Cur opa.needToMoveData:%d\n", curOpa.needToMoveData);
-                INFO("Cur opa.buf:%p\n", curOpa.buf);
+                INFO("MTD Waiting Timeout! %lu\nCur opa:%d page:%lu offset:%lu\n",
+                     (unsigned long)retry_cnt, curOpa.opa, (unsigned long)curOpa.page,
+                     (unsigned long)curOpa.offset);
+                INFO("Cur opa.needToMoveData:%d buf:%p\n", curOpa.needToMoveData, curOpa.buf);
 
                 last_read_page = 0xFFFFFFFFU;
 #if defined(HP39_FTL_META)
@@ -298,8 +296,9 @@ retry:
 
             uint32_t eccRes = ECCResult;
 #if defined(HP39_FTL_META)
-            if (eccRes != 0) {
-                /* No admission of corrected, erased or failed reads. */
+            if (uncorrectable_ecc(eccRes) || eccRes == 0x0F0F0F0F) {
+                /* Drop cached slices on uncorrectable/failed/erased reads;
+                 * 1..4-bit ECC-corrected pages in MTD_PageBuffer are valid. */
                 forget_meta();
             } else if (key) {
                 unsigned slot = ftl_meta.next;
@@ -492,6 +491,7 @@ static uint32_t *MTD_GetStatusBuf()
  * admission the caller must not return until the worker releases it. */
 static __attribute__((noinline)) int mtd_submit(MTD_Operates *q)
 {
+    if (!mtdinfo.PageSize_B) return -1;
     uint32_t status = (uint32_t)-1;
     q->task = xTaskGetCurrentTaskHandle();
     xTaskNotifyStateClear(NULL);
@@ -614,6 +614,7 @@ int MTD_EraseAllBLock(void)
         vTaskDelay(1);
     }
 
+    if (!mtdinfo.Blocks) return -1;
     for (uint32_t i = 0; i < mtdinfo.Blocks; i++) {
         ret = MTD_ErasePhyBlock(i);
         MTD_WARN("Erase Block:%lu ret:%d\n", (unsigned long)i, ret);
@@ -683,23 +684,6 @@ int MTD_RelocateFtlPage(uint32_t src, uint32_t dst, uint32_t marker)
 int MTD_WriteFtlBadMarker(uint32_t page, uint32_t marker)
 {
     return mtd_ftl_operation(MTD_FTL_BAD_MARKER, page, 0, marker);
-}
-
-int MTD_CopyPhyPage(uint32_t srcPage, uint32_t dstPage)
-{
-    MTD_Operates newOpa = {0};
-
-    while (!deviceInited) {
-        vTaskDelay(1);
-    }
-
-    newOpa.opa = MTD_PHY_COPY;
-    newOpa.page = srcPage;
-    newOpa.copyDstPage = dstPage;
-
-    g_mtd_read_cnt++;
-    g_mtd_write_cnt++;
-    return mtd_submit(&newOpa);
 }
 
 void MTD_DeviceInit()

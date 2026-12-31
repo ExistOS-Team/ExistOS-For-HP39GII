@@ -103,6 +103,12 @@ bool usbd_edpt_ready(uint8_t rhport, uint8_t ep_addr)
 
 bool usbd_open_edpt_pair(uint8_t rhport, uint8_t const* p_desc, uint8_t ep_count, uint8_t xfer_type, uint8_t* ep_out, uint8_t* ep_in);
 void usbd_defer_func( osal_task_func_t func, void* param, bool in_isr );
+#if CFG_TUSB_OS == OPT_OS_FREERTOS
+// ExistOS: enqueue one service wakeup without blocking another task.
+bool usbd_try_defer_func(osal_task_func_t func, void* param);
+// USB task only, after the DCD has been disconnected and its IRQ disabled.
+void usbd_detach_now(uint8_t rhport);
+#endif
 
 
 #ifdef __cplusplus

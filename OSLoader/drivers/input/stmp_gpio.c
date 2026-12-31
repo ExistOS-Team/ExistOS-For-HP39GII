@@ -228,7 +228,6 @@ void portKeyScan(void) {
     }
 
     release_all_row_lines();
-    precharge_col_lines();
 
     key_matrix[0][10] = (uint8_t)portOnKeyPressed();
 }

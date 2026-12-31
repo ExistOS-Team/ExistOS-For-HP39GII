@@ -481,8 +481,21 @@ bool parameterKey(CalcState *st,uint32_t key,bool repeat){
     if(!st->mixed||st->mixed->paramSlot<0||st->popup!=POPUP_NONE)return false;
     auto &m=*st->mixed;const int s=m.paramSlot;
     if(st->mode==MODE_TABLE){
+        // The normal table owns the shifted copy/grid actions, even when
+        // it was opened from the parameter screen.
+        if(st->shift&&(key==KEY_F5||key==KEY_F6))return false;
         if(key==KEY_F6||key==KEY_ON||key==KEY_PLOT||key==KEY_ENTER||(key==KEY_F5&&activePlotCount(st)<=2)){
-            if(key==KEY_ENTER){const double x=tableX(st);if(x>=st->plot_x_min&&x<=st->plot_x_max)plotJumpTraceToX(st,x);}
+            if(key==KEY_ENTER){
+                const double x=tableX(st);
+                if(!(x>=st->plot_x_min&&x<=st->plot_x_max)){
+                    setToast(st,UI_TR("Parameter view is fixed","参数视窗固定"));
+                    return true;
+                }
+                plotJumpTraceToX(st,x);
+            }
+            // Collapse the NUM excursion. Leaving parameter mode should
+            // not reveal an extra historical copy of this same plot.
+            graphEnter(st,calc_graph::Page::Plot);
             st->mode=MODE_PLOT;st->dirty_mask=CALC_DIRTY_FULL;return true;}
         if(key==KEY_HOME||key==KEY_APPS||key==KEY_SYMB){setToast(st,UI_TR("Keep or cancel parameter","请保留或取消参数"));return true;}
         return false;
@@ -590,8 +603,7 @@ void handlePlotKey(CalcState *st, uint32_t key, bool is_repeat) {
                 m.analysis=true;m.result=false;m.crossings.count=0;m.notice=calc_mixed::Status::None;m.analysisChoice=0;m.table=m.window=false;st->popup=POPUP_MIXED;st->dirty_mask=CALC_DIRTY_FULL;return;
             }
             if(key==KEY_F5){
-                track::Point p;double t;if(objectTracePoint(st,m.point,p,t)){snprintf(st->clipboard,sizeof(st->clipboard),m.trace>=0&&m.at(m.trace).slow?"[%.7g,%.7g]":"[%.14g,%.14g]",p.x,p.y);setToast(st,m.trace>=0&&m.at(m.trace).slow?UI_TR("Approx point copied","已复制近似坐标"):UI_TR("Point copied","坐标已复制"));}
-                else setToast(st,UI_TR("Undefined point","此点无定义"));return;
+                copyObjectPoint(st);return;
             }
         }
         if(key==KEY_F3||key==KEY_MATH){openPlotAnalysisPopup(st);return;}

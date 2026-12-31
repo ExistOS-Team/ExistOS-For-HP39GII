@@ -20,11 +20,7 @@ typedef enum {
     DISPOPA_CLEAN,
     DISPOPA_FLUSH_AREA,
     DISPOPA_FLUSH_AREA_4BPP,
-    DISPOPA_PUT_CHAR,
     DISPOPA_PUT_STR,
-    DISPOPA_HLINE,
-    DISPOPA_VLINE,
-    DISPOPA_BOX,
     DISPOPA_FILL_BOX,
     DISPOPA_SET_INDICATE,
     DISPOPA_SET_CONTRAST,
@@ -205,23 +201,6 @@ void DisplaySetContrast(uint8_t contrast) {
     (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
 }
 
-void DisplayPutChar(uint32_t x, uint32_t y, char c, uint8_t fg, uint8_t bg, uint8_t fontSize) {
-    if (DisplayOpaQueue == NULL || fontSize != DISP_FONT_HEIGHT) {
-        return;
-    }
-
-    DisplayOpaQueue_t opa;
-    opa.opa = DISPOPA_PUT_CHAR;
-    opa.parNum = 6;
-    opa.pars[0] = x;
-    opa.pars[1] = y;
-    opa.pars[2] = (uint32_t)(unsigned char)c;
-    opa.pars[3] = fg;
-    opa.pars[4] = bg;
-    opa.pars[5] = fontSize;
-    (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
-}
-
 bool DisplayPutStr(uint32_t x, uint32_t y, char *s, uint8_t fg, uint8_t bg, uint8_t fontSize) {
     if (DisplayOpaQueue == NULL || s == NULL || fontSize != DISP_FONT_HEIGHT) {
         return false;
@@ -255,97 +234,6 @@ bool DisplayPutStr(uint32_t x, uint32_t y, char *s, uint8_t fg, uint8_t bg, uint
     return true;
 }
 
-void DisplayHLine(uint32_t x0, uint32_t x1, uint32_t y, uint8_t c) {
-    if (DisplayOpaQueue == NULL || x1 < x0) {
-        return;
-    }
-
-    DisplayOpaQueue_t opa = {0};
-    opa.opa = DISPOPA_HLINE;
-    opa.parNum = 4;
-    opa.pars[0] = x0;
-    opa.pars[1] = x1;
-    opa.pars[2] = y;
-    opa.pars[3] = c;
-    (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
-}
-
-void DisplayVLine(uint32_t y0, uint32_t y1, uint32_t x, uint8_t c) {
-    if (DisplayOpaQueue == NULL || y1 < y0) {
-        return;
-    }
-
-    DisplayOpaQueue_t opa = {0};
-    opa.opa = DISPOPA_VLINE;
-    opa.parNum = 4;
-    opa.pars[0] = y0;
-    opa.pars[1] = y1;
-    opa.pars[2] = x;
-    opa.pars[3] = c;
-    (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
-}
-
-void DisplayBoxBlock(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t c) {
-    if (DisplayOpaQueue == NULL || x1 < x0 || y1 < y0) {
-        return;
-    }
-
-    DisplayOpaQueue_t opa;
-    (void)ulTaskNotifyTake(pdTRUE, 0);
-    opa.opa = DISPOPA_BOX;
-    opa.parNum = 6;
-    opa.pars[0] = x0;
-    opa.pars[1] = y0;
-    opa.pars[2] = x1;
-    opa.pars[3] = y1;
-    opa.pars[4] = c;
-    opa.pars[5] = (uint32_t)xTaskGetCurrentTaskHandle();
-    if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
-
-    (void)ulTaskNotifyTake(pdTRUE, DISP_BLOCK_TIMEOUT);
-}
-
-void DisplayBox(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t c) {
-    if (DisplayOpaQueue == NULL || x1 < x0 || y1 < y0) {
-        return;
-    }
-
-    DisplayOpaQueue_t opa;
-    opa.opa = DISPOPA_BOX;
-    opa.parNum = 6;
-    opa.pars[0] = x0;
-    opa.pars[1] = y0;
-    opa.pars[2] = x1;
-    opa.pars[3] = y1;
-    opa.pars[4] = c;
-    opa.pars[5] = 0U;
-    (void)xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY);
-}
-
-void DisplayFillBoxBlock(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t c) {
-    if (DisplayOpaQueue == NULL || x1 < x0 || y1 < y0) {
-        return;
-    }
-
-    DisplayOpaQueue_t opa;
-    (void)ulTaskNotifyTake(pdTRUE, 0);
-    opa.opa = DISPOPA_FILL_BOX;
-    opa.parNum = 6;
-    opa.pars[0] = x0;
-    opa.pars[1] = y0;
-    opa.pars[2] = x1;
-    opa.pars[3] = y1;
-    opa.pars[4] = c;
-    opa.pars[5] = (uint32_t)xTaskGetCurrentTaskHandle();
-    if (xQueueSend(DisplayOpaQueue, &opa, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
-
-    (void)ulTaskNotifyTake(pdTRUE, DISP_BLOCK_TIMEOUT);
-}
-
 void DisplayFillBox(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t c) {
     if (DisplayOpaQueue == NULL || x1 < x0 || y1 < y0) {
         return;
@@ -364,28 +252,16 @@ void DisplayFillBox(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint8_t 
 }
 
 void DisplaySetIndicate(int Indicate, int batInd) {
-    bool changed = ((uint32_t)Indicate != DispIndicatorBit) || ((uint32_t)batInd != DispBatteryBit);
-    DispIndicatorBit = (uint32_t)Indicate;
-    DispBatteryBit = (uint32_t)batInd;
+    uint32_t nextInd = (Indicate == -1) ? DispIndicatorBit : (uint32_t)Indicate;
+    uint32_t nextBat = (batInd == -1) ? DispBatteryBit : (uint32_t)batInd;
+    bool changed = (nextInd != DispIndicatorBit) || (nextBat != DispBatteryBit);
+    DispIndicatorBit = nextInd;
+    DispBatteryBit = nextBat;
     if (changed && DisplayOpaQueue != NULL) {
         DisplayOpaQueue_t opa = {0};
         opa.opa = DISPOPA_SET_INDICATE;
         (void)xQueueSend(DisplayOpaQueue, &opa, 0);
     }
-}
-
-static void innerDispHLine(uint32_t x0, uint32_t x1, uint32_t y, uint8_t c) {
-    if (x1 < x0 || x1 >= DISP_SCREEN_WIDTH || y >= DISP_SCREEN_HEIGHT) {
-        return;
-    }
-    portDispFillArea(x0, y, x1, y, c);
-}
-
-static void innerDispVLine(uint32_t y0, uint32_t y1, uint32_t x, uint8_t c) {
-    if (y1 < y0 || y1 >= DISP_SCREEN_HEIGHT || x >= DISP_SCREEN_WIDTH) {
-        return;
-    }
-    portDispFillArea(x, y0, x, y1, c);
 }
 
 static void render_glyph_stack(uint32_t x, uint32_t y, char c, uint8_t fg, uint8_t bg) {
@@ -473,23 +349,6 @@ void DisplayTask(void) {
                 }
             } break;
 
-            case DISPOPA_PUT_CHAR: {
-                if (curOpa.parNum == 6U) {
-                    uint32_t x = curOpa.pars[0];
-                    uint32_t y = curOpa.pars[1];
-                    char c = (char)curOpa.pars[2];
-                    uint8_t fg = (uint8_t)curOpa.pars[3];
-                    uint8_t bg = (uint8_t)curOpa.pars[4];
-                    uint8_t fontSize = (uint8_t)curOpa.pars[5];
-
-                    if (fontSize == DISP_FONT_HEIGHT &&
-                        x <= (DISP_SCREEN_WIDTH - DISP_FONT_WIDTH) &&
-                        y <= (DISP_SCREEN_HEIGHT - DISP_FONT_HEIGHT)) {
-                        render_glyph_stack(x, y, c, fg, bg);
-                    }
-                }
-            } break;
-
             case DISPOPA_PUT_STR: {
                 char *s = (char *)curOpa.pars[2];
                 if (curOpa.parNum == 6U && s != NULL) {
@@ -514,42 +373,6 @@ void DisplayTask(void) {
                 }
                 if (s != NULL) {
                     vPortFree(s);
-                }
-            } break;
-
-            case DISPOPA_HLINE: {
-                uint32_t x0 = curOpa.pars[0];
-                uint32_t x1 = curOpa.pars[1];
-                uint32_t y = curOpa.pars[2];
-                uint8_t c = (uint8_t)curOpa.pars[3];
-                innerDispHLine(x0, x1, y, c);
-            } break;
-
-            case DISPOPA_VLINE: {
-                uint32_t y0 = curOpa.pars[0];
-                uint32_t y1 = curOpa.pars[1];
-                uint32_t x = curOpa.pars[2];
-                uint8_t c = (uint8_t)curOpa.pars[3];
-                innerDispVLine(y0, y1, x, c);
-            } break;
-
-            case DISPOPA_BOX: {
-                uint32_t x0 = curOpa.pars[0];
-                uint32_t y0 = curOpa.pars[1];
-                uint32_t x1 = curOpa.pars[2];
-                uint32_t y1 = curOpa.pars[3];
-                uint8_t c = (uint8_t)curOpa.pars[4];
-                TaskHandle_t waiter = (TaskHandle_t)curOpa.pars[5];
-
-                if (x1 >= x0 && y1 >= y0) {
-                    innerDispHLine(x0, x1, y0, c);
-                    innerDispHLine(x0, x1, y1, c);
-                    innerDispVLine(y0, y1, x0, c);
-                    innerDispVLine(y0, y1, x1, c);
-                }
-
-                if (waiter != NULL) {
-                    xTaskNotifyGive(waiter);
                 }
             } break;
 

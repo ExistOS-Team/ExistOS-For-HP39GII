@@ -249,7 +249,7 @@ bool startEval(CalcState *st, const char *expr, bool approx,
     while (*expr == ' ') expr++;
     if (*expr == '\0') return false;
 
-    if (!st->engine.isReady()) {
+    if (!st->engine.isReady() && !st->engine.isDormant()) {
         setToast(st, UI_TR("CAS initializing...","CAS 正在启动…"));
         return false;
     }
@@ -258,6 +258,7 @@ bool startEval(CalcState *st, const char *expr, bool approx,
         return false;
     }
 
+    if (!st->history_loaded) loadHistory(st); // before any result may be appended
     st->engine.setNumberDisplay(config_get_calc_digits(), config_get_calc_scientific());
     // Ordinary submissions only change the BUSY indicator and caret.
     // A live alternate, toast or history selection can change the height or
@@ -568,8 +569,7 @@ static bool sendHistoryToSolver(CalcState *st,const char *value) {
 }
 // Import a displayed matrix as an editable, unsaved destination draft.
 // Parse only a finite rectangular numeric matrix, not arbitrary CAS code.
-study::Error insertStudyText(CalcState *st,const char *value,uint8_t retreat,bool additive) {
-    auto &ed=st->editor;
+static study::Error insertStudyTextIn(CalcState *st,CalcEditor &ed,const char *value,uint8_t retreat,bool additive) {
     const int at=ed.cursor;
     const auto word=[](unsigned char ch) {
         return (ch>='a' && ch<='z') || (ch>='A' && ch<='Z') ||
@@ -604,6 +604,33 @@ study::Error insertStudyText(CalcState *st,const char *value,uint8_t retreat,boo
         study::Error::None : study::Error::Full;
 }
 
+study::Error insertStudyText(CalcState *st,const char *value,uint8_t retreat,bool additive) {
+    return insertStudyTextIn(st,st->editor,value,retreat,additive);
+}
+bool desktopBookSource(const CalcState *st){
+    return st->activeWork==1&&st->popup==POPUP_LIST&&st->grid.role==GridRole::Workbook&&
+           st->grid.returnTarget==DataReturnTarget::Desktop;
+}
+__attribute__((noinline)) study::Error handoffStudyText(CalcState *st,const char *value,uint8_t retreat,bool additive,bool raw){
+    using E=study::Error;
+    // Trial is fixed-size and stack-only. Keep every authored byte, cursor
+    // and template marker if insertion fails or the pocket cannot allocate.
+    CalcEditor trial=st->editor;
+    const E outcome=raw
+        ? (strlen(value)+trial.len<sizeof(trial.buf)&&editorInsert(&trial,value,retreat,CALC_ED_VIS_CHARS)?E::None:E::Full)
+        : insertStudyTextIn(st,trial,value,retreat,additive);
+    if(outcome!=E::None)return outcome;
+    const bool keep=desktopBookSource(st)||(st->activeWork&&st->popup==POPUP_DESK&&st->desk.returnsToDesktop());
+    if(keep&&!stashWork(st))return E::RestoreNoRoom;
+    st->editor=trial;
+    returnToCalc(st);
+    return E::None;
+}
+void handoffFailure(CalcState *st,study::Error error){
+    if(error==study::Error::Cursor)setToast(st,UI_TR("Check the Calc cursor","请检查计算光标"));
+    else if(error==study::Error::Full)setToast(st,UI_TR("Calc draft full","计算草稿已满"));
+    // stashWork already reported the allocation/ownership failure.
+}
 struct GuideList {
     static constexpr int rows=UI_Chrome::FullRows::count;
     guide::Token span;
@@ -1509,12 +1536,12 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
         }
         if (mask & CALC_DIRTY_SOFT) drawSoftkeyBar(disp, st);
     } else {
-        double trace_y = NAN;
+        FrameTrace trace;
         const bool graph = st->mode == MODE_PLOT && st->popup == POPUP_NONE;
         const bool soft = (mask & CALC_DIRTY_SOFT) != 0;
         const bool toggle = graph && (mask & ~(CALC_DIRTY_TOP | CALC_DIRTY_SOFT)) == CALC_DIRTY_TRACE_MODE;
         const bool trace_only = toggle || (graph && (mask & ~(CALC_DIRTY_TOP | CALC_DIRTY_SOFT)) == CALC_DIRTY_TRACE);
-        drawTopBar(disp, st, &trace_y, trace_only && !(mask & CALC_DIRTY_TOP) && !st->shift);
+        drawTopBar(disp, st, &trace, trace_only && !(mask & CALC_DIRTY_TOP) && !st->shift);
         if (trace_only) {
             // Flush the header separately, avoiding the rectangle spanning
             // the entire screen width from the header down to the cursor.
@@ -1536,7 +1563,7 @@ static void renderScreen(UI_Display *disp, CalcState *st) {
             drawPlotCanvas(disp, st);
         }
         if (st->popup != POPUP_NONE) drawCalcPopup(disp, st);
-        else if (st->mode == MODE_PLOT) drawTraceMarker(disp, st, trace_y, trace_only);
+        else if (st->mode == MODE_PLOT) drawTraceMarker(disp, st, trace, trace_only);
         if (!trace_only) drawSoftkeyBar(disp, st);
     }
     // A live equation field redraw rebuilds the SYMB form, including row six.
@@ -3393,10 +3420,19 @@ static void viewsKey(CalcState *s,bool repeat) {
 // In-flight confirmations and visible modal workspaces own the FIFO
 // before ordinary editing. Keep their rarely entered code away from typing.
 static __attribute__((noinline)) bool dispatchOwnedModal(CalcState *st,uint32_t key,bool is_repeat) {
+    const bool manual_shutdown = !is_repeat && key == KEY_ON && st->shift != 0;
+
     // HOME can show the actual launcher without terminating a pending
     // expression. The current UI loop still owns the FIFO and CalcState.
-    // Until completion only navigation, resume and cancel are enabled.
+    // Until completion only navigation, resume, cancel and SHIFT+ON are enabled.
     if (st->home_wait) {
+        if (manual_shutdown) {
+            if (st->engine.isBusy()) st->engine.abortCurrent();
+            st->home_wait = false;
+            st->shift = 0;
+            finishCalcExit(st, CALC_EXIT_SHUTDOWN);
+            return true;
+        }
         if (key == KEY_1) {
             st->home_wait = false;
             refreshIndicators(st, true);
@@ -3414,6 +3450,12 @@ static __attribute__((noinline)) bool dispatchOwnedModal(CalcState *st,uint32_t 
 
     // The displayed interval owns this bounded request until its reply.
     if (st->popup == POPUP_INTEGRAL && st->follow_root) {
+        if (manual_shutdown) {
+            if (st->engine.isBusy()) st->engine.abortCurrent();
+            st->shift = 0;
+            finishCalcExit(st, CALC_EXIT_SHUTDOWN);
+            return true;
+        }
         if (!is_repeat && (key == KEY_ON || key == KEY_F6) && st->engine.isBusy())
             st->engine.abortCurrent();
         return true;
@@ -3421,8 +3463,21 @@ static __attribute__((noinline)) bool dispatchOwnedModal(CalcState *st,uint32_t 
 
     // VARS and Grid share a union. Keep the gate outside it so the exact
     // approved name and slot survive both the prompt and its cancellation.
-    if (st->var_gate==GRID_RETURNING) return true;
+    if (st->var_gate==GRID_RETURNING) {
+        if (manual_shutdown) {
+            if (st->engine.isBusy()) st->engine.abortCurrent();
+            st->shift = 0;
+            finishCalcExit(st, CALC_EXIT_SHUTDOWN);
+        }
+        return true;
+    }
     if (st->popup==POPUP_CONFIRM) {
+        if (manual_shutdown) {
+            if (st->engine.isBusy()) st->engine.abortCurrent();
+            st->shift = 0;
+            finishCalcExit(st, CALC_EXIT_SHUTDOWN);
+            return true;
+        }
         if (is_repeat) return true;
         if (key==KEY_F5 || key==KEY_ENTER) {
             const uint8_t held=key==KEY_F5 ? GRID_HOLD_F5 : GRID_HOLD_ENTER;
@@ -3439,6 +3494,11 @@ static __attribute__((noinline)) bool dispatchOwnedModal(CalcState *st,uint32_t 
         }
     }
     if (st->popup==POPUP_PURGE) {
+        if (manual_shutdown) {
+            st->shift = 0;
+            finishCalcExit(st, CALC_EXIT_SHUTDOWN);
+            return true;
+        }
         if (is_repeat) return true;
         const bool yes=key==KEY_F5 || key==KEY_ENTER;
         if (yes) {
@@ -3457,6 +3517,11 @@ static __attribute__((noinline)) bool dispatchOwnedModal(CalcState *st,uint32_t 
     // No queued digits, saves, shortcuts or repeats may pass a rejected
     // cell edit; dismiss only after its explanation has been drawn.
     if (gridPopup(st->popup) && st->grid.inputError) {
+        if (manual_shutdown) {
+            st->shift = 0;
+            finishCalcExit(st, CALC_EXIT_SHUTDOWN);
+            return true;
+        }
         if (st->grid.errorShown && !is_repeat &&
             (key == KEY_F6 || key == KEY_ON)) {
             st->grid.inputError = nullptr;
@@ -3466,12 +3531,25 @@ static __attribute__((noinline)) bool dispatchOwnedModal(CalcState *st,uint32_t 
     }
 
     if(st->popup==POPUP_DESK&&st->desk.page==study::Solver&&st->desk.sheet.importingLines()&&st->desk.sheet.cursor==2) {
+        if (manual_shutdown) {
+            st->engine.abortCurrent();
+            st->shift = 0;
+            finishCalcExit(st, CALC_EXIT_SHUTDOWN);
+            return true;
+        }
         if(key==KEY_ON&&!st->shift)st->engine.abortCurrent();
         st->shift=0;return true;
     }
     // Pending I/O owns the mailbox. A key must not replace the active
     // editor or cause a second save before the first reply is consumed.
     if (gridPopup(st->popup) && st->grid.pending) {
+        if (manual_shutdown) {
+            if (st->engine.isBusy()) st->engine.abortCurrent();
+            st->deferredGridKey = 0xffff;
+            st->shift = 0;
+            finishCalcExit(st, CALC_EXIT_SHUTDOWN);
+            return true;
+        }
         if(!is_repeat&&!st->shift&&st->grid.data.cmd==GRID_INDEX&&!st->grid.editing&&
            !st->grid.confirm&&st->grid.role==GridRole::SlotEditor&&
            (key==KEY_F3||key==KEY_UP||key==KEY_DOWN||key==KEY_LEFT||key==KEY_RIGHT))
@@ -3483,9 +3561,9 @@ static __attribute__((noinline)) bool dispatchOwnedModal(CalcState *st,uint32_t 
         st->shift = 0;
         return true;
     }
-    if (gridPopup(st->popup) && gridDecision(st, key, is_repeat)) return true;
+    if (!manual_shutdown && gridPopup(st->popup) && gridDecision(st, key, is_repeat)) return true;
     if (gridPopup(st->popup) && st->grid.editing && st->grid.dirty &&
-        (key == KEY_APPS || key == KEY_HOME || (key == KEY_ON && st->shift))) {
+        (key == KEY_APPS || key == KEY_HOME)) {
         st->shift = 0;
         // Never display "F5: Save" while F5 still means discard.
         st->grid.confirm = GRID_PROMPT_NONE;
@@ -3818,7 +3896,7 @@ static void pollEngineResults(CalcState *st) {
     // quiescent graph-free tick unless an engine mailbox is published.
     // Keep the exact take-and-clear path for every real reply. Graph
     // objects/queues may have work even without a worker notification.
-    if (st->cas_was_ready && !st->mixed && !st->plot_compile_queue &&
+    if ((st->cas_was_ready || st->engine.isDormant()) && !st->mixed && !st->plot_compile_queue &&
         !st->plot_pending && !st->follow_root && !st->engine.hasUiReply()) return;
 
     if(st->popup==POPUP_DESK&&st->desk.page==study::Solver&&st->desk.sheet.importingLines()&&st->desk.sheet.cursor==2)
@@ -4007,7 +4085,8 @@ static bool captureParkedCalc(datum_session::Writer &w) {
     }
     if (calc_internal::writeGraphRegistry(w,st)) wrote=true;
     if (calc_internal::captureWorkbench(w,hotCalc)) wrote=true;
-    // Tag 0x06: DataMeta (42 B fixed — tab/cursor/model + Gem #3 excluded[32] outlier mask)
+    // Tag 0x06 keeps the existing layout for older readers. New Data archives
+    // own exclusions; the session retains cursor, tab and any uncommitted cell.
     if (st->book && !st->book->loadBlocked && (st->book->n || st->book->activeTab || st->book->model || st->book->dirty || st->book->editingCell)) {
         const auto &b = *st->book;
         size_t lenOff = 0;
@@ -4139,7 +4218,15 @@ static bool applyRestoredDataMeta(datum_session::Reader &r, void *ctx) {
     // LDT2 is authoritative for model and axes, including after USB edits.
     if(row<lab_book::rows&&row<=b.n)b.focus(row,b.col);
     if(statsSel<9)b.savedStatsSel=statsSel;
-    if(extended)memcpy(b.excluded,mask,sizeof mask);
+    // Never let an older session resurrect a cleared or changed selection.
+    // Old snapshots may supply a selection only with verified Data identity
+    // and matching axes/model; the next real save migrates those bits.
+    if(extended&&(flags&1)&&b.selection==lab_book::Selection::Legacy&&
+       xc==b.xcol&&yc==b.ycol&&model==b.model&&
+       lab_archive::fitRowsValid(reinterpret_cast<const char *>(mask),b.n)){
+        memcpy(b.excluded,mask,sizeof mask);
+        if(b.excludedCount())b.markSelectionEdited();
+    }
     if(extended&&(flags&6)){
         strcpy(b.raw,draft);b.editingCell=true;b.dirty=flags&4;b.fresh=flags&8;
         b.repeatRow=repeat<b.n?repeat:lab_book::rows;b.page=b.activeTab=0;
@@ -4167,6 +4254,22 @@ struct SheetPlotReq {
 static const SheetPlotReq *g_sheetPlot = nullptr;
 static __attribute__((noinline,section(".ui_cold_text")))
 int runSheetPlotLoop(UI_Display *disp,CalcState *st,const SheetPlotReq &req);
+// A local app can hand a value or a draft back to Calc, or open the
+// shared graph. The new destination, not a physical-key guess, establishes
+// the dependency. Data/Desk and their tool graphs retain their local owner.
+static bool localScene(const CalcState *st) {
+    return st->mode==MODE_CALC &&
+           (st->popup==POPUP_DESK ||
+            (gridPopup(st->popup)&&st->grid.role==GridRole::Workbook) ||
+            (st->toolPlot&&st->toolPlot->active));
+}
+static bool prepareForeground(CalcState *st) {
+    if (!st->engine.isDormant() &&
+        (st->history_loaded || localScene(st))) return true;
+    if (localScene(st)) return true;
+    loadHistory(st);
+    return st->engine.isRunning() || st->engine.start();
+}
 static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0,const char *dataFile=nullptr) {
     if (disp == NULL || !disp->hasBuffer()) {
         return CALC_EXIT_HOME;
@@ -4197,7 +4300,16 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0,const ch
     st->quick_alpha = config_get_calc_alpha_once();
     }
 
-    if (!st->engine.start()) {
+    // Direct entries for native Data/Solver/Systems/Probability/Ref do
+    // not depend on Calc history or on the Giac context. Not even the
+    // shared 28 KiB worker stack needs to be acquired for these pages.
+    const bool graph=shortcut==KEY_PLOT||shortcut==KEY_SYMB||shortcut==KEY_NUM;
+    unsigned route=graph?0:desk?(shortcut==KEY_4?1:shortcut==KEY_5?2:shortcut==KEY_6?3:
+        shortcut==KEY_7?4:shortcut==KEY_8?5:shortcut==KEY_9?6:0):
+        shortcut?(shortcut==KEY_4?7:8):0;
+    const bool localRoute = route==1 || route==2 || route==4 || route==5 || route==6;
+    const bool lazyLaunch = localRoute && rootReady(st);
+    if (!lazyLaunch && !st->engine.start()) {
         UI_Modal::drawCard(disp, UI_TR("Calculator","计算"), UI_TR("CAS failed to start","CAS 启动失败"),
                            UI_TR("Returning...","正在返回…"));
         vTaskDelay(pdMS_TO_TICKS(1200));
@@ -4213,7 +4325,7 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0,const ch
     hotCalc=nullptr;
     datum_session::registerCapture(datum_session::kSlotCalc, captureParkedCalc, flushParkedBook);
     if(!resumed){
-        loadHistory(st);
+        if(!lazyLaunch)loadHistory(st);
         if(config_get_calc_natural())setNaturalInputMode(st,true);
         datum_session::takePendingTag(datum_session::Tag::CalcDraft, applyRestoredCalcDraft, st);
         datum_session::takePendingTag(datum_session::Tag::Plot2DState, applyRestoredPlot2D, st);
@@ -4231,30 +4343,34 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0,const ch
     st->last_blink_ms = ll_get_time_ms();
     st->last_busy_ms = st->last_blink_ms;
 
-    // Resolve a true desktop destination only once its worker is ready.
-    // No Lab launcher frame, and no refusal merely because another tool has
-    // an unsaved field. Shifted legacy slot shortcuts have independent scenes.
-    const bool graph=shortcut==KEY_PLOT||shortcut==KEY_SYMB||shortcut==KEY_NUM;
-    unsigned route=graph?0:desk?(shortcut==KEY_4?1:shortcut==KEY_5?2:shortcut==KEY_6?3:
-        shortcut==KEY_7?4:shortcut==KEY_8?5:shortcut==KEY_9?6:0):
-        shortcut?(shortcut==KEY_4?7:8):0;
+    // Resolve the actual desktop destination; local routes do not wait
+    // for an unrelated worker. Shifted legacy slots keep their own scene.
+    if(!lazyLaunch&&!st->history_loaded)loadHistory(st);
     bool launchPending=true;
     refreshIndicators(st,true);
     if(!resumed && !route && !graph)renderScreen(disp,st);
-    else if(!st->engine.isReady())UI_Modal::drawCard(disp,UI_TR("Opening app","正在打开应用"),UI_TR("Loading CAS","正在加载 CAS"),"");
+    else if(!lazyLaunch&&!st->engine.isReady())UI_Modal::drawCard(disp,UI_TR("Opening app","正在打开应用"),UI_TR("Loading CAS","正在加载 CAS"),"");
 
     key_hold::Hold hold;
 
     while (st->running) {
         SystemUICheckSuspendPoint();
-        if (!st->engine.isRunning()) {
-            UI_Modal::drawCard(disp, UI_TR("Calculator","计算"), UI_TR("CAS unavailable","CAS 不可用"),
-                               UI_TR("Returning...","正在返回…"));
-            vTaskDelay(pdMS_TO_TICKS(1200));
-            break;
+        if (!st->engine.isRunning() && !st->engine.isDormant()) {
+            if (!launchPending && !st->cas_was_ready) {
+                // Keep the already-open local page/draft if its first CAS
+                // allocation failed. Join the worker before using its reply.
+                st->engine.stop();
+                pollEngineResults(st);
+                setToast(st,UI_TR("CAS unavailable","CAS 不可用"));
+            } else {
+                UI_Modal::drawCard(disp, UI_TR("Calculator","计算"), UI_TR("CAS unavailable","CAS 不可用"),
+                                   UI_TR("Returning...","正在返回…"));
+                vTaskDelay(pdMS_TO_TICKS(1200));
+                break;
+            }
         }
 
-        if(launchPending&&st->engine.isReady()&&rootReady(st)){
+        if(launchPending&&(lazyLaunch||st->engine.isReady())&&rootReady(st)){
             launchPending=false;
             if(st->activeWork!=route || !route || (st->mode==MODE_CALC&&st->popup==POPUP_NONE)){
                 leaveGraphForRoot(st);
@@ -4295,11 +4411,12 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0,const ch
                 if(imported<=0){finishCalcExit(st,imported<0?CALC_EXIT_SHUTDOWN:CALC_EXIT_HOME);continue;}
                 refreshIndicators(st,true);
             }
+            if(lazyLaunch && st->running && !prepareForeground(st))
+                setToast(st,UI_TR("CAS unavailable","CAS 不可用"));
             st->dirty_mask=CALC_DIRTY_FULL;
             renderScreen(disp,st);
         }
         if(launchPending){pollEngineResults(st);vTaskDelay(pdMS_TO_TICKS(10));continue;}
-
         // UI_Resume restores an empty shared framebuffer. A cursor blink,
         // trace move or popup delta is not a valid base image after resume.
         const bool restored=UIForceRefresh;
@@ -4312,7 +4429,9 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0,const ch
 
         /* Drain FIFO key events */
         uint32_t ev;
-        while (st->running && (ev = ll_vm_pop_key()) != 0xFFFFFFFFU) {
+        while (st->running && (!lazyLaunch || st->engine.isReady() || st->engine.isBusy() ||
+               !st->engine.isRunning() || localScene(st)) &&
+               (ev = ll_vm_pop_key()) != 0xFFFFFFFFU) {
             uint32_t press = ev >> 16;
             uint32_t key = ev & 0xFFFFU;
             if (press != 0U) {
@@ -4334,6 +4453,8 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0,const ch
                 // same FIFO burst always observe full-precision samples.
                 if (st->plot_motion||st->mixed_motion) finishViewport(st);
                 dispatchKey(st, key, false);
+                if(lazyLaunch && st->running && !prepareForeground(st))
+                    setToast(st,UI_TR("CAS unavailable","CAS 不可用"));
                 if(st->historySheet){
                     const bool off=captureSheet(disp,st);
                     hold.clear();st->dirty_mask=CALC_DIRTY_FULL;refreshIndicators(st,true);
@@ -4428,6 +4549,7 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0,const ch
             if(target==2){st->exit_code=CALC_EXIT_HOME;st->running=false;break;}
             leaveGraphForRoot(st);
             if(stashWork(st))returnToCalc(st);
+            if(lazyLaunch && !prepareForeground(st))setToast(st,UI_TR("CAS unavailable","CAS 不可用"));
         }
         if (st->home_wait) {
             if (!st->eval_pending) break;
@@ -4501,12 +4623,14 @@ static int runCalcView(UI_Display *disp, bool desk, unsigned shortcut=0,const ch
     // dispatch and the next UI tick. Do not silently drop that history row.
     if (st->eval_pending && !st->engine.isBusy()) pollEngineResults(st);
 
-    if((st->exit_code==CALC_EXIT_HOME||st->exit_code==CALC_EXIT_SHUTDOWN) && st->engine.isRunning()){
+    if((st->exit_code==CALC_EXIT_HOME||st->exit_code==CALC_EXIT_SHUTDOWN) &&
+       (st->engine.isDormant()||st->engine.isRunning())){
+        const bool hadWorker=st->engine.isRunning();
         if(st->exit_code==CALC_EXIT_SHUTDOWN && (st->engine.isBusy() || !st->engine.isReady())){
             st->engine.abortCurrent();
         }
         st->engine.park();
-        if(st->engine.parked()){
+        if(!hadWorker||st->engine.parked()){
             // History serialization may borrow the shared stack only after park joined.
             saveHistory(st);config_flush_if_dirty();ll_disp_set_indicator(0,-1);
             drainKeyFifo();hotCalc=st;

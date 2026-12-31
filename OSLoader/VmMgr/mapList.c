@@ -1,28 +1,19 @@
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
-
-#include "FreeRTOS.h"
 
 #include "mapList.h"
-#include "../debug.h"
 
-static MapList_t *s_maplist = NULL;
+static MapList_t s_maplist[MAPLIST_MAX_ENTRIES];
+static uint32_t s_maplist_cnt = 0U;
 
 void mapListInit(void)
 {
-    MapList_t *cur = s_maplist;
-    while (cur != NULL) {
-        MapList_t *next = cur->next;
-        vPortFree(cur);
-        cur = next;
-    }
-    s_maplist = NULL;
+    s_maplist_cnt = 0U;
 }
 
 uint32_t mapList_AddPartitionMap(int part, uint32_t perm, uint32_t VMemStartAddr, uint32_t PartStartSector, uint32_t memSize)
 {
-    if (memSize == 0U) {
+    if ((memSize == 0U) || (s_maplist_cnt >= MAPLIST_MAX_ENTRIES)) {
         return 1U;
     }
 
@@ -31,41 +22,25 @@ uint32_t mapList_AddPartitionMap(int part, uint32_t perm, uint32_t VMemStartAddr
         return 1U;
     }
 
-    MapList_t *tmp = (MapList_t *)pvPortMalloc(sizeof(MapList_t));
-    if (tmp == NULL) {
-        return 1U;
-    }
-
-    tmp->next = NULL;
-    tmp->memSize = memSize;
-    tmp->part = part;
-    tmp->PartStartSector = PartStartSector;
-    tmp->perm = perm;
-    tmp->VMemStartAddr = VMemStartAddr;
-
-    if (s_maplist == NULL) {
-        s_maplist = tmp;
-    } else {
-        MapList_t *chain = s_maplist;
-        while (chain->next != NULL) {
-            chain = chain->next;
-        }
-        chain->next = tmp;
-    }
+    MapList_t *entry = &s_maplist[s_maplist_cnt++];
+    entry->memSize = memSize;
+    entry->part = part;
+    entry->PartStartSector = PartStartSector;
+    entry->perm = perm;
+    entry->VMemStartAddr = VMemStartAddr;
 
     return 0U;
 }
 
 MapList_t *mapList_findVirtAddrInWhichMap(uint32_t Addr)
 {
-    MapList_t *chain = s_maplist;
-    while (chain != NULL) {
-        if ((chain->memSize > 0U) &&
-            (Addr >= chain->VMemStartAddr) &&
-            ((Addr - chain->VMemStartAddr) < chain->memSize)) {
-            return chain;
+    for (uint32_t i = 0U; i < s_maplist_cnt; i++) {
+        MapList_t *entry = &s_maplist[i];
+        if ((entry->memSize > 0U) &&
+            (Addr >= entry->VMemStartAddr) &&
+            ((Addr - entry->VMemStartAddr) < entry->memSize)) {
+            return entry;
         }
-        chain = chain->next;
     }
     return NULL;
 }

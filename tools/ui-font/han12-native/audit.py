@@ -104,8 +104,11 @@ def main():
                                 v['linked'].add(t)
                                 for cp in cps:use[cp].add(rel+':'+str(line)+' (identical text in linked image)');orig.setdefault(cp,t)
                         continue
-                    # BOM is removed before a Python file is interpreted; not screen text.
-                    if raw==b'\xef\xbb\xbf' and rel=='System/applications/user/python/PythonApp.cpp' and 'memcmp(owned,' in s.splitlines()[line-1]:
+                    # These parsers discard the UTF-8 signature; it is not screen text.
+                    # Restrict source and operation: actual on-screen literals remain checked.
+                    bom_read={'System/applications/user/python/PythonApp.cpp':'memcmp(owned,',
+                              'System/applications/user/calc/CalcLabCsv.cpp':'memcmp(p,'}
+                    if raw==b'\xef\xbb\xbf' and rel in bom_read and bom_read[rel] in s.splitlines()[line-1]:
                         ignored[rel+':'+str(line)]='UTF-8 input file signature';continue
                     # The narrow expression angle has its own phase-tested math renderer in
                     # CalcPretty + CalcApp. List it separately instead of diluting Han coverage.

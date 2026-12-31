@@ -11,8 +11,11 @@ void dbg_printf(char *fmt, ...);
 #define PANIC(...)  do{printf(__VA_ARGS__);while(1);}while(0)
 
 
-//#define INFO(...) do{dbg_printf(__VA_ARGS__);}while(0)
+#ifdef EXISTOS_BOOT_INFO_LOG
 #define INFO(...) do{printf(__VA_ARGS__);}while(0)
+#else
+#define INFO(...) ((void)0)
+#endif
 
 
 

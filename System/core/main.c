@@ -169,18 +169,6 @@ void SystemReleaseCasStack(void) {
     taskEXIT_CRITICAL();
 }
 
-static void main_thread(void *arg) {
-    (void)arg;
-
-    /* Mount FATFS before initializing crash logger and UI to avoid boot race */
-    SystemFSInit();
-    crash_log_init();
-    SystemUIInit();
-
-    /* Reclaim main_thread's stack & TCB once boot initialization is done */
-    vTaskDelete(NULL);
-}
-
 int main(void) {
     uintptr_t stack_top = ((uintptr_t)&SYSTEM_STACK) & ~(uintptr_t)7U;
 
@@ -193,11 +181,6 @@ int main(void) {
     ll_set_svc_vector((uint32_t)SWI_ISR);
     ll_enable_irq(false);
 
-    ll_cpu_slowdown_enable(false);
-#if !CONFIG_ENABLE_USB_CHARGING
-    (void)ll_charge_enable(false);
-#endif
-
     uint32_t phy_free = 0, phy_total = 0;
     uint32_t memsz = ll_mem_phy_info(&phy_free, &phy_total);
     if (memsz > OnChipMemorySize) {
@@ -208,12 +191,8 @@ int main(void) {
 
     VROMLoader_Initialize();
 
-    printf("System Booting...\n");
-    printf("SP:%08lx\n", (unsigned long)getCurStackAdr());
-
-    if (xTaskCreate(main_thread, "System", 1024, NULL, configMAX_PRIORITIES - 3, NULL) != pdPASS) {
-        PANIC("Failed to create System main_thread");
-    }
+    /* Start UI_Task directly; checkFS() mounts FATFS and initializes CrashLog once. */
+    SystemUIInit();
 
     vTaskStartScheduler();
 

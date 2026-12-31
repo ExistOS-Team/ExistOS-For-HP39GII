@@ -163,12 +163,23 @@ struct HistoryReader {
 };
 
 void loadHistory(CalcState *st) {
-    // Only used before the first frame. The UI's variable mailbox is idle,
-    // and the CAS worker has separate storage. Avoid a second FAT read and
-    // a large allocation alongside concurrent variable restoration.
+    if (st->history_loaded) return;
+    st->history_loaded = true;
+    // A cold shortcut can reach an exact calculation from a live Desk or
+    // Grid. Never borrow its modal union. Use the existing scratch lease
+    // (or a bounded heap buffer) only on that exceptional transition.
+    const size_t scratchSize = sizeof(st->history_io);
+    char *lease = st->popup == POPUP_NONE ? nullptr :
+        static_cast<char*>(SystemTryBorrowCasBuffer(scratchSize));
+    char *chunk = st->popup == POPUP_NONE ? st->history_io :
+        lease ? lease : static_cast<char*>(malloc(scratchSize));
+    if (!chunk) {
+        st->history_read_failed = true;
+        setToast(st, UI_TR("History read failed - session only","历史读取失败，仅本次"));
+        return;
+    }
     FIL file{};
-    st->history_io[0] = 0;
-    char *chunk = st->history_io;
+    chunk[0] = 0;
     static_assert(sizeof(st->vars_list) >= CALC_HIST_LINE_MAX + 1024,
                   "history startup scratch");
     HistoryReader reader{st, chunk + 1024, 0, false, false};
@@ -188,7 +199,9 @@ void loadHistory(CalcState *st) {
         expanded_unavailable=status==CalcLoadStatus::Failed;
         if (status!=CalcLoadStatus::Loaded) status=read(CALC_HIST_FILES,CALC_HIST_FILE_LEGACY);
     }
-    st->vars_list.count = 0;
+    if (chunk == st->history_io) st->vars_list.count = 0;
+    else if (lease) SystemReleaseCasStack();
+    else free(chunk);
     if (status==CalcLoadStatus::Failed) {
         st->hist.clear();
         st->hist_count=0;
@@ -210,8 +223,11 @@ void saveHistory(CalcState *st) {
     // Only after CalcEngine::stop has synchronously retired the worker.
     // The shared stack lease is nonblocking. A competing owner keeps its
     // lease and we fall back to the previous heap allocation.
-    char *lease = (char *)SystemTryBorrowCasBuffer(length + 1);
-    char *buf = lease ? lease : (char *)malloc(length + 1);
+    // The active popup may still own the union during park/shutdown.
+    // Keep comparison scratch with the serialized snapshot, not in it.
+    const size_t bytes = length + 1 + 1024;
+    char *lease = (char *)SystemTryBorrowCasBuffer(bytes);
+    char *buf = lease ? lease : (char *)malloc(bytes);
     if (!buf) return;
     char *p = buf;
     auto field = [&](const char *src) {
@@ -233,7 +249,7 @@ void saveHistory(CalcState *st) {
     FIL file{};
     const bool expanded=st->history_expanded || st->hist_count>CALC_HIST_LEGACY;
     if (size_t(p-buf)==length && calcStorageSave(&file,expanded ? CALC_HIST_EXPANDED : CALC_HIST_FILES,buf,length,
-                        expanded ? CALC_HIST_FILE_MAX : CALC_HIST_FILE_LEGACY,st->history_io,1024)) {
+                        expanded ? CALC_HIST_FILE_MAX : CALC_HIST_FILE_LEGACY,buf+length+1,1024)) {
         st->history_dirty=false;
         st->history_expanded=expanded;
     }

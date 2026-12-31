@@ -466,6 +466,9 @@ void CalcEngine::stop() {
 
 void CalcEngine::abortCurrent() {
     m_aborted = true;
+    // A cancelled first command must not corrupt the separate restoration
+    // of the persisted context. Stop still sets m_stop_requested.
+    if (!m_ready) return;
     giac::kbd_interrupted = true;
     giac::ctrl_c = true;
     giac::interrupted = true;
@@ -473,10 +476,20 @@ void CalcEngine::abortCurrent() {
 
 // One mailbox for all commands. A job can finish between a key event and
 // the UI poll. Drain its result before reusing any of the request state.
-bool CalcEngine::canSubmit() const {
-    return m_running && m_ready && !m_busy && !m_eval_ready && !m_plot_ready &&
+bool CalcEngine::mailboxVacant() const {
+    return !m_busy && !m_eval_ready && !m_plot_ready &&
            !m_root_ready && !m_grid_ready && !m_vars_ready && !m_purge_ready && !m_reset_ready &&
            !m_overflow_ready && !m_overflow_out;
+}
+bool CalcEngine::canSubmit() const {
+    return m_running && m_ready && mailboxVacant();
+}
+
+// Only a genuine command starts a dormant worker. The same one-slot
+// mailbox is consumed after workerLoop finishes restoring its context.
+// Preserve the busy/ready contract for already running workers.
+bool CalcEngine::prepareFirstRequest() {
+    return isDormant() ? start() && m_running && mailboxVacant() : canSubmit();
 }
 
 bool CalcEngine::beginEval(const char *expr, bool approx_mode, bool deg_mode) {
@@ -490,21 +503,25 @@ bool CalcEngine::beginEquationEval(const char *expr, bool approx_mode, bool deg_
 
 bool CalcEngine::submitEval(const char *expr, bool approx_mode, bool deg_mode,
                             const char *solve_first, const char *solve_second) {
-    if (!canSubmit() || !expr || !*expr || strlen(expr) >= sizeof(m_req_expr)) {
-        return false;
-    }
+    if (!expr || !*expr || strlen(expr) >= sizeof(m_req_expr)) return false;
 
     if ((solve_first && strlen(solve_first) >= sizeof(m_req_solve_vars[0])) ||
         (solve_second && strlen(solve_second) >= sizeof(m_req_solve_vars[1]))) return false;
+    if (!prepareFirstRequest()) return false;
     strcpy(m_req_expr, expr);
     strcpy(m_req_solve_vars[0], solve_first ? solve_first : "");
     strcpy(m_req_solve_vars[1], solve_second ? solve_second : "");
     m_req_approx = approx_mode;
     m_req_deg = deg_mode;
+    // A cold worker can fail allocation while the UI fills this mailbox.
+    // Publish a job atomically with its live-worker check.
+    taskENTER_CRITICAL();
+    if (!m_running) { taskEXIT_CRITICAL(); return false; }
     m_eval_ready = false;
     m_aborted = false;
     m_busy = true;
     m_cmd = CMD_EVAL;
+    taskEXIT_CRITICAL();
 
     giac::ctrl_c = false;
     giac::interrupted = false;
@@ -657,9 +674,10 @@ bool CalcEngine::takePlotRoot(CalcRootResult *out) {
 }
 
 bool CalcEngine::beginGrid(const CalcGrid &grid, bool deg_mode) {
-    if (!canSubmit() || grid.slot >= 9 || grid.cmd > GRID_PY_WRITE ||
+    if (grid.slot >= 9 || grid.cmd > GRID_PY_WRITE ||
         (grid.cmd >= GRID_PY_READ && !grid.matrix) ||
         (grid.cmd == GRID_STATS && (grid.matrix || grid.cols > 9))) return false;
+    if (!prepareFirstRequest()) return false;
     static_assert(sizeof(CalcGrid) <= sizeof(CalcVarList), "keep the shared mailbox bounded");
     // Only a save consumes cell text. Index and clear return metadata only.
     if (grid.cmd == GRID_SAVE || grid.cmd >= GRID_PY_PREVIEW) m_grid = grid;
@@ -670,9 +688,12 @@ bool CalcEngine::beginGrid(const CalcGrid &grid, bool deg_mode) {
 bool CalcEngine::submitGrid(bool deg_mode) {
     m_grid.error = GRID_OK;
     m_req_deg = deg_mode;
+    taskENTER_CRITICAL();
+    if (!m_running) { taskEXIT_CRITICAL(); return false; }
     m_aborted = false;
     m_busy = true;
     m_cmd = CMD_GRID;
+    taskEXIT_CRITICAL();
     (void)xSemaphoreGive((SemaphoreHandle_t)m_req_sem);
     return true;
 }
@@ -785,9 +806,27 @@ void CalcEngine::workerEntry(void *arg) {
     CalcEngine *self = static_cast<CalcEngine *>(arg);
     self->workerLoop();
     giac::ctrl_c = giac::interrupted = giac::kbd_interrupted = false;
+    // Failed cold context allocation must settle an already accepted first
+    // request, not leave the caller pending or destroy its editor.
+    taskENTER_CRITICAL();
+    if (!self->m_stop_requested && !self->m_ctx) {
+        if (self->m_cmd == CMD_EVAL) {
+            memset(&self->m_eval_res, 0, sizeof(self->m_eval_res));
+            self->m_eval_res.status = CALC_ERR_MEMORY;
+            self->m_eval_res.is_approx = self->m_req_approx;
+            self->m_cancelled_store = false;
+            self->m_ram_hint = false;
+            self->m_eval_ready = true;
+        } else if (self->m_cmd == CMD_GRID) {
+            self->m_grid.error = GRID_NO_MEMORY;
+            self->m_grid_ready = true;
+        }
+    }
+    self->m_cmd = CMD_NONE;
     self->m_busy = false;
     self->m_ready = false;
     self->m_running = false;
+    taskEXIT_CRITICAL();
     (void)xSemaphoreGive((SemaphoreHandle_t)self->m_done_sem);
     for (;;) {
         vTaskSuspend(NULL);
@@ -848,6 +887,9 @@ void CalcEngine::workerLoop() {
             runPlotRootJob(plot_expressions);
         } else if (cmd == CMD_GRID) {
             runGridJob();
+            if (m_aborted && (m_grid.cmd == GRID_INDEX || m_grid.cmd == GRID_READ ||
+                m_grid.cmd == GRID_STATS || m_grid.cmd == GRID_PY_READ || m_grid.cmd == GRID_PY_PREVIEW))
+                m_grid.error = GRID_CANCELLED;
             giac::ctrl_c = giac::interrupted = giac::kbd_interrupted = false;
         } else if (cmd == CMD_LIST_VARS) {
             runListVarsJob();
@@ -1704,6 +1746,7 @@ static bool snapshotValue(const giac::gen &v,giac::context *ctx,bool slot,bool m
 void CalcEngine::runGridJob() {
     auto *ctx = static_cast<giac::context *>(m_ctx);
     CalcGrid &g = m_grid;
+    if (m_aborted || m_stop_requested) { g.error = GRID_CANCELLED; return; }
     if (!ctx || !ctx->tabptr || varsReadFailed()) {
         g.error = GRID_RESTORE_FAILED;
         return;
@@ -2849,6 +2892,12 @@ void CalcEngine::runEvalJob() {
     if (ctx == NULL) {
         m_eval_res.status = CALC_ERR_MEMORY;
         strncpy(m_eval_res.output, "CAS unavailable", CALC_OUT_MAX - 1U);
+        return;
+    }
+
+    if (m_aborted || m_stop_requested) {
+        m_eval_res.status = CALC_ERR_ABORTED;
+        strcpy(m_eval_res.output, "Interrupted");
         return;
     }
 

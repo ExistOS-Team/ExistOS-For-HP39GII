@@ -1,6 +1,7 @@
 #include "keyboard_up.h"
 #include "board_up.h"
 #include "llapi_code.h"
+#include "regspower.h"
 
 typedef struct CheckKey_t {
     Keys_t key;
@@ -27,10 +28,17 @@ static volatile bool g_on_combo_active = false;
  * inferred from asynchronously consumed edges or the much later UI boot. */
 static volatile bool boot_bypass_pending;
 static volatile bool boot_chord_releasing;
+static volatile bool boot_f2_held __attribute__((section(".key_scan_bss")));
+
+bool key_boot_f2_requested(void)
+{
+    return boot_f2_held;
+}
 
 bool key_sample_boot_mode(void)
 {
     portKeyScan();
+    boot_f2_held = portIsKeyDown(KEY_F2);
     const bool maintenance = portIsKeyDown(KEY_F3);
     const bool bypass = portIsKeyDown(KEY_ON) && portIsKeyDown(KEY_F6);
     if (!maintenance && !bypass) return false;
@@ -165,7 +173,8 @@ void key_task(void) {
         if (power_chord) {
             bool reboot = power_chord == KEY_F6;
             uint8_t need = reboot ? 2U : 15U;
-            if (portOnKeyPressed() || portIsKeyDown((Keys_t)power_chord)) {
+            if ((portOnKeyPressed() && HW_POWER_STS.B.PSWITCH) ||
+                portIsKeyDown((Keys_t)power_chord)) {
                 chord_released = 0;
             } else if (++chord_released >= need) {
                 power_chord = 0;

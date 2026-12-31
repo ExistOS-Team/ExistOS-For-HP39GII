@@ -1114,6 +1114,10 @@ public:
         return true;
     }
 
+    // Opaque 6x8 label with a one-character viewport shift. The old caret
+    // sentinel in before is repainted rather than moved as live ink.
+    bool panLabel8(int x,int y,const char *before,const char *after,int shift);
+
     // Internal display glyph IDs. Never stored in a Calc expression.
     enum : uint8_t { MathPi = 1, MathInfinity = 2, MathCell = 8 };
     static const uint8_t *mathCellGlyph(uint8_t ch) {

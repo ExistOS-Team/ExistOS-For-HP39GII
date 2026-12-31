@@ -10,7 +10,6 @@
 
 #define UARTDBG_DEFAULT_BAUD        115200U
 #define UARTDBG_XTAL_CLK_HZ         24000000U
-#define UARTDBG_TX_TIMEOUT_LOOPS    100000U
 #define UARTDBG_BUSY_TIMEOUT_LOOPS  100000U
 
 static void uartdbg_wait_not_busy(void)
@@ -94,11 +93,10 @@ void uartdbg_putc(unsigned char c)
         return;
     }
 
-    uint32_t timeout = UARTDBG_TX_TIMEOUT_LOOPS;
-    while (HW_UARTDBGFR.B.TXFF != 0U) {
-        if (--timeout == 0U) {
-            return;
-        }
+    /* Non-blocking TX: never stall boot or services waiting on an unplugged debug UART.
+     * Diagnostics remain captured in log_buf (stub.c) for USB CDC inspection. */
+    if (HW_UARTDBGFR.B.TXFF != 0U) {
+        return;
     }
 
     HW_UARTDBGDR_WR((reg32_t)c);

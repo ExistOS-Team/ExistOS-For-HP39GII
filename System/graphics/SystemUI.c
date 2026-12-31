@@ -51,9 +51,9 @@ void SystemUICheckSuspendPoint(void) {
         if (g_ui_resume_sem != NULL) {
             (void)xSemaphoreTake(g_ui_resume_sem, portMAX_DELAY);
         }
-        /* Yield briefly so the IDLE task can reclaim exiting app stacks (e.g. 96 KB
-         * KhiCAS stack) before re-allocating the 32.5 KB UI framebuffer. */
-        vTaskDelay(pdMS_TO_TICKS(50));
+        /* Yield briefly so the IDLE task can reclaim exiting app stacks
+         * before resuming UI_Task. */
+        vTaskDelay(1);
         g_ui_is_suspended = false;
         g_ui_suspend_requested = false;
         UI_Resume();

@@ -9,6 +9,7 @@
 // One sheet, lazy 16-row blocks, four columns. No row-array stack allocations.
 namespace lab_book {
 constexpr unsigned rows=256,cols=4,blockRows=16,blocks=16;
+enum class Selection : uint8_t { Legacy, Saved, Unavailable };
 struct Book {
  // Group by alignment rather than altering the shipping worksheet ABI budget.
  double (*block[blocks])[cols]{};
@@ -25,8 +26,11 @@ struct Book {
  uint8_t menuSel=0,residParent=1,activeTab=0,savedStatsSel=0;
  bool dirty=false,fresh=true,drop=false,atEnd=false,changed=false,loadBlocked=false,originTagLost=false;
  bool measureGrouped=false,offerY=false,tabFocused=false,editingCell=false;
- mutable bool fitCached=false,storedId=false;
- Book()=default;
+ // These flags share one byte in the already bounded worksheet header.
+ mutable bool fitCached:1,storedId:1;
+ Selection selection:2;
+ bool selectionDirty:1;
+ Book():fitCached(false),storedId(false),selection(Selection::Legacy),selectionDirty(false){}
  Book(const Book&)=delete;Book& operator=(const Book&)=delete;
  ~Book(){clear();delete columnState;delete studyState;}
  bool isExcluded(unsigned r)const{return r<rows&&((excluded[r>>3]>>(r&7u))&1u)!=0;}
@@ -35,19 +39,22 @@ struct Book {
  unsigned excludedCount()const{
   unsigned c=0;for(unsigned i=0;i<n;++i)if(isExcluded(i))++c;return c;
  }
- void invalidateFitOnly(){
-  ++revision;fitCached=false;
+ void markSelectionEdited(){
+  selectionDirty=changed=true;++revision;fitCached=false;
   if(studyState)studyState->compareReady=false;
  }
+ bool restoreAllPoints(){
+  if(selection!=Selection::Unavailable&&!excludedCount())return false;
+  clearExcluded();selection=Selection::Legacy;markSelectionEdited();return true;
+ }
  bool toggleExclude(unsigned r){
-  if(r>=n||!paired(r))return false;
+  if(selection==Selection::Unavailable||r>=n||!paired(r))return false;
   const bool next=!isExcluded(r);
   setExcluded(r,next);
   // Keep mask safe: never leave the active model without enough points.
   const auto test=lab_model::fit(*this,xcol,ycol,lab_model::Model(model));
   if(next&&!test.valid){setExcluded(r,false);return false;}
-  analysis=test;fitCached=true;
-  ++revision;if(studyState)studyState->compareReady=false;
+  markSelectionEdited();analysis=test;fitCached=true;
   return true;
  }
  double unmaskedR2()const{
@@ -60,7 +67,7 @@ struct Book {
   }
   return s.unmaskedR2;
  }
- void clear(){for(auto &p:block){free(p);p=nullptr;}n=0;clearExcluded();fitCached=false;if(studyState)studyState->compareReady=studyState->summaryReady=studyState->unmaskedReady=false;if(columnState){columnState->discardPreview();columnState->discardUndo();columnState->discardSpectrum();}}
+ void clear(){for(auto &p:block){free(p);p=nullptr;}n=0;clearExcluded();selection=Selection::Legacy;selectionDirty=false;fitCached=false;if(studyState)studyState->compareReady=studyState->summaryReady=studyState->unmaskedReady=false;if(columnState){columnState->discardPreview();columnState->discardUndo();columnState->discardSpectrum();}}
  double value(unsigned r,unsigned c)const{return r<rows&&c<cols&&block[r/blockRows]?block[r/blockRows][r%blockRows][c]:NAN;}
  bool reserve(unsigned r){
   if(r>=rows)return false;auto &p=block[r/blockRows];if(p)return true;
@@ -77,6 +84,11 @@ struct Book {
    // Changing the displayed model is persistent, not a sample revision.
    // Seven-model comparisons, column summaries and column undo still refer
    // to precisely the same cells, axes and temporary exclusion mask.
+   // Origin uses the legacy Linear base byte. When a companion exists,
+   // switching between those meanings still needs a new base identity.
+   if(selection==Selection::Saved&&
+      (v==unsigned(lab_model::Model::Origin)||model==unsigned(lab_model::Model::Origin)))
+    selectionDirty=true;
    model=uint8_t(v);changed=true;fitCached=false;
   }
  }
@@ -89,7 +101,8 @@ struct Book {
  bool replacePair(const CalcStats &s){
   if(!s.n||s.n>24)return false;
   Book tmp;for(unsigned i=0;i<s.n;++i)for(unsigned c=0;c<2;++c)if(!tmp.set(i,c,s.pair[i][c]))return false;
-  clear();for(unsigned i=0;i<blocks;++i){block[i]=tmp.block[i];tmp.block[i]=nullptr;}
+  const bool resetSelection=selection!=Selection::Legacy||selectionDirty||excludedCount();
+  clear();selectionDirty=resetSelection;for(unsigned i=0;i<blocks;++i){block[i]=tmp.block[i];tmp.block[i]=nullptr;}
   n=s.n;for(double &b:ub)b=NAN;xcol=0;ycol=1;touch();focus(0,1);return true;
  }
  void focus(unsigned r,unsigned c){
@@ -182,7 +195,7 @@ struct Book {
  // Read-only render/analysis callers need a few fields, not a 184-byte
  // Fit on every nested UI stack. Dirty cells never expose a stale model.
  __attribute__((noinline)) const lab_model::Fit *currentFit()const {
-  if(dirty)return nullptr;
+  if(dirty||selection==Selection::Unavailable)return nullptr;
   if(!fitCached){analysis=lab_model::fit(*this,xcol,ycol,lab_model::Model(model));fitCached=true;}
   return &analysis;
  }
@@ -209,7 +222,7 @@ struct Book {
   s.previewN=n;s.previewRev=revision;page=9;return Preview::Ready;
  }
  bool compareModels(bool (*stop)()) {
-  if(dirty||loadBlocked||!ensureStudyState())return false;
+  if(dirty||loadBlocked||selection==Selection::Unavailable||!ensureStudyState())return false;
   if(studyState->compareReady&&studyState->compareRev==revision)return true;
   return compareFits(*this,*studyState,stop);
  }

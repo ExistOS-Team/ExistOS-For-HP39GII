@@ -374,6 +374,7 @@ struct CalcState {
     CalcHistAnswer live_layout{}; // paired only with the current answer
     uint8_t live_shape=0;
     bool history_read_failed = false;
+    bool history_loaded = false;
     uint8_t var_gate=0; // armed only after the deletion prompt reaches the LCD
 
     CalcEditor editor;
@@ -682,6 +683,10 @@ bool startEval(CalcState *st, const char *expr, bool approx,
                const char *second = nullptr, bool prepared_editor = false);
 bool openLinearTarget(CalcState *st);
 study::Error insertStudyText(CalcState *st, const char *value, uint8_t retreat, bool additive = false);
+// Commit the Calc edit only after a desktop-owned source can be parked.
+study::Error handoffStudyText(CalcState *st,const char *value,uint8_t retreat=0,bool additive=false,bool raw=false);
+bool desktopBookSource(const CalcState *st);
+void handoffFailure(CalcState *st,study::Error error);
 void markPopupMove(CalcState *st, int old_focus, int old_scroll = 0);
 void invalidateModalBody(CalcState *st);
 void invalidateFormFields(CalcState *st, unsigned fields);
@@ -702,7 +707,13 @@ bool histAppend(CalcState *st,const char *expr,const char *result,const char *al
 void retireResultView(CalcState *st);
 void loadHistory(CalcState *st);
 void saveHistory(CalcState *st);
-void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y_out = nullptr, bool plot_band = false);
+// Local to one paint. The header and marker read the same trace result;
+// no sample/cache survives a viewport, layer, worker or key transition.
+struct FrameTrace {
+    track::Point point{NAN,NAN};
+    bool object_sampled=false;
+};
+void drawTopBar(UI_Display *disp, CalcState *st, FrameTrace *trace_out = nullptr, bool plot_band = false);
 bool drawClockDelta(UI_Display *d,uint32_t oldhm,uint32_t olddv,
                     uint32_t hm,uint32_t dv,bool workbench);
 void drawCurveSwatch(UI_Display *disp, int x, int y, int slot, bool enabled);
@@ -795,7 +806,7 @@ void moveViewport(CalcState *st, bool repeat);
 void finishViewport(CalcState *st);
 void markerPixels(UI_Display *disp, CalcState *st, bool save);
 CALC_DRAW_FAST void drawPlotCanvas(UI_Display *disp, CalcState *st, bool accelerate = true);
-void drawTraceMarker(UI_Display *disp, CalcState *st, double trace_y, bool trace_only);
+void drawTraceMarker(UI_Display *disp, CalcState *st, const FrameTrace &trace, bool trace_only);
 void drawTableView(UI_Display *disp, CalcState *st, int delta = 0);
 void drawSymbView(UI_Display *disp, CalcState *st);
 bool paintGraphEditorField(UI_Display *d,CalcState *st);

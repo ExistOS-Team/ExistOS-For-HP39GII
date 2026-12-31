@@ -294,6 +294,8 @@ public:
     // static stack/TCB to Python before the launcher is allowed to dispatch.
     void park();
     bool parked() const { return m_parked; }
+    // There is no live worker: either never requested, or joined/parked.
+    bool isDormant() const { return m_task_handle == nullptr; }
     bool needsStore() const {return m_vars_dirty;}
 
     bool isRunning() const { return m_running; }
@@ -413,6 +415,8 @@ public:
 
 private:
     bool canSubmit() const;
+    bool prepareFirstRequest();
+    bool mailboxVacant() const;
     bool submitGrid(bool deg_mode);
     bool submitEval(const char *expr, bool approx_mode, bool deg_mode,
                     const char *solve_first, const char *solve_second);

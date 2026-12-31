@@ -36,44 +36,37 @@ static uint32_t ticks_to_us_clamped(TickType_t ticks)
     return ms * 1000U;
 }
 
-bool driverWaitTrueF(bool (*f)(), TickType_t timeout)
+/* A stuck DIGCTL timer must not make an otherwise bounded peripheral
+ * poll wait forever. Count only consecutive polls with no timer progress
+ * (a healthy timer advances once per microsecond even at full CPU speed). */
+static bool driver_wait(bool (*f)(), TickType_t timeout, bool wanted)
 {
-    if (f == NULL) {
-        return true;
-    }
-
+    if (!f) return true;
     uint32_t start_us = portBoardGetTime_us();
+    uint32_t last = start_us;
     uint32_t timeout_us = ticks_to_us_clamped(timeout);
-
-    while (((*f)()) == false) {
-        if (timeout != portMAX_DELAY) {
-            if ((uint32_t)(portBoardGetTime_us() - start_us) >= timeout_us) {
-                return true;
-            }
+    unsigned stalled = 100000U;
+    while ((*f)() != wanted) {
+        uint32_t now = portBoardGetTime_us();
+        if (timeout != portMAX_DELAY && now - start_us >= timeout_us) return true;
+        if (now != last) {
+            last = now;
+            stalled = 100000U;
+        } else if (--stalled == 0U) {
+            return true;
         }
-        portDelayus(1);
     }
     return false;
 }
 
+bool driverWaitTrueF(bool (*f)(), TickType_t timeout)
+{
+    return driver_wait(f, timeout, true);
+}
+
 bool driverWaitFalseF(bool (*f)(), TickType_t timeout)
 {
-    if (f == NULL) {
-        return true;
-    }
-
-    uint32_t start_us = portBoardGetTime_us();
-    uint32_t timeout_us = ticks_to_us_clamped(timeout);
-
-    while (((*f)()) == true) {
-        if (timeout != portMAX_DELAY) {
-            if ((uint32_t)(portBoardGetTime_us() - start_us) >= timeout_us) {
-                return true;
-            }
-        }
-        portDelayus(1);
-    }
-    return false;
+    return driver_wait(f, timeout, false);
 }
 
 void boardInit(void)

@@ -10,8 +10,6 @@ void vDispSvc(void *pvParameters)
     DisplayInit();
     rtc_after_panel();
     portDispSetIndicate(0, 0);
-    (void)portLRADCConvCh(7, 1);
-    portPowerCheckBootDowngrade(portGetBatterVoltage_mv());
 
     if (g_boot_events != NULL) {
         (void)xEventGroupSetBits(g_boot_events, EVT_DISP_READY);

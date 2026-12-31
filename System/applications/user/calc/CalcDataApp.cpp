@@ -9,6 +9,7 @@
 #include "CalcLabBookPaint.h"
 #include "CalcLabArchive.h"
 #include "CalcLabCsv.h"
+#include "CalcCsvInspect.h"
 #include <initializer_list>
 
 namespace calc_internal {
@@ -37,6 +38,8 @@ bool showBook(CalcState *st, DataReturnTarget ret) {
     st->shift = st->alpha = 0;
     st->toast_until_ms = 0;
     if (st->book->loadBlocked) setToast(st, UI_TR("Read failed. Save locked","读取失败，不可保存"));
+    else if (st->book->selection==lab_book::Selection::Unavailable)
+        setToast(st, UI_TR("Fit selection unreadable","排除记录读取失败"));
     else if (st->book->originTagLost && st->book->model == unsigned(lab_model::Model::Linear))
         setToast(st, UI_TR("Model tag unavailable; linear","模型标记异常，使用线性"));
     st->dirty_mask = CALC_DIRTY_FULL;
@@ -74,7 +77,7 @@ static lab_csv::Status verifyFilesTarget(const lab_book::Book &b){
        (b.storedGeneration==current->storedGeneration&&b.storedCrc==current->storedCrc));
     delete current;return same?S::OK:S::Protected;
 }
-static const char *filesImportError(lab_csv::Report r,char (&msg)[80]){
+const char *filesImportError(lab_csv::Report r,char (&msg)[80]){
     using S=lab_csv::Status;
     switch(r.status){
     case S::NoFile:return UI_TR("File not found","未找到源文件");
@@ -93,7 +96,7 @@ static const char *filesImportError(lab_csv::Report r,char (&msg)[80]){
     }
 }
 static void drawFilesImport(UI_Display *d,const lab_book::Book *stage,lab_csv::Report r,
-                            const lab_csv::Preview &info,unsigned column){
+                            const lab_csv::Preview &info,unsigned column,bool rangeAllowed,bool rangeOom){
     using S=lab_csv::Status;
     char line[80],val[32];
     d->beginFrame();d->fillBand(0,0,256,127,UI_COL_WHITE);UI_Chrome::topBar(d);
@@ -137,9 +140,10 @@ static void drawFilesImport(UI_Display *d,const lab_book::Book *stage,lab_csv::R
             UI_TR("Row 1 treated as header","第1行按标题处理"):UI_TR("Row 1 treated as data","第1行按数据处理"));
         UI_Chrome::descriptionBand(d,UI_TR("Source and current Data kept","源文件与现有数据均保留"),nullptr,true);
     }
+    if(rangeOom)UI_Chrome::descriptionBand(d,UI_TR("No RAM; Data unchanged","内存不足，现有数据未改变"),nullptr,true);
     const char *keys[]={info.width?UI_TR("Header","标题"):nullptr,
         ready&&column?UI_TR("Prev","前列"):nullptr,
-        ready&&column+1<info.width?UI_TR("Next","后列"):nullptr,nullptr,
+        ready&&column+1<info.width?UI_TR("Next","后列"):nullptr,rangeAllowed?UI_TR("Range","范围"):nullptr,
         ready?UI_TR("Import","导入"):nullptr,UI_TR("Cancel","取消")};
     UI_SoftBar::paint(d,keys);d->endFrame();
 }
@@ -152,8 +156,8 @@ int importFilesBook(UI_Display *disp,CalcState *st,const char *path){
     const uint32_t mediaEpoch=UIMediaResumeEpoch;bool stale=false;
     auto parse=[&](){report=preview(*stage,path,mode,info,[](){SystemUICheckSuspendPoint();return ll_vm_is_key_down(KEY_ON)!=0U;});column=0;};
     if(stage)parse();
-    bool shifted=false;int result=0;
-    drawFilesImport(disp,stage,report,info,column);
+    bool shifted=false,rangeOom=false;int result=0;
+    drawFilesImport(disp,stage,report,info,column,!stale&&SystemFSIsMounted(),rangeOom);
     for(;;){
         SystemUICheckSuspendPoint();
         if(SystemCheckAutoPowerOff()){result=-1;break;}
@@ -163,15 +167,22 @@ int importFilesBook(UI_Display *disp,CalcState *st,const char *path){
             // A simple screen refresh must not discard a valid stage.
             stale=true;if(stage)stage->clear();info=Preview{};report={Status::Io,0,0};column=0;
         }
-        if(UIForceRefresh||mediaChanged){UIForceRefresh=false;drawFilesImport(disp,stage,report,info,column);}
+        if(UIForceRefresh||mediaChanged){UIForceRefresh=false;drawFilesImport(disp,stage,report,info,column,!stale&&SystemFSIsMounted(),rangeOom);}
         const uint32_t ev=ll_vm_pop_key();
         if(ev==0xffffffffU){vTaskDelay(pdMS_TO_TICKS(10));continue;}
         if(!(ev>>16))continue;
         const unsigned key=ev&0xffffU;SystemNotifyUserActivity();
         if(key==KEY_SHIFT){shifted=!shifted;continue;}
         if(key==KEY_ON||key==KEY_F6||key==KEY_APPS||key==KEY_HOME){if(key==KEY_ON&&shifted)result=-1;break;}
-        shifted=false;
-        if(stage&&info.width&&key==KEY_F1){mode=info.header?Header::None:Header::First;parse();}
+        shifted=false;rangeOom=false;
+        if(key==KEY_F4&&!stale&&SystemFSIsMounted()){
+            const auto ret=inspectCsv(disp,path,report.status==Status::OK?stage:nullptr,info,column,mode);
+            rangeOom=ret==CsvReturn::Memory;
+            if(ret==CsvReturn::Files||ret==CsvReturn::Shutdown){result=ret==CsvReturn::Shutdown?-1:0;break;}
+            if(ret==CsvReturn::Stale){
+                stale=true;if(stage)stage->clear();info=Preview{};report={Status::Io,0,0};column=0;
+            }else if(UIMediaResumeEpoch!=mediaEpoch||!SystemFSIsMounted())continue;
+        }else if(stage&&info.width&&key==KEY_F1){mode=info.header?Header::None:Header::First;parse();}
         else if(report.status==Status::OK){
             if((key==KEY_F2||key==KEY_LEFT)&&column)--column;
             else if((key==KEY_F3||key==KEY_RIGHT)&&column+1<info.width)++column;
@@ -193,7 +204,7 @@ int importFilesBook(UI_Display *disp,CalcState *st,const char *path){
                 }
             }else continue;
         }else continue;
-        drawFilesImport(disp,stage,report,info,column);
+        drawFilesImport(disp,stage,report,info,column,!stale&&SystemFSIsMounted(),rangeOom);
     }
     delete stage;
     while(ll_vm_pop_key()!=0xffffffffU){}
@@ -363,8 +374,7 @@ __attribute__((noinline)) void calibrationKey(CalcState *st, uint32_t key) {
         } else {
             char token[32];
             if (!transfer::literal(value, token)) setToast(st, UI_TR("Outside Calc range","超出计算范围"));
-            else if (insertStudyText(st, token, 0) != study::Error::None) setToast(st, UI_TR("Check draft cursor or space","请检查草稿光标或空间"));
-            else { ed.dataModal = DataSubModal::None; returnToCalc(st); st->toast_until_ms = 0; }
+            else handoffFailure(st,handoffStudyText(st,token));
         }
         return;
     } else {
@@ -438,9 +448,8 @@ __attribute__((noinline)) void repFitKey(CalcState *st, uint32_t key) {
             return;
         }
         char t[32];
-        if (!transfer::literal(val, t) || insertStudyText(st, t, 0) != study::Error::None)
-            setToast(st, UI_TR("Check draft cursor or space","请检查草稿光标或空间"));
-        else { ed.dataModal = DataSubModal::None; returnToCalc(st); }
+        if (!transfer::literal(val, t))setToast(st, UI_TR("Outside Calc range","超出计算范围"));
+        else handoffFailure(st,handoffStudyText(st,t));
         return;
     }
     memcpy(ed.modalScratch, &v, sizeof(v));
@@ -758,6 +767,7 @@ void fillDataSoftkeys(const CalcState *st, const char **labels, int &active_idx)
         else if (b.page == 22) { labels[4] = UI_TR("Open","打开"); }
         else if (b.page == 20 || b.page == 21 || b.page == 23 || b.page == 24) { labels[4] = UI_TR("Open","打开"); }
         else if (b.page == 1) {
+            if(b.selection==lab_book::Selection::Unavailable)return;
             // Zero-maze flat Fit dashboard softkeys
             labels[0]=UI_TR("Model","换模型");
             labels[1]=UI_TR("Comp.","横评");
@@ -910,13 +920,13 @@ void openProbTestForColumn(CalcState *st, unsigned col) {
 using namespace calc_internal;
 
 static lab_book::Book *parkedWorksheet(){
-    if(!hotCalc||!hotCalc->engine.parked()||!hotCalc->book||
+    if(!hotCalc||!hotCalc->engine.isDormant()||!hotCalc->book||
        hotCalc->book->dirty||hotCalc->book->loadBlocked)return nullptr;
     return hotCalc->book;
 }
 int sheet::dataMask(uint8_t (&mask)[32]){
     const auto *b=parkedWorksheet();
-    if(!b)return -1;
+    if(!b||b->selection==lab_book::Selection::Unavailable)return -1;
     static_assert(sizeof(b->excluded)==sizeof(mask),"Data mask width");
     memcpy(mask,b->excluded,sizeof(mask));
     return b->n;
@@ -997,12 +1007,12 @@ static int pythonMatrixRequest(CalcGrid &g){
     auto *st=hotCalc;
     // A previously parked CAS must be fully idle and clean. Starting its
     // worker only here in the Python foreground cannot overlap the script VM.
-    if(!st||!st->engine.parked()||st->engine.needsStore()||!rootReady(st)||
+    if(!st||!st->engine.isDormant()||st->engine.needsStore()||!rootReady(st)||
        (g.cmd!=GRID_INDEX&&matrixDraftConflict(st,g.slot))||!st->engine.start())return PYMAT_UNAVAILABLE;
     auto &cas=st->engine;
-    while(cas.isRunning()&&!cas.isReady()){SystemUICheckSuspendPoint();vTaskDelay(pdMS_TO_TICKS(2));}
+    while(cas.isRunning()&&!cas.isReady()){SystemUICheckSuspendPoint();vTaskDelay(1);}
     const bool submitted=cas.beginGrid(g,st->deg_mode);
-    if(submitted)while(cas.isBusy()){SystemUICheckSuspendPoint();vTaskDelay(pdMS_TO_TICKS(2));}
+    if(submitted)while(cas.isBusy()){SystemUICheckSuspendPoint();vTaskDelay(1);}
     const bool received=submitted&&cas.takeGrid(&g);
     if(received&&g.error==GRID_OK&&g.cmd==GRID_PY_WRITE){
         // Existing catalogs are retained across Apps. Update only metadata;
@@ -1031,7 +1041,7 @@ static int pythonMatrixRequest(CalcGrid &g){
 // and draft checks are repeated at Run on the real selected input.
 extern "C" void CalcPyMatrixIndex(uint8_t out[9]){
     if(!out)return;memset(out,254,9);
-    auto *st=hotCalc;if(!st||!st->engine.parked()||st->engine.needsStore()||!rootReady(st))return;
+    auto *st=hotCalc;if(!st||!st->engine.isDormant()||st->engine.needsStore()||!rootReady(st))return;
     auto *g=new(std::nothrow) CalcGrid{};if(!g)return;
     g->cmd=GRID_INDEX;g->matrix=true;
     if(pythonMatrixRequest(*g)==PYMAT_OK){memcpy(out,g->sizes,9);for(unsigned j=0;j<9;++j)if(matrixDraftConflict(st,j))out[j]=253;}

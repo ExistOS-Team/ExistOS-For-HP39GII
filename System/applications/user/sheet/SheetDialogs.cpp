@@ -739,7 +739,7 @@ void App::handleDialogKey(unsigned k, int digit, int dx, int dy, bool sh) {
                 else if (st == PYMAT_OCCUPIED)
                     snprintf(notice, sizeof notice, UI_TR("M%u occupied; kept", "M%u 已占用，保留原值"), unsigned(slot));
                 else if (st == PYMAT_PRECISION)
-                    snprintf(notice, sizeof notice, "%s", UI_TR("Cannot sync exactly", "无法无损同步"));
+                    snprintf(notice, sizeof notice, "%s", UI_TR("Precision loss; not written", "将损失精度，未写入"));
                 else if (st == PYMAT_TYPE)
                     snprintf(notice, sizeof notice, "%s", UI_TR("Unsupported matrix", "不支持此矩阵格式"));
                 else

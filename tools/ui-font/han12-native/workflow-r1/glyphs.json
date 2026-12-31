@@ -1,0 +1,18 @@
+{
+  "font_sha256": "ecfb38e251b7497fe217b6cda484095fcff70df58d2cbd2e485bd641163d0940",
+  "glyphs": [
+    {
+      "cp": "635F",
+      "path": "U+635F.png",
+      "group": "added",
+      "status": "reviewed",
+      "before": null,
+      "tag": "Fusion12",
+      "donor": "Fusion native zh_hans 2026.11.10",
+      "donor_hex": "00047c444e7c4004fe682c92492428444c82",
+      "review": "Native 12×12 unscaled: separate left hand radical and the two stacked right openings; original geometry retained.",
+      "png_sha256": "fbd1399d78545fb6ed9fa88aafa68683fa390a31b1a81c9452a075850b33972f",
+      "bitmap_hex": "00047c444e7c4004fe682c92492428444c82"
+    }
+  ]
+}

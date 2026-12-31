@@ -45,7 +45,7 @@ static char g_crash_task_buf[16];
 
 static uint32_t get_timestamp(void) {
     uint32_t rtc = ll_rtc_get_sec();
-    if (rtc != 0U) {
+    if (rtc != 0U && rtc != UINT32_MAX) {
         return rtc;
     }
     return ll_get_time_ms() / 1000U;

@@ -13,7 +13,6 @@
 #include "board_up.h"
 
 #define LRADC_NUM_CHANNELS        (8U)
-#define LRADC_SFTRST_TIMEOUT      (100000U)
 #define LRADC_CONV_TIMEOUT_US     (5000U)
 #define LRADC_MAX_SAMPLES         (1024U)
 #define LRADC_MUTEX_TIMEOUT_MS    (50U)
@@ -21,28 +20,10 @@
 static StaticSemaphore_t g_lradc_mutex_buf;
 static SemaphoreHandle_t g_lradc_mutex = NULL;
 
-static uint32_t __attribute__((target("arm"), noinline)) lradc_read_cpsr(void)
-{
-    uint32_t cpsr;
-    __asm volatile("mrs %0, cpsr" : "=r"(cpsr));
-    return cpsr;
-}
-
 void portLRADC_init(void)
 {
-    uint32_t timeout = LRADC_SFTRST_TIMEOUT;
-
     /* Reset and un-gate LRADC block before configuring channels */
-    BF_CLR(LRADC_CTRL0, SFTRST);
-    BF_CLR(LRADC_CTRL0, CLKGATE);
-
-    BF_SET(LRADC_CTRL0, SFTRST);
-    while ((BF_RD(LRADC_CTRL0, CLKGATE) == 0U) && (--timeout > 0U)) {
-        ;
-    }
-
-    BF_CLR(LRADC_CTRL0, SFTRST);
-    BF_CLR(LRADC_CTRL0, CLKGATE);
+    board_reset_block((volatile uint32_t *)HW_LRADC_CTRL0_ADDR);
 
     if (g_lradc_mutex == NULL) {
         g_lradc_mutex = xSemaphoreCreateMutexStatic(&g_lradc_mutex_buf);
@@ -61,25 +42,6 @@ void portLRADC_init(void)
     HW_LRADC_CTRL4.B.LRADC2SELECT = BV_LRADC_CTRL4_LRADC7SELECT__CHANNEL14;
 }
 
-void portLRADCEnable(bool enable, uint32_t ch)
-{
-    if (ch >= LRADC_NUM_CHANNELS) {
-        return;
-    }
-
-    INFO("Enable LRADC:%lu,%d\n", (unsigned long)ch, (int)enable);
-
-    if (enable) {
-        HW_LRADC_CTRL1_CLR(1U << ch);
-        HW_LRADC_CTRL1_SET((1U << 16) << ch);
-        portEnableIRQ(HW_IRQ_LRADC_CH0 + ch, true);
-    } else {
-        portEnableIRQ(HW_IRQ_LRADC_CH0 + ch, false);
-        HW_LRADC_CTRL1_CLR((1U << 16) << ch);
-        HW_LRADC_CTRL1_CLR(1U << ch);
-    }
-}
-
 static uint32_t lradc_convert(uint32_t ch, uint32_t samples, uint32_t failure)
 {
     if (ch >= LRADC_NUM_CHANNELS || samples == 0U) {
@@ -89,16 +51,7 @@ static uint32_t lradc_convert(uint32_t ch, uint32_t samples, uint32_t failure)
         samples = LRADC_MAX_SAMPLES;
     }
 
-    bool use_mutex = false;
-    if ((g_lradc_mutex != NULL) &&
-        (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) &&
-        (xTaskGetCurrentTaskHandle() != NULL)) {
-        uint32_t cpsr = lradc_read_cpsr();
-        uint32_t mode = cpsr & 0x1FU;
-        if ((mode == 0x1FU || mode == 0x10U) && ((cpsr & 0x80U) == 0U)) {
-            use_mutex = true;
-        }
-    }
+    bool use_mutex = (g_lradc_mutex != NULL) && board_is_task_ctx();
 
     if (use_mutex) {
         if (xSemaphoreTake(g_lradc_mutex, pdMS_TO_TICKS(LRADC_MUTEX_TIMEOUT_MS)) != pdTRUE) {
@@ -149,20 +102,15 @@ uint32_t portLRADCConvCh(uint32_t ch, uint32_t samples)
     return lradc_convert(ch, samples, 0U);
 }
 
-/* Virtual channel 5 measures VDD5V/4. A successful zero is meaningful.
- * A missing conversion or lock timeout must NEVER count as a low rail. */
-bool portVbusLow(void)
+/* Channel15 is VDD5V/4 (STMP3770 pp801-802; nominal raw * 29/16 mV).
+ * Use a wide uncertainty band, not "not low == 5V". Failed conversions
+ * or a wrong channel mapping are unknown, never proof of absence. */
+VbusEvidence_t portVbusSample(void)
 {
-    return HW_LRADC_CTRL4.B.LRADC5SELECT == BV_LRADC_CTRL4_LRADC5SELECT__CHANNEL15 &&
-           lradc_convert(5U, 1U, UINT32_MAX) < 512U;
-}
-
-void port_LRADC_IRQ(uint32_t ch)
-{
-    if (ch >= LRADC_NUM_CHANNELS) {
-        return;
-    }
-
-    (void)HW_LRADC_CHn_RD(ch);
-    HW_LRADC_CTRL1_CLR(1U << ch);
+    if (HW_LRADC_CTRL4.B.LRADC5SELECT != BV_LRADC_CTRL4_LRADC5SELECT__CHANNEL15)
+        return VBUS_UNKNOWN;
+    uint32_t raw = lradc_convert(5U, 1U, UINT32_MAX);
+    if (raw < 512U) return VBUS_LOW;
+    if (raw >= 2400U && raw <= 4095U) return VBUS_PRESENT;
+    return VBUS_UNKNOWN;
 }

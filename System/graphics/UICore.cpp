@@ -20,6 +20,7 @@
 #include "FileStream.h"
 #include <new>
 #include "FileOps.h"
+#include "FilePlaces.h"
 #include "keyboard_gii39.h"
 #include "KeyHold.h"
 #include "SysConf.h"
@@ -37,6 +38,7 @@
 #include "timestamp.h"
 #include "UILang.h"
 #include "ViewerFont.h"
+#include "FileReadWindow.h"
 #include "applications/user/calc/CalcApp.h"
 #include "applications/user/calc/CalcLabCsv.h"
 #include "applications/user/calc/CalcSession.h"
@@ -60,6 +62,8 @@ extern bool MemorySwapEnable;
 extern size_t getOnChipHeapAllocated(void);
 extern size_t getSwapMemHeapAllocated(void);
 extern uint32_t getHeapAllocateSize(void);
+extern void *SystemTryBorrowCasBuffer(size_t bytes);
+extern void SystemReleaseCasStack(void);
 extern size_t getTotalHeapCapacity(void);
 
 enum UIPage {
@@ -77,7 +81,6 @@ enum UIPage {
 #define FM_NAME_ARENA_BYTES  (4096U)
 #define VIEWER_MAX_BYTES     (4096U)
 #define VIEWER_COLS          (40U)
-#define VIEWER_VISIBLE_LINES (11U)
 static_assert(VIEWER_COLS == (LCD_PIX_W - 12U) / 6U, "text preview glyphs per row");
 enum SettingRow {
     SET_POWER, SET_CONTRAST, SET_AUTO_OFF, SET_MEM_SWAP,
@@ -113,6 +116,7 @@ static bool g_auto_off_attempted = false;
 static AutoOffReason g_auto_off_reason = AutoOffReason::None;
 static AutoOffReason g_last_auto_off_reason = AutoOffReason::None;
 static uint8_t g_low_batt_secs = 0U;
+static uint8_t g_idle_fail_streak = 0U;
 
 /* Terminal 4-entry command history */
 #define TERM_HIST_MAX 4
@@ -130,24 +134,35 @@ static inline TickType_t uiMonotonicTicks()
 
 void SystemNotifyUserActivity(void) {
     g_last_activity = uiMonotonicTicks();
+    g_idle_fail_streak = 0U;
 }
 
-bool SystemCheckAutoPowerOff(void) {
+static bool checkAutoPowerOff(bool includeIdle) {
     // A stalled, invalid or user-adjusted RTC must not change safety cadence.
     const TickType_t now = uiMonotonicTicks();
     if (TickType_t(now - g_last_power_sample) < pdMS_TO_TICKS(1000U)) return false;
     g_last_power_sample = now;
     const uint32_t mv = ll_get_bat_voltage();
-    /* Low-battery protection: 400..950 mV for 15 successive 1 Hz samples. */
-    if (mv >= 400U && mv <= 950U) {
+    const bool lowBattCand = (mv >= 400U && mv <= 920U);
+    const uint32_t mins = includeIdle ? config_get_auto_off_min() : 0U;
+    const bool idleCand = mins > 0U &&
+        TickType_t(now - g_last_activity) >= pdMS_TO_TICKS(mins * 60000U);
+    /* Only query the Loader's supply SWI when a low-battery or idle check
+     * actually needs it, avoiding an unnecessary 1 Hz SWI during normal use. */
+    const bool confirmed5v = (lowBattCand || idleCand) &&
+        (ll_get_power_supply() == LL_PWR_SUPPLY_CONFIRMED_5V);
+    /* Low-battery protection: 400..920 mV for 15 successive 1 Hz samples.
+     * Only the Loader's explicitly confirmed external supply can exempt it.
+     * Old Loaders return UINT32_MAX for the unknown read-only fast call. */
+    if (lowBattCand && !confirmed5v) {
         if (g_low_batt_secs < 15U) ++g_low_batt_secs;
     } else {
         g_low_batt_secs = 0U;
     }
 
-    const uint32_t mins = config_get_auto_off_min();
-    const bool idle = mins > 0U && mv >= 400U &&
-        TickType_t(now - g_last_activity) >= pdMS_TO_TICKS(mins * 60000U);
+    // Exempt confirmed 5V from idle auto-off so an idle calculator on USB
+    // does not enter a PWD -> immediate 5V wake reboot loop.
+    const bool idle = idleCand && !confirmed5v;
     if (g_low_batt_secs < 15U && !idle) return false;
     // Don't reopen a failed automatic shutdown card every second. Manual
     // SHIFT+ON is unaffected. Failure never authorizes a power cut here.
@@ -162,6 +177,8 @@ bool SystemCheckAutoPowerOff(void) {
     g_auto_off_reason = g_last_auto_off_reason = request;
     return true;
 }
+
+bool SystemCheckAutoPowerOff(void) { return checkAutoPowerOff(true); }
 
 /* Cached FATFS disk stats for Sys dashboard */
 static uint32_t sys_disk_total_kb = 0U;
@@ -190,6 +207,13 @@ struct FileActions {
 };
 // Store the optional modal owner with the existing heap path. Files is
 // the only page that allocates this context; no new permanent RAM.
+struct FilePlaces {
+    fileplaces::Table table;
+    unsigned selected=0;
+    fileplaces::Result status=fileplaces::Result::Ok;
+    const char *notice=nullptr;
+};
+
 struct FilePath {
     FileActions *actions;
     filefind::Stream *stream;
@@ -197,14 +221,20 @@ struct FilePath {
     char path[FM_PATH_MAX];
     char focus[sizeof(FILINFO::fname)];
     char query[64];
-    uint32_t selection,scroll,viewerTop;
+    uint32_t selection,scroll,viewerTop,viewerSize,viewerEpoch;
     bool wasViewer,wasFinder,focusDir;
+    uint8_t cacheLast; // Allocated entry count minus one, valid with fm_entries.
+    FilePlaces *places;
 };
 static FilePath *parkedFiles=nullptr;
 static FilePath *fmPath() {
     return fm_path_buf ? reinterpret_cast<FilePath*>(fm_path_buf - offsetof(FilePath,path)) : nullptr;
 }
 static FileActions *fmActions() { return fm_path_buf ? fmPath()->actions : nullptr; }
+static FilePlaces *fmPlaces() { return fm_path_buf ? fmPath()->places : nullptr; }
+static bool fmCanMark(bool folder);
+static void fmOpenPlaces(void);
+static void drawFilePlaces(int previous=-1);
 static filefind::Stream *fmStream(){return fm_path_buf?fmPath()->stream:nullptr;}
 static bool fm_scan_failed=false;
 static bool fm_media_refresh=false;
@@ -212,7 +242,7 @@ static bool fm_media_refresh=false;
 static void drawFileActions(int previous = -1);
 static const char *fm_notice = NULL;
 static FmEntry *fm_entries = NULL;
-static char *fm_name_arena = NULL;
+static char *fm_name_arena = NULL; // Owns the contiguous names and rows.
 static uint16_t fm_count = 0U;  // At most 256 entries, including the full list.
 static bool fm_extra = false;   // At least one name did not fit.
 static bool fmNeedsStream(){return fm_extra || fm_scan_failed;}
@@ -237,7 +267,16 @@ struct ViewerMark { uint16_t line, offset; };
 static_assert(sizeof(ViewerMark)==4 && VIEWER_MAX_BYTES<65536, "small preview index");
 static ViewerMark *viewer_marks = NULL;
 static uint32_t viewer_line_count = 0U;
-static uint32_t viewer_top = 0U;
+static uint32_t viewer_top = 0U; // row index for short texts; source byte for long ones
+static uint32_t viewer_epoch = 0U;
+struct LongViewer {
+    fileread::Reader reader;
+    fileread::Page page;
+    uint32_t fontRevision=0;
+    explicit LongViewer(uint32_t bytes):reader(bytes){}
+};
+static_assert(sizeof(LongViewer)<=4400,"preview arena is independent of document length");
+static LongViewer *viewer_long=nullptr;
 static char viewer_name[64];
 static_assert(FM_MAX_ENTRIES<=filefind::Search::Capacity,"search covers every cached name");
 static bool finderActive(){
@@ -277,9 +316,12 @@ static void freeFileManager(void);
 static void freeDirEntries(void);
 static void fmReturnToList(char *child, bool directory, uint32_t fallback, uint32_t scroll);
 static void closeFileViewer(void);
+static uint32_t viewerSourceOffset();
+static void viewerSeekOffset(uint32_t at);
+static void viewerGo(int rows,bool edge);
 static void openFileManager(void);
 static void switchPage(int newPage, bool redraw = true);
-static void performShutdown(void);
+static void performShutdown(bool bootStorage=false);
 static void clearDesktopModifiers(void);
 static void UI_keyScanner(void *arg);
 
@@ -292,11 +334,11 @@ static void drainKeyFifo(void) {
     }
 }
 
-static __attribute__((noinline)) uint32_t waitModalKey(bool explicitChoice=false) {
+static __attribute__((noinline)) uint32_t waitModalKey(bool explicitChoice=false, bool duringShutdown=false) {
     drainKeyFifo();
     for (;;) {
         SystemUICheckSuspendPoint();
-        if (SystemCheckAutoPowerOff()) {
+        if (checkAutoPowerOff(!duringShutdown)) {
             drainKeyFifo();
             return KEY_F6;
         }
@@ -307,6 +349,12 @@ static __attribute__((noinline)) uint32_t waitModalKey(bool explicitChoice=false
             if (press != 0U && (!explicitChoice || key==KEY_ENTER || key==KEY_F6 || key==KEY_ON)) {
                 SystemNotifyUserActivity();
                 while (ll_vm_is_key_down(key) != 0U) {
+                    SystemUICheckSuspendPoint();
+                    // A stuck key must not mask low battery or constitute Force consent.
+                    if (checkAutoPowerOff(!duringShutdown)) {
+                        drainKeyFifo();
+                        return KEY_F6;
+                    }
                     vTaskDelay(pdMS_TO_TICKS(15));
                 }
                 drainKeyFifo();
@@ -340,6 +388,7 @@ struct UiClock {
     TickType_t session_tick = 0U;
     uint32_t rtc = UINT32_MAX;
     uint32_t session_sec = 0U;
+    bool probed = false;
     bool advanced = false;
     bool session = false;
     bool edited = false;
@@ -351,7 +400,9 @@ struct UiClock {
         const TickType_t now = uiMonotonicTicks();
         // A time explicitly set for this session remains in effect until
         // reboot, even if analog seconds later become readable.
-        if (!edited && (!session || TickType_t(now - last_probe) >= pdMS_TO_TICKS(500U))) {
+        const TickType_t probe_interval = session ? pdMS_TO_TICKS(500U) : pdMS_TO_TICKS(250U);
+        if (!edited && (!probed || TickType_t(now - last_probe) >= probe_interval)) {
+            probed = true;
             last_probe = now;
             const uint32_t raw = ll_rtc_get_sec();
             if (raw != UINT32_MAX && raw != rtc) {
@@ -372,6 +423,8 @@ struct UiClock {
                 session_tick = advanced ? rtc_advanced : 0U;
                 session_sec = advanced ? rtc % UI_CLOCK_DAY : 0U;
             }
+        } else if (!edited && !session && rtc != UINT32_MAX) {
+            return rtc % UI_CLOCK_DAY;
         }
         const TickType_t ticks_per_second = configTICK_RATE_HZ;
         const TickType_t elapsed = TickType_t(now - session_tick) / ticks_per_second;
@@ -421,8 +474,10 @@ static void adjustClockField(int field, int delta) {
         displayClock.edited = true;
     } else {
         const uint32_t day_base = displayClock.rtc - sec;
-        if (new_sec < UINT32_MAX - day_base)
+        if (new_sec < UINT32_MAX - day_base) {
             ll_rtc_set_sec(day_base + new_sec);
+            displayClock.probed = false;
+        }
     }
 }
 
@@ -776,6 +831,7 @@ static const char *activeTopContext(FileDisplayText &escaped,unsigned budget) {
     if(curPage==PAGE_APPS)return appsdeck::words(ui_language_zh).apps;
     if(curPage==PAGE_SET)return clock_edit_mode?UI_TR("Clock","时钟"):"";
     if(curPage!=PAGE_FILES)return "";
+    if(fmPlaces())return UI_TR("Places","收藏");
     if(viewer_active) {
         const char *name=viewer_name[0]?viewer_name:fm_path_buf;
         displayFilePath(name&&*name?name:"/",escaped,budget);return markFileLabel(escaped);
@@ -955,7 +1011,7 @@ static void drawTopBar(const uint32_t *sample) {
             const unsigned setPages=(SET_ITEM_COUNT+SET_VISIBLE_ROWS-1U)/SET_VISIBLE_ROWS;
             const unsigned setPage=unsigned(set_sel)/SET_VISIBLE_ROWS+1U;
             titleRight=UI_Chrome::pagePill(uidisp,setPage,setPages,titleRight);
-        } else if(curPage==PAGE_FILES && !viewer_active && !finderActive() &&
+        } else if(curPage==PAGE_FILES && !fmPlaces() && !viewer_active && !finderActive() &&
                   (!fmActions() || !fmActions()->mode)) {
             const unsigned rows=fmVisibleRows();
             if(fm_count>rows)titleRight=UI_Chrome::pagePill(uidisp,1U+fm_sel/rows,1U+(fm_count-1U)/rows,titleRight);
@@ -993,6 +1049,13 @@ static void drawSoftkeyBar(void) {
     if (desktop_help_page>=0) {
         labels[0]=UI_TR("Prev","前页");
         labels[1]=UI_TR("Next","后页");
+    } else if (curPage == PAGE_FILES && fmPlaces()) {
+        labels[0]=fmCanMark(true)?UI_TR("PinDir","记目录"):"";
+        labels[1]=fmCanMark(false)?(viewer_active?UI_TR("Here","记此页"):UI_TR("Pin","记选中")):"";
+        if(fmPlaces()->table.count) {
+            if(fmPlaces()->status==fileplaces::Result::Ok)labels[3]=UI_TR("Remove","移除");
+            labels[4]=UI_TR("Open","打开");
+        }
     } else if (curPage == PAGE_FILES && viewer_active) {
         labels[0] = UI_SK_TOP;
         labels[1] = UI_SK_PGUP;
@@ -1000,6 +1063,7 @@ static void drawSoftkeyBar(void) {
         labels[3] = UI_TR("End","末尾");
         if(fm_entries && fm_sel<fm_count && !fm_entries[fm_sel].is_dir &&
            lab_csv::delimiter(fm_entries[fm_sel].name))labels[4]=UI_TR("ToData","数据");
+        else if(!viewer_error && SystemFSIsMounted())labels[4]=UI_TR("Places","收藏");
     } else if (curPage==PAGE_FILES && fmActions() && fmActions()->mode) {
         labels[4]=fmActions()->mode==FileActions::Menu?UI_TR("Open","打开"):UI_TR("Save","保存");
         labels[5]=UI_TR("Cancel","取消");
@@ -1171,14 +1235,9 @@ static void freeFinderStream(){
 static void freeDirEntries(void) {
     freeFinderStream();
     if(finderActive())filefind::Search(viewer_name).close();
-    if (fm_entries != NULL) {
-        free(fm_entries);
-        fm_entries = NULL;
-    }
-    if (fm_name_arena != NULL) {
-        free(fm_name_arena);
-        fm_name_arena = NULL;
-    }
+    free(fm_name_arena);
+    fm_name_arena = nullptr;
+    fm_entries = nullptr;
     fm_count = 0U;
     fm_extra = false;
     fm_scan_failed=false;
@@ -1190,6 +1249,7 @@ static void closeFileViewer(void) {
     viewer_active = false;
     viewerfont::close(viewer_bank);viewer_bank=nullptr;viewer_utf8=false;viewer_glyphs_incomplete=false;
     viewer_error = NULL;
+    free(viewer_long);viewer_long=nullptr;viewer_epoch=0;
     free(viewer_buf);
     viewer_buf = NULL;
     free(viewer_marks);
@@ -1201,7 +1261,15 @@ static void closeFileViewer(void) {
     viewer_name[0] = '\0';
 }
 
+static void fmClosePlaces(void) {
+    if(auto *places=fmPlaces()){
+        fmPath()->places=nullptr;
+        places->~FilePlaces();free(places);
+    }
+}
+
 static void freeFileManager(void) {
+    fmClosePlaces();
     if(auto *m=fmActions()){
         free(m->source);
         free(m);
@@ -1218,13 +1286,15 @@ static void freeFileManager(void) {
 // Releasing list/preview buffers avoids carrying a second working set into CAS.
 static void parkFileManager(){
     if(!fm_path_buf)return;
+    fmClosePlaces();
     auto *p=fmPath();
     if(fm_entries&&fm_sel<fm_count){
         const auto &entry=fm_entries[fm_sel];p->focusDir=entry.is_dir;
         if(entry.name!=p->focus)strcpy(p->focus,entry.name);
     }else p->focus[0]=0;
     p->selection=fm_sel;p->scroll=fm_scroll;
-    p->wasViewer=viewer_active;p->wasFinder=finderActive();p->viewerTop=viewer_top;
+    p->wasViewer=viewer_active;p->wasFinder=finderActive();
+    p->viewerTop=viewerSourceOffset();p->viewerSize=viewer_file_size;p->viewerEpoch=viewer_epoch;
     free(p->finderFocus);p->finderFocus=nullptr;
     if(p->wasFinder){
         const char *name=nullptr;
@@ -1242,6 +1312,7 @@ static void parkFileManager(){
     closeFileViewer();freeDirEntries();fm_path_buf=nullptr;fm_notice=nullptr;parkedFiles=p;
 }
 static void openFileViewer(const char *,const char *);
+static char actionChar(unsigned,unsigned);
 static void fmEnsureVisible(void);
 static bool fmAppendPath(const char *,size_t,bool);
 static bool fmLess(const FmEntry &a, const FmEntry &b) {
@@ -1344,63 +1415,98 @@ static void sortDirEntries(void) {
     }
 }
 
+// A scan may use the idle CAS scratch, but no cached pointer ever owns
+// that lease. Publish the exact rows and name bytes only after closing FAT.
+static bool fmPublishDirectory(const FmEntry *entries, const char *names, unsigned count, unsigned capacity) {
+    const char *last = entries[count - 1U].name;
+    const size_t used = size_t(last - names) + strlen(last) + 1U;
+    constexpr size_t alignment = alignof(FmEntry);
+    const size_t nameCapacity = (used + alignment - 1U) & ~(alignment - 1U);
+    // This is one all-or-nothing allocation even under RAM pressure.
+    auto *arena = static_cast<char *>(malloc(nameCapacity + capacity * sizeof(FmEntry)));
+    if (!arena) return false;
+    auto *cached = reinterpret_cast<FmEntry *>(arena + nameCapacity);
+    memcpy(arena, names, used);
+    for (unsigned i = 0; i < count; ++i) {
+        cached[i] = entries[i];
+        cached[i].name = arena + (entries[i].name - names);
+    }
+    fm_entries = cached;
+    fm_name_arena = arena;
+    fmPath()->cacheLast = uint8_t(capacity - 1U);
+    fm_count = uint16_t(count);
+    return true;
+}
+
 static void refreshDir(void) {
     freeDirEntries();
     fm_notice = NULL;
-    if (fm_path_buf == NULL || !SystemFSIsMounted()) {
-        return;
-    }
+    if (!fm_path_buf || !SystemFSIsMounted()) return;
 
-    DIR *dir = (DIR *)malloc(sizeof(DIR));
-    FILINFO *fno = (FILINFO *)malloc(sizeof(FILINFO));
-    fm_entries = (FmEntry *)malloc(FM_MAX_ENTRIES * sizeof(FmEntry));
-    fm_name_arena = (char *)malloc(FM_NAME_ARENA_BYTES);
-    if (dir == NULL || fno == NULL || fm_entries == NULL || fm_name_arena == NULL) {
-        free(fno);
-        free(dir);
-        freeDirEntries();
-        fm_notice = UI_FILES_OOM;fm_scan_failed=true;
-        return;
+    struct ScanIo { DIR dir; FILINFO info; };
+    struct ScanScratch {
+        FmEntry entries[FM_MAX_ENTRIES];
+        char names[FM_NAME_ARENA_BYTES];
+        ScanIo io;
+    };
+    auto *scratch = static_cast<ScanScratch *>(SystemTryBorrowCasBuffer(sizeof(ScanScratch)));
+    ScanIo *io = scratch ? &scratch->io : static_cast<ScanIo *>(malloc(sizeof(ScanIo)));
+    unsigned capacity = FM_MAX_ENTRIES, nameCap = FM_NAME_ARENA_BYTES;
+    FmEntry *entries = scratch ? scratch->entries : nullptr;
+    char *names = scratch ? scratch->names : nullptr;
+    if (io && !scratch) {
+        // Another app may still own the CAS worker. Keep the prior bounded
+        // heap path in that case, with a first-page fallback under pressure.
+        names = static_cast<char *>(malloc(nameCap + capacity * sizeof(FmEntry)));
+        if (!names) {
+            capacity = 12U; nameCap = 512U;
+            names = static_cast<char *>(malloc(nameCap + capacity * sizeof(FmEntry)));
+        }
+        if (names) entries = reinterpret_cast<FmEntry *>(names + nameCap);
     }
-
-    /* Single-pass directory scan with a bounded contiguous name arena. */
-    size_t arena_pos = 0U;
-    FRESULT res = f_opendir(dir, fm_path_buf);
+    unsigned pos = 0U, count = 0U;
+    FRESULT res = io && entries && names ? f_opendir(&io->dir, fm_path_buf) : FR_NOT_ENOUGH_CORE;
     if (res == FR_OK) {
-        // Read one extra name only at capacity: exactly 256 entries is
-        // not a truncated listing, whereas 257 is.
         for (;;) {
-            res = f_readdir(dir, fno);
-            if (res != FR_OK || fno->fname[0] == '\0') {
-                break;
-            }
-            size_t nlen = strlen(fno->fname);
-            if (fm_count >= FM_MAX_ENTRIES || arena_pos + nlen + 1U > FM_NAME_ARENA_BYTES) {
+            res = f_readdir(&io->dir, &io->info);
+            if (res != FR_OK || !io->info.fname[0]) break;
+            const unsigned bytes = unsigned(strlen(io->info.fname)) + 1U;
+            if (count == capacity || pos + bytes > nameCap) {
                 fm_extra = true;
                 break;
             }
-            char *name = fm_name_arena + arena_pos;
-            memcpy(name, fno->fname, nlen + 1U);
-            arena_pos += nlen + 1U;
-            fm_entries[fm_count++] = {name, (uint32_t)fno->fsize, (fno->fattrib & AM_DIR) != 0U, {0, 0}};
+            memcpy(names + pos, io->info.fname, bytes);
+            entries[count++] = {names + pos, uint32_t(io->info.fsize), bool(io->info.fattrib & AM_DIR), {0, 0}};
+            pos += bytes;
         }
-        FRESULT close_res = f_closedir(dir);
-        if (res == FR_OK) {
-            res = close_res;
-        }
-    }
-    if (res != FR_OK) {
-        fm_notice = (res == FR_NOT_ENOUGH_CORE) ? UI_FILES_OOM : UI_FILES_READ_ERR;
+        const FRESULT closed = f_closedir(&io->dir);
+        if (res == FR_OK) res = closed;
     }
 
-    free(fno);
-    free(dir);
-    if (fm_count == 0U) {
-        freeDirEntries();
+    if (scratch) {
+        const bool spare = (fm_extra || res != FR_OK) && count < FM_MAX_ENTRIES;
+        if (count && !fmPublishDirectory(entries, names, count, count + spare)) {
+            // The FAT scan already closed. Keep a useful prefix rather than
+            // losing every row on a low-memory device; F1 still scans all.
+            const unsigned small = count < 12U ? count : 12U;
+            if (small < count) fmPublishDirectory(entries, names, small, small + 1U);
+            if (!fm_count && (count != 1U || spare)) fmPublishDirectory(entries, names, 1U, 1U);
+            fm_extra = true;
+            res = FR_NOT_ENOUGH_CORE;
+        }
+        SystemReleaseCasStack();
     } else {
-        sortDirEntries();
+        free(io);
+        if (count) {
+            fm_entries = entries;
+            fm_name_arena = names;
+            fmPath()->cacheLast = uint8_t(capacity - 1U);
+            fm_count = uint16_t(count);
+        } else free(names);
     }
-    fm_scan_failed=res!=FR_OK;
+    if (res != FR_OK) fm_notice = res == FR_NOT_ENOUGH_CORE ? UI_FILES_OOM : UI_FILES_READ_ERR;
+    fm_scan_failed = res != FR_OK;
+    sortDirEntries();
 }
 
 // Select exactly the native spelling/type in the current path, never an
@@ -1426,14 +1532,16 @@ static bool fmFocusName(const char *name,bool directory,bool verify=false) {
     if(!fmStatName(name,directory,length))return false;
     if(id<fm_count){fm_sel=id;return true;}
     if(!fm_entries){
-        fm_entries=(FmEntry*)malloc(FM_MAX_ENTRIES*sizeof(FmEntry));
-        if(!fm_entries)return false;
+        fm_name_arena=static_cast<char *>(malloc(sizeof(FmEntry)));
+        if(!fm_name_arena)return false;
+        fm_entries=reinterpret_cast<FmEntry *>(fm_name_arena);
+        fmPath()->cacheLast=0U;
     }
     auto *ctx=fmPath();
     unsigned slot=0;
     for(;slot<fm_count;++slot)if(fm_entries[slot].name==ctx->focus)break;
     if(slot==fm_count){
-        if(fm_count<FM_MAX_ENTRIES)++fm_count;
+        if(fm_count<=ctx->cacheLast)++fm_count;
         else --slot;
     }
     if(name!=ctx->focus)strcpy(ctx->focus,name);
@@ -1485,9 +1593,8 @@ static void openFileManager(void) {
             size_t len=strlen(fm_path_buf);
             if(fmAppendPath(fm_entries[fm_sel].name,len,false)){
                 openFileViewer(fm_path_buf,fm_entries[fm_sel].name);fm_path_buf[len]=0;
-                const unsigned visible=viewerVisibleLines();
-                unsigned maxTop=viewer_line_count>visible?viewer_line_count-visible:0;
-                viewer_top=path->viewerTop<maxTop?path->viewerTop:maxTop;
+                if(path->viewerEpoch==viewer_epoch&&path->viewerSize==viewer_file_size)
+                    viewerSeekOffset(path->viewerTop);
             }
         }else if(path->wasFinder){
             memcpy(viewer_name,path->query,sizeof(viewer_name));
@@ -1499,7 +1606,7 @@ static void openFileManager(void) {
 
 static uint32_t viewerVisibleLines(void) {
     constexpr unsigned first=UI_CONTENT_Y+2;
-    const unsigned bottom=(viewer_file_size>VIEWER_MAX_BYTES||viewer_glyphs_incomplete)?UI_Chrome::descriptionRule:UI_SOFTKEY_Y;
+    const unsigned bottom=viewer_glyphs_incomplete?UI_Chrome::descriptionRule:UI_SOFTKEY_Y;
     const unsigned pitch=viewer_utf8?12U:8U;
     return (bottom-first)/pitch; // [first,bottom): no cropped row or warning overlap
 }
@@ -1549,9 +1656,126 @@ static uint32_t viewerLineStart(uint32_t line){
     return pos;
 }
 
+// Own a FatFs handle only for the current read transaction. With a warm
+// window the reader never opens the file at all; USB sees no retained handle.
+struct FileViewerRead {
+    FIL file{};
+    const char *full;
+    FRESULT result=FR_OK;
+    bool opened=false;
+    explicit FileViewerRead(const char *path=nullptr):full(path){}
+    ~FileViewerRead(){finish();}
+    bool open(){
+        if(opened)return true;
+        if(!SystemFSIsMounted()){result=FR_NOT_READY;return false;}
+        if(full)result=f_open(&file,full,FA_READ);
+        else if(fm_path_buf&&fm_entries&&fm_sel<fm_count&&!fm_entries[fm_sel].is_dir){
+            const size_t n=strlen(fm_path_buf);
+            if(!fileops::join(fm_path_buf,FM_PATH_MAX,fm_path_buf,fm_entries[fm_sel].name))
+                result=FR_NO_PATH;
+            else {
+                result=f_open(&file,fm_path_buf,FA_READ);
+                fm_path_buf[n]=0;
+            }
+        }else result=FR_NO_FILE;
+        opened=(result==FR_OK);
+        return opened;
+    }
+    bool read(uint32_t at,char *out,unsigned count){
+        if(!open())return false;
+        if(uint32_t(f_size(&file))!=viewer_file_size){result=FR_INVALID_OBJECT;return false;}
+        if(f_tell(&file)!=at){
+            result=f_lseek(&file,at);
+            if(result!=FR_OK)return false;
+            if(f_tell(&file)!=at){result=FR_DISK_ERR;return false;}
+        }
+        UINT done=0;
+        result=f_read(&file,out,count,&done);
+        if(result==FR_OK&&done!=count)result=FR_DISK_ERR;
+        return result==FR_OK;
+    }
+    FRESULT finish(){
+        if(opened){
+            opened=false;
+            const FRESULT rc=f_close(&file);
+            if(result==FR_OK) result=rc;
+        }
+        return result;
+    }
+    fileread::Source input(){
+        return {this,[](void *self,uint32_t at,char *buf,unsigned n){
+            return static_cast<FileViewerRead *>(self)->read(at,buf,n);
+        }};
+    }
+};
+
+static void viewerFail(FRESULT result) {
+    free(viewer_long);viewer_long=nullptr;
+    free(viewer_buf);viewer_buf=nullptr;
+    viewerfont::close(viewer_bank);viewer_bank=nullptr;
+    viewer_utf8=false;viewer_glyphs_incomplete=false;
+    viewer_top=0;
+    viewer_error=result==FR_NOT_ENOUGH_CORE?UI_FILES_OOM:
+                 result==FR_NOT_READY?UI_FILES_NO_FS:UI_VIEWER_ERR;
+}
+
+struct ViewerGlyphProbe {
+    bool missing=false,unrequested=false;
+    static void glyph(void *data,uint32_t cp){
+        if(cp==0xfffd||UIFontCoreGlyph(cp))return;
+        auto *p=static_cast<ViewerGlyphProbe*>(data);
+        p->missing|=!viewerExtra(cp);
+        p->unrequested|=!(viewer_bank&&viewer_bank->has(cp));
+    }
+};
+
+static ViewerGlyphProbe viewerGlyphs(const fileread::Page &page,unsigned lo,unsigned hi){
+    ViewerGlyphProbe probe;
+    for(unsigned i=lo;i<hi;++i) viewer_long->reader.render(page.row[i],nullptr,ViewerGlyphProbe::glyph,&probe);
+    return probe;
+}
+
+static void viewerCommitLong(fileread::Page page,bool tail){
+    auto &v=*viewer_long;
+    viewer_utf8=page.wide;
+    viewer_glyphs_incomplete=false;
+    if(page.wide){
+        const unsigned visible=viewerVisibleLines();
+        const unsigned count=page.count<visible?page.count:visible;
+        const unsigned first=tail?page.count-count:0;
+        auto probe=viewerGlyphs(page,first,first+count);
+        if(probe.missing&&(v.fontRevision!=v.reader.revision()||(viewer_bank&&probe.unrequested))){
+            // Prioritise visible characters if the extra font's cache
+            // has to choose; preload the rest of the two resident windows.
+            fileread::Span spans[4],pair[2];
+            unsigned n=v.reader.spans(page.row[first],page.row[first+count],pair);
+            for(unsigned i=0;i<n;++i)spans[i]=pair[i];
+            const unsigned have=v.reader.resident(pair);
+            for(unsigned i=0;i<have;++i)spans[n++]=pair[i];
+            viewerfont::close(viewer_bank);viewer_bank=nullptr;
+            bool partial=false;
+            viewer_bank=viewerfont::openRanges(spans,n,partial);
+            v.fontRevision=v.reader.revision();
+            probe=viewerGlyphs(page,first,first+count);
+        }
+        viewer_glyphs_incomplete=probe.missing;
+    }
+    if(tail){
+        const unsigned visible=viewerVisibleLines();
+        if(page.count>visible){
+            const unsigned first=page.count-visible;
+            memmove(page.row,page.row+first,(visible+1)*sizeof(page.row[0]));
+            page.count=visible;
+        }
+    }
+    v.page=page;
+    viewer_top=page.row[0];
+}
+
 static void openFileViewer(const char *full_path, const char *display_name) {
     closeFileViewer();
     viewer_active = true;
+    viewer_epoch=UIMediaResumeEpoch;
 
     if (display_name != NULL) {
         size_t n=strlen(display_name);
@@ -1559,41 +1783,26 @@ static void openFileViewer(const char *full_path, const char *display_name) {
         memcpy(viewer_name,display_name,n);viewer_name[n]=0;
     }
 
-    FIL *fp = (FIL *)malloc(sizeof(FIL));
-    if (fp == NULL) {
-        viewer_error = UI_FILES_OOM;
+    FileViewerRead input(full_path);
+    if(!input.open()){viewerFail(input.result);return;}
+    viewer_file_size=uint32_t(f_size(&input.file));
+    if(viewer_file_size>VIEWER_MAX_BYTES){
+        if(auto *mem=malloc(sizeof(LongViewer)))viewer_long=new(mem) LongViewer(viewer_file_size);
+        else {input.finish();viewerFail(FR_NOT_ENOUGH_CORE);return;}
+        fileread::Page page;
+        const bool ok=viewer_long->reader.page(0,page,input.input());
+        const FRESULT r=input.finish();
+        if(!ok||r!=FR_OK){viewerFail(r);return;}
+        viewerCommitLong(page,false);
         return;
     }
-
-    UINT bytes_read = 0U;
-    FRESULT res = f_open(fp, full_path, FA_READ);
-    if (res == FR_OK) {
-        viewer_file_size = (uint32_t)f_size(fp);
-        uint32_t to_read = (viewer_file_size > VIEWER_MAX_BYTES) ? VIEWER_MAX_BYTES : viewer_file_size;
-        if (to_read > 0U) {
-            viewer_buf = (char *)malloc(to_read + 1U);
-            res = (viewer_buf != NULL) ? f_read(fp, viewer_buf, to_read, &bytes_read)
-                                       : FR_NOT_ENOUGH_CORE;
-        }
-        if (res == FR_OK && bytes_read != to_read) res = FR_DISK_ERR;
-        FRESULT close_res = f_close(fp);
-        if (res == FR_OK) {
-            res = close_res;
-        }
-    }
-    free(fp);
-
-    if (res != FR_OK) {
-        free(viewer_buf);
-        viewer_buf = NULL;
-        viewer_error = (res == FR_NOT_ENOUGH_CORE) ? UI_FILES_OOM : UI_VIEWER_ERR;
-        return;
-    }
-    if (bytes_read == 0U) {
-        free(viewer_buf);
-        viewer_buf = NULL;
-        return;
-    }
+    if(!viewer_file_size){const auto r=input.finish();if(r!=FR_OK)viewerFail(r);return;}
+    viewer_buf=static_cast<char*>(malloc(viewer_file_size+1));
+    if(!viewer_buf){input.finish();viewerFail(FR_NOT_ENOUGH_CORE);return;}
+    const bool ok=input.read(0,viewer_buf,viewer_file_size);
+    const FRESULT r=input.finish();
+    if(!ok||r!=FR_OK){viewerFail(r);return;}
+    const uint32_t bytes_read=viewer_file_size;
 
     viewer_len = (uint32_t)bytes_read;
     viewer_buf[viewer_len] = '\0';
@@ -1615,16 +1824,6 @@ static void openFileViewer(const char *full_path, const char *display_name) {
             auto cp=UIFontNext(s,end);
             if(cp>=128 && cp!=0xfffd){viewer_utf8=true;break;}
         }
-        // A preview ending mid-codepoint must not draw a fragment of the next row.
-        if(viewer_utf8 && viewer_len<viewer_file_size) {
-            unsigned i=viewer_len;
-            while(i && viewer_len-i<3 && (uint8_t(viewer_buf[i-1])&0xc0)==0x80)--i;
-            if(i){
-                unsigned lead=uint8_t(viewer_buf[i-1]), available=viewer_len-i+1;
-                unsigned need=lead>=0xf0 && lead<=0xf4 ? 4 : lead>=0xe0 && lead<=0xef ? 3 : lead>=0xc2 && lead<=0xdf ? 2 : 1;
-                if(available<need)viewer_buf[viewer_len=i-1]=0;
-            }
-        }
     }
     if (!viewerBuildLineIndex()) {
         free(viewer_buf);
@@ -1634,30 +1833,53 @@ static void openFileViewer(const char *full_path, const char *display_name) {
     } else if(viewer_utf8 && SystemFSIsMounted())viewer_bank=viewerfont::open(viewer_buf,viewer_buf+viewer_len,viewer_glyphs_incomplete);
 }
 
-static void drawPageViewer(uint32_t previous) {
+static constexpr int viewerY=UI_CONTENT_Y+2;
+static_assert(fileread::PageRows==unsigned(UI_SOFTKEY_Y-viewerY)/8,"full viewer viewport");
+
+static void viewerPaintBand(int motion,unsigned h,unsigned vis,unsigned &first,unsigned &limit){
+    first=0;limit=vis;
+    const unsigned step=motion<0?unsigned(-motion):unsigned(motion);
+    const bool down=motion>0;
+    // Scroll only the old/new common rows. Clear the moved scrollbar
+    // separately; it is calculated from the new viewport, never scrolled.
+    if(step&&step<vis&&uidisp->moveScanlines(viewerY+(down?step*h:0),
+                                            viewerY+(down?0:step*h),(vis-step)*h)){
+        if(down)first=vis-step;
+        else limit=step;
+        uidisp->draw_box(0,viewerY+first*h,LCD_PIX_W-1,viewerY+limit*h-1,-1,UI_COL_WHITE);
+        uidisp->draw_box(LCD_PIX_W-5,viewerY,LCD_PIX_W-3,viewerY+vis*h-1,-1,UI_COL_WHITE);
+    }else uidisp->draw_box(0,UI_CONTENT_Y,LCD_PIX_W-1,UI_CONTENT_Y+UI_CONTENT_H-1,-1,UI_COL_WHITE);
+}
+
+static void drawLongViewer(int motion=0){
+    const auto &v=*viewer_long;
+    const unsigned vis=viewerVisibleLines(),pitch=viewer_utf8?12:8;
+    unsigned first,limit;
     uidisp->beginFrame();
-    const int start_y = UI_CONTENT_Y + 2;
-    const uint32_t line_h = viewer_utf8 ? 12U : 8U;
-    const uint32_t vis_lines = viewerVisibleLines();
-    uint32_t first = 0, limit = vis_lines;
-    const bool down = viewer_top > previous;
-    const uint32_t step = down ? viewer_top - previous : previous - viewer_top;
-    // Only scroll within the same successfully opened document. Header,
-    // footer and the possible truncation notice are not part of this band.
-    if (previous != UINT32_MAX && step && step < vis_lines &&
-        uidisp->moveScanlines(start_y + (down ? step * line_h : 0),
-                              start_y + (down ? 0 : step * line_h),
-                              (vis_lines - step) * line_h)) {
-        if (down) first = vis_lines - step;
-        else limit = step;
-        uidisp->draw_box(0, start_y + first * line_h, LCD_PIX_W - 1,
-                         start_y + limit * line_h - 1, -1, UI_COL_WHITE);
-        // The moved scanlines included the scrollbar, not only the text.
-        uidisp->draw_box(LCD_PIX_W - 5, start_y, LCD_PIX_W - 3,
-                         start_y+vis_lines*line_h-1, -1, UI_COL_WHITE);
-    } else {
-        uidisp->draw_box(0, UI_CONTENT_Y, LCD_PIX_W - 1, UI_CONTENT_Y + UI_CONTENT_H - 1, -1, UI_COL_WHITE);
+    viewerPaintBand(motion,pitch,vis,first,limit);
+    for(unsigned i=first;i<limit&&i<v.page.count;++i){
+        char text[fileread::TextBytes];
+        if(!v.reader.render(v.page.row[i],text))break;
+        const int y=viewerY+int(i*pitch);
+        if(viewer_utf8)uidisp->draw_utf8(4,y,240,12,UI_COL_TEXT,-1,text,false,viewerExtra);
+        else uidisp->draw_text_raw(4,y,8,UI_COL_TEXT,-1,text);
     }
+    if(viewer_glyphs_incomplete&&!first&&limit==vis)
+        UI_Chrome::descriptionBand(uidisp,UI_TR("Some glyphs are missing","部分字形缺失"),nullptr,true);
+    const uint32_t begin=v.page.row[0],after=v.page.row[v.page.count<vis?v.page.count:vis];
+    uidisp->drawListScroll(viewerY,vis*pitch,v.reader.size(),after-begin,begin);
+    uidisp->endFrame();
+}
+
+static void drawPageViewer(uint32_t previous) {
+    if(viewer_long){drawLongViewer();return;}
+    uidisp->beginFrame();
+    const unsigned line_h=viewer_utf8?12U:8U,vis_lines=viewerVisibleLines();
+    const bool down=viewer_top>previous;
+    const uint32_t step=down?viewer_top-previous:previous-viewer_top;
+    const int motion=previous!=UINT32_MAX&&step<vis_lines?(down?int(step):-int(step)):0;
+    unsigned first,limit;
+    viewerPaintBand(motion,line_h,vis_lines,first,limit);
 
     if (viewer_error != NULL) {
         uidisp->draw_text_centered(8, UI_CONTENT_Y + 40, LCD_PIX_W - 16, 12, UI_COL_MUTED, -1, viewer_error);
@@ -1670,7 +1892,6 @@ static void drawPageViewer(uint32_t previous) {
         return;
     }
 
-    bool truncated = (viewer_file_size > VIEWER_MAX_BYTES);
     uint32_t pos = viewer_top+first<viewer_line_count ? viewerLineStart(viewer_top+first) : viewer_len;
     for (uint32_t r = first; r < limit; r++) {
         uint32_t li = viewer_top + r;
@@ -1679,7 +1900,7 @@ static void drawPageViewer(uint32_t previous) {
             static_assert(viewerfont::Columns==VIEWER_COLS,"viewer grid");
             char line[viewerfont::LineBytes];
             pos=viewerfont::line(viewer_buf,viewer_len,pos,&line);
-            uidisp->draw_utf8(4,start_y+int(r*line_h),240,12,UI_COL_TEXT,-1,line,false,viewerExtra);
+            uidisp->draw_utf8(4,viewerY+int(r*line_h),240,12,UI_COL_TEXT,-1,line,false,viewerExtra);
             continue;
         }
         char line[VIEWER_COLS + 1U];
@@ -1698,27 +1919,122 @@ static void drawPageViewer(uint32_t previous) {
         if(pos<viewer_len && viewer_buf[pos]=='\r') ++pos;
         if(pos<viewer_len && viewer_buf[pos]=='\n') ++pos;
         line[n] = '\0';
-        uidisp->draw_text_raw(4, start_y + (int)(r * line_h), 8, UI_COL_TEXT, -1, line);
+        uidisp->draw_text_raw(4, viewerY + (int)(r * line_h), 8, UI_COL_TEXT, -1, line);
     }
 
-    if ((truncated || viewer_glyphs_incomplete) && first == 0 && limit == vis_lines) {
-        char tbuf[48];const char *notice=tbuf;
-        if (viewer_glyphs_incomplete)
-            notice=truncated ? UI_TR("First 4K; some glyphs missing","预览前 4K，部分字形缺失") :
-                               UI_TR("Some glyphs are missing","部分字形缺失");
-        else {
-            char fsz[12];formatHumanSize(viewer_file_size,fsz);
-            snprintf(tbuf,sizeof(tbuf),UI_TR("Preview: first 4K of %s","预览前 4K，总计 %s"),fsz);
-        }
-        UI_Chrome::descriptionBand(uidisp,notice,nullptr,true);
-    }
-
+    if (viewer_glyphs_incomplete && first == 0 && limit == vis_lines)
+        UI_Chrome::descriptionBand(uidisp,UI_TR("Some glyphs are missing","部分字形缺失"),nullptr,true);
     if (viewer_line_count > vis_lines) {
-        uidisp->drawListScroll(start_y, vis_lines*line_h,
-                               viewer_line_count, vis_lines, viewer_top);
+        uidisp->drawListScroll(viewerY,vis_lines*line_h,viewer_line_count,vis_lines,viewer_top);
     }
 
     uidisp->endFrame();
+}
+
+enum class ViewerJump { Relative, First, Last, Offset };
+
+static bool viewerLongGo(ViewerJump op,int rows,uint32_t offset,int &motion){
+    motion=0;
+    const auto &reader=viewer_long->reader;
+    if(!SystemFSIsMounted()||viewer_epoch!=UIMediaResumeEpoch){viewerFail(FR_NOT_READY);return true;}
+    auto &v=*viewer_long;
+    const auto old=v.page;
+    const unsigned oldVis=viewerVisibleLines();
+    const bool oldWide=viewer_utf8,oldMissing=viewer_glyphs_incomplete;
+    const uint32_t prevFont=v.fontRevision;
+    const unsigned visible=old.count<oldVis?old.count:oldVis;
+    uint32_t at=old.row[0];
+    if(op==ViewerJump::Relative&&rows>0&&old.row[visible]==reader.size())return false;
+    FileViewerRead read;
+    const auto input=read.input();
+    bool ok=true,tail=op==ViewerJump::Last;
+    if(op==ViewerJump::First)at=0;
+    else if(op==ViewerJump::Offset){at=offset;ok=v.reader.align(at,input);}
+    else if(op==ViewerJump::Relative)ok=v.reader.move(at,rows,input);
+    if(ok&&(tail||at==reader.size())){
+        tail=true;at=reader.size();
+        ok=v.reader.move(at,-int(fileread::PageRows),input);
+    }
+    if(ok&&at==old.row[0]&&!tail){
+        const auto rc=read.finish();
+        if(rc==FR_OK)return false;
+        viewerFail(rc);return true;
+    }
+    fileread::Page fresh;
+    ok=ok&&v.reader.page(at,fresh,input);
+    const auto rc=read.finish();
+    if(!ok||rc!=FR_OK){viewerFail(rc);return true;}
+    viewerCommitLong(fresh,tail);
+    const uint32_t top=v.page.row[0];
+    const unsigned nowVis=viewerVisibleLines();
+    if(!tail&&nowVis==oldVis&&oldWide==viewer_utf8&&oldMissing==viewer_glyphs_incomplete&&prevFont==v.fontRevision){
+        // Derive movement from actual common rows, not byte distance.
+        for(unsigned i=1;i<old.count&&i<oldVis;++i)if(old.row[i]==top){motion=int(i);break;}
+        if(!motion)for(unsigned i=1;i<v.page.count&&i<nowVis;++i)if(v.page.row[i]==old.row[0]){motion=-int(i);break;}
+    }
+    return true;
+}
+
+static uint32_t viewerSourceOffset(){
+    return viewer_long?viewer_top:viewer_line_count?viewerLineStart(viewer_top):0;
+}
+
+static uint32_t viewerShortMax(){
+    const auto visible=viewerVisibleLines();
+    return viewer_line_count>visible?viewer_line_count-visible:0;
+}
+
+static void viewerSeekOffset(uint32_t at){
+    if((!at&&!viewer_top)||viewer_error)return;
+    if(viewer_long){
+        int motion;viewerLongGo(ViewerJump::Offset,0,at,motion);
+    }else if(viewer_line_count){
+        uint32_t lo=0,hi=viewer_line_count;
+        while(lo+1<hi){
+            const uint32_t mid=(lo+hi)/2;
+            if(viewerLineStart(mid)<=at)lo=mid;
+            else hi=mid;
+        }
+        const uint32_t max=viewerShortMax();
+        viewer_top=lo<max?lo:max;
+    }
+}
+
+static void viewerGo(int rows,bool edge){
+    if(viewer_error)return;
+    if(viewer_long){
+        int motion;
+        if(viewerLongGo(!edge?ViewerJump::Relative:rows<0?ViewerJump::First:ViewerJump::Last,rows,0,motion)){
+            if(viewer_long)drawLongViewer(motion);
+            else renderFullUI(); // a failed read also changes the footer actions
+        }
+        return;
+    }
+    const uint32_t before=viewer_top,max=viewerShortMax();
+    if(edge)viewer_top=rows<0?0:max;
+    else {
+        const int at=int(before)+rows;
+        viewer_top=at<=0?0:unsigned(at)>max?max:unsigned(at);
+    }
+    if(viewer_top!=before)drawPageViewer(before);
+}
+
+static void drawFileKind(int y,bool folder,bool reading=false) {
+    const uint8_t muted=UI_COL_MUTED;
+    if(folder) {
+        uidisp->draw_rect(8,y+3,5,2,-1,UI_COL_TEXT);
+        uidisp->draw_rect(8,y+5,12,7,UI_COL_TEXT,-1);
+        uidisp->draw_hline(9,18,y+7,muted);
+    } else {
+        uidisp->draw_vline(10,y+3,y+12,muted);
+        uidisp->draw_hline(11,15,y+3,muted);
+        uidisp->draw_line(15,y+3,18,y+6,muted);
+        uidisp->draw_vline(18,y+6,y+12,muted);
+        uidisp->draw_hline(11,17,y+12,muted);
+        // Inner mark denotes a saved reader position, not a separate file.
+        if(reading) uidisp->draw_rect(12,y+7,4,4,-1,UI_COL_INK);
+        else uidisp->draw_hline(12,16,y+8,muted);
+    }
 }
 
 static void drawFileRows(uint32_t previous,bool showDigits=true) {
@@ -1741,18 +2057,7 @@ static void drawFileRows(uint32_t previous,bool showDigits=true) {
         const FmEntry &e = fm_entries[idx];
         // Keep directory and document shapes distinguishable without
         // spending three character cells on a repeated "[D]" prefix.
-        if (e.is_dir) {
-            uidisp->draw_rect(8,ry+3,5,2,-1,fg);
-            uidisp->draw_rect(8,ry+5,12,7,fg,-1);
-            uidisp->draw_hline(9,18,ry+7,muted);
-        } else {
-            uidisp->draw_vline(10,ry+3,ry+12,muted);
-            uidisp->draw_hline(11,15,ry+3,muted);
-            uidisp->draw_line(15,ry+3,18,ry+6,muted);
-            uidisp->draw_vline(18,ry+6,ry+12,muted);
-            uidisp->draw_hline(11,17,ry+12,muted);
-            uidisp->draw_hline(12,16,ry+8,muted);
-        }
+        drawFileKind(ry,e.is_dir);
 
         int name_right = row_right - 5;
         if (!e.is_dir) {
@@ -1849,6 +2154,7 @@ static void drawFinder(int previous = -1, unsigned first = 0) {
 }
 
 static void drawPageFiles(void) {
+    if(fmPlaces()){drawFilePlaces();return;}
     if(fmActions() && fmActions()->mode){drawFileActions();return;}
     if(finderActive()){drawFinder();return;}
     if (viewer_active) {
@@ -2071,7 +2377,7 @@ static void finishPython(int ret) {
     }
 }
 
-static void fmActivateSelected(void) {
+static void fmActivateSelected(uint32_t readingOffset=0) {
     if (fm_count == 0U && fm_notice != NULL) {
         if (fm_path_buf == NULL) {
             openFileManager();
@@ -2118,6 +2424,7 @@ static void fmActivateSelected(void) {
         }
         openFileViewer(fm_path_buf, entry.name);
         fm_path_buf[path_len] = '\0';
+        if(readingOffset)viewerSeekOffset(readingOffset);
     }
     renderFullUI();
 }
@@ -2144,7 +2451,187 @@ static void fmImportViewedTable(){
     switchPage(PAGE_FILES);
 }
 
-// Datum R9 2x5 Standard Menu source for File Actions (6 items on 1 page + Row 6 desc).
+// Places has no startup work or own always-resident buffer. It exists only
+// while this list is on screen, and uses the standard Files row/softkey grammar.
+static const char *fmPlaceMessage(fileplaces::Result result) {
+    using fileplaces::Result;
+    switch(result) {
+    case Result::Ok:return nullptr;
+    case Result::Missing:return UI_TR("Not found at saved path","原位置已找不到");
+    case Result::Changed:return UI_TR("Target changed; use Files","目标已变，请从文件打开");
+    case Result::Invalid:return UI_TR("Cannot mark this path","无法收藏此路径");
+    case Result::NoMemory:return UI_FILES_OOM;
+    case Result::Full:return UI_TR("Places full; remove a mark","收藏已满，请移除一项");
+    case Result::ReadOnly:return UI_TR("Places storage is read-only","收藏档案只读");
+    default:return UI_TR("Could not read or save places","无法读写收藏");
+    }
+}
+static const FmEntry *fmMarkSelection() {
+    return fm_entries && fm_sel<fm_count ? fm_entries+fm_sel : nullptr;
+}
+static size_t fmMarkedPathPrefix(bool folder){
+    const size_t n=strlen(fm_path_buf);
+    return folder && n>1 ? n-1 : n;
+}
+static bool fmCanMark(bool folder) {
+    const auto *p=fmPlaces();
+    if(!p || p->status!=fileplaces::Result::Ok || !SystemFSIsMounted())return false;
+    const auto *entry=folder?nullptr:fmMarkSelection();
+    if(!folder && (!entry || (viewer_active && viewer_error)))return false;
+    const size_t prefix=fmMarkedPathPrefix(folder);
+    const char *leaf=entry?entry->name:"";
+    if(prefix+strlen(leaf)>=FM_PATH_MAX)return false;
+    if(entry && fm_path_buf[1]==0) {
+        for(const auto *slot:fileplaces::Slots)if(fileplaces::samePath(leaf,slot+1))return false;
+    }
+    if(p->table.count<fileplaces::Capacity)return true;
+    // A full list can still update the mark for this same target.
+    for(unsigned i=0;i<p->table.count;++i) {
+        const char *saved=p->table.items[i].path;
+        if(fileplaces::samePrefix(saved,fm_path_buf,prefix) && fileplaces::samePath(saved+prefix,leaf))return true;
+    }
+    return false;
+}
+static void drawFilePlaces(int previous) {
+    const auto &p=*fmPlaces();
+    const bool full=previous<0;
+    uidisp->beginFrame();
+    if(full)uidisp->fillBand(0,UI_CONTENT_Y,256,UI_CONTENT_H,UI_COL_WHITE);
+    for(unsigned i=0;i<p.table.count;++i) {
+        if(!full && i!=unsigned(previous) && i!=p.selected)continue;
+        const auto &e=p.table.items[i];
+        const int y=UI_Chrome::MenuRows::top+int(i)*16;
+        UI_Chrome::rowFocus(uidisp,4,y,251,15,i==p.selected);
+        drawFileKind(y,e.kind==fileplaces::Kind::Folder,e.kind==fileplaces::Kind::Reading);
+        UI_Chrome::indexStyled(uidisp,22,UI_Chrome::baseline(y,15,11),char('1'+i),i==p.selected);
+        FileDisplayText escaped;
+        uidisp->draw_utf8(38,y+1,210,12,UI_COL_TEXT,-1,displayFilePath(e.path,escaped,35),false);
+    }
+    if(!p.table.count && full)
+        uidisp->draw_text_centered(8,UI_CONTENT_Y+40,240,12,UI_COL_MUTED,-1,UI_TR("No places yet","没有收藏"));
+    const char *notice=p.notice?p.notice:fmPlaceMessage(p.status);
+    if(!notice && p.table.damaged)notice=UI_TR("Some places could not be read","部分收藏无法读取");
+    if(!notice && p.table.count==fileplaces::Capacity && !fmCanMark(true) && !fmCanMark(false))
+        notice=fmPlaceMessage(fileplaces::Result::Full);
+    if(notice && full)UI_Chrome::descriptionBand(uidisp,notice,nullptr,true);
+    uidisp->endFrame();
+}
+static void fmOpenPlaces() {
+    if(!fm_path_buf || !SystemFSIsMounted() || fmPlaces())return;
+    clearDesktopModifiers();
+    if(auto *m=fmActions())m->mode=FileActions::Closed;
+    auto *p=static_cast<FilePlaces *>(malloc(sizeof(FilePlaces)));
+    if(!p){
+        if(viewer_active && uidisp && uidisp->hasBuffer()){
+            const char *const keys[UI_SOFTKEY_COUNT]={nullptr,nullptr,nullptr,nullptr,nullptr,UI_TR("Back","返回")};
+            uidisp->beginFrame();
+            UI_Modal::drawCard(uidisp,UI_TR("Places","收藏"),UI_FILES_OOM,nullptr);
+            UI_SoftBar::paint(uidisp,keys);uidisp->endFrame();
+            waitModalKey(false);
+        } else {
+            fm_notice=UI_FILES_OOM;fmEnsureVisible();
+        }
+        if(g_auto_off_reason==AutoOffReason::None)renderFullUI();
+        return;
+    }
+    fmPath()->places=new(p) FilePlaces;
+    p->status=fileplaces::load(p->table);
+    renderFullUI();
+}
+static void fmWritePlaces(FilePlaces &p,const char *done) {
+    const auto result=fileplaces::save(p.table);
+    // A short write or failed flush can leave a partial inactive copy. Go
+    // back to the last verified record; never claim the change was saved.
+    if(result!=fileplaces::Result::Ok)p.status=fileplaces::load(p.table);
+    p.notice=result==fileplaces::Result::Ok?done:fmPlaceMessage(result);
+    if(p.selected>=p.table.count)p.selected=p.table.count?p.table.count-1:0;
+    renderFullUI();
+}
+static void fmMarkPlace(bool folder) {
+    using namespace fileplaces;
+    auto &p=*fmPlaces();
+    if(!fmCanMark(folder))return;
+    const auto *entry=folder?nullptr:fmMarkSelection();
+    const bool reading=!folder && viewer_active;
+    const auto kind=folder || (entry && entry->is_dir)?Kind::Folder:reading?Kind::Reading:Kind::File;
+    const uint32_t offset=reading?viewerSourceOffset():0;
+    const size_t prefix=fmMarkedPathPrefix(folder), suffix=entry?strlen(entry->name):0;
+    auto *name=static_cast<char *>(malloc(prefix+suffix+1));
+    if(!name){p.notice=UI_FILES_OOM;renderFullUI();return;}
+    memcpy(name,fm_path_buf,prefix);
+    if(suffix)memcpy(name+prefix,entry->name,suffix);
+    name[prefix+suffix]=0;
+    const unsigned at=p.table.find(name);
+    if(at<p.table.count && p.table.items[at].kind==Kind::Reading && kind==Kind::File) {
+        free(name);p.selected=at;p.notice=UI_TR("Reading position already saved","已有阅读位置");
+        renderFullUI();return;
+    }
+    Identity id;
+    const auto found=snapshot(name,kind,offset,id);
+    if(found!=Result::Ok){free(name);p.notice=fmPlaceMessage(found);renderFullUI();return;}
+    p.selected=at;
+    auto &stored=p.table.items[at];
+    if(at<p.table.count) {
+        const bool same=stored.kind==kind && stored.offset==offset &&
+                        !strcmp(stored.path,name) && !memcmp(&stored.id,&id,sizeof(id));
+        if(same){free(name);p.notice=UI_TR("Already saved","已收藏");renderFullUI();return;}
+        free(stored.path);
+    }else ++p.table.count;
+    stored={name,id,offset,kind};
+    fmWritePlaces(p,UI_TR("Place saved","已收藏"));
+}
+static void fmUsePlace() {
+    auto &p=*fmPlaces();
+    if(p.selected>=p.table.count)return;
+    const auto &entry=p.table.items[p.selected];
+    auto check=fileplaces::check(entry);
+    if(check!=fileplaces::Result::Ok){p.notice=fmPlaceMessage(check);renderFullUI();return;}
+    const size_t n=strlen(entry.path);
+    const bool folder=entry.kind==fileplaces::Kind::Folder;
+    if(folder) {
+        memcpy(fm_path_buf,entry.path,n+1);
+        if(n>1){fm_path_buf[n]='/';fm_path_buf[n+1]=0;}
+        fmClosePlaces();closeFileViewer();refreshDir();renderFullUI();
+        return;
+    }
+    const uint32_t offset=entry.offset;
+    auto *full=fileplaces::copy(entry.path,n);
+    if(!full){p.notice=UI_FILES_OOM;renderFullUI();return;}
+    const char *leaf=strrchr(full,'/')+1;
+    const size_t parent=leaf-full;
+    fmClosePlaces();closeFileViewer();
+    memcpy(fm_path_buf,full,parent);fm_path_buf[parent]=0;
+    refreshDir();
+    const bool found=fmFocusName(leaf,false);
+    free(full);
+    if(found){fmEnsureVisible();fmActivateSelected(offset);}
+    else {
+        if(!fm_notice)fm_notice=UI_FILES_READ_ERR;
+        fmEnsureVisible();renderFullUI();
+    }
+}
+static void fmPlaceKey(unsigned key) {
+    auto &p=*fmPlaces();
+    if(key==KEY_F6 || key==KEY_ON || !SystemFSIsMounted()){
+        fmClosePlaces();renderFullUI();return;
+    }
+    if(key==KEY_F1 || key==KEY_F2){fmMarkPlace(key==KEY_F1);return;}
+    if(key==KEY_F5 || key==KEY_ENTER){fmUsePlace();return;}
+    if(key==KEY_F4 && p.table.count && p.status==fileplaces::Result::Ok) {
+        p.table.erase(p.selected);fmWritePlaces(p,UI_TR("Place removed","已移除收藏"));return;
+    }
+    const unsigned old=p.selected;
+    const char digit=actionChar(key,2);
+    if(digit>='1' && unsigned(digit-'1')<p.table.count)p.selected=unsigned(digit-'1');
+    else if(key==KEY_UP && old)p.selected=old-1;
+    else if(key==KEY_DOWN && old+1<p.table.count)p.selected=old+1;
+    if(old!=p.selected){
+        if(p.notice){p.notice=nullptr;renderFullUI();}
+        else drawFilePlaces(int(old));
+    }
+}
+
+// Datum R9 2x5 Standard Menu source for File Actions (one page + description).
 static const char *fileActionDesc(void *ctx,unsigned i,char *buf,size_t cap) {
     const auto &m=*static_cast<const FileActions*>(ctx);
     switch(i) {
@@ -2162,21 +2649,23 @@ static const char *fileActionDesc(void *ctx,unsigned i,char *buf,size_t cap) {
     }
     case 4: return UI_TR("Create new folder here","在当前目录下创建新文件夹");
     case 5: return UI_TR("Create empty text or .py file","在当前目录下创建空白文本/脚本");
+    case 6: return UI_TR("Saved locations: folders, files, text","收藏的目录、文件和阅读位置");
     default: return nullptr;
     }
 }
 
 static datum::MenuSource makeFileActionMenu(FileActions &m) {
-    static datum::MenuItem items[6];
+    static datum::MenuItem items[7];
     items[0]={UI_TR("Rename","重命名"),nullptr,nullptr};
     items[1]={UI_TR("Copy","复制"),nullptr,nullptr};
     items[2]={UI_TR("Cut","剪切"),nullptr,nullptr};
     items[3]={UI_TR("Paste","粘贴"),nullptr,nullptr};
     items[4]={UI_TR("New folder","新建文件夹"),nullptr,nullptr};
     items[5]={UI_TR("New file","新建文件"),nullptr,nullptr};
+    items[6]={UI_TR("Places","收藏"),nullptr,nullptr};
     datum::MenuSource src{};
     src.items=items;
-    src.count=6U;
+    src.count=7U;
     src.layout=datum::MenuLayout::TwoCol;
     src.numbered=true;
     src.ctx=&m;
@@ -2317,7 +2806,11 @@ static void fmActionCommit(){
     // Do not rebind a clipboard after Paste has observed that its file
     // no longer exists. A destination failure still permits user retry.
     if(paste && result==fileops::Result::SourceChanged)fmClearSource(m);
+    const char *placeWarning=nullptr;
     if(result==fileops::Result::Ok){
+        if((rename || (paste && m.cut)) &&
+           fileplaces::follow(rename?src:m.source,dst,rename&&e->is_dir)!=fileplaces::Result::Ok)
+            placeWarning=UI_TR("Done; places not updated","已完成，收藏未更新");
         sys_disk_valid=false;
         refreshDir();
         fmFocusName(n,targetDir);
@@ -2332,7 +2825,7 @@ static void fmActionCommit(){
     if(result!=fileops::Result::Ok && !paste){
         m.error=fileActionMessage(result);
         drawFileActions(0);
-    } else fmActionEnd(result==fileops::Result::Ok ? nullptr : fileActionMessage(result));
+    } else fmActionEnd(result==fileops::Result::Ok ? placeWarning : fileActionMessage(result));
 }
 
 static char actionChar(unsigned key,unsigned layer){
@@ -2365,6 +2858,7 @@ static void fmActionKey(unsigned key){
         if(res.action!=datum::MenuAction::Activated)return;
         const unsigned pick=res.index;
         m.row=pick;
+        if(pick==6){fmOpenPlaces();return;}
         if(pick>=6)return;
         // A new Copy/Cut request replaces the previous clipboard even if
         // the newly selected item is a folder or cannot be staged.
@@ -2480,12 +2974,14 @@ static void fmDeleteSelected(void) {
     drawSystemNotice(title,UI_WAIT_TEXT,nullptr);
     fmForgetSource(fm_path_buf,entry.is_dir);
     FRESULT res = entry.is_dir ? FS_DeleteFolderOrFile(fm_path_buf) : f_unlink(fm_path_buf);
+    const bool placeError=res==FR_OK && fileplaces::follow(fm_path_buf,nullptr,entry.is_dir)!=fileplaces::Result::Ok;
     fm_path_buf[path_len] = '\0';
     sys_disk_valid = false;
 
     uint32_t old_sel = fm_sel;
     refreshDir();
     fm_sel = old_sel;
+    if(placeError && !fm_notice)fm_notice=UI_TR("Done; places not updated","已完成，收藏未更新");
     fmEnsureVisible();
     if (res != FR_OK && fm_notice == NULL) {
         fm_notice = (res == FR_NOT_ENOUGH_CORE) ? UI_FILES_OOM : UI_FILES_DELETE_ERR;
@@ -2552,7 +3048,7 @@ static void termExecCommand(SimpShell *sh, const char *cmdline) {
         sh->puts("Syncing & rebooting...\n");
         config_flush_if_dirty();
         (void)ll_flash_sync();
-        vTaskDelay(pdMS_TO_TICKS(150));
+        vTaskDelay(pdMS_TO_TICKS(20));
         if (ll_power_reset() != 0U) sh->puts("Reboot cancelled: release ON and retry.\n");
         return;
     }
@@ -3113,7 +3609,7 @@ static void drawPageInfo(void) {
     uidisp->draw_text_raw(7,15,12,UI_COL_INK,-1,BUILD_STAMP);
     uidisp->draw_text_raw(94,17,8,UI_COL_SECONDARY,-1,DATUM_REFINEMENT_TAG);
     uidisp->draw_text_clipped(116,ui_language_zh?15:17,134,ui_language_zh?12:8,UI_COL_MUTED,-1,
-                            UI_TR("Base: " DATUM_PLATFORM_BASE,"底层 " DATUM_PLATFORM_BASE));
+                            UI_TR("Base: " DATUM_PLATFORM_BASE_SHORT,"底层 " DATUM_PLATFORM_BASE_SHORT));
     uidisp->draw_hline(5,249,29,UI_COL_RULE);
     uidisp->draw_vline(126,32,95,UI_COL_RULE);
 #ifdef HP39_TIMING_CARD
@@ -3267,9 +3763,9 @@ static void switchPage(int newPage, bool redraw) {
  * Shutdown Flow with Flash Sync Retry/Error Handling
  * ============================================================================ */
 
-// Compatibility fallback for older v3.7.1/v4.1 Loaders that still return
-// LL_PWR_CLOCKLESS_AVAILABLE on stale seconds, plus R16+ magic-flagged
-// best-effort sync-bypass force power-off (LL_PWR_FORCE_SYNC_BYPASS).
+// Older v3.7.1/v4.1 Loaders may reject ordinary cuts because of RTC.
+// Their CLOCKLESS entry checks its own storage and USB/wake guards.
+// R16+ also recognizes an explicitly authorized best-effort force cut.
 static uint32_t __attribute__((naked, noinline, target("arm"))) ll_power_off_clockless_arg(uint32_t arg)
 {
     (void)arg;
@@ -3297,6 +3793,9 @@ static bool waitOnKeyReleased(const char *title, uint32_t maxMs) {
     const uint32_t steps = maxMs / 10U;
     for (uint32_t i = 0U; i < steps; ++i) {
         SystemUICheckSuspendPoint();
+        // Qualify low battery independently of a held ON key.
+        (void)checkAutoPowerOff(false);
+        if (g_auto_off_reason == AutoOffReason::LowBattery) return false;
         if (ll_vm_is_key_down(KEY_ON) == 0U) {
             if (++up >= 20U) return true;
         } else {
@@ -3333,176 +3832,162 @@ static void drawShutdownForceCard(const char *head, const char *body, const char
     uidisp->endFrame();
 }
 
-static void performShutdown(void) {
-    // Read-only directory leases must not survive session saving / final
-    // sync. If poweroff is rejected, the ordinary Files tick restarts
-    // the interrupted query from its bounded page and exact anchor.
-    if(curPage==PAGE_FILES&&finderActive()&&fmStream()&&fmStream()->state==filefind::Stream::Scanning){
+static bool g_boot_ps_pending = false;
+
+static void applyBootPowerSaveIfPending(void) {
+    if (!g_boot_ps_pending) return;
+    g_boot_ps_pending = false;
+    restorePowerSaveMode();
+}
+
+static void ui_flush_4bpp_hook(const uint8_t *fb4bpp, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+    ll_disp_put_area_4bpp(fb4bpp, x0, y0, x1, y1);
+    applyBootPowerSaveIfPending();
+}
+
+static void performShutdown(bool bootStorage) {
+    // Close the Files read lease before saving or acquiring the Loader barrier.
+    if(!bootStorage&&curPage==PAGE_FILES&&finderActive()&&fmStream()&&fmStream()->state==filefind::Stream::Scanning){
         fmStream()->close();fmStream()->state=filefind::Stream::Idle;
     }
     AutoOffReason reason = g_auto_off_reason;
     g_auto_off_reason = AutoOffReason::None;
-    bool automatic = reason != AutoOffReason::None;
-    bool lowBattery = reason==AutoOffReason::LowBattery;
     const char *title = reason == AutoOffReason::LowBattery ? UI_TR("Low battery","电量低") :
                                                              UI_TR("Power off","关机");
-    // Drain legacy consent flag if Calc set one; Datum R9 never blocks power-off
-    // on dirty drafts — atomic dual-gen auto-save preserves all session state!
-    (void)CalcTakePowerConsent();
-    bool sessionSaved = false;
-    bool forceOff = false;
-    bool retriedOnRelease = false;
-    for (;;) {
-        /* Throttle CPU BEFORE any shutdown UI flush or flash write to reduce peak sag. */
-        ll_cpu_slowdown_enable(2);
-
-        if (uidisp != NULL && uidisp->hasBuffer()) {
-            uidisp->resetClip();
-            uidisp->beginFrame();
-            uidisp->fillBand(0,0,LCD_PIX_W,127,UI_COL_WHITE);
-            UI_Modal::drawCard(uidisp,title,UI_TR("Saving & powering off...","正在保存并关机"),nullptr);
-            uidisp->endFrame();
+    auto promoteLowBattery = [&]() {
+        // Do not start a second idle shutdown while this request is pending.
+        (void)checkAutoPowerOff(false);
+        if (g_auto_off_reason != AutoOffReason::LowBattery) return false;
+        reason = AutoOffReason::LowBattery;
+        g_auto_off_reason = AutoOffReason::None;
+        title = UI_TR("Low battery","电量低");
+        return true;
+    };
+    auto finish = [&]() {
+        if (bootStorage) {
+            // System has not applied saved settings or created any session.
+            ll_cpu_slowdown_enable(0);
+        } else {
+            restorePowerSaveMode();
+            if (g_auto_off_reason == AutoOffReason::None) renderFullUI();
         }
+    };
 
-        if (!sessionSaved) {
-            const bool saved = datum_session::saveBeforePowerOff(automatic);
-            if (!saved && reason==AutoOffReason::Idle) {
-                // Ordinary inactivity cannot authorize losing unsaved
-                // work. Keep the live/parked state and retry after a new
-                // idle interval. Critical battery protection is separate.
+    // Throttle before the one initial save, including LCD updates and flash.
+    g_boot_ps_pending = false;
+    ll_cpu_slowdown_enable(2);
+    if (uidisp != NULL && uidisp->hasBuffer()) {
+        uidisp->resetClip();
+        uidisp->beginFrame();
+        uidisp->fillBand(0,0,LCD_PIX_W,127,UI_COL_WHITE);
+        UI_Modal::drawCard(uidisp,title,bootStorage ? UI_SHUTDOWN_MSG : UI_TR("Saving & powering off...","正在保存并关机"),nullptr);
+        uidisp->endFrame();
+    }
+
+    bool force = bootStorage;
+    // The storage warning precedes config/session initialization, so no
+    // user session exists to capture. Never invent a save or require FTL.
+    const bool saved = bootStorage || datum_session::saveBeforePowerOff(reason != AutoOffReason::None);
+    if (!saved) {
+        (void)promoteLowBattery();
+        if (reason == AutoOffReason::Idle) {
+            if (g_idle_fail_streak < 1U) {
+                ++g_idle_fail_streak;
                 clearDesktopModifiers();
                 UI_Modal::drawCard(uidisp,title,UI_TR("Session save failed","工作现场保存失败"),
                                    UI_TR("Still on; will retry","保持开机，将再次尝试"));
                 vTaskDelay(pdMS_TO_TICKS(1600));
-                SystemNotifyUserActivity();
-                restorePowerSaveMode();
-                renderFullUI();
-                return;
-            }
-            if (!saved && !automatic) {
-                // Manual forced power-off requires explicit consent.
-                clearDesktopModifiers();
-                drawShutdownForceCard(
-                    UI_TR("Cannot save session", "无法保存工作现场"),
-                    UI_TR("Disk full or write failed", "磁盘已满或存储写入失败"),
-                    UI_TR("F5: Power off   F6: Cancel", "F5 强制关机   F6 取消"));
-                const uint32_t k = waitModalKey();
-                if (g_auto_off_reason == AutoOffReason::LowBattery) {
-                    reason = AutoOffReason::LowBattery;
-                    g_auto_off_reason = AutoOffReason::None;
-                    automatic = true;
-                    lowBattery = true;
-                    forceOff = true;
-                    sessionSaved = true;
-                    title = UI_TR("Low battery", "电量低");
-                    continue;
-                }
-                if (k != KEY_F5) {
-                    restorePowerSaveMode();
-                    if (g_auto_off_reason == AutoOffReason::None) renderFullUI();
+                if (!promoteLowBattery()) {
+                    g_last_activity = uiMonotonicTicks();
+                    finish();
                     return;
                 }
-                forceOff = true;
             }
-            sessionSaved = true;
         }
-
-        config_flush_if_dirty();
-        if (!automatic) {
-            (void)waitOnKeyReleased(title, 6000U);
+        if (reason == AutoOffReason::None) {
+            clearDesktopModifiers();
+            drawShutdownForceCard(
+                UI_TR("Cannot save session", "无法保存工作现场"),
+                UI_TR("Disk full or write failed", "磁盘已满或存储写入失败"),
+                UI_TR("F5: Power off   F6: Cancel", "F5 强制关机   F6 取消"));
+            const uint32_t k = waitModalKey(false, true);
+            if (!promoteLowBattery() && k != KEY_F5) {
+                finish();
+                return;
+            }
         }
-
-        const bool storage_synced = ll_flash_sync() == 0;
-        uint32_t err = LL_PWR_CLOCKLESS_FTL_ERROR;
-        if (storage_synced && !forceOff) {
-            err = ll_power_off();
-            if (err == LL_PWR_CLOCKLESS_AVAILABLE && !automatic) {
-                clearDesktopModifiers();
-                UI_Modal::drawCard(uidisp,title,
-                                   UI_TR("Clock unavailable.","时钟不可用"),UI_SHUTDOWN_MSG);
-                err = ll_power_off_clockless();
-            }
-            if ((lowBattery || forceOff) && err == LL_PWR_CLOCKLESS_FTL_ERROR) {
-                err = ll_power_off_force();
-            }
-        } else if (lowBattery || forceOff) {
+        force = true;
+    }
+    // Loader's board_safe_ftl_sync() is the single authoritative post-save FTL
+    // barrier; avoid issuing a duplicate System ll_flash_sync() before it.
+    bool retriedLegacyRelease = false;
+    for (;;) {
+        (void)promoteLowBattery();
+        const bool lowBattery = reason == AutoOffReason::LowBattery;
+        uint32_t err;
+        if (force) {
             err = ll_power_off_force();
+        } else {
+            // Loader owns the actual key-release, storage and wake guards.
+            err = ll_power_off();
+            // Only explicit -4 offers the legacy safe CLOCKLESS ABI.
+            if (err == LL_PWR_CLOCKLESS_AVAILABLE) err = ll_power_off_clockless();
+            if (lowBattery && err == LL_PWR_CLOCKLESS_FTL_ERROR) err = ll_power_off_force();
         }
-
-        if (err == 0U) {
-            restorePowerSaveMode();
-            renderFullUI(); // the actual hardware cut never returns
+        if (err == 0U) { // real hardware cut never returns
+            g_idle_fail_streak = 0U;
+            finish();
             return;
         }
-
-        if (!automatic && err == UINT32_MAX && !retriedOnRelease) {
-            retriedOnRelease = true;
-            if (waitOnKeyReleased(title, 6000U)) {
+        if (err == LL_PWR_CLOCKLESS_FTL_ERROR && reason == AutoOffReason::Idle && !force) {
+            if (g_idle_fail_streak >= 1U) {
+                force = true;
                 continue;
             }
+            ++g_idle_fail_streak;
         }
-
+        // Legacy -1 can be returned immediately on a held key. Wait/retry
+        // once here, without saving or flushing again. No UI pre-wait.
+        if (reason == AutoOffReason::None && err == UINT32_MAX && !retriedLegacyRelease) {
+            retriedLegacyRelease = true;
+            const bool released = waitOnKeyReleased(title, 6000U);
+            if (promoteLowBattery() || released) continue;
+        }
         clearDesktopModifiers();
-        const char *why = err == LL_PWR_OFF_USB ? UI_TR("Unplug USB and retry.","请断开 USB 后重试") :
-                         err == LL_PWR_OFF_NO_ACK ? UI_TR("Power cut failed.","断电失败") :
-                         err == LL_PWR_OFF_PENDING ? UI_TR("Power off in progress.","关机请求处理中") :
-                         err == LL_PWR_CLOCKLESS_FTL_ERROR ? UI_TR("Final sync failed.","最终同步失败") :
-                         err == UINT32_MAX ? UI_TR("Release ON, then try again.","松开 ON 后重试") :
-                         err == UINT32_MAX-1U ? UI_TR("RTC check failed.","时钟检查失败") :
-                         err == LL_PWR_CLOCKLESS_AVAILABLE ?
-                            UI_TR("Use SHIFT+ON to power off.","请用 SHIFT+ON 关机") :
-                            UI_TR("Power off cancelled.","已取消关机");
-        if (automatic || err == UINT32_MAX-1U || err == LL_PWR_OFF_NO_ACK ||
-            err == LL_PWR_OFF_USB || err == LL_PWR_OFF_PENDING) {
-            UI_Modal::drawCard(uidisp,title,why,UI_TR("Still on","保持开机"));
-            vTaskDelay(pdMS_TO_TICKS(900));
-            if (reason == AutoOffReason::Idle) SystemNotifyUserActivity();
-            restorePowerSaveMode();
-            renderFullUI();
-            return;
-        }
-        if (err == LL_PWR_CLOCKLESS_FTL_ERROR) {
+
+        if (err == LL_PWR_CLOCKLESS_FTL_ERROR && reason == AutoOffReason::None && !force) {
             drawShutdownForceCard(
                 UI_TR("Storage sync failed", "存储同步失败"),
                 UI_TR("Retry or force power off", "可重试同步或强制关机"),
                 UI_TR("ENTER:Retry F5:Force F6:Cancel", "ENTER 重试  F5 强制  F6 取消"));
-            const uint32_t k = waitModalKey();
-            if (g_auto_off_reason == AutoOffReason::LowBattery) {
-                reason = AutoOffReason::LowBattery;
-                g_auto_off_reason = AutoOffReason::None;
-                automatic = true;
-                lowBattery = true;
-                forceOff = true;
-                title = UI_TR("Low battery", "电量低");
-                continue;
-            }
-            if (k == KEY_F5) {
-                forceOff = true;
+            const uint32_t k = waitModalKey(false, true);
+            if (promoteLowBattery() || k == KEY_F5) {
+                force = true;
                 continue;
             }
             if (k == KEY_ENTER) {
                 continue;
             }
-            shift = 0;
-            alpha = 0;
-            refreshIndicator();
-            restorePowerSaveMode();
-            if (g_auto_off_reason == AutoOffReason::None) renderFullUI();
+            finish();
             return;
         }
-        UI_Modal::drawCard(uidisp,title,why,UI_TR("Any key","按任意键"));
-        (void)waitModalKey();
-        if (g_auto_off_reason == AutoOffReason::LowBattery) {
-            reason = AutoOffReason::LowBattery;
-            g_auto_off_reason = AutoOffReason::None;
-            automatic = true;
-            lowBattery = true;
-            sessionSaved = false;
-            title = UI_TR("Low battery", "电量低");
-            continue;
+        const char *why = err == LL_PWR_OFF_USB ? UI_TR("Stop USB use, unplug, retry.","退出 USB 模式、拔线后重试") :
+                         err == LL_PWR_OFF_NO_ACK ? UI_TR("Power cut failed.","断电失败") :
+                         err == LL_PWR_OFF_PENDING ? UI_TR("Power off in progress.","关机请求处理中") :
+                         err == LL_PWR_CLOCKLESS_FTL_ERROR ? UI_TR("Final sync failed.","最终同步失败") :
+                         (err == UINT32_MAX || err == LL_PWR_OFF_KEY_HELD) ?
+                            UI_TR("Release ON, then try again.","松开 ON 后重试") :
+                         err == UINT32_MAX-1U ? UI_TR("RTC check failed.","时钟检查失败") :
+                         err == LL_PWR_CLOCKLESS_AVAILABLE ?
+                            UI_TR("Clock unavailable.","时钟不可用") :
+                            UI_TR("Power off cancelled.","已取消关机");
+        UI_Modal::drawCard(uidisp,title,why,UI_TR("Still on","保持开机"));
+        vTaskDelay(pdMS_TO_TICKS(900));
+        if (reason == AutoOffReason::Idle) {
+            if (err == LL_PWR_CLOCKLESS_FTL_ERROR) g_last_activity = uiMonotonicTicks();
+            else SystemNotifyUserActivity();
         }
-        restorePowerSaveMode();
-        if (g_auto_off_reason == AutoOffReason::None) renderFullUI();
+        finish();
         return;
     }
 }
@@ -3759,6 +4244,7 @@ static void keyMsg(uint32_t key, int state) {
     }
 
     if(key==KEY_VIEWS){
+        if(curPage==PAGE_FILES && fmPlaces())return;
         if(is_trig && shift){
             shift=0;refreshIndicator();
             desktop_help_page=0;renderFullUI();
@@ -3785,6 +4271,11 @@ static void keyMsg(uint32_t key, int state) {
         case KEY_0: switchPage(PAGE_FILES); return;
         default: break;
         }
+    }
+    if(curPage==PAGE_FILES && fmPlaces() && key!=KEY_SHIFT &&
+       key!=KEY_HOME && key!=KEY_APPS) {
+        if(is_trig)fmPlaceKey(key);
+        return;
     }
     if(curPage==PAGE_FILES && finderActive() && key!=KEY_SHIFT &&
        key!=KEY_HOME && key!=KEY_APPS) {
@@ -3874,61 +4365,24 @@ static void keyMsg(uint32_t key, int state) {
 
     /* ---- Sub-mode 1: Built-in Text Viewer ---- */
     if (curPage == PAGE_FILES && viewer_active) {
-        const uint32_t previous = viewer_top;
-        uint32_t vis_lines = viewerVisibleLines();
-        uint32_t max_top = (viewer_line_count > vis_lines)
-                               ? (viewer_line_count - vis_lines) : 0U;
+        const int page=int(viewerVisibleLines())-1;
         switch (key) {
-        case KEY_UP:
-            if (viewer_top > 0U) {
-                viewer_top--;
-                drawPageViewer(previous);
-            }
-            break;
-        case KEY_DOWN:
-            if (viewer_top < max_top) {
-                viewer_top++;
-                drawPageViewer(previous);
-            }
-            break;
+        case KEY_UP: viewerGo(-1,false);break;
+        case KEY_DOWN: viewerGo(1,false);break;
         case KEY_9:
-        case KEY_F4:
-            if (is_trig && viewer_top != max_top) {
-                viewer_top = max_top;
-                drawPageViewer(previous);
-            }
-            break;
+        case KEY_F4:if(is_trig)viewerGo(1,true);break;
         case KEY_0:
-        case KEY_F1:
-            if (is_trig && viewer_top != 0U) {
-                viewer_top = 0U;
-                drawPageViewer(previous);
-            }
-            break;
+        case KEY_F1:if(is_trig)viewerGo(-1,true);break;
         case KEY_F2:
-        case KEY_SUBTRACTION: {
-            uint32_t step = (vis_lines > 1U) ? (vis_lines - 1U) : 1U;
-            uint32_t next_top = (viewer_top > step) ? (viewer_top - step) : 0U;
-            if (next_top != viewer_top) {
-                viewer_top = next_top;
-                drawPageViewer(previous);
-            }
-            break;
-        }
+        case KEY_SUBTRACTION:viewerGo(-page,false);break;
         case KEY_F3:
         case KEY_RIGHT: // advance, LEFT still closes the reader
-        case KEY_PLUS: {
-            uint32_t step = (vis_lines > 1U) ? (vis_lines - 1U) : 1U;
-            uint32_t next_top = viewer_top + step;
-            if (next_top > max_top) next_top = max_top;
-            if (next_top != viewer_top) {
-                viewer_top = next_top;
-                drawPageViewer(previous);
-            }
-            break;
-        }
+        case KEY_PLUS:viewerGo(page,false);break;
         case KEY_F5:
-            if(is_trig)fmImportViewedTable();
+            if(is_trig)if(const auto *entry=fmMarkSelection()){
+                if(lab_csv::delimiter(entry->name))fmImportViewedTable();
+                else if(!viewer_error)fmOpenPlaces();
+            }
             break;
         case KEY_F6:
         case KEY_LEFT:
@@ -4190,24 +4644,36 @@ static void keyMsg(uint32_t key, int state) {
  * ============================================================================ */
 
 static uint32_t waitForFsKey(bool can_format) {
+    // Ignore startup-held confirmation keys until they really release.
+    // A stuck confirmation sensor must not prevent SHIFT+ON or low battery.
     drainKeyFifo();
-    while (ll_vm_is_key_down(KEY_ENTER) || ll_vm_is_key_down(KEY_F6) || ll_vm_is_key_down(KEY_F2)) {
-        vTaskDelay(pdMS_TO_TICKS(15));
-    }
-    drainKeyFifo();
-
+    const uint32_t choices[] = {KEY_ENTER, KEY_F6, KEY_F2};
+    unsigned blocked = 0U;
+    for (unsigned i=0; i<3U; ++i)
+        if (ll_vm_is_key_down(choices[i])) blocked |= 1U<<i;
+    uint32_t pending = UINT32_MAX;
+    bool shifted = false;
     for (;;) {
+        // No idle timer before config/session initialization.
+        if (checkAutoPowerOff(false)) return KEY_ON;
+        if (pending != UINT32_MAX && !ll_vm_is_key_down(pending)) {
+            drainKeyFifo();
+            return pending;
+        }
         uint32_t ev = ll_vm_pop_key();
-        if (ev != 0xFFFFFFFFU) {
-            uint32_t press = ev >> 16;
+        if (ev == UINT32_MAX) {
+            // Rearm startup-held choices only after stale queued presses
+            // are consumed and the physical key is released.
+            for (unsigned i=0; blocked && i<3U; ++i)
+                if ((blocked & (1U<<i)) && !ll_vm_is_key_down(choices[i])) blocked &= ~(1U<<i);
+        } else if ((ev >> 16) != 0U) {
             uint32_t key = ev & 0xFFFFU;
-            if (press != 0U &&
-                (key == KEY_ENTER || key == KEY_F6 || (can_format && key == KEY_F2))) {
-                while (ll_vm_is_key_down(key) != 0U) {
-                    vTaskDelay(pdMS_TO_TICKS(15));
-                }
-                drainKeyFifo();
-                return key;
+            if (key == KEY_SHIFT) shifted = !shifted;
+            else {
+                if (key == KEY_ON && shifted) return KEY_ON;
+                shifted = false;
+                for (unsigned i=0; i < (can_format ? 3U : 2U); ++i)
+                    if (key == choices[i] && !(blocked & (1U<<i))) pending = key;
             }
         }
         vTaskDelay(pdMS_TO_TICKS(15));
@@ -4234,26 +4700,32 @@ static void checkFS(void) {
         }
 
         bool can_format = (fres == FR_NO_FILESYSTEM);
-        if (uidisp != NULL && uidisp->hasBuffer()) {
-            uidisp->beginFrame();
-            uidisp->clear(UI_COL_WHITE);
-            UI_Chrome::topBar(uidisp);
-            UI_Chrome::titleStatus(uidisp,UI_TR("Storage","存储"),can_format?UI_TR("No filesystem","无文件系统"):UI_TR("Mount failed","挂载失败"));
+        uint32_t key;
+        do {
+            if (uidisp != NULL && uidisp->hasBuffer()) {
+                uidisp->beginFrame();
+                uidisp->clear(UI_COL_WHITE);
+                UI_Chrome::topBar(uidisp);
+                UI_Chrome::titleStatus(uidisp,UI_TR("Storage","存储"),can_format?UI_TR("No filesystem","无文件系统"):UI_TR("Mount failed","挂载失败"));
 
-            uidisp->draw_round_rect(8, 22, LCD_PIX_W - 16, 94, UI_COL_BORDER, UI_COL_SURFACE);
-            if (can_format) {
-                uidisp->draw_text_raw(16, 30, 12, UI_COL_INK, -1, UI_TR("Flash is not initialized.", "存储未初始化。"));
-                uidisp->draw_text_raw(16, 46, 12, UI_COL_TEXT, -1, UI_TR("Press [F2] to format.", "按 [F2] 格式化。"));
-            } else {
-                uidisp->draw_printf(16, 38, 12, UI_COL_INK, -1, UI_TR("Flash mount error (%d).", "存储挂载失败 (%d)。"), (int)fres);
+                uidisp->draw_round_rect(8, 22, LCD_PIX_W - 16, 94, UI_COL_BORDER, UI_COL_SURFACE);
+                if (can_format) {
+                    uidisp->draw_text_raw(16, 30, 12, UI_COL_INK, -1, UI_TR("Flash is not initialized.", "存储未初始化。"));
+                    uidisp->draw_text_raw(16, 46, 12, UI_COL_TEXT, -1, UI_TR("Press [F2] to format.", "按 [F2] 格式化。"));
+                } else {
+                    uidisp->draw_printf(16, 38, 12, UI_COL_INK, -1, UI_TR("Flash mount error (%d).", "存储挂载失败 (%d)。"), (int)fres);
+                }
+                uidisp->draw_text_centered(12, 74, LCD_PIX_W - 24, ui_language_zh ? 12 : 8, UI_COL_MUTED, -1,
+                                           UI_TR("[SHIFT+ON] Power off", "[SHIFT+ON] 关机"));
+                uidisp->draw_hline(14, LCD_PIX_W - 15, 90, UI_COL_BORDER);
+                uidisp->draw_text_centered(12, 97, LCD_PIX_W - 24, ui_language_zh ? 12 : 8, UI_COL_MUTED, -1,
+                                           UI_TR("[ENTER] Retry   [F6] Skip", "[ENTER] 重试   [F6] 跳过"));
+                uidisp->endFrame();
             }
-            uidisp->draw_hline(14, LCD_PIX_W - 15, 90, UI_COL_BORDER);
-            uidisp->draw_text_centered(12, 97, LCD_PIX_W - 24, ui_language_zh ? 12 : 8, UI_COL_MUTED, -1,
-                                       UI_TR("[ENTER] Retry   [F6] Skip", "[ENTER] 重试   [F6] 跳过"));
-            uidisp->endFrame();
-        }
 
-        uint32_t key = waitForFsKey(can_format);
+            key = waitForFsKey(can_format);
+            if (key == KEY_ON) performShutdown(true);
+        } while (key == KEY_ON);
         if (key == KEY_F6) {
             return;
         }
@@ -4303,12 +4775,17 @@ static void checkFS(void) {
 static unsigned navOwner() {
     // Stop before a held key can escape an overlay and become a different
     // action on its owner. Changes of selected row do not change owner.
-    return unsigned(curPage)*32u+(viewer_active?1u:0u)+(finderActive()?2u:0u)+
-        (clock_edit_mode?4u:0u)+(desktop_help_page>=0?8u:0u)+
-        (fmActions()&&fmActions()->mode?16u:0u);
+    const unsigned owner=unsigned(curPage)*64u+(desktop_help_page>=0?8u:0u);
+    if(curPage!=PAGE_FILES)return owner+(curPage==PAGE_SET && clock_edit_mode?4u:0u);
+    if(fmPlaces())return owner+32u;
+    if(viewer_active)return owner+1u;
+    if(finderActive())return owner+2u;
+    const auto *form=fmActions();
+    return owner+(form && form->mode!=FileActions::Closed?16u:0u);
 }
 static bool isRepeatableKey(uint32_t key) {
-    if(desktop_help_page>=0||(curPage==PAGE_FILES&&fmActions()&&fmActions()->mode))return false;
+    if(desktop_help_page>=0 || (curPage==PAGE_FILES && (fmPlaces() ||
+                                  (fmActions() && fmActions()->mode))))return false;
     if(curPage==PAGE_TERM)return key==KEY_BACKSPACE;
     if(curPage==PAGE_FILES) {
         if(finderActive())return key_hold::arrow(key)||key==KEY_BACKSPACE;
@@ -4326,29 +4803,21 @@ static bool isRepeatableKey(uint32_t key) {
 void UI_Task(void *arg) {
     (void)arg;
 
-    uidisp = new UI_Display(LCD_PIX_W, LCD_PIX_H, ll_disp_put_area_4bpp);
+    uidisp = new UI_Display(LCD_PIX_W, LCD_PIX_H, ui_flush_4bpp_hook);
 
     /* Ensure filesystem is mounted before initializing/loading config */
     checkFS();
     config_init();
     g_last_activity = uiMonotonicTicks();
 
-    /* Apply persisted settings without redundant boot-time flash writes */
+    /* Apply persisted settings without redundant boot-time flash writes.
+     * Defer power-save CPU throttling until after the first interactive frame
+     * finishes flushing so boot restore & initial paint run unthrottled. */
     ll_disp_set_contrast(config_get_contrast());
-
-    char power_save_mode = config_get_power_save();
-    if (power_save_mode == 'S') {
-        ll_cpu_slowdown_enable(1);
-    } else if (power_save_mode == 'L') {
-        ll_cpu_slowdown_enable(2);
-    } else {
-        ll_cpu_slowdown_enable(0);
-    }
+    g_boot_ps_pending = true;
 
 #if CONFIG_ENABLE_USB_CHARGING
     ll_charge_enable(config_get_enable_charge());
-#else
-    ll_charge_enable(false);
 #endif
 
     if (config_get_enable_mem_swap()) {
@@ -4460,9 +4929,13 @@ static void UI_keyScanner(void *arg) {
         }
         if (UIForceRefresh) {
             UIForceRefresh = false;
-            // Resume: never reuse removable-media glyphs.
-            if (viewer_bank) viewer_glyphs_incomplete=true;
-            viewerfont::close(viewer_bank);viewer_bank=nullptr;
+            // A media handoff is handled by openFileManager above. Long
+            // reader windows (and the font freshly loaded with them) are
+            // lease-bound; a repaint alone must not discard them.
+            if(!viewer_long){
+                if (viewer_bank) viewer_glyphs_incomplete=true;
+                viewerfont::close(viewer_bank);viewer_bank=nullptr;
+            }
             hold.clear();
             if (curPage == PAGE_SYS) {
                 sysRefreshDisk();
@@ -4512,12 +4985,15 @@ static void UI_keyScanner(void *arg) {
             }
         }
 
-        /* Terminal cursor blink at 500 ms */
-        uint32_t now_ms = ll_get_time_ms();
-        if (curPage == PAGE_TERM && console != NULL &&
-            (uint32_t)(now_ms - last_blink_ms) >= 500U) {
-            last_blink_ms = now_ms;
-            console->toggleCursor();
+        /* Terminal cursor blink at 500 ms; avoid 100 Hz SWI when idle elsewhere */
+        uint32_t now_ms = 0U;
+        if (curPage == PAGE_TERM || swap_reboot_notice_until != 0U) {
+            now_ms = ll_get_time_ms();
+            if (curPage == PAGE_TERM && console != NULL &&
+                (uint32_t)(now_ms - last_blink_ms) >= 500U) {
+                last_blink_ms = now_ms;
+                console->toggleCursor();
+            }
         }
 
         if (g_auto_off_reason != AutoOffReason::None || SystemCheckAutoPowerOff()) {

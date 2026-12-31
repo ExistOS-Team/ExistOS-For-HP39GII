@@ -34,8 +34,9 @@ def copy_session(elf, expected_block, *, short=False, low_memory=False):
 
     blocked = []
     request = []
+    # Unicorn code hooks receive aligned instruction addresses for both
+    # ELF ISA modes. Preserve LR's mode bit when returning an injected NULL.
     malloc = d.sym['malloc'] & ~1
-    assert not (d.sym['malloc'] & 1) # compiled ARM entry for this test
     def allocator(u, address, size, data):
         n = u.reg_read(UC_ARM_REG_R0)
         request.append(n)
@@ -72,20 +73,31 @@ def copy_session(elf, expected_block, *, short=False, low_memory=False):
     return len(reads)+len(writes)
 
 
+def suite(elf, block):
+    normal=copy_session(elf, block)
+    copy_session(elf, block, short=True)
+    if block==2048:
+        copy_session(elf, 512, low_memory=True)
+        copy_session(elf, 512, low_memory=True, short=True)
+    return normal
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('elf', type=Path)
     p.add_argument('--baseline', type=Path)
+    p.add_argument('--baseline-block', type=int, choices=(512,2048), default=512,
+                   help='512 for pre-sector-copy controls; 2048 for an RC4 comparison and fallback check')
     p.add_argument('--baseline-only', action='store_true')
     args = p.parse_args()
     if args.baseline_only:
-        copy_session(args.elf, 512)
+        suite(args.elf,args.baseline_block)
     else:
-        new = copy_session(args.elf, 2048)
-        copy_session(args.elf, 2048, short=True)
-        copy_session(args.elf, 512, low_memory=True)
-        copy_session(args.elf, 512, low_memory=True, short=True)
+        new=suite(args.elf,2048)
         if args.baseline:
-            old = copy_session(args.baseline, 512)
-            assert old > new
+            old=suite(args.baseline,args.baseline_block)
+            if args.baseline_block==2048:
+                assert old==new
+            else:
+                assert old>new
     print('PASS linked Files copy, actual key sequence, short-write cleanup, fallback and source preservation')

@@ -37,6 +37,9 @@ static bool saveBookToStorage(CalcState *st, lab_book::Book &b) {
     if (result == Save::Confirmed) { b.changed = false; b.originTagLost = false; setToast(st, UI_TR("Data saved","数据已保存")); return true; }
     if (result == Save::ModelUnconfirmed) { b.changed = true; setToast(st, UI_TR("Cells saved; model unconfirmed","数据已存，模型未确认")); }
     else if (result == Save::ModelConflict) { b.changed = true; setToast(st, UI_TR("Cells saved; model unsaved: labmodel.dat","数据已存，模型未存 labmodel.dat")); }
+    else if (result == Save::FitConflict) { b.changed = true; setToast(st, UI_TR("Fit file protected; fit unsaved","排除文件受保护，排除未保存")); }
+    else if (result == Save::FitUnconfirmed) { b.changed = true; setToast(st, UI_TR("Fit save not confirmed","排除未确认保存")); }
+    else if (result == Save::FitUnavailable) { setToast(st, UI_TR("Fit unreadable; see F4,5","排除读取失败，见 F4、5")); }
     else if (result == Save::Unconfirmed) { b.changed = true; setToast(st, UI_TR("Save unconfirmed; RAM kept","保存未确认，数据保留")); }
     else setToast(st, UI_TR("Save blocked; data kept","不可保存，保留数据"));
     return false;
@@ -108,7 +111,11 @@ void workbookMenuKey(CalcState *st,uint32_t key){
             else if (sel == 0) { b.page = 0; saveBookToStorage(st, b); }
             else if (sel == 1 || sel == 2) { b.page = 0; openGrid(st, false, sel == 1 ? GridRole::ImportFromList : GridRole::ExportToList, ed.returnTarget); }
             else if (sel == 3) { b.page = 0; bool ok = b.copyColumn(st->clipboard, b.col); setToast(st, ok ? UI_TR("Copied column","已复制本列") : UI_TR("Incomplete or too long","空值或过长")); }
-            else if (sel == 4) { b.page = 0; if (b.excludedCount()) { b.clearExcluded(); b.invalidateFitOnly(); setToast(st, UI_TR("All points restored","已恢复全部排除点")); } else setToast(st, UI_TR("No excluded points","当前无排除点")); }
+            else if (sel == 4) {
+                b.page=0;
+                if(b.restoreAllPoints())setToast(st,UI_TR("All points included; not saved","已纳入全部点，未保存"));
+                else setToast(st,UI_TR("No excluded points","当前无排除点"));
+            }
         } else if(b.page==23||b.page==24){exchangeCsv(st,b,sel);
         } else if (b.page == 13) {
             if (sel == 0) { if (plotBook(st)) b.page = 0; }

@@ -1,5 +1,5 @@
 // Pure data resource: page 0 header, followed by up to 32 checked sectors.
-// Read at document open only. No file handle, seek or I/O in the paint path.
+// Read before painting a document or a new reader window. No I/O in paint.
 #pragma once
 #include "UIFont.h"
 #include "filesystem/fatfs/ff.h"
@@ -35,6 +35,7 @@ struct Bank {
         slots[at].cp=cp;slots[at].ready=false;++n;
         return true;
     }
+    bool has(uint32_t cp)const{const unsigned i=lower(cp);return i<n && slots[i].cp==cp;}
     const uint8_t *get(uint32_t cp)const{
         const unsigned i=lower(cp);
         return i<n && slots[i].cp==cp && slots[i].ready ? slots[i].bits:nullptr;
@@ -81,22 +82,26 @@ inline bool load(FIL &fp,Bank &b,uint8_t *page) {
 inline void close(Bank *b) {
     if (b) { free(b->slots); free(b); }
 }
-inline Bank *open(const char *s,const char *end,bool &incomplete) {
+template<class Span>
+inline Bank *openRanges(const Span *ranges,unsigned count,bool &incomplete) {
     Bank *b=nullptr;
     incomplete=false;
     unsigned last=0;
-    while(s<end) {
-        if(!*s){++s;continue;}
-        const unsigned cp=UIFontNext(s,end);
-        if(cp<128 || cp==0xfffd || cp==last)continue;
-        last=cp;
-        if (UIFontCoreGlyph(cp)) continue;
-        if (!b) {
-            b=static_cast<Bank*>(malloc(sizeof(Bank)));
-            if (!b) { incomplete=true; return nullptr; }
-            *b={0,0,nullptr};
+    for(unsigned i=0;i<count&&!incomplete;++i){
+        const auto end=ranges[i].end;
+        for(auto s=ranges[i].begin;s<end;){
+            if(!*s){++s;continue;}
+            const unsigned cp=UIFontNext(s,end);
+            if(cp<128 || cp==0xfffd || cp==last)continue;
+            last=cp;
+            if (UIFontCoreGlyph(cp)) continue;
+            if (!b) {
+                b=static_cast<Bank*>(malloc(sizeof(Bank)));
+                if (!b) { incomplete=true; return nullptr; }
+                *b={0,0,nullptr};
+            }
+            if (!b->want(cp)) { incomplete=true; break; }
         }
-        if (!b->want(cp)) { incomplete=true; break; }
     }
     if(!b)return nullptr;
     if(!b->n){ close(b); return nullptr; }
@@ -115,6 +120,10 @@ inline Bank *open(const char *s,const char *end,bool &incomplete) {
     incomplete=true;
     close(b);
     return nullptr;
+}
+inline Bank *open(const char *s,const char *end,bool &incomplete) {
+    const struct {const char *begin,*end;} span{s,end};
+    return openRanges(&span,1,incomplete);
 }
 inline uint32_t line(const char *buf,uint32_t len,uint32_t pos,char (*out)[LineBytes]=nullptr) {
     const char *s=buf+pos,*end=buf+len;

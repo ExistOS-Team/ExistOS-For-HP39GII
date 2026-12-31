@@ -71,6 +71,7 @@ DECDEF_LLSWI(uint32_t,     ll_flash_get_page_size,(void)                        
 DECDEF_LLSWI(uint32_t,     ll_power_off,          (void)                                  ,LL_SWI_PWR_POWEROFF             );
 DECDEF_LLSWI(uint32_t,     ll_power_reset,        (void)                                  ,LL_SWI_PWR_RESET                );
 DECDEF_LLSWI(uint32_t,     ll_get_bat_voltage,    (void)                                  ,LL_FAST_SWI_PWR_VOLTAGE             );
+DECDEF_LLSWI(uint32_t,     ll_get_power_supply,        (void)                                  ,LL_FAST_SWI_PWR_SUPPLY                 );
 DECDEF_LLSWI(uint32_t,     ll_get_pwrspeed  ,    (void)                                  ,LL_SWI_PWR_SPEED             );
 DECDEF_LLSWI(uint32_t,     ll_get_core_temp,    (void)                                  ,LL_FAST_SWI_CORE_TEMP             );
 DECDEF_LLSWI(uint32_t,     ll_get_cur_freq,    (void)                                     ,LL_FAST_SWI_CORE_CUR_FREQ             );

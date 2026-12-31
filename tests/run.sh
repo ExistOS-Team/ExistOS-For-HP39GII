@@ -55,6 +55,10 @@ rm -f "$tmp/FreeRTOS.h" "$tmp/SystemUI.h"
     -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all \
     -ISystem -ISystem/drivers -ISystem/graphics tests/study/file_spot.cpp -o "$tmp/test"
 "$tmp/test"
+"${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -DEXISTOS_UI_ZH -ISystem/graphics tests/host/file_read_window.cpp -o "$tmp/test"
+"$tmp/test"
 "${CXX:-c++}" -std=c++11 -O2 -Wall -Wextra -Werror \
     -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all \
     -ISystem/drivers -ISystem/applications/user/workbench tests/study/plot_region.cpp -o "$tmp/test"

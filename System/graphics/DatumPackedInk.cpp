@@ -39,3 +39,38 @@ void UI_Display::stamp4(int x,int y,int w,int h,const uint8_t *rows,const uint8_
     }
     clippedDamage(x,y,x+w-1,y+h-1);
 }
+
+bool UI_Display::panLabel8(int x,int y,const char *before,const char *after,int shift) {
+    if (!disp_buf || !before || !after || (shift!=1 && shift!=-1) ||
+        (x&1) || x<clip_x0 || x>clip_x1 || y<clip_y0 || y>clip_y1-7) return false;
+    const int n=strlen(before);
+    char shifted[43]; // 256 / 6 visible cells plus NUL
+    if(n<4 || n>=int(sizeof(shifted)) || n>(clip_x1-x+1)/6 ||
+       strlen(after)!=size_t(n))return false;
+    // Keep the original dirty bounds: this path only wins when the
+    // ordinary glyph delta would already submit the entire label.
+    if(before[0]==after[0] || before[n-1]==after[n-1])return false;
+    const int first=shift>0?0:1,last=shift>0?n-1:n;
+    int shared=0,changed=0;
+    for(int i=0;i<n;++i){
+        shifted[i]=i>=first&&i<last?before[i+shift]:1;
+        if(shifted[i]==after[i])++shared;
+        if(before[i]!=after[i])++changed;
+    }
+    // Repeated text is cheaper on the ordinary character-delta path.
+    // The unaligned rightward memmove is more costly on ARM926.
+    if(shared<n-4 || changed<(shift>0?24:34))return false;
+    shifted[n]=0;
+    beginFrame();
+    uint8_t *row=disp_buf+y*disp_stride+x/2;
+    for(int i=0;i<8;++i){
+        memmove(row+3*first,row+3*(first+shift),3*(last-first));
+        if(i!=7)row+=disp_stride;
+    }
+    // The copied span and gap glyphs are one opaque label. The normal
+    // painter repairs the old caret's moved cell and any edited digits.
+    updateLabel8(x,y,shifted,after);
+    clippedDamage(x,y,x+6*n-1,y+7);
+    endFrame();
+    return true;
+}

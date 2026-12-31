@@ -7,11 +7,9 @@
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "semphr.h"
-#include "timers.h"
 
 #include "board_up.h"
 #include "display_up.h"
-#include "keyboard_up.h"
 #include "rtc_up.h"
 #include "services.h"
 
@@ -40,10 +38,8 @@ void pcm_buffer_load(void *pcmdat);
 
 QueueHandle_t LLAPI_Queue = NULL;
 QueueHandle_t LLIRQ_Queue = NULL;
-QueueHandle_t LLAPI_KBDQueue = NULL;
 
 extern volatile uint32_t g_CDC_TransTo;
-extern volatile uint32_t g_latest_key_status;
 
 uint32_t vm_irq_stack_address = 0U, vm_svc_stack_address = 0U;
 uint32_t vm_irq_vector_address = 0U, vm_svc_vector_address = 0U;
@@ -54,7 +50,9 @@ volatile bool vm_key_input_enable = false;
 volatile bool vm_serial_enable = false;
 volatile bool g_llapi_fin = true;
 
-TimerHandle_t vm_timer = NULL;
+static volatile bool vm_timer_enabled = false;
+static volatile uint32_t vm_timer_period_ticks = 10U;
+static volatile uint32_t vm_timer_rem_ticks = 10U;
 TaskHandle_t vm_sys = NULL;
 
 volatile uint32_t vm_saved_context[VM_SAVED_CONTEXT_WORDS] __attribute__((section(".cached_bss.vm_saved_context"))); /* {SPSR, R0-R14, ret_PC} */
@@ -114,13 +112,6 @@ static bool vm_save_context_locked(void)
     return true;
 }
 
-void vm_save_context(void)
-{
-    taskENTER_CRITICAL();
-    (void)vm_save_context_locked();
-    taskEXIT_CRITICAL();
-}
-
 static bool get_saved_context(uint32_t *to_addr)
 {
     uint32_t tmp[VM_CONTEXT_WORDS];
@@ -144,7 +135,7 @@ static bool get_saved_context(uint32_t *to_addr)
     return true;
 }
 
-void vm_jump_irq(void)
+static void vm_jump_irq(void)
 {
     if (vm_sys == NULL) {
         return;
@@ -181,7 +172,7 @@ static void vm_jump_svc(void)
     pRegFram[13] = vm_svc_stack_address;
 }
 
-void vm_set_irq_num(uint32_t IRQNum, uint32_t r1, uint32_t r2, uint32_t r3)
+static void vm_set_irq_num(uint32_t IRQNum, uint32_t r1, uint32_t r2, uint32_t r3)
 {
     if (vm_sys == NULL) {
         return;
@@ -195,16 +186,46 @@ void vm_set_irq_num(uint32_t IRQNum, uint32_t r1, uint32_t r2, uint32_t r3)
     pRegFram[3] = r3;
 }
 
-void tickTimer(TimerHandle_t xTimer)
+bool llapi_vm_timer_tick_isr(void)
 {
-    (void)xTimer;
-    LLIRQ_Info_t curIRQ = {0};
+    if (!vm_timer_enabled) {
+        return false;
+    }
+
+    if (vm_timer_rem_ticks > 1U) {
+        vm_timer_rem_ticks--;
+        return false;
+    }
+
+    vm_timer_rem_ticks = vm_timer_period_ticks;
 
     if (vm_enable_irq && (LLIRQ_Queue != NULL)) {
+        LLIRQ_Info_t curIRQ = {0};
+        BaseType_t woken = pdFALSE;
         curIRQ.IRQNum = LL_IRQ_TIMER;
-        /* Non-blocking send: never block inside FreeRTOS Timer Service task */
-        (void)xQueueSend(LLIRQ_Queue, &curIRQ, 0);
+        (void)xQueueSendFromISR(LLIRQ_Queue, &curIRQ, &woken);
+        return (woken != pdFALSE);
     }
+
+    return false;
+}
+
+uint32_t llapi_idle_sleep_ticks(void)
+{
+    if (vm_enable_irq && (LLIRQ_Queue != NULL) &&
+        (uxQueueMessagesWaitingFromISR(LLIRQ_Queue) != 0U)) {
+        return 1U;
+    }
+
+    if (!vm_timer_enabled) {
+        return 10U;
+    }
+
+    uint32_t rem = vm_timer_rem_ticks;
+    if (rem < 1U) {
+        return 1U;
+    }
+    return (rem > 10U) ? 10U : rem;
 }
 
 void LLIO_NotifySerialRxAvailable(void)
@@ -230,26 +251,6 @@ void LLIO_NotifySerialTxAvailable(void)
     }
 }
 
-void LL_CheckIRQAndTrap(void)
-{
-    LLIRQ_Info_t curIRQ;
-
-    if (!vm_enable_irq || vm_in_exception || (LLIRQ_Queue == NULL)) {
-        return;
-    }
-
-    if (xQueueReceive(LLIRQ_Queue, &curIRQ, 0) == pdTRUE) {
-        taskENTER_CRITICAL();
-        if (!g_vm_in_pagefault && vm_enable_irq && !vm_in_exception && g_llapi_fin) {
-            if (vm_save_context_locked()) {
-                vm_jump_irq();
-                vm_set_irq_num(curIRQ.IRQNum, curIRQ.r1, curIRQ.r2, curIRQ.r3);
-            }
-        }
-        taskEXIT_CRITICAL();
-    }
-}
-
 void LLIRQ_task(void *pvParameters)
 {
     (void)pvParameters;
@@ -267,13 +268,19 @@ void LLIRQ_task(void *pvParameters)
 
         while (xQueueReceive(LLIRQ_Queue, &curIRQ, portMAX_DELAY) == pdTRUE) {
             for (;;) {
+                TaskHandle_t wake_task = NULL;
                 taskENTER_CRITICAL();
                 if (!g_vm_in_pagefault && vm_enable_irq && !vm_in_exception && g_llapi_fin) {
                     if (vm_save_context_locked()) {
                         vm_jump_irq();
                         vm_set_irq_num(curIRQ.IRQNum, curIRQ.r1, curIRQ.r2, curIRQ.r3);
+                        wake_task = vm_sys;
                     }
                     taskEXIT_CRITICAL();
+                    if (wake_task != NULL) {
+                        /* Wake pSysTask immediately if sleeping in multi-tick LL_FAST_SWI_SYSTEM_IDLE. */
+                        (void)xTaskAbortDelay(wake_task);
+                    }
                     break;
                 }
                 taskEXIT_CRITICAL();
@@ -309,11 +316,13 @@ void LLAPI_ClearAPIs(void)
 void LLAPI_init(TaskHandle_t upSys)
 {
     vm_sys = upSys;
+    vm_timer_enabled = false;
+    vm_timer_period_ticks = 10U;
+    vm_timer_rem_ticks = 10U;
     LLAPI_Queue = xQueueCreate(8, sizeof(LLAPI_CallInfo_t));
     LLIRQ_Queue = xQueueCreate(8, sizeof(LLIRQ_Info_t));
-    vm_timer = xTimerCreate("Tick Timer", pdMS_TO_TICKS(10), pdTRUE, NULL, tickTimer);
-    if ((LLAPI_Queue == NULL) || (LLIRQ_Queue == NULL) || (vm_timer == NULL)) {
-        INFO("LLAPI_init: failed to allocate queue/timer\n");
+    if ((LLAPI_Queue == NULL) || (LLIRQ_Queue == NULL)) {
+        INFO("LLAPI_init: failed to allocate queue\n");
     }
 }
 
@@ -349,56 +358,6 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
             }
 
             switch (currentCall.SWINum) {
-            case LL_SWI_SET_IRQ_STACK:
-                vm_irq_stack_address = currentCall.para0;
-                LLAPI_INFO("SET vm_irq_stack_address:%08lx\n", (unsigned long)vm_irq_stack_address);
-                break;
-
-            case LL_SWI_SET_IRQ_VECTOR:
-                vm_irq_vector_address = currentCall.para0;
-                LLAPI_INFO("SET vm_irq_vector_address:%08lx\n", (unsigned long)vm_irq_vector_address);
-                break;
-
-            case LL_SWI_SET_SVC_STACK:
-                vm_svc_stack_address = currentCall.para0;
-                LLAPI_INFO("SET vm_svc_stack_address:%08lx\n", (unsigned long)vm_svc_stack_address);
-                break;
-
-            case LL_SWI_SET_SVC_VECTOR:
-                vm_svc_vector_address = currentCall.para0 + 4U;
-                LLAPI_INFO("SET vm_svc_vector_address:%08lx\n", (unsigned long)vm_svc_vector_address);
-                break;
-
-            case LL_SWI_ENABLE_TIMER: {
-                uint32_t enable = currentCall.para0;
-                uint32_t period_ms = currentCall.para1;
-                if (vm_timer == NULL) {
-                    *currentCall.pRet = (uint32_t)-1;
-                    break;
-                }
-                if (enable != 0U) {
-                    TickType_t ticks = pdMS_TO_TICKS(period_ms);
-                    if ((period_ms == 0U) || (ticks == 0U)) {
-                        *currentCall.pRet = (uint32_t)-1;
-                        break;
-                    }
-                    (void)xTimerChangePeriod(vm_timer, ticks, pdMS_TO_TICKS(10));
-                    (void)xTimerStart(vm_timer, pdMS_TO_TICKS(10));
-                } else {
-                    (void)xTimerStop(vm_timer, pdMS_TO_TICKS(10));
-                }
-                *currentCall.pRet = 0U;
-                LLAPI_INFO("Set Timer:%lu,%lu ms\n", (unsigned long)enable, (unsigned long)period_ms);
-                break;
-            }
-
-            case LL_SWI_ENABLE_IRQ:
-                taskENTER_CRITICAL();
-                vm_enable_irq = (currentCall.para0 != 0U);
-                taskEXIT_CRITICAL();
-                LLAPI_INFO("enable IRQ:%d\n", vm_enable_irq);
-                break;
-
             case LL_SWI_GET_CONTEXT: {
                 if (!vmMgr_checkUserRangeValid(currentCall.para0, VM_CONTEXT_WORDS * sizeof(uint32_t), PERM_W)) {
                     *currentCall.pRet = (uint32_t)-1;
@@ -522,14 +481,6 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 *currentCall.pRet = usb_service_is_active() ? (uint32_t)tud_cdc_read_char() : (uint32_t)-1;
                 break;
 
-            case LL_SWI_SET_KEY_REPORT:
-                vm_key_input_enable = (currentCall.para0 != 0U);
-                break;
-
-            case LL_SWI_SET_SERIALPORT:
-                vm_serial_enable = (currentCall.para0 != 0U);
-                break;
-
             case LL_SWI_DISPLAY_SET_INDICATION:
                 DisplaySetIndicate((int)currentCall.para0, (int)currentCall.para1);
                 break;
@@ -601,8 +552,11 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
 
             case LL_SWI_DISPLAY_SET_CONTRAST: {
                 extern uint32_t g_lcd_contrast;
-                g_lcd_contrast = currentCall.para0 & 0x7FU;
-                DisplaySetContrast((uint8_t)g_lcd_contrast);
+                uint32_t next_c = currentCall.para0 & 0x7FU;
+                if (next_c != g_lcd_contrast) {
+                    g_lcd_contrast = next_c;
+                    DisplaySetContrast((uint8_t)next_c);
+                }
                 *currentCall.pRet = 0U;
                 break;
             }
@@ -629,19 +583,21 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                     *currentCall.pRet = (uint32_t)-1;
                     break;
                 }
-                uint32_t min_frac = (portPowerGetProfile() == PWR_PERF_HIGH) ? 20U : 30U;
-                if (CPU_FRAC < min_frac) {
-                    CPU_FRAC = min_frac;
-                }
-                if ((CPU_FRAC < 24U) && (HCLK_DIV < 2U)) {
-                    HCLK_DIV = 2U;
-                }
-                uint32_t cur_hdiv = 2U;
+                /* Constrain even the raw user clock API to the published CPU
+                 * and HCLK envelope. Do not race the power service's tier. */
+                taskENTER_CRITICAL();
+                uint32_t min_frac = portPowerProfileFrac(portPowerGetProfile());
+                if (CPU_FRAC < min_frac) CPU_FRAC = min_frac;
+                if (HCLK_DIV < 2U) HCLK_DIV = 2U;
+                uint32_t cur_hdiv;
                 portGetCoreFreqDIV(NULL, NULL, &cur_hdiv);
-                if (HCLK_DIV > cur_hdiv) setHCLKDivider(HCLK_DIV);
-                setCPUDivider(CPU_DIV);
-                bool ok = setCPUFracDivider(CPU_FRAC);
-                if (ok && HCLK_DIV < cur_hdiv) setHCLKDivider(HCLK_DIV);
+                bool ok = HCLK_DIV <= cur_hdiv || setHCLKDivider(HCLK_DIV);
+                if (ok) {
+                    setCPUDivider(CPU_DIV);
+                    ok = setCPUFracDivider(CPU_FRAC);
+                    if (ok && HCLK_DIV < cur_hdiv) ok = setHCLKDivider(HCLK_DIV);
+                }
+                taskEXIT_CRITICAL();
                 *currentCall.pRet = ok ? 0U : UINT32_MAX;
                 break;
             }
@@ -739,49 +695,12 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 break;
             }
 
-            case LL_SWI_FLASH_PAGE_NUM: {
-                int total_sec = FTL_GetSectorCount();
-                *currentCall.pRet = (total_sec > FLASH_FTL_DATA_SECTOR)
-                                        ? (uint32_t)(total_sec - FLASH_FTL_DATA_SECTOR)
-                                        : 0U;
-                break;
-            }
-
-            case LL_SWI_FLASH_PAGE_SIZE_B:
-                *currentCall.pRet = (uint32_t)FTL_GetSectorSize();
-                break;
-
             case LL_SWI_FLASH_SYNC:
                 *currentCall.pRet = (uint32_t)FTL_Sync();
                 break;
 
-            case LL_SWI_CHARGE_ENABLE: {
-#if CONFIG_ENABLE_USB_CHARGING
-                portChargeEnable(currentCall.para0 != 0U);
-                *currentCall.pRet = 0U;
-#else
-                portChargeEnable(false);
-                *currentCall.pRet = (currentCall.para0 != 0U) ? (uint32_t)-1 : 0U;
-#endif
-                break;
-            }
-
-            case LL_SWI_SLOW_DOWN_ENABLE:
-                if (currentCall.para0 > 2U) {
-                    *currentCall.pRet = UINT32_MAX;
-                } else {
-                    slowDownEnable((int)currentCall.para0);
-                    *currentCall.pRet = 0U;
-                }
-                break;
-
             case LL_SWI_PWR_SPEED:
                 *currentCall.pRet = portGetPWRSpeed();
-                break;
-
-            case LL_SWI_SLOW_DOWN_MINFRAC:
-                setSlowDownMinCpuFrac((uint8_t)currentCall.para0);
-                *currentCall.pRet = 0U;
                 break;
 
             case LL_SWI_PWR_POWEROFF:
@@ -830,14 +749,6 @@ void __attribute__((target("thumb"))) LLAPI_Task_thumb_entry(void)
                 break;
             }
 
-            case LL_FAST_SWI_GET_TIME_MS:
-                *currentCall.pRet = portBoardGetTime_ms();
-                break;
-
-            case LL_FAST_SWI_RTC_GET_SEC:
-                *currentCall.pRet = rtc_get_seconds();
-                break;
-
             case LL_FAST_SWI_RTC_SET_SEC:
                 rtc_set_seconds(currentCall.para0);
                 *currentCall.pRet = 0U;
@@ -876,9 +787,100 @@ void LLAPI_Task(void)
  */
 bool __attribute__((target("arm"))) llapi_try_fast_swi_in_svc(uint32_t SWINum, uint32_t *pRegFram)
 {
-    if (SWINum == LL_SWI_ENABLE_IRQ) {
+    switch (SWINum) {
+    case LL_SWI_ENABLE_IRQ:
         vm_enable_irq = (pRegFram[2] != 0U);
         return true;
+
+    case LL_SWI_SET_IRQ_STACK:
+        vm_irq_stack_address = pRegFram[2];
+        return true;
+
+    case LL_SWI_SET_IRQ_VECTOR:
+        vm_irq_vector_address = pRegFram[2];
+        return true;
+
+    case LL_SWI_SET_SVC_STACK:
+        vm_svc_stack_address = pRegFram[2];
+        return true;
+
+    case LL_SWI_SET_SVC_VECTOR:
+        vm_svc_vector_address = pRegFram[2] + 4U;
+        return true;
+
+    case LL_SWI_ENABLE_TIMER: {
+        uint32_t enable = pRegFram[2];
+        uint32_t period_ms = pRegFram[3];
+        if (enable != 0U) {
+            TickType_t ticks = pdMS_TO_TICKS(period_ms);
+            if ((period_ms == 0U) || (ticks == 0U)) {
+                pRegFram[2] = (uint32_t)-1;
+                return true;
+            }
+            vm_timer_period_ticks = (uint32_t)ticks;
+            vm_timer_rem_ticks = (uint32_t)ticks;
+            vm_timer_enabled = true;
+        } else {
+            vm_timer_enabled = false;
+        }
+        pRegFram[2] = 0U;
+        return true;
+    }
+
+    case LL_SWI_SET_KEY_REPORT:
+        vm_key_input_enable = (pRegFram[2] != 0U);
+        return true;
+
+    case LL_SWI_SET_SERIALPORT:
+        vm_serial_enable = (pRegFram[2] != 0U);
+        return true;
+
+    case LL_SWI_DISPLAY_SET_CONTRAST: {
+        extern uint32_t g_lcd_contrast;
+        if ((pRegFram[2] & 0x7FU) == g_lcd_contrast) {
+            pRegFram[2] = 0U;
+            return true;
+        }
+        return false;
+    }
+
+    case LL_SWI_FLASH_PAGE_NUM: {
+        int total_sec = FTL_GetSectorCount();
+        pRegFram[2] = (total_sec > FLASH_FTL_DATA_SECTOR)
+                          ? (uint32_t)(total_sec - FLASH_FTL_DATA_SECTOR)
+                          : 0U;
+        return true;
+    }
+
+    case LL_SWI_FLASH_PAGE_SIZE_B:
+        pRegFram[2] = (uint32_t)FTL_GetSectorSize();
+        return true;
+
+    case LL_SWI_CHARGE_ENABLE:
+#if CONFIG_ENABLE_USB_CHARGING
+        portChargeEnable(pRegFram[2] != 0U);
+        pRegFram[2] = 0U;
+#else
+        portChargeEnable(false);
+        pRegFram[2] = (pRegFram[2] != 0U) ? (uint32_t)-1 : 0U;
+#endif
+        return true;
+
+    case LL_SWI_SLOW_DOWN_ENABLE:
+        if (pRegFram[2] > 2U) {
+            pRegFram[2] = UINT32_MAX;
+        } else {
+            slowDownEnable((int)pRegFram[2]);
+            pRegFram[2] = 0U;
+        }
+        return true;
+
+    case LL_SWI_SLOW_DOWN_MINFRAC:
+        pRegFram[2] = 0U;
+        return true;
+
+    default:
+        break;
     }
 
     if ((vm_sys == NULL) || (xTaskGetCurrentTaskHandle() != vm_sys)) {

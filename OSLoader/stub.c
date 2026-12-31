@@ -21,7 +21,7 @@
 extern int errno;
 
 extern unsigned int __HEAP_START;
-static uint8_t *heap = NULL;
+static uint8_t *volatile heap = NULL;
 static uint32_t malloc_lock_depth = 0U;
 
 static inline uint32_t cpsr_read(void)
@@ -31,7 +31,7 @@ static inline uint32_t cpsr_read(void)
     return cpsr;
 }
 
-static inline uint32_t irq_save(void)
+static uint32_t __attribute__((target("arm"),noinline)) irq_save(void)
 {
     uint32_t cpsr;
     uint32_t tmp;
@@ -46,7 +46,7 @@ static inline uint32_t irq_save(void)
     return cpsr;
 }
 
-static inline void irq_restore(uint32_t cpsr)
+static void __attribute__((target("arm"),noinline)) irq_restore(uint32_t cpsr)
 {
     __asm volatile(
         "msr cpsr_c, %0\n\t"
@@ -122,23 +122,13 @@ caddr_t _sbrk(int incr)
     return (caddr_t)cur;
 }
 
-size_t xPortGetFreeHeapSize(void)
+size_t __attribute__((target("thumb"))) xPortGetFreeHeapSize(void)
 {
-    uint32_t saved_cpsr = irq_save();
-    const uintptr_t heap_start = (uintptr_t)&__HEAP_START;
-    const uintptr_t heap_end = (uintptr_t)HEAP_END;
-
-    if (heap == NULL) {
-        heap = (uint8_t *)heap_start;
-    }
-
+    /* One aligned snapshot, just like the former value read before IRQ
+     * restore. A diagnostic query has no reason to initialize allocator state. */
     uintptr_t cur = (uintptr_t)heap;
-    irq_restore(saved_cpsr);
-
-    if (cur >= heap_end) {
-        return 0U;
-    }
-    return (size_t)(heap_end - cur);
+    if (!cur) cur = (uintptr_t)&__HEAP_START;
+    return cur < (uintptr_t)HEAP_END ? (uintptr_t)HEAP_END-cur : 0U;
 }
 
 int _close_r(struct _reent *pReent, int fd)
@@ -284,7 +274,7 @@ int _wait_r(struct _reent *pReent, int *wstat)
 char log_buf[SYS_LOG_BUFSIZE] __attribute__((section(".usb_work_bss")));
 uint32_t log_i = 0, log_j = 0;
 
-_ssize_t _write_r(struct _reent *pReent, int fd, const void *buf, size_t nbytes)
+_ssize_t __attribute__((target("thumb"))) _write_r(struct _reent *pReent, int fd, const void *buf, size_t nbytes)
 {
     if ((fd < 0) || (fd >= 3)) {
         if (pReent != NULL) {

@@ -12,7 +12,7 @@ static VROMMapInfo_t *vmmap_list = NULL;
 extern bool g_system_in_emulator;
 
 void VROMLoader_Initialize(void) {
-    printf("Running in Emulator:%d\n", g_system_in_emulator ? 1 : 0);
+    (void)g_system_in_emulator;
 }
 
 static int VROMMapCheck(uint32_t memAddress, uint32_t mapSize) {

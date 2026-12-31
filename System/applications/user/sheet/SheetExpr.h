@@ -37,7 +37,7 @@ struct Program {
         uint16_t begin, end;
     };
     struct AggSpec {
-        uint8_t op, c1, c2, pad; // c1,c2: 0..3 raw col, or 0x80|ruleSlot computed @column
+        uint8_t op, c1, c2, pair; // c1,c2: 0..3 raw col, or 0x80|ruleSlot computed @column
     };
     Op ops[768];
     double constants[192];
@@ -56,7 +56,10 @@ struct Program {
     // Computed aggregates are invariant across observation rows during a single update.
     // Cache their result for that update only: trial parameter values need no Book revision.
     double aggValue[16];
-    uint16_t aggReady, aggGood;
+    uint16_t aggReady, aggGood, aggPrefetched;
+    // A speculative sibling result may only be consumed by the same
+    // depth-zero batch. Nested range evaluation has its own depth budget;
+    // do not promote a sibling to Ready until its actual call.
     uint8_t rangeDepth;
     bool updating;
     bool aggregate(const Book &b, unsigned spec, bool pair, unsigned row, double &out);

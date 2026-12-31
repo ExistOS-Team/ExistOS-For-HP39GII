@@ -45,13 +45,7 @@ void SystemFSInit(void) {
         return;
     }
     FRESULT fres = f_mount(&g_fatfs, FS_FLASH_PATH, 1);
-    if (fres == FR_OK) {
-        g_fs_mounted = true;
-        printf("FATFS mounted successfully.\n");
-    } else {
-        g_fs_mounted = false;
-        printf("FATFS initial mount returned %d (UI checkFS will handle format).\n", (int)fres);
-    }
+    g_fs_mounted = (fres == FR_OK);
 #else
     g_fs_mounted = false;
 #endif

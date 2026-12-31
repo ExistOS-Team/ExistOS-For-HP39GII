@@ -136,7 +136,7 @@ static int calcSystemStatus(UI_Display *d,const CalcState *st,bool core=false) {
 }
 
 static const char *calcWorkerNotice(const CalcState *st) {
-    if(!st->engine.isReady())return "CAS...";
+    if(st->engine.isRunning()&&!st->engine.isReady())return "CAS...";
     if(st->engine.isBusy())return "BUSY";
     if(st->engine.varsReadFailed())return "VARS!";
     if(st->history_read_failed)return "HIST!";
@@ -211,7 +211,7 @@ void drawNativeAnalysisTitle(UI_Display *d,const CalcState *st) {
     calc_graph_menu::header(d,UI_TR("Analysis","分析"),id,uiAngleLabel(st->deg_mode),st->shift,nullptr);
 }
 
-void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band) {
+void drawTopBar(UI_Display *disp, CalcState *st, FrameTrace *trace, bool plot_band) {
     const uint8_t lastPrefix=st->edit_hint_x;
     st->edit_hint_x=0;
     if(st->popup==POPUP_PLOT_CALC){drawNativeAnalysisTitle(disp,st);return;}
@@ -458,7 +458,12 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
             if(st->plot_trace_mode&&st->mixed&&st->mixed->trace!=-1){
                 const auto &m=*st->mixed;
                 track::Point p;double t;
-                if(objectTracePoint(st,m.point,p,t)){
+                const bool defined=objectTracePoint(st,m.point,p,t);
+                if(trace){
+                    if(defined)trace->point=p;
+                    trace->object_sampled=true;
+                }
+                if(defined){
                     char id[12],sx[20],sy[20];snprintf(id,sizeof(id),"G%u",m.displayNumber(m.trace==-2?m.dataId:m.ids[m.trace]));
                     formatCompactNum(p.x,sx,sizeof(sx));formatCompactNum(p.y,sy,sizeof(sy));
                     snprintf(st->scratch,sizeof(st->scratch),m.trace>=0&&(m.at(m.trace).slow||m.kinds[m.trace]==calc_mixed::Kind::Implicit)?"%s x=%s y~%s":"%s x=%s y=%s",id,sx,sy);
@@ -479,7 +484,7 @@ void drawTopBar(UI_Display *disp, CalcState *st, double *trace_y, bool plot_band
                     if (r.found) { ty = r.y; derivative = r.slope; }
                 }
                 if (!isfinite(ty)) plotGetTracePoint(st, NULL, &ty);
-                if (trace_y) *trace_y = ty;
+                if (trace) trace->point.y = ty;
                 // Mark interpolated and implicit readings, just as NUM
                 // marks interpolation. Never present them as an RPN value.
                 const bool estimated = !slope && fn >= 0 && isfinite(ty) &&

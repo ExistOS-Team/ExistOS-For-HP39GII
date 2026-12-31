@@ -312,7 +312,7 @@ struct State {
         auto p=prefs(system->source);if(!p)return;
         memcpy(p->window,system->window,sizeof(p->window));
         memcpy(p->gainText,system->gainText,sizeof(p->gainText));
-        p->mode=system->mode;p->windowMask=system->customWindow;p->live=true;p->tuned=system->tuned;p->probe=system->savedProbe;
+        p->mode=system->persistedMode();p->windowMask=system->customWindow;p->live=true;p->tuned=system->tuned;p->probe=system->savedProbe;
     }
     bool allocateSystem() {
         if(system)return true;

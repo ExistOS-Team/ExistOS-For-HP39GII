@@ -212,6 +212,9 @@ void reopenDataGraph(CalcState *st) {
     }
 }
 bool plotBook(CalcState *st) {
+    if(st->book&&st->book->selection==lab_book::Selection::Unavailable){
+        setToast(st,UI_TR("Fit selection unreadable","排除记录读取失败"));return false;
+    }
     if(!st->book||!st->book->commit()){
         setToast(st,UI_TR("Complete current cell first","请先完成当前单元格"));return false;}
     bool pair=false;for(unsigned i=0;i<st->book->n;++i)if(st->book->paired(i)){pair=true;break;}
@@ -725,9 +728,7 @@ void mixedKey(CalcState *st,uint32_t key,bool repeat) {
             if(key==KEY_PLOT)graphEnter(st,calc_graph::Page::Plot);
             m.table=false;closePopup(st);st->mode=MODE_PLOT;st->plot_trace_mode=true;resamplePlot(st);
         }else if(key==KEY_SYMB){openMixed(st);}
-        else if(key==KEY_F5){track::Point p;double t;if(objectTracePoint(st,m.point,p,t)){
-            snprintf(st->clipboard,sizeof(st->clipboard),m.trace>=0&&m.at(m.trace).slow?"[%.7g,%.7g]":"[%.14g,%.14g]",p.x,p.y);setToast(st,m.trace>=0&&m.at(m.trace).slow?UI_TR("Approx point copied","已复制近似坐标"):UI_TR("Point copied","坐标已复制"));
-        }}
+        else if(key==KEY_F5) copyObjectPoint(st);
     }else if(m.window) {
         datum::MenuSource src{};src.count=7;src.layout=datum::MenuLayout::TwoCol;
         const auto res=datum::StandardMenu::handleKey(src,m.windowChoice,key);

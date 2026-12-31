@@ -370,7 +370,8 @@ void App::cancel() {
     kind = -1;
     offset = 0;
     headerFocus = false;
-    p.update(*b, b->cursor.row);
+    // The input loop publishes updated values once after a committed
+    // operation. Returning to Browse alone does not change the model.
 }
 void App::adopt() {
     if (!next || blocked)
@@ -975,7 +976,8 @@ void App::commit() {
             }
         } else
             b->rule[i] = r;
-        if (auto e = p.compile(*b)) {
+        const bool valueOnly = kind < 0 && r.kind() == Param && old.kind() == Param;
+        if (auto e = valueOnly ? nullptr : p.compile(*b)) {
             if (kind >= 0)
                 b->deleteRule(unsigned(i));
             else
@@ -1464,7 +1466,7 @@ int App::key(unsigned k) {
         }
         if (mode == Vars) {
             mode = Edit;
-            return -1;
+            return CursorOnly;
         }
         if (mode == AddSub) {
             mode = Add;
@@ -1475,9 +1477,10 @@ int App::key(unsigned k) {
             return -1;
         }
         if (mode != Browse) {
+            const bool draftOnly = mode == Edit;
             message[0] = 0;
             cancel();
-            return -1;
+            return draftOnly ? CursorOnly : -1;
         }
         if (headerFocus) {
             headerFocus = false;
@@ -1561,9 +1564,14 @@ int App::key(unsigned k) {
             mode = Edit;
             if(ins)insertDraft(ins);
         }
-    } else if (mode == Edit || mode == Seek || mode == ParamMeta)
+        return CursorOnly;
+    } else if (mode == Edit || mode == Seek || mode == ParamMeta) {
+        // Draft text/cursor/catalogue keys cannot mutate the Book.
+        // Keep ordinary modal paint; only a possible commit recalculates.
+        const bool draftOnly = mode == Edit && k != KEY_F5 && k != KEY_ENTER;
         edit(k, digit);
-    else if (mode == Bind) {
+        if (draftOnly) return CursorOnly;
+    } else if (mode == Bind) {
         if (k == KEY_F5)
             preview();
         else if (!locked) {
@@ -1802,13 +1810,15 @@ int App::key(unsigned k) {
                 trial(c.row);
         } else if (k == KEY_ENTER && repeat && b->width > 1 && c.row == b->rows && c.col == 0) {
             c.col = 1;
-        } else if (k == KEY_F2 || k == KEY_ENTER)
+        } else if (k == KEY_F2 || k == KEY_ENTER) {
             startEdit(false);
-        else if (digit >= 0 || k == KEY_DOT || k == KEY_NEGATIVE) {
+            return CursorOnly;
+        } else if (digit >= 0 || k == KEY_DOT || k == KEY_NEGATIVE) {
             if (repeat && b->width > 1 && c.row == b->rows && c.col == 0)
                 c.col = 1;
             startEdit(true);
             edit(k, digit);
+            return CursorOnly;
         } else if (k == KEY_BACKSPACE && c.row < b->rows) {
             if (sh) {
                 mode = Remove;
@@ -1866,13 +1876,15 @@ int App::key(unsigned k) {
         b->revision++;
         b->edited = 1;
         dirty = true;
-    } else if (k == KEY_F2 || (k == KEY_ENTER && r.kind() == Param))
+    } else if (k == KEY_F2 || (k == KEY_ENTER && r.kind() == Param)) {
         startEdit(false);
-    else if (k == KEY_ENTER)
+        if (mode == Edit) return CursorOnly;
+    } else if (k == KEY_ENTER)
         mode = Review;
     else if (r.kind() == Param && (digit >= 0 || k == KEY_DOT || k == KEY_NEGATIVE)) {
         startEdit(true);
         edit(k, digit);
+        return CursorOnly;
     }
     return -1;
 }
@@ -2024,8 +2036,9 @@ bool run(UI_Display *d, const char *path, const Capture *history) {
             a->problem(UI_TR("Read error / archive kept", "读取错误，保留存档"));
         }
     } else {
-        a->p.compile(*b);
-        if (!retained)
+        if (retained)
+            a->p.compile(*b);
+        else
             ds::takePendingTag(ds::Tag::SheetRef, restore, b);
     }
     retained = nullptr;
@@ -2050,11 +2063,20 @@ bool run(UI_Display *d, const char *path, const Capture *history) {
     int off = drive(*a);
     free(a->scatter); // release transient pixels before session allocation
     a->scatter=nullptr;
-    if (!a->blocked && !a->persist()) {
-        retained = a->b;
-        ds::registerCapture(ds::kSlotSheet, capture, flushRetained);
-        a->paint();
-        vTaskDelay(pdMS_TO_TICKS(600));
+    if (!a->blocked) {
+        if (off) {
+            // Defer the single Sheet save to performShutdown's flushRetained()
+            // so unwritable/aged NAND is never written twice or stalled 600 ms.
+            retained = a->b;
+            ds::registerCapture(ds::kSlotSheet, capture, flushRetained);
+        } else if (!a->persist()) {
+            retained = a->b;
+            ds::registerCapture(ds::kSlotSheet, capture, flushRetained);
+            a->paint();
+            vTaskDelay(pdMS_TO_TICKS(600));
+        } else {
+            freeBook(a->b);
+        }
     } else
         freeBook(a->b);
     freeBook(a->next);

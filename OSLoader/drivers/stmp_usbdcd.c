@@ -347,10 +347,6 @@ void usb_phy_clkctrl_enable(bool enable) {
         BF_CLR(CLKCTRL_PLLCTRL0, EN_USB_CLKS);
 }
 
-bool usb_phy_clkctrl_is_usb_enabled(void) {
-    return BF_RD(CLKCTRL_PLLCTRL0, EN_USB_CLKS);
-}
-
 void usb_phy_enable_usb_controller(bool enable) {
     if (enable)
         BF_CLR(DIGCTL_CTRL, USB_CLKGATE);

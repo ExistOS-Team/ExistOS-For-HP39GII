@@ -5,7 +5,6 @@
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "task.h"
-#include "timers.h"
 
 #include "SystemConfig.h"
 #include "debug.h"
@@ -47,6 +46,7 @@ uint32_t vm_temp_storage[16] __attribute__((section(".cached_bss.vm_temp_storage
 extern TaskHandle_t pSysTask;
 extern volatile uint32_t g_latest_key_status;
 extern volatile int32_t g_core_temp;
+extern volatile bool g_temp_requested;
 extern volatile uint32_t g_batt_volt;
 extern volatile uint32_t g_core_cur_freq_mhz;
 extern bool g_chargeEnable;
@@ -155,12 +155,14 @@ void arm_do_swi(uint32_t *pRegFram)
             break;
 
         case LL_FAST_SWI_CORE_TEMP:
+            g_temp_requested = true;
             pRegFram[0 + 2] = (uint32_t)g_core_temp;
             break;
 
         case LL_FAST_SWI_SYSTEM_IDLE:
-            /* Delay pSysTask by 1 tick (1 ms) so OSLoader Idle task runs and enters ARM926 WFI safely. */
-            vTaskDelayInSWI(1);
+            /* Sleep up to the next VM timer tick (capped at 10 ms) so OSLoader Idle runs WFI
+             * without 1 kHz idle bounce; LLIRQ_task wakes pSysTask via xTaskAbortDelay. */
+            vTaskDelayInSWI(llapi_idle_sleep_ticks());
             pRegFram[0 + 2] = 0U;
             vTaskSwitchContext();
             break;
@@ -171,6 +173,10 @@ void arm_do_swi(uint32_t *pRegFram)
 
         case LL_FAST_SWI_GET_CHARGE_STATUS:
             pRegFram[0 + 2] = g_chargeEnable ? 1U : 0U;
+            break;
+
+        case LL_FAST_SWI_PWR_SUPPLY:
+            pRegFram[0 + 2] = portPowerBatterySupported() ? LL_PWR_SUPPLY_CONFIRMED_5V : 0U;
             break;
 
         case LL_FAST_SWI_RTC_GET_SEC:

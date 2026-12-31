@@ -1,52 +1,61 @@
-# Release Notes · ExistOS v5.0 (Datum Sheet v8 · R9 RC4)
+# Release Notes · ExistOS v5.1 (Architecture R3 · +A3)
 
-[简体中文](RELEASE_NOTES.md) · [Home](README_en.md) · [Install & Rollback](docs/INSTALL.en.md)
+[简体中文](RELEASE_NOTES.md) · [Home](README_en.md) · [Install & Rollback](docs/INSTALL.en.md) · [Checksums](docs/V5.1-BUILDS.sha256)
 
-`v5.0` is a major milestone built on the sealed **`v8-refine-r9-rc4`** baseline (the local RC4 image shows `Datum Sheet v8` and `+R9` on the Info screen; CI-built releases display `ExistOS v5.0` and `+R9`).
+`v5.1` integrates **Workflow R1 / R2**, **Power R2**, and **Architecture R1 / R2 / R3 (`+A3`)**. The verified release delivery is **`ExistOS-v5.0-Architecture-R3/delivery/gcc14`** (`F6 Info` displays `Datum Sheet v8 +A3`, base `v5.0 RC4/P2`; GitHub Actions CI releases display `ExistOS v5.1 +A3`). USB charging stays disabled by default (`EXISTOS_ENABLE_USB_CHARGING=OFF`).
 
-## What's New Since v4.x
+## What's New Since v5.0 (R9 RC4)
 
-- **Datum Sheet Workspace**: Adds the 10th app—keep parameters, live formulas, measurement tables, scatter plots, scenarios, and inverse Goal Seek inside one plain-text `.dnb.md` document. Export to CSV, Markdown, or LaTeX, and edit/print on PC with offline [DatumSheet Studio](tools/DatumSheet-Studio.html).
-- **118-Element Periodic Table**: Included in the *Periodic & Chem* sheet template. Fits all 18 groups plus Ln/An rows on the 256×127 LCD, with jump-by-number/symbol, electron shells, electronegativity, family, CIAAW 2024 atomic weights, and direct stoichiometry binding.
-- **Unified 2×5 Numbered Menus**: Clean 2×5 grids with a live bottom hint strip across CAS templates, Calc menu, Plot analysis, Solver, Matrix tools, Probability distributions, and Files actions.
-- **Retained v4.5 Gains**: Keeps the fast 7-model fitting path, FFT magnitude spectrum, Bode/Nyquist/Step CSV export, 2D Solo/Overlay layers, Python science bridge, and Giac partitioned LTO slimming (503–521 KB headroom inside 4 MiB).
+### 1. Workflow Features (Workflow R1 / R2)
 
-## R9 RC4 Fixes (Current)
+- **Dual-Axis Bode View & Margins**: In Systems, **F5 Mode → 9 Bode Dual** displays magnitude (dB) and phase (deg) on separate axes at a shared frequency, with unique finite PM/GM crossovers inline. Press `PLOT` from single magnitude/phase plots to toggle at the same frequency, or `SHIFT + F4` to query an arbitrary frequency and send `[dB, deg]` to Calc.
+- **Read-Only CSV/TSV Range Inspector**: In `Files`, open a CSV/TSV and press `F5 Data → F4 Range` to inspect column names, valid/missing counts, and min/max values with **source line numbers** (up to 4,096 rows × 4 columns) without replacing an occupied Data sheet or pending cell edit.
+- **Files Places & Long-File Readpoints**: Use `F3 → 7 Places` in `Files` to pin up to 5 folders, files, or text readpoints (`F5 → F2` inside a document viewer). `F4` now jumps to the true end of ~1 MiB text files instead of stopping at the first 4 KiB.
+- **Python RAM Draft Save-As**: Press `SHIFT + F5` inside the draft editor to atomically save a new `.py` file at the disk root (`/draft.py` by default) without overwriting existing files or auto-running.
+- **Persistent Data Fit Exclusions**: Exclude an outlier in Data residuals and save (`F4 → 1`); reopening preserves the exclusion mask while leaving raw observations and plain CSV exports untouched.
+- **Polish & Example Projects**: Graph tables copy full underlying values instead of truncated labels; linked-circuit window presets persist across returns and cold starts; added [LAB01](examples/projects/LAB01) and [LAB02](examples/projects/LAB02) example projects.
 
-- **Top-Bar Alignment**: Fixed a 1 px vertical drop on 12 px Chinese status/angle labels in Calc, 2D Plot, Plot Menus, and 3D Surface so all top-bar text aligns to `y = 0`.
-- **String Marker Fixes**: Fixed misplaced `\x1f` markers in Reference unit conversions (dB/dBm and chained conversions) and Spectrum window names.
-- **History Search & Plot Axis Polish**: Clipped long queries and cursor rendering in History Search so they never overlap `ALPHA 123`; right-aligned `xmax` in Tool Plot.
-- **Stack & Warning Cleanup**: Moved `FILINFO` in `SheetStorage::readPackEntry` to the heap (removing the 824-byte stack frame warning) and cleared compiler warnings in `loader_print.c` and `UICore.cpp`.
+### 2. Architecture & Efficiency (Architecture R1–R3)
 
-## R9 RC3 Power & Shutdown Hardening (Hardware Verified)
+- **Lazy CAS Launch**: Opening Data, Solver, Systems, Probability, or Reference directly skips unused Calc history and CAS worker startup; the first real math request still restores variables via the original mailbox.
+- **Sheet & Data Deduplication**: Sheet reuses existing statistics slots within a single update and skips whole-sheet recalculation during uncommitted draft edits. Data combines old-generation format, CRC, and byte comparison into a single read while keeping independent post-write verification.
+- **Bode Cache Reuse & Python Pixel Shift**: Switching Bode single/dual views reuses the existing 552 B sample buffer for matching model/range; Python long-line scrolling shifts intact 4bpp pixels on full-row repaints.
+- **Loader & System A3 Hardening**: Enables lossless uniform-byte ZRAM page compression (`HP39_ZRAM_CONSTANT_PAGE=ON`), fixed 21-function shared UI placement (`HP39_PROFILE_WORKFLOW_UI=ON`), non-blocking debug UART, zero `DIGCTL` reads in the MMU PTE path, exact `TIMROT` 32,000 Hz scaling (`24 MHz / 750`), removal of 13 dead routines and the idle `main` thread, plus modal shutdown and `vTaskDelay(1)` fixes in `CalcApp` / `SheetApp`.
 
-Hardens aging HP 39gII units affected by RTC faults or stuck 5V battery flags (`VDD5V_GT_VDDIO=1, LINREG_OK=0`):
+> **Model Metrics Note** (same-clock GCC 14.2.1 ARM model counts from the Architecture R1 report, not physical wall-clock or battery runtime): Sheet 256-row stats update `19.05M → 2.02M` (9.4×, commit phase 13.1×); Systems Bode dual/single switching `11.04M → 3.53M` (−68.0%); cold Data launch to interactive `5.39M → 76K` (NAND reads 25 → 1); unchanged 256×4 Data save `1.19M → 0.60M` (−49.1%, zero writes); daily / holdout mixed workloads System+Pager −5.90% / −6.43% with RAM faults −10.8% / −23.5%.
 
-- **False-5V Guard & Critical Cut**: Preserves brownout lock and blocks unsafe DVFS/rail switching on false-5V readings; cleanly cuts power on low battery (`< 900 mV`) and cold-boot critical battery (`< 860 mV`).
-- **Modal Auto-Off**: Added low-battery and idle auto-off escape paths inside `waitModalKey()`.
-- **Unchanged Loader Map**: Preserves `__vm_pool_start = 0x1c000` and `__HEAP_START = 0x76000`.
+### 3. Power, Storage & Display Hardening (Power R2 + Loader A2/A3)
 
-## R9 Baseline Improvements
+- **False-5V & Dead-Battery Escape**: Weak/dead batteries on USB 5V no longer trigger false power cuts; adds aged-ADC single-channel offset tolerance, high-ESR transient recovery, and 30 s brownout-lock recovery restoring the target clock profile.
+- **Critical Power & Forced Shutdown Protection**: Critical low-battery, forced shutdown, and unplugged MSC skip FTL sync while protecting in-flight reads/writes; normal shutdown and MSC eject still flush cleanly.
+- **ECC & Peripheral Resilience**: 1–4 bit correctable ECC reads preserve cached FTL metadata (invalidating only uncorrectable/erased reads); fixes stuck `LCDIF` brownout delays, yields during GPMI erase with frozen `DIGCTL`, caches healthy RTC reads for 250 ms, and handles noisy GPIO `ON` reliably.
 
-- Fixed the R8 Chinese Natural Input page-read regression and trimmed redundant reads during long history recovery and archive fallback.
-- Saved active 3D surfaces and pending range/example tasks across shutdown and auto-off; explicit `F6`/`ON` cancellation stays canceled.
-- Inset scrollbar rail in History Search and unified `F5`/`ENTER` entry for the Settings clock row.
+## Verified Firmware Sizes & SHA-256
 
-## Sealed Candidate Checksums (`v8-refine-r9-rc4`)
+**Always flash `OSLoader.sb` and `ExistOS.sys` as a matched pair from the same toolchain folder**:
 
-Both GCC 10.3.1 and GCC 14.2.1 passed cache-free byte-identical rebuilds, power/RTC regressions, and all 31 QA gates. Always pair `OSLoader.sb` and `ExistOS.sys` from the same toolchain folder (USB charging is off by default):
-
-| Toolchain | File | Size | SHA-256 |
+| Version / Toolchain | File | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| GCC 10.3.1 | `ExistOS.sys` | `3,672,596 B` | `402308b182e13cf1e0c6954fdb161bbc337ad4750cef24ca3ee55d947a6c4a20` |
-| GCC 10.3.1 | `OSLoader.sb` | `97,600 B` | `3fc577593e32dc355a8f712d96214cfbdd4f0b4c26356628af31611d9ecc5e08` |
-| GCC 10.3.1 | `rom.bin` | `97,376 B` | `bf62f96c715b0fc1e665e54ec1e552cfdff5ef3965eddb76c903748524d97805` |
-| GCC 14.2.1 | `ExistOS.sys` | `3,690,404 B` | `10373b95f827158c81936b88786290488bf09583056d975013d73edbe71b74dd` |
-| GCC 14.2.1 | `OSLoader.sb` | `96,672 B` | `00e35e4d5dab098d6af2d80d61889024358f61f7aec5c0042b2624825ce76fe0` |
-| GCC 14.2.1 | `rom.bin` | `96,440 B` | `1ae9ca0e78a5ad8f41146f35b3849f1b256fc1c339bcd3eb7142feccef489131` |
+| **v5.1 · GCC 14.2.1 (verified)** | `ExistOS.sys` | `3,722,116 B` | `358b2690979c84aa4ef58f498db1ca488cb979df9d139338473dd994320f10a1` |
+| **v5.1 · GCC 14.2.1 (verified)** | `OSLoader.sb` | `93,616 B` | `783e6db15dfb56e8fe654d92b12dd6f3350ae01e6b27d87c368d6c2b9a79dbd8` |
+| v5.1 · GCC 14.2.1 (verified) | `rom.bin` | `93,392 B` | `e7e1ecea074ba6b640b2e770f7bd3db43d09abf3a93e88b94e7af0fb75ed2cc0` |
+| v5.1 · GCC 10.3.1 (reference) | `ExistOS.sys` | `3,702,732 B` | `c784f0207410b8b3a012bb5e5462937b6f5dc899b162a07f9fe606af2c71f511` |
+| v5.1 · GCC 10.3.1 (reference) | `OSLoader.sb` | `94,448 B` | `266cfaf2db45833e5be5dcf162c4458a8b3dc346e77a3c376180523bcd76c1fe` |
+| v5.1 · GCC 10.3.1 (reference) | `rom.bin` | `94,216 B` | `ab0ab7fb2f578339596c5259c4b8f43eb42d8771907fb03c48e18d8c77d46ecb` |
 
-> GitHub Actions Release artifacts stamp `ExistOS v5.0` on the Info screen, so their `ExistOS.sys` hash differs slightly from the sealed table above. Follow [Build & Verification](docs/BUILD.en.md) to reproduce the table byte-for-byte.
+Compared to `v5.0` (`OSLoader.sb` `96,672 B` / `97,600 B`), `v5.1` shrinks `OSLoader.sb` by `3,056 B` / `3,152 B` while keeping `461.1 KiB` (GCC 14) / `480.1 KiB` (GCC 10) free inside the 4 MiB `ExistOS.sys` limit.
+
+> GitHub Actions releases build with the `ExistOS v5.1` stamp, so their `ExistOS.sys` SHA-256 differs slightly from the table above. See [Build & Verification](docs/BUILD.en.md) to reproduce byte-identical local outputs.
 
 ## Upgrade & Rollback
 
-Hold `F2` while powering on to back up the user disk in USB MSC Mode, then hold `F3` to flash the matching Loader + System pair in `USB EDB Maintenance`. See the [Installation Guide](docs/INSTALL.en.md) for full steps and rollback.
+Hold `F2` while powering on to enter USB MSC Mode and back up the entire user drive (including `DBMARK*.DAT`, `labdata*.dat`, `labfit*.dat`, `.dnb.md`, and `.py`), then hold `F3` while powering on for `USB EDB Maintenance` and flash the matched `OSLoader.sb` and `ExistOS.sys` pair. See [Install & Rollback](docs/INSTALL.en.md).
+
+---
+
+## v5.0 Baseline Summary (R9 RC4)
+
+- **Ten-App Desktop & 2×5 Menus**: Instant `0–9` launch for Calc, Python, 3D Surface, Data, Solver, Matrix, Systems, Probability, Reference, and Datum Sheet.
+- **Datum Sheet & Offline Studio**: Plain-text `.dnb.md` live notebooks with CSV / Markdown / LaTeX export and [DatumSheet Studio](tools/DatumSheet-Studio.html).
+- **118-Element Periodic Table**: Full 18-column grid + Ln/An rows with CIAAW 2024 atomic weights, electron shells, and stoichiometry binding.
+- **Foundation Retained**: Top-bar baseline alignment, R9 RC3 false-5V / low-battery protection, and Giac sectioned-LTO slimming remain intact.

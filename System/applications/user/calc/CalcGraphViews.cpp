@@ -109,14 +109,14 @@ static const char *mixedNotice(calc_mixed::Status s) {
     default:return nullptr;
     }
 }
-// Four-column polar rows have only 9–10 ASCII glyphs per cell. Use the
-// shared binary64 formatter and reduce significant digits, never discard
-// the right-hand exponent/sign. Even ~-5e-324 fits the narrowest cell.
-static void polarTableNumber(char (&out)[32],double v,int pixels,bool approximate=false) {
+// Force every object table value to fit its column. Keep the numerical
+// magnitude and sign even when the full first-choice precision will not
+// fit. Even ~-5e-324 fits the narrowest four-column cell.
+static void objectTableNumber(char (&out)[32],double v,int pixels,int precision=7,bool approximate=false) {
     if(!isfinite(v)){strcpy(out,"--");return;}
     const unsigned room=unsigned(pixels/6)-(approximate?1u:0u);
     char value[32];
-    for(int digits=7;digits>=1;--digits){
+    for(int digits=precision;digits>=1;--digits){
         calc_decimal::format(value,v,digits);
         if(strlen(value)<=room){
             if(approximate){out[0]='~';strcpy(out+1,value);}else strcpy(out,value);
@@ -270,12 +270,15 @@ void drawMixedPanel(UI_Display *d,const CalcState *st) {
             char radius[32]="--";
             if(objectTracePoint(st,i,p,t)){
                 if(polar){
-                    polarTableNumber(a,t,57);polarTableNumber(b,p.x,62);polarTableNumber(c,p.y,61,sampled);
+                    objectTableNumber(a,t,57);objectTableNumber(b,p.x,62);objectTableNumber(c,p.y,61,7,sampled);
                     double r;auto &l=m.at(m.trace);
-                    if(sampled?(l.picture&&l.picture->radius(i,r)):l.code[0].value(t,0,st->deg_mode,r))polarTableNumber(radius,r,54);
+                    if(sampled?(l.picture&&l.picture->radius(i,r)):l.code[0].value(t,0,st->deg_mode,r))objectTableNumber(radius,r,54);
                 }else {
-                    if(implicit||(sampled&&!param))snprintf(a,sizeof(a),"%u",i+1);else snprintf(a,sizeof(a),sampled?"%.7g":"%.9g",t);
-                    snprintf(b,sizeof(b),sampled?"%.7g":"%.9g",p.x);snprintf(c,sizeof(c),sampled?"~%.7g":"%.9g",p.y);
+                    const int digits=sampled?7:9;
+                    if(implicit||(sampled&&!param))snprintf(a,sizeof(a),"%u",i+1);
+                    else objectTableNumber(a,t,77,digits);
+                    objectTableNumber(b,p.x,77,digits);
+                    objectTableNumber(c,p.y,80,digits,sampled);
                 }
             }else {snprintf(a,sizeof(a),"%u",i+1);strcpy(b,"--");strcpy(c,"--");}
             if(polar){
@@ -481,10 +484,10 @@ __attribute__((noinline)) void drawParameterPlot(UI_Display *d,CalcState *st){
     }else{
         // Exactly the ordinary paper, all layers and discontinuity guards.
         // The parameter view changes one curve, not the geometry or renderer.
-        double y=NAN;
-        drawTopBar(d,st,&y,false);
+        FrameTrace trace;
+        drawTopBar(d,st,&trace,false);
         drawPlotCanvas(d,st);
-        drawTraceMarker(d,st,y,false);
+        drawTraceMarker(d,st,trace,false);
         keys[0]=UI_TR("Reset","重置");keys[1]=UI_TR("Range","范围");keys[2]=UI_TR("Table","数表");
         keys[3]=UI_TR("Step","步长");keys[4]=UI_TR("Keep","保留");keys[5]=UI_TR("Cancel","取消");
     }

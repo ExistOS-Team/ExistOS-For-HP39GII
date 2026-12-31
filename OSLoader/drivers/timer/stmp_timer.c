@@ -48,12 +48,6 @@ void portTimerInit(void)
     BF_WR(TIMROT_TIMCTRL3, PRESCALE, BV_TIMROT_TIMCTRL3_PRESCALE__DIV_BY_1);
 }
 
-void portAckTimerIRQ(void)
-{
-    BF_CLRn(TIMROT_TIMCTRLn, 0, IRQ);
-    up_TimerTick();
-}
-
 bool portEnableTimerIRQ(int timer, bool enable)
 {
     if ((timer < 0) || (timer >= TIMROT_NUM_TIMERS)) {
@@ -117,7 +111,8 @@ bool portSetTimerPeriod(int timer, unsigned int us)
         return false;
     }
 
-    uint64_t ticks = ((uint64_t)us * 32768ULL + 500000ULL) / 1000000ULL;
+    /* STMP3770 TIMROT 32K clock is derived from 24 MHz XTAL / 750 = 32,000 Hz exact. */
+    uint64_t ticks = ((uint64_t)us * 32000ULL + 500000ULL) / 1000000ULL;
     uint64_t reload = (ticks > 0ULL) ? (ticks - 1ULL) : 0ULL;
 
     if (reload < 1ULL) {

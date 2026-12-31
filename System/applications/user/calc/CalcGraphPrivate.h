@@ -29,6 +29,7 @@ void startOverflow(CalcState *st);
 bool saveMixedObject(CalcState *st);
 void finishOverflow(CalcState *st);
 unsigned objectTraceLimit(const CalcState *st);
+void copyObjectPoint(CalcState *st);
 double plotPixelToX(const CalcState *st, int px);
 bool plotEvalAtX(const CalcState *st, int slot, double x, double *y_out);
 int plotGetImplicitBranchCount(const CalcState *st, int slot, int px);

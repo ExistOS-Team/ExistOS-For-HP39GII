@@ -54,14 +54,11 @@
 EventGroupHandle_t g_boot_events = NULL;
 
 TaskHandle_t pDispTask = NULL;
-TaskHandle_t pStatusPrintTask = NULL;
 TaskHandle_t pSysTask = NULL;
 TaskHandle_t pLLAPITask = NULL;
 TaskHandle_t pKevSvcTask = NULL;
-TaskHandle_t pUSBLOGTask = NULL;
 TaskHandle_t pLLIRQTask = NULL;
 TaskHandle_t pLLIOTask = NULL;
-TaskHandle_t pBattmon = NULL;
 TaskHandle_t pMainThread = NULL;
 
 extern uint32_t g_mtd_write_cnt;
@@ -70,7 +67,6 @@ extern uint32_t g_mtd_erase_cnt;
 extern uint32_t g_mtd_ecc_cnt;
 extern uint32_t g_mtd_ecc_fatal_cnt;
 
-uint32_t CurMount = 0U;
 volatile uint32_t g_FTL_status = 10U;
 bool g_sysfault_auto_reboot = true;
 volatile uint32_t g_MSC_Configuration = MSC_CONF_OSLOADER_EDB;
@@ -84,6 +80,7 @@ extern uint32_t g_page_vram_fault_cnt;
 extern uint32_t g_page_vrom_fault_cnt;
 
 volatile int32_t g_core_temp __attribute__((section(".cached_bss.g_core_temp"))) = 0;
+volatile bool g_temp_requested = false; /* reader-driven on demand */
 volatile uint32_t g_batt_volt __attribute__((section(".cached_bss.g_batt_volt"))) = 0U;
 volatile uint32_t g_core_cur_freq_mhz = 1U;
 
@@ -149,10 +146,8 @@ void __attribute__((target("thumb"))) printTaskList(void)
 {
     update_cpu_freq();
 
-    printf("Free PhyMem:   %u Bytes\n", (unsigned int)xPortGetFreeHeapSize());
-
-    printf("VRAM PageFault:   %lu \nVROM PageFault:   %lu \n",
-           (unsigned long)g_page_vram_fault_cnt,
+    printf("Free PhyMem:   %u Bytes\nVRAM PageFault:   %lu \nVROM PageFault:   %lu \n",
+           (unsigned int)xPortGetFreeHeapSize(), (unsigned long)g_page_vram_fault_cnt,
            (unsigned long)g_page_vrom_fault_cnt);
 #if defined(HP39_PAGER_DIAGNOSTICS)
     extern uint32_t g_page_vrom_l2_hit_cnt;
@@ -163,15 +158,15 @@ void __attribute__((target("thumb"))) printTaskList(void)
            (unsigned long)g_page_diag[3], (unsigned long)g_page_diag[4],
            (unsigned long)g_page_diag[5]);
 #endif
-    printf("HCLK Freq:%lu MHz\n", (unsigned long)(HCLK_Freq / 1000000U));
-    printf("CPU Freq:%lu MHz\n", (unsigned long)g_core_cur_freq_mhz);
+    printf("HCLK Freq:%lu MHz\nCPU Freq:%lu MHz\n",
+           (unsigned long)(HCLK_Freq / 1000000U), (unsigned long)g_core_cur_freq_mhz);
     printf("Flash IO_Writes:%lu\nFlash IO_Reads:%lu\nFlash IO_Erases:%lu\nFlash ECC Count:%lu\nFlash ECC FATAL:%lu\n",
            (unsigned long)g_mtd_write_cnt,
            (unsigned long)g_mtd_read_cnt,
            (unsigned long)g_mtd_erase_cnt,
            (unsigned long)g_mtd_ecc_cnt,
            (unsigned long)g_mtd_ecc_fatal_cnt);
-    uint32_t bo_d = 0U, bo_io = 0U, bo_a = 0U, bo_b = 0U;
+    uint32_t bo_d, bo_io, bo_a, bo_b; /* four non-null output arguments */
     portPowerGetBrownoutCounts(&bo_d, &bo_io, &bo_a, &bo_b);
     printf("PWR Prof:%u VDDD:%lu mV Floor:%lu BO(D/I/A/B):%lu/%lu/%lu/%lu\n",
            (unsigned int)portPowerGetProfile(),
@@ -179,9 +174,9 @@ void __attribute__((target("thumb"))) printTaskList(void)
            (unsigned long)clkctrl_get_effective_floor(),
            (unsigned long)bo_d, (unsigned long)bo_io,
            (unsigned long)bo_a, (unsigned long)bo_b);
-    printf("Batt Charge:%u\n", (unsigned int)HW_POWER_STS.B.CHRGSTS);
-    printf("PWD_BATTCHRG:%u\n", (unsigned int)HW_POWER_CHARGE.B.PWD_BATTCHRG);
-    printf("USB Maint:%u MSC:%lu\n", (unsigned int)usb_maintenance_enabled(), (unsigned long)g_MSC_Configuration);
+    printf("Batt Charge:%u\nPWD_BATTCHRG:%u\nUSB Maint:%u MSC:%lu\n",
+           (unsigned int)HW_POWER_STS.B.CHRGSTS, (unsigned int)HW_POWER_CHARGE.B.PWD_BATTCHRG,
+           (unsigned int)usb_maintenance_enabled(), (unsigned long)g_MSC_Configuration);
     printf("Keys: F2=%u F3=%u ON=%u DIN1=%08lx\n",
            (unsigned int)portIsKeyDown(KEY_F2),
            (unsigned int)portIsKeyDown(KEY_F3),
@@ -279,10 +274,8 @@ void __attribute__((target("thumb"))) System(void *par)
 {
     (void)par;
 
-    /* The higher-priority key scanner runs throughout panel/FTL init.
-     * Give it the full 100 ticks (overlapped with the 130 ms LCD reset wait),
-     * then wait only for LLAPI before checking F2/F3 or starting System. */
-    vTaskDelay(pdMS_TO_TICKS(100));
+    /* key_sample_boot_mode() already latched F2/F3 before scheduling, and
+     * vKeysSvc runs at higher priority while LLAPI comes up. */
     if (g_boot_events != NULL) {
         (void)xEventGroupWaitBits(g_boot_events,
                                   EVT_LLAPI_READY,
@@ -295,7 +288,8 @@ void __attribute__((target("thumb"))) System(void *par)
 
     uint32_t k = 0U, kp = 0U;
     getKey(&k, &kp);
-    if (!usb_maintenance && (portIsKeyDown(KEY_F2) || ((k == KEY_F2) && (kp != 0U)))) {
+    if (!usb_maintenance &&
+        (key_boot_f2_requested() || portIsKeyDown(KEY_F2) || ((k == KEY_F2) && (kp != 0U)))) {
         if (g_boot_events != NULL) {
             (void)xEventGroupWaitBits(g_boot_events,
                                       EVT_DISP_READY,
@@ -307,6 +301,7 @@ void __attribute__((target("thumb"))) System(void *par)
         /* In normal mode USB clocks are gated. The data task connects
          * only after the disk and its backing store have been selected. */
 
+        DisplayClean();
         DisplayFillBox(32, 32, 224, 64, 17);
         DisplayPutStr(80, 41, "USB MSC Mode", 255, 17, 16);
         DisplayPutStr(44, 8, "Press [Views] to exit", 102, 255, 16);
@@ -316,13 +311,13 @@ void __attribute__((target("thumb"))) System(void *par)
         msc_start_data_io();
         usb_service_notify_5v(true);
 
+        bool stop_failed = false;
         for (;;) {
             vTaskDelay(pdMS_TO_TICKS(200));
             if (portIsKeyDown(KEY_VIEWS)) {
-                msc_stop_data_io();
-
-                if (FTL_Sync() != 0) {
-                    DisplayPutStr(60, 96, "Sync err: [Views]", 17, 255, 16);
+                if (!msc_stop_data_io(stop_failed)) {
+                    stop_failed = true;
+                    DisplayPutStr(60, 96, "Stop err: [Views]", 17, 255, 16);
                     while (portIsKeyDown(KEY_VIEWS)) {
                         vTaskDelay(pdMS_TO_TICKS(20));
                     }
@@ -572,27 +567,18 @@ void __attribute__((target("thumb"))) parseCDCCommand(char *cmd)
     if (strcmp(cmd, "PING") == 0) {
         slowDownEnable(false);
 
-        /* Always disable battery charger BEFORE suspending pBattmon so charging
+        /* Always disable battery charger BEFORE suspending pMainThread so charging
          * can never remain active without safety monitoring. */
         portChargeEnable(false);
 
         if (pMainThread != NULL) {
             vTaskSuspend(pMainThread);
         }
-        if (pUSBLOGTask != NULL) {
-            vTaskSuspend(pUSBLOGTask);
-        }
         if (pDispTask != NULL) {
             vTaskSuspend(pDispTask);
         }
-        if (pStatusPrintTask != NULL) {
-            vTaskSuspend(pStatusPrintTask);
-        }
         if (pKevSvcTask != NULL) {
             vTaskSuspend(pKevSvcTask);
-        }
-        if (pBattmon != NULL) {
-            vTaskSuspend(pBattmon);
         }
 
         printf("CDC PING\n");
@@ -799,7 +785,12 @@ void __attribute__((target("thumb"))) tud_cdc_rx_cb(uint8_t itf)
             if (strcmp(cdc_path_loader_buffer, "getstatus") == 0) {
                 printTaskList();
             } else if (usb_maintenance && strcmp(cdc_path_loader_buffer, "poweroff") == 0) {
-                portBoardPowerOff();
+                /* The current callback is serialized with EDB commands by
+                 * TinyUSB. An MSC export is a separate owner: do not cut it. */
+                if (msc_busy() || portBoardPowerOffMaintenance() != 0) {
+                    tud_cdc_write_str("OFF refused: save/eject, unplug.\n");
+                    tud_cdc_write_flush();
+                }
             } else if (usb_maintenance && strcmp(cdc_path_loader_buffer, "clearall") == 0) {
                 VMSuspend();
                 FTL_ClearAllSector();
@@ -857,34 +848,25 @@ static void __attribute__((target("thumb"))) flush_usb_log_once(void)
     }
 }
 
-static void __attribute__((target("thumb"))) battery_mon_step(bool verbose_log)
+static uint32_t __attribute__((noinline)) sample_battery(void)
+{
+    /* A timeout/zero conversion is unknown, not a fresh BATTMONITOR value. */
+    return portLRADCConvCh(7, 1) ? portGetBatterVoltage_mv() : 0U;
+}
+
+static void __attribute__((target("thumb"))) battery_mon_publish(uint32_t batt_voltage, bool verbose_log)
 {
     static int last_bat_ind = -1;
-    static uint8_t low_batt_shutdown_streak = 0U;
-
-    /* Always trigger a fresh LRADC ch 7 sample so HW_POWER_BATTMONITOR.BATT_VAL
-     * stays live on battery-only power (keeps EN_BATADJ and DVFS accurate). */
-    (void)portLRADCConvCh(7, 2);
-    uint32_t batt_voltage = portGetBatterVoltage_mv();
-    HW_LRADC_CTRL2_CLR(BM_LRADC_CTRL2_TEMPSENSE_PWD);
-    portDelayus(50);
-    int32_t ch4 = (int32_t)portLRADCConvCh(4, 5);
-    int32_t ch3 = (int32_t)portLRADCConvCh(3, 5);
-    HW_LRADC_CTRL2_SET(BM_LRADC_CTRL2_TEMPSENSE_PWD);
-    int32_t coreTemp = ((ch4 - ch3) * 253 - 273150) / 1000;
-
-    if (portPowerUpdateForBattery(batt_voltage)) {
-        update_cpu_freq();
-    }
-
-    bool on_5v = portPowerOn5VSupply();
-    if (!on_5v && !portPowerIsShuttingDown() && (batt_voltage >= 400U) && (batt_voltage < 880U)) {
-        low_batt_shutdown_streak++;
-        if (low_batt_shutdown_streak >= 3U) {
-            portBoardPowerOff();
-        }
-    } else {
-        low_batt_shutdown_streak = 0U;
+    if (g_temp_requested || verbose_log) {
+        /* Fast SWI readers only request a sample. The monitor task owns
+         * sensor power and LRADC mutex operations. No sampling while unused. */
+        g_temp_requested = false;
+        HW_LRADC_CTRL2_CLR(BM_LRADC_CTRL2_TEMPSENSE_PWD);
+        portDelayus(50);
+        int32_t ch4 = (int32_t)portLRADCConvCh(4, 5);
+        int32_t ch3 = (int32_t)portLRADCConvCh(3, 5);
+        HW_LRADC_CTRL2_SET(BM_LRADC_CTRL2_TEMPSENSE_PWD);
+        if (ch4 && ch3) g_core_temp = ((ch4 - ch3) * 253 - 273150) / 1000;
     }
 
     extern bool g_chargeEnable;
@@ -903,18 +885,15 @@ static void __attribute__((target("thumb"))) battery_mon_step(bool verbose_log)
     }
 #endif
 
-    g_core_temp = coreTemp;
     g_batt_volt = batt_voltage;
 
     if (verbose_log) {
         uint32_t vatt_adc = portLRADCConvCh(7, 5);
         uint32_t vdd5v_voltage = (portLRADCConvCh(5, 5) * 9U) / 5U;
         uint32_t vddio_mv = (portLRADCConvCh(6, 5) * 9U) / 10U;
-        printf("Batt. voltage:%lu mv, adc:%lu\n", (unsigned long)batt_voltage, (unsigned long)vatt_adc);
-        printf("VDDIO: %lu mV\n", (unsigned long)vddio_mv);
-        printf("VDD5V: %lu mV\n", (unsigned long)vdd5v_voltage);
-        printf("Core Temp: %ld C\n", (long)coreTemp);
-        printf("Power Speed:%lu\n", (unsigned long)portGetPWRSpeed());
+        printf("Batt. voltage:%lu mv, adc:%lu\nVDDIO: %lu mV\nVDD5V: %lu mV\n",
+               (unsigned long)batt_voltage, (unsigned long)vatt_adc, (unsigned long)vddio_mv, (unsigned long)vdd5v_voltage);
+        printf("Core Temp: %ld C\nPower Speed:%lu\n", (long)g_core_temp, (unsigned long)portGetPWRSpeed());
     }
 
     uint32_t show_bat_val = batt_voltage;
@@ -945,6 +924,13 @@ static void __attribute__((target("thumb"))) battery_mon_step(bool verbose_log)
     }
 }
 
+static void __attribute__((target("thumb"))) battery_mon_step(bool verbose_log)
+{
+    uint32_t batt_voltage = sample_battery();
+    if (portPowerUpdateForBattery(batt_voltage)) update_cpu_freq();
+    battery_mon_publish(batt_voltage, verbose_log);
+}
+
 void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters)
 {
     (void)pvParameters;
@@ -957,20 +943,19 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
                                   portMAX_DELAY);
     }
 
-    setHCLKDivider(2);
     update_cpu_freq();
 
     printf("FTL Code:%ld\n", (long)(int32_t)g_FTL_status);
 
     TickType_t disp_ready_tick = xTaskGetTickCount();
-    (void)portLRADCConvCh(7, 2);
-    g_batt_volt = portGetBatterVoltage_mv();
+    g_batt_volt = sample_battery();
     portPowerCheckBootDowngrade(g_batt_volt);
 
     /* Defer full-speed unlock and VDDD ramp until System's first frame finishes flushing
      * (bounded timeout for F2/F3/No-System recovery). Zero fixed wait on healthy battery. */
     if (g_boot_events != NULL) {
-        TickType_t ui_wait = portPowerFastUnlockOK() ? pdMS_TO_TICKS(1000) : pdMS_TO_TICKS(1500);
+        bool fast = (g_batt_volt || portPowerOn5VSupply()) && portPowerFastUnlockOK();
+        TickType_t ui_wait = fast ? pdMS_TO_TICKS(1000) : pdMS_TO_TICKS(1500);
         (void)xEventGroupWaitBits(g_boot_events,
                                   EVT_UI_READY,
                                   pdFALSE,
@@ -978,22 +963,20 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
                                   ui_wait);
     }
 
-    (void)portLRADCConvCh(7, 2);
-    g_batt_volt = portGetBatterVoltage_mv();
-    portPowerNoteBootLoad(g_batt_volt);
-    if (!portPowerFastUnlockOK()) {
+    uint32_t batt_mv = sample_battery();
+    portPowerNoteBootLoad(batt_mv);
+    if (!(batt_mv || portPowerOn5VSupply()) || !portPowerFastUnlockOK()) {
         TickType_t elapsed = xTaskGetTickCount() - disp_ready_tick;
-        if (elapsed < pdMS_TO_TICKS(1000)) {
-            vTaskDelay(pdMS_TO_TICKS(1000) - elapsed);
+        if (elapsed < pdMS_TO_TICKS(500)) {
+            vTaskDelay(pdMS_TO_TICKS(500) - elapsed);
+            batt_mv = sample_battery(); /* sample the settled, loaded rail */
         }
     }
 
-    /* Keep charger disabled via safe HAL helper without disturbing battery-only DC-DC power rails.
-     * Release boot clock floor immediately on strong battery / steady USB 5V; keep the full
+    /* Release boot clock floor immediately on strong battery / steady USB 5V; keep the full
      * 1000 ms floor on weak batteries or after any brownout. */
-    portChargeEnable(false);
-    portPowerCompleteBoot();
-    battery_mon_step(false);
+    portPowerCompleteBootWithBattery(batt_mv);
+    battery_mon_publish(batt_mv, false);
     update_cpu_freq();
 
     uint32_t tick100 = 0U;
@@ -1002,6 +985,13 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
         vTaskDelay(pdMS_TO_TICKS(100));
         tick100++;
         rtc_check_seconds();
+
+        /* No mode requests USB after a normal boot or successful STOP.
+         * A full USB event queue may have delayed the detach request. */
+        if (usb_service_is_active() && !usb_maintenance_enabled() &&
+            !msc_data_requested()) {
+            usb_service_notify_5v(false);
+        }
 
         if (portPowerService100ms()) {
             update_cpu_freq();
@@ -1012,13 +1002,12 @@ void __attribute__((target("thumb"))) vMainThread_thumb_entry(void *pvParameters
         }
         if ((tick100 % 10U) == 0U) {
             update_cpu_freq();
-            battery_mon_step(false);
-        }
-        if ((tick100 % 30U) == 0U) {
-            (void)update_mem_comp_rate();
-            if (usb_service_is_active() && tud_cdc_connected()) {
-                battery_mon_step(true);
+            bool verbose_log = false;
+            if ((tick100 % 30U) == 0U) {
+                (void)update_mem_comp_rate();
+                verbose_log = usb_service_is_active() && tud_cdc_connected();
             }
+            battery_mon_step(verbose_log);
         }
         if ((tick100 % 300U) == 0U) {
             if (usb_service_is_active() && tud_cdc_connected()) {
@@ -1268,6 +1257,7 @@ void vAssertCalled(const char *file, int line)
     PANIC("ASSERT %s:%d\n", (file != NULL) ? file : "(null)", line);
 }
 
+#if (configUSE_TIMERS == 1)
 void vApplicationGetTimerTaskMemory(StaticTask_t **ppxTimerTaskTCBBuffer,
                                     StackType_t **ppxTimerTaskStackBuffer,
                                     uint32_t *pulTimerTaskStackSize)
@@ -1279,6 +1269,7 @@ void vApplicationGetTimerTaskMemory(StaticTask_t **ppxTimerTaskTCBBuffer,
     *ppxTimerTaskStackBuffer = uxTimerTaskStack;
     *pulTimerTaskStackSize = configTIMER_TASK_STACK_DEPTH;
 }
+#endif
 
 void vApplicationMallocFailedHook(void)
 {

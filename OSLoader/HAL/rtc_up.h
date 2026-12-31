@@ -9,7 +9,6 @@ void rtc_begin_refresh(void);
 void rtc_init(void);
 void portRTC_init(void);
 void rtc_prepare_poweroff(bool user);
-bool rtc_cut_ready(void);
 void rtc_boot_sample(void);
 extern uint32_t rtc_boot_diag;
 uint32_t rtc_get_seconds(void);
